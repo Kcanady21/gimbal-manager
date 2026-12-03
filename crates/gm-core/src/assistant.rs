@@ -55,9 +55,47 @@ impl Provider {
         }
     }
 
+    /// The thinking level a new choice of provider starts at. Local models
+    /// think slowly (Hy4-Flash on Maya, Dec 3: 6 minutes at "low", 21
+    /// seconds at "none", the same list but one line); the APIs are fast.
+    pub fn default_thinking(self) -> Thinking {
+        match self {
+            Provider::Compatible => Thinking::Off,
+            Provider::Anthropic | Provider::Openai => Thinking::Low,
+        }
+    }
+
     /// Whether it needs an API key (a local server usually doesn't).
     pub fn needs_key(self) -> bool {
         !matches!(self, Provider::Compatible)
+    }
+}
+
+/// How much the model thinks before answering. Thinking makes local models
+/// slow (Hy4-Flash on Maya: about 6 minutes for a short list at its default,
+/// 8 seconds with none), and this job is mostly matching names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Thinking {
+    /// Whatever the model does by default (nothing is sent).
+    Auto,
+    /// A little: `reasoning_effort` / `effort` "low".
+    #[default]
+    Low,
+    /// None where the model allows it (`reasoning_effort` "none"); Claude
+    /// can't turn it off, so it gets "low".
+    Off,
+}
+
+impl Thinking {
+    pub const ALL: [Thinking; 3] = [Thinking::Low, Thinking::Off, Thinking::Auto];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Thinking::Low => "A little (faster)",
+            Thinking::Off => "None (fastest)",
+            Thinking::Auto => "As the model likes (slowest)",
+        }
     }
 }
 
@@ -75,6 +113,8 @@ pub struct Settings {
     /// `http://127.0.0.1:11434/v1`.
     #[serde(default)]
     pub endpoint: String,
+    #[serde(default)]
+    pub thinking: Thinking,
 }
 
 impl Settings {
@@ -197,9 +237,20 @@ pub fn search_terms(deb: &str) -> Vec<String> {
     {
         stem = s.to_string();
     }
+    // A version: nixpkgs writes `postgresql-16` as `postgresql_16` and
+    // `python3.12` as `python312`.
+    let versioned = match stem.rsplit_once(['-', '.']) {
+        Some((name, ver)) if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit()) => {
+            Some(format!("{name}_{ver}"))
+        }
+        _ => None,
+    };
     // A trailing ABI number: `gtk-4-1` -> `gtk-4`, `ssl3` -> `ssl`.
     let trimmed = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '.');
-    for t in [stem.clone(), stem.replace('-', ""), trimmed.to_string()] {
+    let mut words = Vec::new();
+    words.extend(versioned);
+    words.extend([stem.clone(), stem.replace('-', ""), trimmed.to_string()]);
+    for t in words {
         if t.len() > 1 && !out.contains(&t) {
             out.push(t);
         }
@@ -301,7 +352,7 @@ pub const SYSTEM_PROMPT: &str = "You help Gimbal OS, a desktop Linux built on Ni
 - library: a nixpkgs package provides the shared libraries it installs, for prebuilt programs (value: the nixpkgs attribute). They are made available through nix-ld.\n\
 - not_needed: Gimbal OS doesn't need this line (for example apt repository or key setup, apt-get update, or tools every Gimbal OS has).\n\
 - unsupported: none of the above fits, or you are not sure.\n\
-Rules: pick package and library attributes from the candidates Gimbal looked up whenever one fits; Gimbal checks every attribute against its own nixpkgs and drops any that doesn't exist, isn't free software, or is marked broken. Never invent recipe ids. Prefer unsupported over guessing. An apt-get install line may list several packages: give one entry per package, repeating the line. Keep each why to one short plain sentence. Answer only with the JSON object.";
+Rules: installing a package never starts a service or changes groups, so systemctl, service, usermod and similar lines are unsupported unless a recipe covers them; pick package and library attributes from the candidates Gimbal looked up whenever one fits; when the Debian name carries a version (postgresql-16, python3.12), pick the nixpkgs package of that version (postgresql_16, python312) if one is listed, and say so in why; Gimbal checks every attribute against its own nixpkgs and drops any that doesn't exist, isn't free software, or is marked broken. Never invent recipe ids. Prefer unsupported over guessing. An apt-get install line may list several packages: give one entry per package, repeating the line. Keep each why to one short plain sentence. Answer only with the JSON object.";
 
 /// The request's user message: the lines, the recipes, what Gimbal looked
 /// up, what the script checked and the script itself (cut to 40 KB).
@@ -356,6 +407,10 @@ pub fn request(settings: &Settings, user: &str) -> (Vec<(String, String)>, Value
                 "messages": [{ "role": "user", "content": user }],
                 "output_config": { "format": { "type": "json_schema", "schema": schema() } }
             });
+            // Claude's thinking can't be turned off; "low" is the least.
+            if settings.thinking != Thinking::Auto {
+                body["output_config"]["effort"] = json!("low");
+            }
             if takes_fallbacks(&model) {
                 headers.push((
                     "anthropic-beta".into(),
@@ -365,9 +420,8 @@ pub fn request(settings: &Settings, user: &str) -> (Vec<(String, String)>, Value
             }
             (headers, body)
         }
-        Provider::Openai | Provider::Compatible => (
-            Vec::new(),
-            json!({
+        Provider::Openai | Provider::Compatible => {
+            let mut body = json!({
                 "model": model,
                 "messages": [
                     { "role": "system", "content": SYSTEM_PROMPT },
@@ -377,8 +431,14 @@ pub fn request(settings: &Settings, user: &str) -> (Vec<(String, String)>, Value
                     "type": "json_schema",
                     "json_schema": { "name": "gimbal_translation", "strict": true, "schema": schema() }
                 }
-            }),
-        ),
+            });
+            match settings.thinking {
+                Thinking::Auto => {}
+                Thinking::Low => body["reasoning_effort"] = json!("low"),
+                Thinking::Off => body["reasoning_effort"] = json!("none"),
+            }
+            (Vec::new(), body)
+        }
     }
 }
 
@@ -472,6 +532,7 @@ mod tests {
             provider: Provider::Compatible,
             model: "qwen3".into(),
             endpoint: "http://127.0.0.1:11434/v1/".into(),
+            thinking: Thinking::Off,
         };
         assert_eq!(local.url(), "http://127.0.0.1:11434/v1/chat/completions");
         assert!(local.is_local());
@@ -507,6 +568,8 @@ mod tests {
         assert!(t.contains(&"gtk-4".to_string()) && t.contains(&"gtk4".to_string()));
         assert!(search_terms("python3-requests").contains(&"requests".to_string()));
         assert!(search_terms("libssl3t64").contains(&"ssl".to_string()));
+        assert_eq!(search_terms("postgresql-16")[1], "postgresql_16");
+        assert!(search_terms("python3.12").contains(&"python3_12".to_string()));
         assert_eq!(
             apt_packages(
                 "sudo -E sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y nginx libfoo1=2.0 >/dev/null'"
@@ -523,6 +586,10 @@ mod tests {
         assert_eq!(body["model"], "claude-opus-5-5");
         assert_eq!(body["output_config"]["format"]["type"], "json_schema");
         assert_eq!(body["fallbacks"], "default");
+        assert_eq!(
+            body["output_config"]["effort"], "low",
+            "thinking a little by default"
+        );
         assert!(headers.iter().any(|(k, _)| k == "anthropic-beta"));
         assert!(!body.to_string().contains("x-api-key"));
         assert_eq!(key_header(Provider::Anthropic, "k"), "x-api-key: k");
@@ -534,6 +601,17 @@ mod tests {
         let (h, b) = request(&o, "hi");
         assert!(h.is_empty());
         assert_eq!(b["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(b["reasoning_effort"], "low");
+        let off = Settings {
+            thinking: Thinking::Off,
+            ..o.clone()
+        };
+        assert_eq!(request(&off, "hi").1["reasoning_effort"], "none");
+        let auto = Settings {
+            thinking: Thinking::Auto,
+            ..o
+        };
+        assert!(request(&auto, "hi").1.get("reasoning_effort").is_none());
         assert_eq!(key_header(Provider::Openai, "k"), "Authorization: Bearer k");
     }
 

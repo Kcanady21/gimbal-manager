@@ -7,6 +7,10 @@
 //! gm-assistant ask SETTINGS LINE...
 //!     asks the provider in the settings file (assistant.json form) about
 //!     the lines; the key comes from the keyring, as in the app.
+//! gm-assistant ask-full SETTINGS INDEX LINES-FILE [SCRIPT-FILE]
+//!     what the review does: look the lines' packages up, ask, then check
+//!     every recipe and package the answer names. INDEX is gimbal-nix's
+//!     nixpkgs-apps.json (for the recipes).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -36,6 +40,84 @@ async fn main_async(args: Vec<String>) -> Result<(), String> {
             let answer = asst::ask(&settings, key.as_deref(), &message, &scratch).await?;
             for e in answer.entries {
                 println!("{:?} {} <- {} ({})", e.action, e.value, e.line, e.why);
+            }
+        }
+        ["ask-full", settings, index, lines, rest @ ..] => {
+            let settings = asst::load_settings(Path::new(settings));
+            let index =
+                gm_core::nixindex::Index::parse(std::fs::read_to_string(index).ok().as_deref());
+            let lines: Vec<String> = std::fs::read_to_string(lines)
+                .map_err(|e| e.to_string())?
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(str::to_string)
+                .collect();
+            let script = rest
+                .first()
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .unwrap_or_default();
+            let started = std::time::Instant::now();
+            let mut lookups = Vec::new();
+            for line in &lines {
+                for deb in assistant::apt_packages(line) {
+                    let mut candidates: Vec<assistant::Candidate> = Vec::new();
+                    for word in assistant::search_terms(&deb).iter().take(3) {
+                        for c in asst::search("nix", word, 5).await.unwrap_or_default() {
+                            if candidates.len() < 6 && !candidates.iter().any(|x| x.attr == c.attr)
+                            {
+                                candidates.push(c);
+                            }
+                        }
+                    }
+                    println!(
+                        "lookup {deb}: {}",
+                        candidates
+                            .iter()
+                            .map(|c| c.attr.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    lookups.push(assistant::Lookup {
+                        term: deb,
+                        candidates,
+                    });
+                }
+            }
+            println!("lookups took {:.1} s", started.elapsed().as_secs_f64());
+            let recipes: Vec<(String, String)> = index
+                .recipes
+                .iter()
+                .map(|(id, r)| (id.clone(), r.name.clone()))
+                .collect();
+            let message = assistant::user_message(&lines, &recipes, &lookups, &[], &[], &script);
+            println!("request: {} characters", message.len());
+            let key = Keyring::SecretService.load(settings.provider).await;
+            let scratch = std::env::temp_dir().join("gm-assistant");
+            let asked = std::time::Instant::now();
+            let answer = asst::ask(&settings, key.as_deref(), &message, &scratch).await?;
+            println!("answer took {:.1} s", asked.elapsed().as_secs_f64());
+            for e in answer.entries {
+                let verdict = match e.action {
+                    assistant::Action::Package | assistant::Action::Library => {
+                        match asst::check("nix", &e.value).await? {
+                            Some(c) if c.free && !c.broken => format!("checked ok ({})", c.name),
+                            Some(c) => format!("REFUSED (free {}, broken {})", c.free, c.broken),
+                            None => "REFUSED (no such package)".into(),
+                        }
+                    }
+                    assistant::Action::Recipe => {
+                        if index.recipes.contains_key(&e.value) {
+                            "recipe ok".into()
+                        } else {
+                            "REFUSED (no such recipe)".into()
+                        }
+                    }
+                    _ => String::new(),
+                };
+                println!(
+                    "{:?} {:?} <- {} | {} | {verdict}",
+                    e.action, e.value, e.line, e.why
+                );
             }
         }
         _ => return Err("see the usage at the top of examples/gm-assistant.rs".into()),

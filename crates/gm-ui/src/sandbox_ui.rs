@@ -857,6 +857,19 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
         &format!("Asking the assistant ({})…", settings.host()),
         "dim-label",
     );
+    // A running clock: a local model can take minutes.
+    let started = std::time::Instant::now();
+    let host = settings.host();
+    let label = form.ask_status.clone();
+    let ticker = glib::timeout_add_seconds_local(1, move || {
+        let s = started.elapsed().as_secs();
+        label.set_label(&format!(
+            "Asking the assistant ({host})… {}:{:02}",
+            s / 60,
+            s % 60
+        ));
+        glib::ControlFlow::Continue
+    });
     let index = source.index();
     let recipes: Vec<(String, String)> = index
         .recipes
@@ -892,6 +905,7 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
             )
         }
     };
+    ticker.remove();
     let answer = match answer {
         Ok(a) => a,
         Err(e) => {
@@ -925,14 +939,18 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
                     "Gimbal OS's software has no such package, so it's left out.".into(),
                 ),
             },
-            Action::NotNeeded => (false, "Not needed on Gimbal OS.".into()),
+            Action::NotNeeded => (
+                false,
+                "The assistant says Gimbal OS doesn't need this. Gimbal hasn't checked that."
+                    .into(),
+            ),
             Action::Unsupported => (false, "Gimbal can't set this up.".into()),
         };
         let title = match s.action {
             Action::Recipe => format!("Recipe: {}", s.value),
             Action::Package => format!("Package: {}", s.value),
             Action::Library => format!("Libraries for prebuilt programs: {}", s.value),
-            Action::NotNeeded => "Not needed".to_string(),
+            Action::NotNeeded => "Not needed, says the assistant".to_string(),
             Action::Unsupported => "Can't set up".to_string(),
         };
         let r = row(&title, &format!("{}\n{}\n{note}", s.line, s.why));

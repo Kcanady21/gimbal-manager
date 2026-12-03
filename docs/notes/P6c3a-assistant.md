@@ -81,11 +81,41 @@ Built by Claude ("Build P6c3 next"). Scope: `../gimbal-manager-prompts/SCOPE-APP
   - The VM's test folders were deleted afterwards.
 - **[observed] Broadway:** the Assistant page, and the review with the "Ask the assistant" button and its privacy line. Clicking inside the dialog doesn't work in Broadway, so the suggestions list is covered by the UI test.
 
+## A real model: Hy4-Flash on Maya (Dec 3, Kyle's choice)
+
+Maya started Hy4-Flash (Maya-L, both cards) in 5½ minutes, serving the OpenAI-compatible API on 127.0.0.1:8080 with model `hy4-flash`. The build VM reached it through its host address (10.0.2.2) and ran `gm-assistant ask-full`, which does exactly what the review does: look up, ask, check.
+
+**The test input:** six lines written for the test (not a vendor's script):
+- `apt-get install nginx postgresql-16`;
+- `apt-get install libvips42 libheif1`;
+- `usermod -aG docker`;
+- `systemctl enable --now nginx`;
+- `mv demo /usr/local/bin/demo`;
+- `apt-get install acme-vendor-agent`.
+
+**[observed] Results:**
+
+| Run | Time | Answer |
+|---|---|---|
+| Model's own thinking (High) | 358 s | Good, except `postgresql-16` → `postgresql`, which is 18.7: the wrong major version. The lookup had never offered `postgresql_16`. |
+| Thinking "low" | 360 s | Version right (`postgresql_16`, 16.16). On this prompt "low" saved nothing. |
+| Thinking "none" | 21 s | The same list, but `systemctl enable --now nginx` was called "not needed". That's wrong: installing nginx doesn't start it. |
+| Thinking "none", after the fixes below (two runs) | 31 s, 12 s | All right: nginx and `postgresql_16` as packages; vips and libheif as libraries; the Docker recipe; the service line, the binary copy and the unknown vendor package unsupported. Every package passed the check. |
+
+**Fixed from these runs:**
+- **Version-aware search words:** `postgresql-16` also searches `postgresql_16`, and `python3.12` also searches `python3_12`. Top-level packages rank above ones inside a set (`postgresql16Packages.age`).
+- **The instructions say:**
+  - match a Debian name's version;
+  - installing a package never starts a service or changes groups, so `systemctl`, `service` and `usermod` lines are unsupported unless a recipe covers them.
+- **A "Thinking" setting:** a little (`reasoning_effort` "low", Claude's `effort` "low"), none (`reasoning_effort` "none"; Claude can't turn thinking off, so it gets "low"), or the model's own. A local server starts at none; the APIs start at a little.
+- **The review shows a running clock** while it waits.
+- **"Not needed" from the assistant** is labelled as its opinion ("Gimbal hasn't checked that"), since nothing is applied for it.
+
+**Afterwards:** Maya was left running for Kyle to decide. It holds about 17 GB on each card.
+
 ## Not done
 
-- **A real model hasn't answered yet.** Every test used a local stand-in. Trying one needs your choice, because each option has a cost:
-  - your Claude or OpenAI key (billed);
-  - a local model through Strata or Ollama (loads a model into memory).
+- **Claude or ChatGPT** haven't been tried for real (each needs a billed key). Only Hy4-Flash on Maya has.
 - **P6c3b:** agent CLIs.
 - **P6c3c:** saved recipes.
 - **P6c4:** the test set.

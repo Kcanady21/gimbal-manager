@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gm_core::assistant::{Provider, Settings};
+use gm_core::assistant::{Provider, Settings, Thinking};
 use gm_system::assistant::{self as asst, Keyring};
 
 use crate::apps_page::Source;
@@ -36,6 +36,7 @@ pub struct AssistantPage {
     pub provider: adw::ComboRow,
     pub model: adw::EntryRow,
     pub endpoint: adw::EntryRow,
+    pub thinking: adw::ComboRow,
     pub key: adw::PasswordEntryRow,
     pub key_state: adw::ActionRow,
     pub forget: gtk::Button,
@@ -64,6 +65,10 @@ impl AssistantPage {
                 model
             },
             endpoint: self.endpoint.text().trim().to_string(),
+            thinking: Thinking::ALL
+                .get(self.thinking.selected() as usize)
+                .copied()
+                .unwrap_or_default(),
         }
     }
 }
@@ -94,6 +99,18 @@ pub fn build(source: Source) -> Rc<AssistantPage> {
         .title("Server address, such as http://127.0.0.1:11434/v1")
         .text(&saved.endpoint)
         .build();
+    let thinking_labels: Vec<&str> = Thinking::ALL.iter().map(|t| t.label()).collect();
+    let thinking = adw::ComboRow::builder()
+        .title("Thinking before it answers")
+        .subtitle("Matching packages needs little thought. More thinking can take minutes on a local model.")
+        .model(&gtk::StringList::new(&thinking_labels))
+        .selected(
+            Thinking::ALL
+                .iter()
+                .position(|t| *t == saved.thinking)
+                .unwrap_or(0) as u32,
+        )
+        .build();
     let key = adw::PasswordEntryRow::builder()
         .title("API key")
         .show_apply_button(true)
@@ -120,6 +137,7 @@ pub fn build(source: Source) -> Rc<AssistantPage> {
     group.add(&provider);
     group.add(&model);
     group.add(&endpoint);
+    group.add(&thinking);
     group.add(&key);
     group.add(&key_state);
     group.add(&privacy);
@@ -132,6 +150,7 @@ pub fn build(source: Source) -> Rc<AssistantPage> {
         provider,
         model,
         endpoint,
+        thinking,
         key,
         key_state,
         forget,
@@ -142,10 +161,15 @@ pub fn build(source: Source) -> Rc<AssistantPage> {
     let p = page.clone();
     page.provider.connect_selected_notify(move |_| {
         p.model.set_text(p.provider().default_model());
+        let t = p.provider().default_thinking();
+        p.thinking
+            .set_selected(Thinking::ALL.iter().position(|x| *x == t).unwrap_or(0) as u32);
         changed(&p);
     });
     let p = page.clone();
     page.enabled.connect_active_notify(move |_| changed(&p));
+    let p = page.clone();
+    page.thinking.connect_selected_notify(move |_| changed(&p));
     let p = page.clone();
     page.model.connect_changed(move |_| changed(&p));
     let p = page.clone();
@@ -203,6 +227,7 @@ fn refresh(page: &Rc<AssistantPage>) {
         page.provider.upcast_ref::<gtk::Widget>(),
         page.model.upcast_ref(),
         page.endpoint.upcast_ref(),
+        page.thinking.upcast_ref(),
         page.key.upcast_ref(),
         page.key_state.upcast_ref(),
     ] {

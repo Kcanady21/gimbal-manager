@@ -159,7 +159,9 @@ pub async fn search(nix: &str, term: &str, limit: usize) -> Result<Vec<Candidate
         ));
     }
     let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
-    let mut found: Vec<(u8, Candidate)> = Vec::new();
+    // Best first: the exact name, then names starting with the word; top-level
+    // packages before ones inside a set (`postgresql16Packages.age`).
+    let mut found: Vec<((u8, bool), Candidate)> = Vec::new();
     if let Some(map) = v.as_object() {
         for (path, info) in map {
             // `legacyPackages.x86_64-linux.<attr>`
@@ -173,7 +175,7 @@ pub async fn search(nix: &str, term: &str, limit: usize) -> Result<Vec<Candidate
                 2
             };
             found.push((
-                rank,
+                (rank, attr.contains('.')),
                 Candidate {
                     attr,
                     version: info
@@ -355,6 +357,7 @@ mod tests {
             provider: Provider::Compatible,
             model: "test-model".into(),
             endpoint: format!("http://127.0.0.1:{port}/v1"),
+            thinking: Default::default(),
         };
         let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/assistant-request");
@@ -371,6 +374,7 @@ mod tests {
         assert_eq!(body["model"], "test-model");
         assert_eq!(body["messages"][1]["content"], "the lines");
         assert_eq!(body["response_format"]["type"], "json_schema");
+        assert_eq!(body["reasoning_effort"], "low");
         // The body file is gone afterwards.
         assert!(
             std::fs::read_dir(&scratch)
@@ -394,6 +398,7 @@ mod tests {
             provider: Provider::Compatible,
             model: "nope".into(),
             endpoint: format!("http://127.0.0.1:{port}/v1"),
+            thinking: Default::default(),
         };
         let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/assistant-error");

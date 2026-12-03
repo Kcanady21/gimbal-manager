@@ -1009,6 +1009,11 @@ fn the_assistant_page_saves_settings_and_keeps_the_key_out_of_files() {
     // A local server: its own model and address, and it stays here.
     page.provider.set_selected(2);
     assert_eq!(page.model.text(), "");
+    assert_eq!(
+        page.settings().thinking,
+        gm_core::assistant::Thinking::Off,
+        "a local server starts with no thinking"
+    );
     assert!(page.endpoint.is_visible());
     page.model.set_text("qwen3");
     page.endpoint.set_text("http://127.0.0.1:11434/v1");
