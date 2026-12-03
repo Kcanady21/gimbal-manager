@@ -1,0 +1,685 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Apps tab (gimbal-manager-prompts/SCOPE-APPS.md, P3): the apps you
+//! installed, "Install a .deb…", the preview with the NixOS-version choice
+//! (A10), progress with the build log under Details, and Remove. Every
+//! change goes through gimbald (gm-system); this page never needs root.
+//!
+//! `Source::Fake` stands in for gimbald in the UI tests: a folder with
+//! `apps.json` and `nixpkgs-apps.json`, changed in-process. A package named
+//! `broken` fails to install.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gm_core::apps::{Apps, DebApp, NixApp};
+use gm_core::nixindex::{self, Index};
+use gm_system::{Event, Outcome, Preview};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// gimbald on the system bus; apps.json in /etc/nixos.
+    System,
+    /// The tests' stand-in (see the module comment).
+    Fake(PathBuf),
+}
+
+impl Source {
+    fn config_dir(&self) -> PathBuf {
+        match self {
+            Source::System => PathBuf::from("/etc/nixos"),
+            Source::Fake(dir) => dir.clone(),
+        }
+    }
+
+    fn index(&self) -> Index {
+        let path = match self {
+            Source::System => PathBuf::from(nixindex::PATH),
+            Source::Fake(dir) => dir.join("nixpkgs-apps.json"),
+        };
+        Index::parse(std::fs::read_to_string(path).ok().as_deref())
+    }
+}
+
+/// The open preview, for the handlers and the tests.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct PreviewForm {
+    pub dialog: adw::AlertDialog,
+    pub preview: Preview,
+    pub path: PathBuf,
+    /// Set when the index has this package: the NixOS-version choice.
+    pub nix: Option<nixindex::Entry>,
+    pub use_nix: Option<gtk::CheckButton>,
+    pub use_deb: Option<gtk::CheckButton>,
+    pub comparison: Option<gtk::Label>,
+}
+
+/// The open progress dialog.
+pub struct ProgressForm {
+    pub dialog: adw::AlertDialog,
+    pub bar: gtk::ProgressBar,
+    pub stage: gtk::Label,
+    pub log: gtk::TextBuffer,
+    pub details: gtk::Expander,
+    pub outcome: RefCell<Option<Outcome>>,
+}
+
+pub struct AppsPage {
+    pub root: adw::PreferencesPage,
+    pub list: gtk::ListBox,
+    pub empty: gtk::Label,
+    pub install: gtk::Button,
+    pub note: gtk::Label,
+    pub source: Source,
+    pub apps: RefCell<Apps>,
+    pub preview: RefCell<Option<Rc<PreviewForm>>>,
+    pub progress: RefCell<Option<Rc<ProgressForm>>>,
+}
+
+pub fn build(source: Source) -> Rc<AppsPage> {
+    let install = gtk::Button::builder()
+        .label("Install a .deb…")
+        .valign(gtk::Align::Center)
+        .build();
+    install.add_css_class("suggested-action");
+    let note = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .visible(false)
+        .margin_bottom(6)
+        .build();
+    let empty = gtk::Label::builder()
+        .label("Apps you install from .deb files, or their NixOS versions, show here.")
+        .wrap(true)
+        .xalign(0.0)
+        .build();
+    empty.add_css_class("dim-label");
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    let group = adw::PreferencesGroup::builder()
+        .title("Installed by you")
+        .description("Gimbal OS's own apps update with the system and aren't listed here.")
+        .header_suffix(&install)
+        .build();
+    group.add(&note);
+    group.add(&empty);
+    group.add(&list);
+    let root = adw::PreferencesPage::new();
+    root.add(&group);
+
+    let page = Rc::new(AppsPage {
+        root,
+        list,
+        empty,
+        install,
+        note,
+        source,
+        apps: RefCell::default(),
+        preview: RefCell::default(),
+        progress: RefCell::default(),
+    });
+    let p = page.clone();
+    page.install.connect_clicked(move |b| choose_file(&p, b));
+    refresh(&page);
+    page
+}
+
+fn set_note(page: &AppsPage, text: &str, error: bool) {
+    page.note.set_label(text);
+    page.note.set_visible(!text.is_empty());
+    if error {
+        page.note.add_css_class("error");
+    } else {
+        page.note.remove_css_class("error");
+    }
+}
+
+/// Reads apps.json again and redraws the list.
+pub fn refresh(page: &Rc<AppsPage>) {
+    let dir = page.source.config_dir();
+    match gm_system::installed(&dir) {
+        Ok(apps) => *page.apps.borrow_mut() = apps,
+        Err(e) => set_note(page, &e, true),
+    }
+    while let Some(child) = page.list.first_child() {
+        page.list.remove(&child);
+    }
+    let apps = page.apps.borrow().clone();
+    for d in &apps.debs {
+        page.list.append(&deb_row(page, d));
+    }
+    for n in &apps.nixpkgs {
+        page.list.append(&nix_row(page, n));
+    }
+    let any = !apps.debs.is_empty() || !apps.nixpkgs.is_empty();
+    page.list.set_visible(any);
+    page.empty.set_visible(!any);
+}
+
+/// "Anthropic PBC <support@anthropic.com>" -> "Anthropic PBC".
+pub fn publisher(maintainer: &str) -> String {
+    let name = maintainer.split('<').next().unwrap_or(maintainer).trim();
+    if name.is_empty() {
+        "an unknown publisher".into()
+    } else {
+        name.to_string()
+    }
+}
+
+fn remove_button(page: &Rc<AppsPage>, id: &str, label: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .label("Remove")
+        .valign(gtk::Align::Center)
+        .build();
+    button.set_widget_name(&format!("remove-{id}"));
+    let p = page.clone();
+    let id = id.to_string();
+    let label = label.to_string();
+    button.connect_clicked(move |_| confirm_remove(&p, &id, &label));
+    button
+}
+
+fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
+    let title = if d.summary.is_empty() {
+        &d.id
+    } else {
+        &d.summary
+    };
+    let mode = match d.mode {
+        gm_core::apps::Mode::Patch => "",
+        gm_core::apps::Mode::Fhs => " · compatibility mode",
+    };
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(format!(
+            "{} · from {} · .deb{mode}",
+            d.version,
+            publisher(&d.maintainer)
+        ))
+        .use_markup(false)
+        .build();
+    row.add_prefix(&gtk::Image::from_icon_name("package-x-generic-symbolic"));
+    row.add_suffix(&remove_button(page, &d.id, title));
+    row
+}
+
+fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(&n.name)
+        .subtitle("NixOS version · updates with Gimbal OS")
+        .use_markup(false)
+        .build();
+    row.add_prefix(&gtk::Image::from_icon_name(
+        "system-software-install-symbolic",
+    ));
+    row.add_suffix(&remove_button(page, &n.attr, &n.name));
+    row
+}
+
+fn choose_file(page: &Rc<AppsPage>, button: &gtk::Button) {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some(".deb packages"));
+    filter.add_pattern("*.deb");
+    filter.add_mime_type("application/vnd.debian.binary-package");
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    let chooser = gtk::FileDialog::builder()
+        .title("Choose a .deb package")
+        .filters(&filters)
+        .build();
+    let parent = button.root().and_downcast::<gtk::Window>();
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        if let Ok(file) = chooser.open_future(parent.as_ref()).await
+            && let Some(path) = file.path()
+        {
+            open_deb(&p, &path);
+        }
+    });
+}
+
+/// Reads a `.deb` (off the main thread) and shows the preview. Also the
+/// double-click entry point (P4).
+pub fn open_deb(page: &Rc<AppsPage>, path: &Path) {
+    set_note(page, "", false);
+    let p = page.clone();
+    let path = path.to_path_buf();
+    glib::spawn_future_local(async move {
+        let file = path.clone();
+        let result = gio::spawn_blocking(move || gm_system::inspect_deb(&file, "dpkg-deb"))
+            .await
+            .unwrap_or_else(|_| Err("Reading the package failed.".into()));
+        match result {
+            Ok(preview) => show_preview(&p, path, preview),
+            Err(e) => set_note(&p, &e, true),
+        }
+    });
+}
+
+fn human_size(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0)
+    } else if mb >= 1.0 {
+        format!("{mb:.0} MB")
+    } else {
+        format!("{} KB", bytes.div_ceil(1000))
+    }
+}
+
+fn detail_row(title: &str, value: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(value)
+        .use_markup(false)
+        .build();
+    row.add_css_class("property");
+    row
+}
+
+fn small(text: &str, css: &str) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .xalign(0.0)
+        .build();
+    label.add_css_class(css);
+    label.add_css_class("caption");
+    label
+}
+
+/// The preview: what the package is, the trust note, and, when nixpkgs has
+/// the same app, the choice between the NixOS version and the `.deb`.
+fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
+    let c = &preview.control;
+    let index = page.source.index();
+    let nix = index.for_deb(&c.package).cloned();
+    let title = if c.summary.is_empty() {
+        c.package.clone()
+    } else {
+        c.summary.clone()
+    };
+    let heading = match &nix {
+        Some(n) => format!("“{}” is also available from NixOS", n.name),
+        None => format!("Install “{title}”?"),
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .default_response("install")
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+
+    // With a NixOS match the two choices already name the versions and the
+    // publisher; the details keep only what they don't.
+    let details = gtk::ListBox::new();
+    details.add_css_class("boxed-list");
+    details.set_selection_mode(gtk::SelectionMode::None);
+    details.append(&detail_row("App", &title));
+    if nix.is_none() {
+        details.append(&detail_row("Version", &c.version));
+        details.append(&detail_row("Publisher", &publisher(&c.maintainer)));
+    }
+    details.append(&detail_row(".deb size", &human_size(preview.size)));
+    content.append(&details);
+
+    let (mut use_nix, mut use_deb, mut comparison) = (None, None, None);
+    if let Some(n) = &nix {
+        let choice = gtk::ListBox::new();
+        choice.add_css_class("boxed-list");
+        choice.set_selection_mode(gtk::SelectionMode::None);
+        let nix_check = gtk::CheckButton::new();
+        let deb_check = gtk::CheckButton::new();
+        deb_check.set_group(Some(&nix_check));
+        nix_check.set_active(true);
+        let nix_row = adw::ActionRow::builder()
+            .title(format!("NixOS version — {} · Recommended", n.version))
+            .subtitle("Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.")
+            .subtitle_lines(0)
+            .use_markup(false)
+            .activatable_widget(&nix_check)
+            .build();
+        nix_row.add_prefix(&nix_check);
+        let deb_row = adw::ActionRow::builder()
+            .title(format!(
+                "This .deb — {}, from {}",
+                c.version,
+                publisher(&c.maintainer)
+            ))
+            .subtitle("Comes straight from the vendor, so it can be newer. Choose it if you need this exact version or something the NixOS version doesn't have yet. Gimbal Manager can't check this vendor for updates, so it only updates when you install a newer .deb.")
+            .subtitle_lines(0)
+            .use_markup(false)
+            .activatable_widget(&deb_check)
+            .build();
+        deb_row.add_prefix(&deb_check);
+        choice.append(&nix_row);
+        choice.append(&deb_row);
+        content.append(&choice);
+        let line = small(
+            nixindex::comparison_line(&c.version, &n.version),
+            "dim-label",
+        );
+        content.append(&line);
+        use_nix = Some(nix_check);
+        use_deb = Some(deb_check);
+        comparison = Some(line);
+    }
+
+    let trust = small(
+        "The .deb doesn't come from Gimbal OS. It will run with your account's access to your files, so only install apps from publishers you trust.",
+        "warning",
+    );
+    content.append(&trust);
+    if !preview.scripts.is_empty() {
+        content.append(&small(
+            &format!(
+                "This package has setup scripts ({}). Gimbal doesn't run them; most apps work without them.",
+                preview.scripts.join(", ")
+            ),
+            "dim-label",
+        ));
+    }
+    if let Some(problem) = &preview.problem {
+        content.append(&small(problem, "error"));
+    }
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("install", "Install");
+    dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    let form = Rc::new(PreviewForm {
+        dialog: dialog.clone(),
+        preview,
+        path,
+        nix,
+        use_nix,
+        use_deb,
+        comparison,
+    });
+    // A .deb that can't be installed may still have a NixOS version.
+    let can_install = |f: &PreviewForm| {
+        f.preview.problem.is_none() || f.use_nix.as_ref().is_some_and(|b| b.is_active())
+    };
+    dialog.set_response_enabled("install", can_install(&form));
+    if let Some(b) = &form.use_nix {
+        let f = Rc::downgrade(&form);
+        b.connect_toggled(move |_| {
+            if let Some(f) = f.upgrade() {
+                f.dialog.set_response_enabled("install", can_install(&f));
+            }
+        });
+    }
+    let p = page.clone();
+    let f = form.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.preview.replace(None);
+        if response != "install" {
+            return;
+        }
+        let nix_chosen = f.use_nix.as_ref().is_some_and(|b| b.is_active());
+        match (&f.nix, nix_chosen) {
+            (Some(n), true) => run(
+                &p,
+                Job::Nix {
+                    attr: n.attr.clone(),
+                    name: n.name.clone(),
+                    version: n.version.clone(),
+                    instead_of: f.preview.control.package.clone(),
+                },
+            ),
+            _ => run(&p, Job::Deb(f.path.clone(), f.preview.clone())),
+        }
+    });
+    page.preview.replace(Some(form));
+    present(page, &dialog);
+}
+
+/// Presents a dialog over the window, once the window is on screen: a
+/// double-clicked .deb can start Gimbal Manager, and a dialog presented
+/// before its window maps never shows (seen on first launch).
+fn present(page: &AppsPage, dialog: &adw::AlertDialog) {
+    let Some(window) = page.root.root().and_downcast::<gtk::Window>() else {
+        dialog.present(None::<&gtk::Widget>);
+        return;
+    };
+    if window.is_mapped() {
+        dialog.present(Some(&window));
+        return;
+    }
+    let d = dialog.clone();
+    let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let h = handler.clone();
+    let id = window.connect_map(move |w| {
+        if let Some(id) = h.borrow_mut().take() {
+            w.disconnect(id);
+        }
+        let d = d.clone();
+        let w = w.clone();
+        // One turn later, so the window has its size.
+        glib::idle_add_local_once(move || d.present(Some(&w)));
+    });
+    handler.replace(Some(id));
+}
+
+fn confirm_remove(page: &Rc<AppsPage>, id: &str, label: &str) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Remove “{label}”?"))
+        .body("It's taken out of the system at the next rebuild, which starts now. Your own files and settings for it stay.")
+        .default_response("cancel")
+        .close_response("cancel")
+        .build();
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("remove", "Remove");
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    let p = page.clone();
+    let id = id.to_string();
+    dialog.connect_response(Some("remove"), move |_, _| run(&p, Job::Remove(id.clone())));
+    present(page, &dialog);
+}
+
+/// A change for gimbald.
+#[derive(Debug, Clone)]
+pub enum Job {
+    Deb(PathBuf, Preview),
+    Nix {
+        attr: String,
+        name: String,
+        version: String,
+        instead_of: String,
+    },
+    Remove(String),
+}
+
+impl Job {
+    fn title(&self) -> String {
+        match self {
+            Job::Deb(_, p) if !p.control.summary.is_empty() => {
+                format!("Installing {}", p.control.summary)
+            }
+            Job::Deb(_, p) => format!("Installing {}", p.control.package),
+            Job::Nix { name, .. } => format!("Installing {name}"),
+            Job::Remove(id) => format!("Removing {id}"),
+        }
+    }
+}
+
+fn progress_dialog(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
+    let dialog = adw::AlertDialog::builder()
+        .heading(job.title())
+        .body("Gimbal rebuilds the system with the change. Your password may be asked for first.")
+        .close_response("close")
+        .build();
+    let bar = gtk::ProgressBar::new();
+    let stage = gtk::Label::builder().xalign(0.0).wrap(true).build();
+    stage.add_css_class("dim-label");
+    let log = gtk::TextBuffer::new(None);
+    let view = gtk::TextView::builder()
+        .buffer(&log)
+        .editable(false)
+        .monospace(true)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .min_content_height(180)
+        .build();
+    let details = gtk::Expander::builder()
+        .label("Details")
+        .child(&scroller)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.append(&bar);
+    content.append(&stage);
+    content.append(&details);
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("close", "Close");
+    dialog.set_response_enabled("close", false);
+    let form = Rc::new(ProgressForm {
+        dialog: dialog.clone(),
+        bar,
+        stage,
+        log,
+        details,
+        outcome: RefCell::default(),
+    });
+    let p = page.clone();
+    dialog.connect_response(None, move |_, _| {
+        p.progress.replace(None);
+    });
+    present(page, &dialog);
+    form
+}
+
+fn show_event(form: &ProgressForm, event: Event) {
+    match event {
+        Event::Progress(f, stage) => {
+            form.bar.set_fraction(f.clamp(0.0, 1.0));
+            form.stage.set_label(&stage);
+        }
+        Event::Log(line) => {
+            let mut end = form.log.end_iter();
+            form.log.insert(&mut end, &line);
+            form.log.insert(&mut end, "\n");
+        }
+    }
+}
+
+/// Runs a change with the progress dialog, then refreshes the list.
+pub fn run(page: &Rc<AppsPage>, job: Job) {
+    let form = progress_dialog(page, &job);
+    page.progress.replace(Some(form.clone()));
+    page.install.set_sensitive(false);
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let f = form.clone();
+        let on = move |e: Event| show_event(&f, e);
+        let result = match &p.source {
+            Source::System => run_system(&job, on).await,
+            Source::Fake(dir) => run_fake(dir, &job, on).await,
+        };
+        let outcome = result.unwrap_or_else(|message| Outcome { ok: false, message });
+        form.stage.set_label(&outcome.message);
+        if outcome.ok {
+            form.bar.set_fraction(1.0);
+        } else {
+            form.stage.remove_css_class("dim-label");
+            form.stage.add_css_class("error");
+            form.details.set_expanded(true);
+        }
+        form.dialog.set_response_enabled("close", true);
+        form.outcome.replace(Some(outcome.clone()));
+        set_note(&p, &outcome.message, !outcome.ok);
+        p.install.set_sensitive(true);
+        refresh(&p);
+    });
+}
+
+async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String> {
+    let client = gm_system::Client::system().await?;
+    match job {
+        Job::Deb(path, _) => client.install_deb(path, "", on).await,
+        Job::Nix {
+            attr, instead_of, ..
+        } => client.install_nixpkgs(attr, instead_of, on).await,
+        Job::Remove(id) => client.remove(id, on).await,
+    }
+}
+
+/// The tests' gimbald: changes apps.json directly, with a few events.
+async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Outcome, String> {
+    let path = dir.join(gm_core::apps::FILE_NAME);
+    let mut apps = Apps::parse(std::fs::read_to_string(&path).ok().as_deref())?;
+    on(Event::Progress(
+        0.2,
+        "Building the system. This can take a while.".into(),
+    ));
+    on(Event::Log(
+        "building '/nix/store/fake-system.drv'...".into(),
+    ));
+    glib::timeout_future(Duration::from_millis(20)).await;
+    let outcome = match job {
+        Job::Deb(_, p) if p.control.package == "broken" => Outcome {
+            ok: false,
+            message:
+                "Couldn't install broken. Nothing was changed. The build log is under Details."
+                    .into(),
+        },
+        Job::Deb(_, p) => {
+            let c = &p.control;
+            apps.upsert(DebApp {
+                id: c.package.clone(),
+                version: c.version.clone(),
+                maintainer: c.maintainer.clone(),
+                summary: c.summary.clone(),
+                file: gm_core::deb::store_file_name(c),
+                sha256: "00".repeat(32),
+                size: p.size,
+                url: None,
+                depends: c.depends.clone(),
+                mode: gm_core::apps::Mode::Patch,
+            });
+            Outcome {
+                ok: true,
+                message: format!("Installed {}, version {}.", c.package, c.version),
+            }
+        }
+        Job::Nix {
+            attr,
+            name,
+            version,
+            instead_of,
+        } => {
+            apps.upsert_nix(NixApp {
+                attr: attr.clone(),
+                name: name.clone(),
+                version: version.clone(),
+                instead_of: instead_of.clone(),
+            });
+            Outcome {
+                ok: true,
+                message: format!("Installed {name}, version {version}, from NixOS."),
+            }
+        }
+        Job::Remove(id) => {
+            if apps.remove(id).is_some() || apps.remove_nix(id).is_some() {
+                Outcome {
+                    ok: true,
+                    message: format!("Removed {id}."),
+                }
+            } else {
+                Outcome {
+                    ok: false,
+                    message: format!("“{id}” isn't installed."),
+                }
+            }
+        }
+    };
+    if outcome.ok {
+        std::fs::write(&path, apps.to_json()).map_err(|e| e.to_string())?;
+    }
+    on(Event::Log(outcome.message.clone()));
+    Ok(outcome)
+}

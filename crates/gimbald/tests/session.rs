@@ -76,6 +76,7 @@ impl Setup {
             .env("GIMBALD_GCROOTS", dir.join("gcroots"))
             .env("GIMBALD_REBUILD", fixture("fake-nixos-rebuild"))
             .env("GIMBALD_NIX_STORE", fixture("fake-nix-store"))
+            .env("GIMBALD_NIX_INDEX", fixture("nixpkgs-apps.json"))
             .spawn()
             .expect("gimbald");
         Setup {
@@ -291,4 +292,59 @@ fn one_job_at_a_time() {
         err.starts_with("Gimbal is already making a change"),
         "{err}"
     );
+}
+
+#[test]
+fn the_nixos_version_installs_only_from_the_index_and_removes() {
+    let s = Setup::new("nixpkgs");
+    let outcome = s.with(async |c| c.install_nixpkgs("vscode", "code", |_| {}).await.unwrap());
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(
+        outcome.message,
+        "Installed Visual Studio Code, version 1.95.3, from NixOS."
+    );
+    let apps = s.apps();
+    let app = apps.nix("vscode").unwrap();
+    assert_eq!(app.instead_of, "code");
+    assert_eq!(app.version, "1.95.3");
+
+    let refused = s.with(async |c| {
+        c.install_nixpkgs("hello; rm -rf /", "", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!refused.ok);
+    assert!(
+        refused
+            .message
+            .contains("isn't one of the NixOS apps Gimbal offers")
+    );
+
+    let removed = s.with(async |c| c.remove("vscode", |_| {}).await.unwrap());
+    assert!(removed.ok, "{}", removed.message);
+    assert_eq!(removed.message, "Removed Visual Studio Code.");
+    assert!(s.apps().nixpkgs.is_empty());
+}
+
+#[test]
+fn the_preview_reads_a_deb_without_root() {
+    let s = Setup::new("preview");
+    let deb = s.deb("hello-app", "2.0", "amd64");
+    let p = gm_system::inspect_deb(&deb, "dpkg-deb").unwrap();
+    assert_eq!(p.control.package, "hello-app");
+    assert_eq!(p.control.version, "2.0");
+    assert!(p.problem.is_none());
+    assert!(p.scripts.is_empty());
+    assert!(p.size > 0);
+    let arm = s.deb("arm-app", "1", "arm64");
+    assert!(
+        gm_system::inspect_deb(&arm, "dpkg-deb")
+            .unwrap()
+            .problem
+            .unwrap()
+            .contains("arm64")
+    );
+    let junk = s.dir.join("junk.deb");
+    std::fs::write(&junk, b"nope").unwrap();
+    assert!(gm_system::inspect_deb(&junk, "dpkg-deb").is_err());
 }

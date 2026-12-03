@@ -2,6 +2,7 @@
 //! Gimbal Manager: Gimbal OS's settings and app manager (gimbal-manager-
 //! prompts/SCOPE.md). M1 has the Settings tab with the Wi-Fi page.
 
+mod apps_page;
 mod wifi_page;
 mod window;
 
@@ -19,15 +20,46 @@ pub fn source_from_env() -> Source {
     }
 }
 
+/// `GIMBAL_MANAGER_FAKE_APPS=<folder>` runs the Apps tab against a stand-in
+/// for gimbald (apps_page's `Source::Fake`).
+pub fn apps_source_from_env() -> apps_page::Source {
+    match std::env::var_os("GIMBAL_MANAGER_FAKE_APPS") {
+        Some(dir) => apps_page::Source::Fake(dir.into()),
+        None => apps_page::Source::System,
+    }
+}
+
+thread_local! {
+    static UI: std::cell::RefCell<Option<std::rc::Rc<window::Ui>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The window, made on first use.
+fn ui(app: &adw::Application) -> std::rc::Rc<window::Ui> {
+    UI.with(|slot| {
+        slot.borrow_mut()
+            .get_or_insert_with(|| window::build(app, source_from_env(), apps_source_from_env()))
+            .clone()
+    })
+}
+
 fn main() -> glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(|app| {
-        if let Some(window) = app.active_window() {
-            window.present();
-            return;
-        }
-        let ui = window::build(app, source_from_env());
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
+    app.connect_activate(|app| ui(app).window.present());
+    // Opening a .deb (double-click in Gimbal Files, or `gimbal-manager
+    // FILE`): the Apps tab with its preview (P4).
+    app.connect_open(|app, files, _| {
+        let ui = ui(app);
         ui.window.present();
+        ui.tabs.set_visible_child_name("apps");
+        for file in files {
+            if let Some(path) = file.path() {
+                apps_page::open_deb(&ui.apps, &path);
+            }
+        }
     });
     app.run()
 }

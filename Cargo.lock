@@ -347,6 +347,7 @@ dependencies = [
  "glib",
  "gm-core",
  "gm-network",
+ "gm-system",
  "gtk4",
  "libadwaita",
 ]

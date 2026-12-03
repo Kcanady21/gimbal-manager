@@ -23,6 +23,10 @@
         buildInputs = [ pkgs.glib pkgs.gtk4 pkgs.libadwaita ];
         # The UI tests need a display; scripts/check.sh runs them.
         doCheck = false;
+        # The Apps tab's preview reads .deb files with dpkg-deb, unprivileged.
+        preFixup = ''
+          gappsWrapperArgs+=(--prefix PATH : "${pkgs.dpkg}/bin")
+        '';
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \
             "$out/share/applications/io.github.kcanady21.GimbalManager.desktop"

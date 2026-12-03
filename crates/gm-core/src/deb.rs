@@ -145,6 +145,25 @@ pub fn store_file_name(control: &Control) -> String {
     name
 }
 
+/// The maintainer scripts a `.deb` carries, from `dpkg-deb --info` output
+/// (its list of control-archive members). Gimbal never runs them (A7); the
+/// preview says so when there are any.
+pub fn maintainer_scripts(info: &str) -> Vec<String> {
+    const SCRIPTS: [&str; 5] = ["preinst", "postinst", "prerm", "postrm", "config"];
+    let mut found: Vec<String> = info
+        .lines()
+        .filter_map(|l| {
+            // " 1234 bytes,    20 lines   *  postinst             #!/bin/sh"
+            l.split_whitespace()
+                .find(|w| SCRIPTS.contains(w))
+                .map(str::to_string)
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +201,19 @@ Description: Claude for desktop
         assert_eq!(c.installed_size_kib, Some(512000));
         assert!(check(&c).is_ok());
         assert_eq!(store_file_name(&c), "claude-desktop_6.28899.6_amd64.deb");
+    }
+
+    #[test]
+    fn maintainer_scripts_are_found_in_the_info() {
+        let info = " new Debian package, version 2.0.
+ size 191718584 bytes: control archive=2346 bytes.
+     397 bytes,    10 lines      control
+    1200 bytes,    40 lines   *  postinst             #!/bin/sh
+     300 bytes,    12 lines   *  postrm               #!/bin/sh
+ Package: claude-desktop
+";
+        assert_eq!(maintainer_scripts(info), ["postinst", "postrm"]);
+        assert!(maintainer_scripts(" 397 bytes, 10 lines control\n").is_empty());
     }
 
     #[test]

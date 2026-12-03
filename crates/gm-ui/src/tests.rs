@@ -41,6 +41,12 @@ fn settle(what: &str, mut done: impl FnMut() -> bool) {
 
 /// A window on the fake, with the first read done.
 fn window(name: &str, text: &str) -> (Rc<Ui>, PathBuf) {
+    let (ui, path, _) = window_with_apps(name, text);
+    (ui, path)
+}
+
+/// The same, also returning the Apps tab's fake folder.
+fn window_with_apps(name: &str, text: &str) -> (Rc<Ui>, PathBuf, PathBuf) {
     let path = fake_file(name, text);
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -53,10 +59,21 @@ fn window(name: &str, text: &str) -> (Rc<Ui>, PathBuf) {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(gio::Cancellable::NONE).unwrap();
-    let ui = window::build(&app, Source::Fake(path.clone()));
+    let apps_dir = fake_file(&format!("{name}-apps-dir"), "");
+    let _ = std::fs::remove_file(&apps_dir);
+    std::fs::create_dir_all(&apps_dir).unwrap();
+    let ui = window::build(
+        &app,
+        Source::Fake(path.clone()),
+        crate::apps_page::Source::Fake(apps_dir),
+    );
     ui.window.present();
     settle("the first read", || ui.wifi.model.borrow().wifi.is_some());
-    (ui, path)
+    let apps_dir = match &ui.apps.source {
+        crate::apps_page::Source::Fake(dir) => dir.clone(),
+        crate::apps_page::Source::System => unreachable!(),
+    };
+    (ui, path, apps_dir)
 }
 
 fn rows(list: &gtk::ListBox) -> Vec<adw::ActionRow> {
@@ -314,4 +331,216 @@ fn no_wifi_card_points_at_the_cable() {
     assert!(note(page).starts_with("This computer has no Wi-Fi card."));
     assert!(!page.switch.is_sensitive());
     assert!(!page.hidden.is_visible());
+}
+
+// ---- The Apps tab -------------------------------------------------------
+
+/// A real `.deb`, built with dpkg-deb.
+fn deb(dir: &std::path::Path, package: &str, version: &str, arch: &str, postinst: bool) -> PathBuf {
+    let root = dir.join(format!("build-{package}-{version}-{arch}"));
+    std::fs::create_dir_all(root.join("DEBIAN")).unwrap();
+    std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+    std::fs::write(
+        root.join("DEBIAN/control"),
+        format!(
+            "Package: {package}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Test Vendor <t@example.com>\nDescription: {package} for tests\n A test package.\n"
+        ),
+    )
+    .unwrap();
+    if postinst {
+        let script = root.join("DEBIAN/postinst");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        std::process::Command::new("chmod")
+            .arg("755")
+            .arg(&script)
+            .status()
+            .unwrap();
+    }
+    std::fs::write(root.join("usr/bin").join(package), "#!/bin/sh\n").unwrap();
+    let out = dir.join(format!("{package}_{version}_{arch}.deb"));
+    let ok = std::process::Command::new("dpkg-deb")
+        .args(["--build", "--root-owner-group"])
+        .arg(&root)
+        .arg(&out)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    out
+}
+
+const INDEX: &str = r#"{"version":1,"apps":{"code":{"attr":"vscode","name":"Visual Studio Code","version":"1.95.3","description":"Code editor","unfree":true}}}"#;
+
+fn preview(ui: &Ui, path: &std::path::Path) -> Rc<crate::apps_page::PreviewForm> {
+    crate::apps_page::open_deb(&ui.apps, path);
+    settle("the preview", || ui.apps.preview.borrow().is_some());
+    ui.apps.preview.borrow().clone().unwrap()
+}
+
+fn finish(ui: &Ui) -> gm_system::Outcome {
+    settle("the job", || {
+        ui.apps
+            .progress
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.outcome.borrow().is_some())
+    });
+    let form = ui.apps.progress.borrow().clone().unwrap();
+    assert!(form.dialog.is_response_enabled("close"));
+    let outcome = form.outcome.borrow().clone().unwrap();
+    // The list is read again after every job.
+    for _ in 0..20 {
+        glib::MainContext::default().iteration(false);
+    }
+    outcome
+}
+
+fn app_titles(ui: &Ui) -> Vec<String> {
+    rows(&ui.apps.list)
+        .iter()
+        .map(|r| r.title().to_string())
+        .collect()
+}
+
+#[gtk::test]
+fn a_deb_previews_with_the_trust_note_and_installs() {
+    let (ui, _, dir) = window_with_apps("apps-deb", "no-device\n");
+    assert!(ui.apps.empty.is_visible());
+    assert!(!ui.apps.list.is_visible());
+    let file = deb(&dir, "hello-app", "2.0", "amd64", true);
+    let form = preview(&ui, &file);
+    assert_eq!(
+        form.dialog.heading().unwrap(),
+        "Install “hello-app for tests”?"
+    );
+    assert!(form.nix.is_none() && form.use_nix.is_none());
+    assert_eq!(form.preview.scripts, ["postinst"]);
+    assert!(form.dialog.is_response_enabled("install"));
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(app_titles(&ui), ["hello-app for tests"]);
+    assert!(ui.apps.list.is_visible() && !ui.apps.empty.is_visible());
+    assert_eq!(
+        rows(&ui.apps.list)[0].subtitle().unwrap(),
+        "2.0 · from Test Vendor · .deb"
+    );
+    assert_eq!(ui.apps.note.label(), "Installed hello-app, version 2.0.");
+}
+
+#[gtk::test]
+fn the_nixos_version_is_offered_first_with_the_comparison() {
+    let (ui, _, dir) = window_with_apps("apps-nix", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), INDEX).unwrap();
+    let file = deb(&dir, "code", "1.96.0-1700000", "amd64", false);
+    let form = preview(&ui, &file);
+    assert_eq!(
+        form.dialog.heading().unwrap(),
+        "“Visual Studio Code” is also available from NixOS"
+    );
+    assert!(
+        form.use_nix.as_ref().unwrap().is_active(),
+        "NixOS is the default"
+    );
+    assert_eq!(
+        form.comparison.as_ref().unwrap().label(),
+        "The .deb is newer."
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    assert_eq!(app_titles(&ui), ["Visual Studio Code"]);
+    assert_eq!(
+        rows(&ui.apps.list)[0].subtitle().unwrap(),
+        "NixOS version · updates with Gimbal OS"
+    );
+
+    // Choosing the .deb instead installs the .deb.
+    let form = preview(&ui, &file);
+    form.use_deb.as_ref().unwrap().set_active(true);
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    assert_eq!(app_titles(&ui), ["code for tests", "Visual Studio Code"]);
+}
+
+#[gtk::test]
+fn a_deb_for_another_computer_can_still_take_the_nixos_version() {
+    let (ui, _, dir) = window_with_apps("apps-arm", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), INDEX).unwrap();
+    let other = deb(&dir, "other-app", "1", "arm64", false);
+    let form = preview(&ui, &other);
+    assert!(form.preview.problem.as_ref().unwrap().contains("arm64"));
+    assert!(!form.dialog.is_response_enabled("install"));
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    let code = deb(&dir, "code", "1", "arm64", false);
+    let form = preview(&ui, &code);
+    assert!(
+        form.dialog.is_response_enabled("install"),
+        "the NixOS version still works"
+    );
+    form.use_deb.as_ref().unwrap().set_active(true);
+    assert!(!form.dialog.is_response_enabled("install"));
+}
+
+#[gtk::test]
+fn a_failed_install_says_so_and_opens_the_details() {
+    let (ui, _, dir) = window_with_apps("apps-broken", "no-device\n");
+    let file = deb(&dir, "broken", "1", "amd64", false);
+    let form = preview(&ui, &file);
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    let outcome = finish(&ui);
+    assert!(!outcome.ok);
+    let progress = ui.apps.progress.borrow().clone().unwrap();
+    assert!(progress.details.is_expanded());
+    assert!(progress.stage.has_css_class("error"));
+    let log = progress
+        .log
+        .text(&progress.log.start_iter(), &progress.log.end_iter(), false);
+    assert!(log.contains("building '/nix/store/fake-system.drv'"));
+    assert!(ui.apps.note.has_css_class("error"));
+    assert!(ui.apps.empty.is_visible());
+}
+
+#[gtk::test]
+fn removing_an_app_takes_it_off_the_list() {
+    let (ui, _, dir) = window_with_apps("apps-remove", "no-device\n");
+    let file = deb(&dir, "hello-app", "1", "amd64", false);
+    let form = preview(&ui, &file);
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let mut button = None;
+    let mut child = ui.apps.list.first_child();
+    // The Remove button is found by name inside the row.
+    fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+        if w.widget_name() == name {
+            return Some(w.clone());
+        }
+        let mut c = w.first_child();
+        while let Some(x) = c {
+            if let Some(found) = find(&x, name) {
+                return Some(found);
+            }
+            c = x.next_sibling();
+        }
+        None
+    }
+    while let Some(c) = child {
+        button = button.or_else(|| find(&c, "remove-hello-app"));
+        child = c.next_sibling();
+    }
+    assert!(button.is_some(), "a Remove button per app");
+    crate::apps_page::run(&ui.apps, crate::apps_page::Job::Remove("hello-app".into()));
+    assert!(finish(&ui).ok);
+    assert!(app_titles(&ui).is_empty());
+    assert!(ui.apps.empty.is_visible());
+}
+
+#[gtk::test]
+fn the_window_has_settings_and_apps_tabs() {
+    let (ui, _, _) = window_with_apps("tabs", "no-device\n");
+    let names: Vec<String> = (0..ui.tabs.pages().n_items())
+        .filter_map(|i| ui.tabs.pages().item(i).and_downcast::<adw::ViewStackPage>())
+        .filter_map(|p| p.name().map(|n| n.to_string()))
+        .collect();
+    assert_eq!(names, ["settings", "apps"]);
 }

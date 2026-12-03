@@ -7,6 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gm_network::Source;
 
+use crate::apps_page::{self, AppsPage};
 use crate::wifi_page::{self, WifiPage};
 
 /// The see-through window that Mango blurs, as in Gimbal Files, Gimbal Text
@@ -25,6 +26,7 @@ pub struct Ui {
     pub window: adw::ApplicationWindow,
     pub tabs: adw::ViewStack,
     pub wifi: Rc<WifiPage>,
+    pub apps: Rc<AppsPage>,
 }
 
 fn add_style() {
@@ -51,9 +53,10 @@ fn sidebar_row(icon: &str, title: &str) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder().child(&line).build()
 }
 
-pub fn build(app: &adw::Application, source: Source) -> Rc<Ui> {
+pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Source) -> Rc<Ui> {
     add_style();
     let wifi = wifi_page::build(source);
+    let apps = apps_page::build(apps_source);
 
     let pages = gtk::ListBox::new();
     pages.add_css_class("navigation-sidebar");
@@ -89,6 +92,7 @@ pub fn build(app: &adw::Application, source: Source) -> Rc<Ui> {
         "Settings",
         "preferences-system-symbolic",
     );
+    tabs.add_titled_with_icon(&apps.root, Some("apps"), "Apps", "view-app-grid-symbolic");
     let switcher = adw::ViewSwitcher::builder()
         .stack(&tabs)
         .policy(adw::ViewSwitcherPolicy::Wide)
@@ -115,5 +119,10 @@ pub fn build(app: &adw::Application, source: Source) -> Rc<Ui> {
     let w = wifi.clone();
     window.connect_unmap(move |_| wifi_page::stop(&w));
 
-    Rc::new(Ui { window, tabs, wifi })
+    Rc::new(Ui {
+        window,
+        tabs,
+        wifi,
+        apps,
+    })
 }

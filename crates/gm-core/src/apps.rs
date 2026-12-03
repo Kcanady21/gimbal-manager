@@ -50,11 +50,31 @@ pub struct DebApp {
     pub mode: Mode,
 }
 
+/// One app installed from nixpkgs instead of its `.deb` (SCOPE-APPS.md,
+/// A10). Only attributes in gimbal-nix's index (`nixindex`) are accepted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NixApp {
+    /// The nixpkgs attribute path, for example `vscode`; also the app's id.
+    pub attr: String,
+    /// The app's name, for the list.
+    pub name: String,
+    /// The version when it was chosen (the installed one follows Gimbal OS).
+    #[serde(default)]
+    pub version: String,
+    /// The `.deb` package name it was chosen instead of.
+    #[serde(default)]
+    pub instead_of: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Apps {
     pub version: u32,
     #[serde(default)]
     pub debs: Vec<DebApp>,
+    /// Added in schema 1 without a bump: older files simply have none.
+    #[serde(default)]
+    pub nixpkgs: Vec<NixApp>,
 }
 
 impl Default for Apps {
@@ -62,6 +82,7 @@ impl Default for Apps {
         Apps {
             version: SCHEMA,
             debs: Vec::new(),
+            nixpkgs: Vec::new(),
         }
     }
 }
@@ -112,6 +133,27 @@ impl Apps {
         let i = self.debs.iter().position(|d| d.id == id)?;
         Some(self.debs.remove(i))
     }
+
+    pub fn nix(&self, attr: &str) -> Option<&NixApp> {
+        self.nixpkgs.iter().find(|n| n.attr == attr)
+    }
+
+    /// Adds or replaces the nixpkgs app with this attribute, sorted.
+    pub fn upsert_nix(&mut self, app: NixApp) -> Option<NixApp> {
+        let old = self
+            .nixpkgs
+            .iter()
+            .position(|n| n.attr == app.attr)
+            .map(|i| self.nixpkgs.remove(i));
+        self.nixpkgs.push(app);
+        self.nixpkgs.sort_by(|a, b| a.attr.cmp(&b.attr));
+        old
+    }
+
+    pub fn remove_nix(&mut self, attr: &str) -> Option<NixApp> {
+        let i = self.nixpkgs.iter().position(|n| n.attr == attr)?;
+        Some(self.nixpkgs.remove(i))
+    }
 }
 
 #[cfg(test)]
@@ -149,6 +191,27 @@ mod tests {
         assert_eq!(Apps::parse(Some(&text)).unwrap(), apps);
         assert_eq!(apps.remove("zed").unwrap().id, "zed");
         assert!(apps.remove("zed").is_none());
+    }
+
+    #[test]
+    fn nixpkgs_apps_sit_beside_debs_and_old_files_still_read() {
+        let old = r#"{"version":1,"debs":[]}"#;
+        let mut apps = Apps::parse(Some(old)).unwrap();
+        assert!(apps.nixpkgs.is_empty());
+        let code = NixApp {
+            attr: "vscode".into(),
+            name: "Visual Studio Code".into(),
+            version: "1.95.3".into(),
+            instead_of: "code".into(),
+        };
+        assert!(apps.upsert_nix(code.clone()).is_none());
+        let text = apps.to_json();
+        assert!(text.contains("\"insteadOf\": \"code\""));
+        let back = Apps::parse(Some(&text)).unwrap();
+        assert_eq!(back.nix("vscode"), Some(&code));
+        let mut back = back;
+        assert_eq!(back.remove_nix("vscode").unwrap().attr, "vscode");
+        assert!(back.remove_nix("vscode").is_none());
     }
 
     #[test]

@@ -4,7 +4,10 @@
 //! Interface `io.github.kcanady21.Gimbal1` at `/io/github/kcanady21/Gimbal1`:
 //! - `InstallDeb(h deb, s url) -> u job`: the `.deb` arrives as an open file
 //!   descriptor, so gimbald never opens a path the caller names;
-//! - `Remove(s id) -> u job`;
+//! - `InstallNixpkgs(s attr) -> u job`: the NixOS version of an app instead
+//!   of its `.deb` (A10); only attributes in gimbal-nix's index;
+//! - `Remove(s id) -> u job`: an imported `.deb` (by package name) or a
+//!   nixpkgs app (by attribute);
 //! - `Apply() -> u job`: rebuild with no data change;
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
 //!   `Finished(u job, b ok, s message)`;
@@ -23,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gio::prelude::*;
-use gm_core::apps::{self, Apps, DebApp, Mode};
+use gm_core::apps::{self, Apps, DebApp, Mode, NixApp};
 use gm_core::deb;
 
 use crate::{Config, polkit, run};
@@ -43,6 +46,11 @@ const XML: &str = r#"
     <method name="InstallDeb">
       <arg type="h" name="deb" direction="in"/>
       <arg type="s" name="url" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="InstallNixpkgs">
+      <arg type="s" name="attr" direction="in"/>
+      <arg type="s" name="instead_of" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Remove">
@@ -231,6 +239,10 @@ impl Daemon {
                 };
                 Work::Install(fd, url)
             }
+            "InstallNixpkgs" => Work::InstallNix(
+                params.child_value(0).str().unwrap_or_default().to_string(),
+                params.child_value(1).str().unwrap_or_default().to_string(),
+            ),
             "Remove" => Work::Remove(params.child_value(0).str().unwrap_or_default().to_string()),
             "Apply" => Work::Apply,
             other => {
@@ -255,6 +267,7 @@ impl Daemon {
         };
         let result = match work {
             Work::Install(fd, url) => install(&mut job, fd, &url).await,
+            Work::InstallNix(attr, instead_of) => install_nix(&mut job, &attr, &instead_of).await,
             Work::Remove(app) => remove(&mut job, &app).await,
             Work::Apply => apply(&mut job).await,
         };
@@ -271,6 +284,7 @@ impl Daemon {
 
 enum Work {
     Install(OwnedFd, String),
+    InstallNix(String, String),
     Remove(String),
     Apply,
 }
@@ -462,23 +476,76 @@ async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String
     ))
 }
 
+async fn install_nix(job: &mut Job, attr: &str, instead_of: &str) -> Result<String, String> {
+    let config = job.d.config.clone();
+    // Only what gimbal-nix's index lists: never an attribute the caller
+    // made up.
+    let index =
+        gm_core::nixindex::Index::parse(std::fs::read_to_string(&config.nix_index).ok().as_deref());
+    let Some(entry) = index.by_attr(attr) else {
+        return Err(format!(
+            "“{attr}” isn't one of the NixOS apps Gimbal offers."
+        ));
+    };
+    job.log(&format!(
+        "{} {} from nixpkgs ({}){}",
+        entry.name,
+        entry.version,
+        entry.attr,
+        if instead_of.is_empty() {
+            String::new()
+        } else {
+            format!(", instead of the .deb {instead_of}")
+        }
+    ));
+    let old_text = read_apps(&config)?;
+    let mut list = Apps::parse(old_text.as_deref())?;
+    list.upsert_nix(NixApp {
+        attr: entry.attr.clone(),
+        name: entry.name.clone(),
+        version: entry.version.clone(),
+        instead_of: instead_of.to_string(),
+    });
+    write_apps(&config, Some(&list.to_json()))?;
+    if rebuild(job).await? {
+        return Ok(format!(
+            "Installed {}, version {}, from NixOS.",
+            entry.name, entry.version
+        ));
+    }
+    write_apps(&config, old_text.as_deref())?;
+    Err(format!(
+        "Couldn't install {}. Nothing was changed. The build log is under Details.",
+        entry.name
+    ))
+}
+
 async fn remove(job: &mut Job, id: &str) -> Result<String, String> {
     let config = job.d.config.clone();
     let old_text = read_apps(&config)?;
     let mut list = Apps::parse(old_text.as_deref())?;
-    let Some(app) = list.remove(id) else {
+    let (label, is_deb) = if let Some(app) = list.remove(id) {
+        job.log(&format!("Removing {} {}", app.id, app.version));
+        (app.summary_or_id(), true)
+    } else if let Some(app) = list.remove_nix(id) {
+        job.log(&format!(
+            "Removing {} ({}) from nixpkgs",
+            app.name, app.attr
+        ));
+        (app.name, false)
+    } else {
         return Err(format!("“{id}” isn't installed."));
     };
-    job.log(&format!("Removing {} {}", app.id, app.version));
     write_apps(&config, Some(&list.to_json()))?;
     if rebuild(job).await? {
-        set_root(&config, id, None).await?;
-        return Ok(format!("Removed {}.", app.summary_or_id()));
+        if is_deb {
+            set_root(&config, id, None).await?;
+        }
+        return Ok(format!("Removed {label}."));
     }
     write_apps(&config, old_text.as_deref())?;
     Err(format!(
-        "Couldn't remove {}. Nothing was changed. The build log is under Details.",
-        app.summary_or_id()
+        "Couldn't remove {label}. Nothing was changed. The build log is under Details."
     ))
 }
 

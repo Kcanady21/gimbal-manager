@@ -94,6 +94,23 @@ impl Client {
         self.job("InstallDeb", Some(args), Some(fds), on).await
     }
 
+    /// Installs the NixOS version of an app (an attribute from the index)
+    /// instead of the `.deb` named `instead_of` (A10).
+    pub async fn install_nixpkgs(
+        &self,
+        attr: &str,
+        instead_of: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job(
+            "InstallNixpkgs",
+            Some((attr, instead_of).to_variant()),
+            None,
+            on,
+        )
+        .await
+    }
+
     pub async fn remove(&self, id: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("Remove", Some((id,).to_variant()), None, on).await
     }
@@ -174,6 +191,46 @@ enum Signal {
     Progress(f64, String),
     Log(String),
     Finished(bool, String),
+}
+
+/// What the preview shows about a `.deb` before anything is installed
+/// (A8, A9). Read here, unprivileged; gimbald reads the file again itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preview {
+    pub control: gm_core::deb::Control,
+    pub size: u64,
+    /// Maintainer scripts the `.deb` carries (never run, A7).
+    pub scripts: Vec<String>,
+    /// Why it can't be installed, if it can't.
+    pub problem: Option<String>,
+}
+
+/// Reads a `.deb` with `dpkg-deb` (blocking: call it off the main thread).
+pub fn inspect_deb(path: &Path, dpkg_deb: &str) -> Result<Preview, String> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("Couldn't read the file: {e}"))?
+        .len();
+    let run = |args: &[&str]| -> Result<String, String> {
+        let out = std::process::Command::new(dpkg_deb)
+            .args(args)
+            .arg(path)
+            .output()
+            .map_err(|e| format!("Couldn't run dpkg-deb: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err("That file isn't a .deb package Gimbal can read.".to_string())
+        }
+    };
+    let control = gm_core::deb::parse_control(&run(&["--field"])?);
+    let scripts = gm_core::deb::maintainer_scripts(&run(&["--info"])?);
+    let problem = gm_core::deb::check(&control).err();
+    Ok(Preview {
+        control,
+        size,
+        scripts,
+        problem,
+    })
 }
 
 /// The installed apps, read straight from `apps.json` (world-readable).

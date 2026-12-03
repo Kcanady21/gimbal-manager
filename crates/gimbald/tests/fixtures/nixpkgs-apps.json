@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "apps": {
+    "code": { "attr": "vscode", "name": "Visual Studio Code", "version": "1.95.3",
+              "description": "Code editor redefined", "unfree": true }
+  }
+}

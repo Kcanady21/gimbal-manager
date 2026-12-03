@@ -36,6 +36,9 @@ pub struct Config {
     pub rebuild: Vec<String>,
     pub nix_store: String,
     pub dpkg_deb: String,
+    /// gimbal-nix's index of nixpkgs apps (`gm_core::nixindex`): the only
+    /// attributes `InstallNixpkgs` accepts.
+    pub nix_index: PathBuf,
 }
 
 impl Config {
@@ -54,6 +57,7 @@ impl Config {
             gcroots: PathBuf::from("/nix/var/nix/gcroots/gimbal"),
             nix_store: "nix-store".into(),
             dpkg_deb: "dpkg-deb".into(),
+            nix_index: PathBuf::from(gm_core::nixindex::PATH),
         }
     }
 
@@ -69,6 +73,9 @@ impl Config {
             rebuild: vec![var("GIMBALD_REBUILD")?],
             nix_store: var("GIMBALD_NIX_STORE")?,
             dpkg_deb: std::env::var("GIMBALD_DPKG_DEB").unwrap_or_else(|_| "dpkg-deb".into()),
+            nix_index: std::env::var("GIMBALD_NIX_INDEX")
+                .unwrap_or_else(|_| gm_core::nixindex::PATH.into())
+                .into(),
         })
     }
 }

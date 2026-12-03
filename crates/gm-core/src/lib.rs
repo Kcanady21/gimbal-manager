@@ -5,5 +5,6 @@
 pub mod apps;
 pub mod deb;
 pub mod failure;
+pub mod nixindex;
 pub mod settings;
 pub mod wifi;
