@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Install commands pasted from a web page, such as
+//! `curl -fsSL https://claude.ai/install.sh | bash`
+//! (gimbal-manager-prompts/SCOPE-APPS.md, P6a). This reads the command; it
+//! never runs it. Known installers are matched against gimbal-nix's index
+//! (`nixindex::Index::for_command`) and offered as their NixOS version.
+
+/// What a pasted command (or bare link) contains.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Parsed {
+    /// Every http(s) link in it, as typed.
+    pub urls: Vec<String>,
+    /// It pipes into a shell (`| bash`, `| sh`, `| sudo bash`...).
+    pub pipes_to_shell: bool,
+    /// It runs something with sudo (or doas).
+    pub uses_sudo: bool,
+}
+
+/// Characters that end a link inside a shell command.
+fn ends_link(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\'' | '`' | ')' | '(' | '|' | ';' | '&' | '<' | '>'
+        )
+}
+
+pub fn parse(text: &str) -> Parsed {
+    let mut urls = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("http://").or_else(|| rest.find("https://")) {
+        // The earliest of the two.
+        let i = match (rest.find("http://"), rest.find("https://")) {
+            (Some(a), Some(b)) => a.min(b),
+            _ => i,
+        };
+        let tail = &rest[i..];
+        let end = tail.find(ends_link).unwrap_or(tail.len());
+        urls.push(tail[..end].to_string());
+        rest = &tail[end..];
+    }
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, '|' | ';' | '&' | '(' | ')'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let uses_sudo = words.iter().any(|w| matches!(*w, "sudo" | "doas"));
+    let pipes_to_shell = text.split('|').skip(1).any(|segment| {
+        segment
+            .split_whitespace()
+            .find(|w| !matches!(*w, "sudo" | "doas" | "-E" | "env"))
+            .is_some_and(|w| {
+                let base = w.rsplit('/').next().unwrap_or(w);
+                matches!(base, "sh" | "bash" | "zsh" | "dash" | "fish")
+            })
+    });
+    Parsed {
+        urls,
+        pipes_to_shell,
+        uses_sudo,
+    }
+}
+
+/// A link without its scheme, a leading `www.`, the query and fragment,
+/// and a trailing `/`: `https://www.Example.com/install.sh?x=1` ->
+/// `example.com/install.sh`. The host is lowercased; the path keeps its
+/// case.
+pub fn normalize(url: &str) -> String {
+    let no_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let no_query = no_scheme.split(['?', '#']).next().unwrap_or(no_scheme);
+    let (host, path) = no_query.split_once('/').unwrap_or((no_query, ""));
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    let joined = if path.is_empty() {
+        host
+    } else {
+        format!("{host}/{path}")
+    };
+    joined.trim_end_matches('/').to_string()
+}
+
+/// Whether a normalized link falls under an index key: the key itself, or
+/// the key followed by `/` (so `astral.sh/uv` matches
+/// `astral.sh/uv/install.sh` but not `astral.sh/uvx`).
+pub fn matches_key(normalized: &str, key: &str) -> bool {
+    normalized == key
+        || normalized
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_and_the_shell_pipe_are_found() {
+        let p = parse("curl -fsSL https://claude.ai/install.sh | bash");
+        assert_eq!(p.urls, ["https://claude.ai/install.sh"]);
+        assert!(p.pipes_to_shell && !p.uses_sudo);
+
+        let p = parse(r#"sh -c "$(curl -fsSL 'https://astral.sh/uv/install.sh')""#);
+        assert_eq!(p.urls, ["https://astral.sh/uv/install.sh"]);
+
+        let p = parse("curl -sSL https://get.docker.com | sudo -E sh");
+        assert!(p.pipes_to_shell && p.uses_sudo);
+
+        let p = parse("wget -qO- https://a.example/x.sh | /bin/bash -s -- --yes");
+        assert!(p.pipes_to_shell);
+
+        let p = parse("https://bun.sh/install");
+        assert_eq!(p.urls, ["https://bun.sh/install"]);
+        assert!(!p.pipes_to_shell);
+
+        assert_eq!(parse("echo hello").urls.len(), 0);
+        assert_eq!(
+            parse("curl http://a.example/1 && curl https://b.example/2;").urls,
+            ["http://a.example/1", "https://b.example/2"]
+        );
+    }
+
+    #[test]
+    fn links_normalize_and_match_whole_path_parts() {
+        assert_eq!(
+            normalize("https://www.Claude.AI/install.sh?x=1#top"),
+            "claude.ai/install.sh"
+        );
+        assert_eq!(normalize("http://astral.sh/uv/"), "astral.sh/uv");
+        assert_eq!(normalize("https://bun.sh"), "bun.sh");
+        assert!(matches_key("astral.sh/uv/install.sh", "astral.sh/uv"));
+        assert!(matches_key("claude.ai/install.sh", "claude.ai/install.sh"));
+        assert!(!matches_key("astral.sh/uvx/install.sh", "astral.sh/uv"));
+        assert!(!matches_key(
+            "claude.ai/install.sh.evil",
+            "claude.ai/install.sh"
+        ));
+        assert!(!matches_key(
+            "evil.claude.ai.example/install.sh",
+            "claude.ai/install.sh"
+        ));
+    }
+}

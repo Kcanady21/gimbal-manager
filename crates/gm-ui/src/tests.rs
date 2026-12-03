@@ -544,3 +544,94 @@ fn the_window_has_settings_and_apps_tabs() {
         .collect();
     assert_eq!(names, ["settings", "apps"]);
 }
+
+// ---- Install commands (P6a) -----------------------------------------------
+
+const COMMAND_INDEX: &str = r#"{"version":1,"apps":{},"commands":{
+  "claude.ai/install.sh":{"attr":"claude-code","name":"Claude Code","version":"2.1.331","unfree":true,"selfUpdating":true}}}"#;
+
+fn command_dialog(ui: &Ui, text: &str) {
+    ui.apps.from_command.emit_clicked();
+    let form = ui
+        .apps
+        .command
+        .borrow()
+        .clone()
+        .expect("the command dialog");
+    assert!(
+        !form.dialog.is_response_enabled("check"),
+        "nothing pasted yet"
+    );
+    form.entry.set_text("not a link");
+    assert!(!form.dialog.is_response_enabled("check"));
+    form.entry.set_text(text);
+    assert!(form.dialog.is_response_enabled("check"));
+    form.dialog.emit_by_name::<()>("response", &[&"check"]);
+}
+
+#[gtk::test]
+fn a_known_installer_offers_its_nixos_version() {
+    let (ui, _, dir) = window_with_apps("cmd-known", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), COMMAND_INDEX).unwrap();
+    command_dialog(&ui, "curl -fsSL https://claude.ai/install.sh | bash");
+    let choice = ui
+        .apps
+        .command_choice
+        .borrow()
+        .clone()
+        .expect("the choice screen");
+    assert_eq!(
+        choice.dialog.heading().unwrap(),
+        "“Claude Code” is available from NixOS"
+    );
+    assert_eq!(choice.key, "claude.ai/install.sh");
+    assert!(choice.use_nix.is_active());
+    // The vendor's installer can't run yet: the button copies the command.
+    choice.use_vendor.set_active(true);
+    assert_eq!(choice.dialog.response_label("install"), "Copy the command");
+    choice.use_nix.set_active(true);
+    assert_eq!(choice.dialog.response_label("install"), "Install");
+    choice.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    assert_eq!(app_titles(&ui), ["Claude Code"]);
+    let apps = gm_system::installed(&dir).unwrap();
+    assert_eq!(
+        apps.nix("claude-code").unwrap().instead_of,
+        "claude.ai/install.sh"
+    );
+}
+
+#[gtk::test]
+fn choosing_the_vendors_installer_copies_the_command() {
+    let (ui, _, dir) = window_with_apps("cmd-vendor", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), COMMAND_INDEX).unwrap();
+    command_dialog(&ui, "curl -fsSL https://claude.ai/install.sh | bash");
+    let choice = ui.apps.command_choice.borrow().clone().unwrap();
+    choice.use_vendor.set_active(true);
+    choice.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(ui.apps.progress.borrow().is_none(), "nothing installs");
+    assert!(ui.apps.note.label().starts_with("Copied the command."));
+    assert!(gm_system::installed(&dir).unwrap().nixpkgs.is_empty());
+}
+
+#[gtk::test]
+fn an_unknown_installer_says_so_and_mentions_sudo() {
+    let (ui, _, dir) = window_with_apps("cmd-unknown", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), COMMAND_INDEX).unwrap();
+    command_dialog(&ui, "curl -sSL https://get.example.com | sudo sh");
+    assert!(ui.apps.command_choice.borrow().is_none());
+    let unknown = ui
+        .apps
+        .unknown
+        .borrow()
+        .clone()
+        .expect("the not-known dialog");
+    assert_eq!(
+        unknown.heading().unwrap(),
+        "Gimbal doesn't know this installer yet"
+    );
+    assert!(unknown.body().contains("in a sandbox first"));
+    assert!(unknown.body().contains("This one uses sudo"));
+    unknown.emit_by_name::<()>("response", &[&"copy"]);
+    assert_eq!(ui.apps.note.label(), "Copied the command.");
+}

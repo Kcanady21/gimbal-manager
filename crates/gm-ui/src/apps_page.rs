@@ -66,11 +66,34 @@ pub struct ProgressForm {
     pub outcome: RefCell<Option<Outcome>>,
 }
 
+/// The open "Install from a command…" dialogs, for the handlers and tests.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct CommandForm {
+    pub dialog: adw::AlertDialog,
+    pub entry: adw::EntryRow,
+}
+
+/// A known installer's choice screen (P6a).
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct CommandChoice {
+    pub dialog: adw::AlertDialog,
+    pub key: String,
+    pub app: nixindex::Entry,
+    pub command: String,
+    pub use_nix: gtk::CheckButton,
+    pub use_vendor: gtk::CheckButton,
+}
+
 pub struct AppsPage {
     pub root: adw::PreferencesPage,
     pub list: gtk::ListBox,
     pub empty: gtk::Label,
     pub install: gtk::Button,
+    pub from_command: gtk::Button,
+    pub command: RefCell<Option<Rc<CommandForm>>>,
+    pub command_choice: RefCell<Option<Rc<CommandChoice>>>,
+    /// The "not known yet" dialog for an unknown installer.
+    pub unknown: RefCell<Option<adw::AlertDialog>>,
     pub note: gtk::Label,
     pub source: Source,
     pub apps: RefCell<Apps>,
@@ -84,6 +107,13 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .valign(gtk::Align::Center)
         .build();
     install.add_css_class("suggested-action");
+    let from_command = gtk::Button::builder()
+        .label("Install from a command…")
+        .valign(gtk::Align::Center)
+        .build();
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    buttons.append(&from_command);
+    buttons.append(&install);
     let note = gtk::Label::builder()
         .wrap(true)
         .xalign(0.0)
@@ -102,7 +132,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     let group = adw::PreferencesGroup::builder()
         .title("Installed by you")
         .description("Gimbal OS's own apps update with the system and aren't listed here.")
-        .header_suffix(&install)
+        .header_suffix(&buttons)
         .build();
     group.add(&note);
     group.add(&empty);
@@ -115,6 +145,10 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         list,
         empty,
         install,
+        from_command,
+        command: RefCell::default(),
+        command_choice: RefCell::default(),
+        unknown: RefCell::default(),
         note,
         source,
         apps: RefCell::default(),
@@ -123,6 +157,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     });
     let p = page.clone();
     page.install.connect_clicked(move |b| choose_file(&p, b));
+    let p = page.clone();
+    page.from_command.connect_clicked(move |_| open_command(&p));
     refresh(&page);
     page
 }
@@ -682,4 +718,198 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
     }
     on(Event::Log(outcome.message.clone()));
     Ok(outcome)
+}
+
+// ---- Install commands (P6a) ---------------------------------------------
+
+/// "Install from a command…": paste the command (or the link) a web page
+/// gives. Nothing is downloaded or run here; the link is matched against
+/// gimbal-nix's index.
+pub fn open_command(page: &Rc<AppsPage>) {
+    set_note(page, "", false);
+    let dialog = adw::AlertDialog::builder()
+        .heading("Install from a command")
+        .body("Paste the install command from the app's web page, for example curl -fsSL https://… | bash, or just its link. Gimbal checks whether it knows that installer; nothing is run yet.")
+        .default_response("check")
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    let entry = adw::EntryRow::builder()
+        .title("Command or link")
+        .activates_default(true)
+        .build();
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.append(&entry);
+    dialog.set_extra_child(Some(&list));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("check", "Check");
+    dialog.set_response_appearance("check", adw::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("check", false);
+    let d = dialog.clone();
+    entry.connect_changed(move |e| {
+        let has_link = !gm_core::command::parse(&e.text()).urls.is_empty();
+        d.set_response_enabled("check", has_link);
+    });
+    let form = Rc::new(CommandForm {
+        dialog: dialog.clone(),
+        entry,
+    });
+    let p = page.clone();
+    let f = form.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.command.replace(None);
+        if response == "check" {
+            check_command(&p, &f.entry.text());
+        }
+    });
+    page.command.replace(Some(form));
+    present(page, &dialog);
+}
+
+/// Copies a command to the clipboard, for running in a terminal.
+fn copy(text: &str) {
+    if let Some(display) = gtk::gdk::Display::default() {
+        display.clipboard().set_text(text);
+    }
+}
+
+/// A pasted command: the NixOS choice for a known installer, or the "not
+/// known yet" note.
+pub fn check_command(page: &Rc<AppsPage>, text: &str) {
+    let text = text.trim().to_string();
+    let index = page.source.index();
+    match index.for_command(&text) {
+        Some((key, app)) => show_command_choice(page, key.to_string(), app.clone(), text),
+        None => show_unknown_command(page, text),
+    }
+}
+
+fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, command: String) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("“{}” is available from NixOS", app.name))
+        .default_response("install")
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let choice = gtk::ListBox::new();
+    choice.add_css_class("boxed-list");
+    choice.set_selection_mode(gtk::SelectionMode::None);
+    let use_nix = gtk::CheckButton::new();
+    let use_vendor = gtk::CheckButton::new();
+    use_vendor.set_group(Some(&use_nix));
+    use_nix.set_active(true);
+    let nix_row = adw::ActionRow::builder()
+        .title(format!("NixOS version — {} · Recommended", app.version))
+        .subtitle("Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.")
+        .subtitle_lines(0)
+        .use_markup(false)
+        .activatable_widget(&use_nix)
+        .build();
+    nix_row.add_prefix(&use_nix);
+    let updates = if app.self_updating {
+        "It updates itself, usually sooner than the NixOS version. "
+    } else {
+        ""
+    };
+    let vendor_row = adw::ActionRow::builder()
+        .title("The vendor's installer")
+        .subtitle(format!(
+            "Installs into your home folder from {key}. {updates}Gimbal Manager can't run install scripts yet: this copies the command so you can run it in a terminal."
+        ))
+        .subtitle_lines(0)
+        .use_markup(false)
+        .activatable_widget(&use_vendor)
+        .build();
+    vendor_row.add_prefix(&use_vendor);
+    choice.append(&nix_row);
+    choice.append(&vendor_row);
+    content.append(&choice);
+    if gm_core::command::parse(&command).uses_sudo {
+        content.append(&small(
+            "This command uses sudo. Gimbal never runs install scripts as root, and parts of it that change the system won't work on Gimbal OS.",
+            "warning",
+        ));
+    }
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("install", "Install");
+    dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    let d = dialog.clone();
+    use_nix.connect_toggled(move |b| {
+        d.set_response_label(
+            "install",
+            if b.is_active() {
+                "Install"
+            } else {
+                "Copy the command"
+            },
+        );
+    });
+    let form = Rc::new(CommandChoice {
+        dialog: dialog.clone(),
+        key,
+        app,
+        command,
+        use_nix,
+        use_vendor,
+    });
+    let p = page.clone();
+    let f = form.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.command_choice.replace(None);
+        if response != "install" {
+            return;
+        }
+        if f.use_nix.is_active() {
+            run(
+                &p,
+                Job::Nix {
+                    attr: f.app.attr.clone(),
+                    name: f.app.name.clone(),
+                    version: f.app.version.clone(),
+                    instead_of: f.key.clone(),
+                },
+            );
+        } else {
+            copy(&f.command);
+            set_note(
+                &p,
+                "Copied the command. Paste it into a terminal to run the vendor's installer.",
+                false,
+            );
+        }
+    });
+    page.command_choice.replace(Some(form));
+    present(page, &dialog);
+}
+
+fn show_unknown_command(page: &Rc<AppsPage>, command: String) {
+    let parsed = gm_core::command::parse(&command);
+    let mut body = String::from(
+        "Gimbal doesn't know this installer yet. A later Gimbal Manager will run unknown install scripts in a sandbox first and show you what they would do.\n\nUntil then you can run it in a terminal yourself. Installers that only put a program in your home folder usually work; ones that use sudo or apt don't, because Gimbal OS isn't Debian or Ubuntu.",
+    );
+    if parsed.uses_sudo {
+        body.push_str("\n\nThis one uses sudo, so it probably expects a different Linux.");
+    }
+    let dialog = adw::AlertDialog::builder()
+        .heading("Gimbal doesn't know this installer yet")
+        .body(body)
+        .default_response("close")
+        .close_response("close")
+        .build();
+    dialog.add_response("copy", "Copy the command");
+    dialog.add_response("close", "Close");
+    let p = page.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.unknown.replace(None);
+        if response == "copy" {
+            copy(&command);
+            set_note(&p, "Copied the command.", false);
+        }
+    });
+    page.unknown.replace(Some(dialog.clone()));
+    present(page, &dialog);
 }

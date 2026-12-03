@@ -25,6 +25,10 @@ pub struct Entry {
     pub description: String,
     #[serde(default)]
     pub unfree: bool,
+    /// The vendor's own install updates itself (commands only), usually
+    /// sooner than NixOS: the choice screen says so.
+    #[serde(default, rename = "selfUpdating")]
+    pub self_updating: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
@@ -34,6 +38,10 @@ pub struct Index {
     /// `.deb` package name -> the nixpkgs app.
     #[serde(default)]
     pub apps: BTreeMap<String, Entry>,
+    /// Install-command link (normalized, `command::normalize`) -> the
+    /// nixpkgs app (P6a).
+    #[serde(default)]
+    pub commands: BTreeMap<String, Entry>,
 }
 
 impl Index {
@@ -51,7 +59,24 @@ impl Index {
 
     /// The entry with this attribute (gimbald accepts only these).
     pub fn by_attr(&self, attr: &str) -> Option<&Entry> {
-        self.apps.values().find(|e| e.attr == attr)
+        self.apps
+            .values()
+            .chain(self.commands.values())
+            .find(|e| e.attr == attr)
+    }
+
+    /// The known installer behind a pasted command: the first of its links
+    /// that falls under an index key (the longest key wins). Returns the
+    /// key and the app.
+    pub fn for_command(&self, text: &str) -> Option<(&str, &Entry)> {
+        crate::command::parse(text).urls.iter().find_map(|url| {
+            let normalized = crate::command::normalize(url);
+            self.commands
+                .iter()
+                .filter(|(key, _)| crate::command::matches_key(&normalized, key))
+                .max_by_key(|(key, _)| key.len())
+                .map(|(key, entry)| (key.as_str(), entry))
+        })
     }
 }
 
@@ -131,6 +156,44 @@ mod tests {
         assert!(index.for_deb("claude-desktop").is_none());
         assert!(index.by_attr("hello").is_none());
         assert_eq!(Index::parse(None), Index::default());
+        let with_commands = Index::parse(Some(
+            r#"{"version":1,"apps":{},"commands":{
+              "claude.ai/install.sh":{"attr":"claude-code","name":"Claude Code","version":"2.1.331","unfree":true,"selfUpdating":true},
+              "astral.sh/uv":{"attr":"uv","name":"uv","version":"0.13.9"},
+              "astral.sh/uv/old":{"attr":"uv-old","name":"old uv","version":"0.1"}}}"#,
+        ));
+        let (key, e) = with_commands
+            .for_command("curl -fsSL https://claude.ai/install.sh | bash")
+            .unwrap();
+        assert_eq!(
+            (key, e.attr.as_str(), e.self_updating),
+            ("claude.ai/install.sh", "claude-code", true)
+        );
+        assert_eq!(
+            with_commands
+                .for_command("https://astral.sh/uv/install.sh")
+                .unwrap()
+                .1
+                .attr,
+            "uv"
+        );
+        assert_eq!(
+            with_commands
+                .for_command("https://astral.sh/uv/old/x.sh")
+                .unwrap()
+                .0,
+            "astral.sh/uv/old",
+            "the longest key wins"
+        );
+        assert!(
+            with_commands
+                .for_command("curl https://example.com/i.sh | sh")
+                .is_none()
+        );
+        assert_eq!(
+            with_commands.by_attr("claude-code").unwrap().name,
+            "Claude Code"
+        );
         assert_eq!(Index::parse(Some("{")), Index::default());
     }
 
