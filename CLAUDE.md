@@ -8,16 +8,22 @@ Kyle owns it and approves every change.
 ## Layout
 
 ```
-crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, failure messages. No GTK, no D-Bus.
+crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, failure messages,
+                    apps.json (schema 1), .deb control parsing. No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
+crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver)
+crates/gimbald      the root service: InstallDeb/Remove/Apply over D-Bus, polkit, jobs, rollback;
+                    tests/ run it on a private dbus-daemon with fake nix-store and nixos-rebuild
 crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs, Settings sidebar), wifi_page.rs
-packaging/          the .desktop file
+nix/                gimbald's NixOS module and its NixOS VM test (checks.gimbald)
+packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions
 scripts/            check.sh, headless.sh
 tests/fixtures/     the Mango config for headless.sh
 ```
 
-- `gm-core` and `gm-network` have `#![forbid(unsafe_code)]` and never depend
-  on GTK (`deny.toml` enforces this).
+- `gm-core`, `gm-network`, `gm-system` and `gimbald` have
+  `#![forbid(unsafe_code)]` and never depend on GTK (`deny.toml` enforces
+  this).
 
 ## Paths and toolchain
 
@@ -48,6 +54,11 @@ keyboard focus.
 - **Tests use gm-network's fake** (`Source::Fake`). Never point a test at the
   real NetworkManager. Real-radio checks happen in the build VM with
   `mac80211_hwsim` + `hostapd` (docs/notes/M1.md).
+- **gimbald is the only root code.** Every method asks polkit first; files
+  come in as file descriptors, never paths; every data change is undone
+  when its rebuild fails. Its tests run it with `--test-session` on a
+  private `dbus-daemon` the test starts and stops by PID (never
+  `dbus-run-session`). `--test-session` is refused as root.
 - **Certificates go to NetworkManager as data, not paths**: NixOS runs
   wpa_supplicant sandboxed and unprivileged (docs/notes/M1.md).
 - **Every user-facing string is plain words.**

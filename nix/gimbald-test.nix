@@ -44,8 +44,8 @@ pkgs.testers.runNixOSTest {
     machine.fail("test -e /nix/var/nix/gcroots/gimbal/hello-app")
     machine.succeed("test -z \"$(ls -A /var/lib/gimbal/incoming)\"")
     # The .deb itself went into the store (and is garbage now).
-    machine.succeed("ls /nix/store | grep -q -- '-hello-app_1.0_amd64.deb$'")
-    machine.succeed("grep -q 'nixos-rebuild\\|flake' /var/lib/gimbal/logs/job-1.log || true")
+    machine.succeed("test -n \"$(find /nix/store -maxdepth 1 -name '*-hello-app_1.0_amd64.deb')\"")
+    machine.succeed("grep -q 'Trying again in compatibility mode' /var/lib/gimbal/logs/job-1.log")
 
     # An ordinary user has no polkit agent here, so polkit says no and
     # nothing runs.
