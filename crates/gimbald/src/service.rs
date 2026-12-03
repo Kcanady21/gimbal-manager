@@ -9,9 +9,12 @@
 //! - `InstallRecipe(s id, s instead_of) -> u job`: turns a verified recipe
 //!   (gimbal-nix `recipes/`, P6c1) on for the calling user; only ids in the
 //!   index;
-//! - `InstallTranslated(s id, s name, s instead_of, as debs) -> u job`: an
-//!   install command's `apt-get install` packages, by Debian name (P6c2);
-//!   only names in the index's `debPackages`;
+//! - `InstallTranslated(s id, s name, s instead_of, as debs, as packages,
+//!   as libraries) -> u job`: an install command's translated packages: by
+//!   Debian name (P6c2, only names in the index's `debPackages`), and
+//!   nixpkgs attributes the assistant picked (P6c3), each checked with `nix
+//!   eval` against the system's nixpkgs: it must exist, be free software
+//!   and not be marked broken;
 //! - `Remove(s id) -> u job`: an imported `.deb` (by package name), a
 //!   nixpkgs app (by attribute), or a recipe (by id; the caller is taken
 //!   off it, and it goes with its last user);
@@ -71,6 +74,8 @@ const XML: &str = r#"
       <arg type="s" name="name" direction="in"/>
       <arg type="s" name="instead_of" direction="in"/>
       <arg type="as" name="debs" direction="in"/>
+      <arg type="as" name="packages" direction="in"/>
+      <arg type="as" name="libraries" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Remove">
@@ -286,6 +291,14 @@ impl Daemon {
                 instead_of: params.child_value(2).str().unwrap_or_default().to_string(),
                 debs: params
                     .child_value(3)
+                    .get::<Vec<String>>()
+                    .unwrap_or_default(),
+                packages: params
+                    .child_value(4)
+                    .get::<Vec<String>>()
+                    .unwrap_or_default(),
+                libraries: params
+                    .child_value(5)
                     .get::<Vec<String>>()
                     .unwrap_or_default(),
             }),
@@ -671,6 +684,11 @@ async fn install_translated(job: &mut Job, app: TranslatedApp) -> Result<String,
             unknown.join(", ")
         ));
     }
+    // The assistant's picks: each one checked against the system's own
+    // nixpkgs, never taken on trust.
+    for attr in app.packages.iter().chain(&app.libraries) {
+        check_attr(job, &config.nix, attr).await?;
+    }
     let wanted: Vec<String> = app
         .debs
         .iter()
@@ -682,7 +700,7 @@ async fn install_translated(job: &mut Job, app: TranslatedApp) -> Result<String,
         })
         .cloned()
         .collect();
-    if wanted.is_empty() {
+    if wanted.is_empty() && app.packages.is_empty() && app.libraries.is_empty() {
         return Ok("Gimbal OS already has everything those packages provide.".into());
     }
     for d in &wanted {
@@ -709,6 +727,8 @@ async fn install_translated(job: &mut Job, app: TranslatedApp) -> Result<String,
         name: name.clone(),
         instead_of: app.instead_of.clone(),
         debs: wanted,
+        packages: app.packages.clone(),
+        libraries: app.libraries.clone(),
     });
     write_apps(&config, Some(&list.to_json()))?;
     if rebuild(job).await? {
@@ -718,6 +738,47 @@ async fn install_translated(job: &mut Job, app: TranslatedApp) -> Result<String,
     Err(format!(
         "Couldn't install the packages {name} needs. Nothing was changed. The build log is under Details."
     ))
+}
+
+/// An attribute the assistant picked must exist in the system's nixpkgs, be
+/// free software and not be marked broken.
+async fn check_attr(job: &mut Job, nix: &str, attr: &str) -> Result<(), String> {
+    if !gm_core::assistant::plain_attr(attr) {
+        return Err(format!("“{attr}” isn't a package name Gimbal accepts."));
+    }
+    let installable = format!("nixpkgs#{attr}");
+    let out = run::output(&[
+        nix,
+        "--extra-experimental-features",
+        "nix-command flakes",
+        "eval",
+        "--json",
+        &installable,
+        "--apply",
+        gm_core::assistant::CHECK_EXPR,
+    ])
+    .await?;
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap_or_default();
+    if !out.ok || v.is_null() {
+        return Err(format!("Gimbal OS's software has no package “{attr}”."));
+    }
+    if v.get("free").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(format!(
+            "“{attr}” isn't free software, so Gimbal doesn't install it this way."
+        ));
+    }
+    if v.get("broken").and_then(serde_json::Value::as_bool) != Some(false) {
+        return Err(format!(
+            "“{attr}” is marked broken in Gimbal OS's software."
+        ));
+    }
+    job.log(&format!(
+        "{attr} -> {} (checked)",
+        v.get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(attr)
+    ));
+    Ok(())
 }
 
 async fn remove(job: &mut Job, id: &str, user: Option<&str>) -> Result<String, String> {

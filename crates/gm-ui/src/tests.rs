@@ -975,3 +975,156 @@ fn apt_packages_install_after_the_recipe_and_before_the_files() {
     assert!(finish(&ui).ok);
     assert!(gm_system::installed(&dir).unwrap().translated.is_empty());
 }
+
+#[gtk::test]
+fn the_assistant_page_saves_settings_and_keeps_the_key_out_of_files() {
+    let (ui, _, dir) = window_with_apps("assistant-page", "no-device\n");
+    let page = ui.assistant.clone();
+    assert!(!page.enabled.is_active(), "off until turned on");
+    assert!(!page.model.is_sensitive());
+    page.enabled.set_active(true);
+    assert_eq!(page.model.text(), "claude-opus-5-5");
+    assert!(page.privacy.label().contains("sent to api.anthropic.com"));
+    let saved = gm_system::assistant::load_settings(&dir.join("assistant.json"));
+    assert!(saved.enabled);
+
+    // The key goes to the keyring and the field is emptied.
+    page.key.set_text("sk-test-123");
+    page.key.emit_by_name::<()>("apply", &[]);
+    assert_eq!(page.key.text(), "");
+    settle("the key", || dir.join("keys/anthropic").exists());
+    settle("the key state", || page.forget.is_visible());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("keys/anthropic")).unwrap(),
+        "sk-test-123"
+    );
+    let settings_text = std::fs::read_to_string(dir.join("assistant.json")).unwrap();
+    assert!(
+        !settings_text.contains("sk-test"),
+        "never in the settings file"
+    );
+    page.forget.emit_clicked();
+    settle("forgotten", || !dir.join("keys/anthropic").exists());
+
+    // A local server: its own model and address, and it stays here.
+    page.provider.set_selected(2);
+    assert_eq!(page.model.text(), "");
+    assert!(page.endpoint.is_visible());
+    page.model.set_text("qwen3");
+    page.endpoint.set_text("http://127.0.0.1:11434/v1");
+    assert!(page.privacy.label().contains("stays on this computer"));
+    let saved = gm_system::assistant::load_settings(&dir.join("assistant.json"));
+    assert_eq!(saved.provider, gm_core::assistant::Provider::Compatible);
+    assert_eq!(saved.model, "qwen3");
+}
+
+fn assistant_fixture(dir: &std::path::Path, enabled: bool) {
+    std::fs::write(dir.join("nixpkgs-apps.json"), RECIPE_INDEX).unwrap();
+    std::fs::write(
+        dir.join("assistant.json"),
+        format!(r#"{{"enabled":{enabled},"provider":"compatible","model":"qwen3","endpoint":"http://127.0.0.1:11434/v1"}}"#),
+    )
+    .unwrap();
+    let fake = dir.join("assistant-fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(
+        fake.join("search.json"),
+        r#"{"nginx":[{"attr":"nginx","version":"1.29.1","description":"A web server"}],
+            "libfoo1":[],"foo":[{"attr":"libfoo","version":"1.0","description":"Foo library"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        fake.join("known.json"),
+        r#"{"nginx":{"name":"nginx-1.29.1","free":true,"broken":false},
+            "libfoo":{"name":"libfoo-1.0","free":true,"broken":false},
+            "unfreeapp":{"name":"unfreeapp-1","free":false,"broken":false}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        fake.join("answer.json"),
+        r#"{"entries":[
+          {"line":"sudo apt-get install -y nginx libfoo1","action":"package","value":"nginx","why":"nixpkgs has nginx."},
+          {"line":"sudo apt-get install -y nginx libfoo1","action":"library","value":"libfoo","why":"libfoo provides libfoo.so.1."},
+          {"line":"sudo apt-get install -y unfreeapp","action":"package","value":"unfreeapp","why":"It's in nixpkgs."},
+          {"line":"sudo usermod -aG docker kyle","action":"recipe","value":"docker","why":"The Docker recipe adds the group."},
+          {"line":"sudo thing","action":"recipe","value":"made-up","why":"?"},
+          {"line":"sudo mv demo /usr/local/bin/demo","action":"unsupported","value":"","why":"Writes outside the home folder."}
+        ]}"#,
+    )
+    .unwrap();
+    sandbox_fixture_with(
+        dir,
+        "root\x1fsudo\x1fapt-get\x1finstall\x1f-y\x1fnginx\x1flibfoo1\nroot\x1fsudo\x1fmv\x1fdemo\x1f/usr/local/bin/demo\nmissing\x1ffoo\n",
+    );
+}
+
+#[gtk::test]
+fn the_assistants_checked_suggestions_install_with_the_rest() {
+    let (ui, _, dir) = window_with_apps("assistant-review", "no-device\n");
+    assistant_fixture(&dir, true);
+    crate::sandbox_ui::start(
+        &ui.apps,
+        "curl -fsSL https://demo.example/install.sh | bash",
+        gm_core::sandbox::Distro::Ubuntu,
+    );
+    let form = review(&ui);
+    assert_eq!(form.translation.unknown().len(), 2);
+    let ask = form.ask.clone().expect("the assistant is on");
+    ask.emit_clicked();
+    settle("the suggestions", || !form.suggestions.borrow().is_empty());
+    let request = std::fs::read_to_string(dir.join("assistant-fake/last-request.txt")).unwrap();
+    assert!(request.contains("sudo apt-get install -y nginx libfoo1"));
+    assert!(
+        request.contains("A web server"),
+        "the lookup's candidates go along"
+    );
+    assert!(request.contains("Foo library"), "and the missing command's");
+    {
+        let picks = form.suggestions.borrow();
+        let state: Vec<(&str, bool)> = picks
+            .iter()
+            .map(|p| (p.suggestion.value.as_str(), p.check.is_some()))
+            .collect();
+        assert_eq!(
+            state,
+            [
+                ("nginx", true),
+                ("libfoo", true),
+                ("unfreeapp", false),
+                ("docker", true),
+                ("made-up", false),
+                ("", false)
+            ]
+        );
+        assert!(picks[2].note.contains("isn't free software"));
+        assert!(picks[4].note.contains("no such recipe"));
+    }
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok, "the recipe");
+    settle("the packages", || {
+        gm_system::installed(&dir)
+            .unwrap()
+            .translated("command-demo")
+            .is_some()
+    });
+    let apps = gm_system::installed(&dir).unwrap();
+    assert!(apps.recipe("docker").is_some());
+    let t = apps.translated("command-demo").unwrap();
+    assert_eq!(t.packages, ["nginx"]);
+    assert_eq!(t.libraries, ["libfoo"]);
+    assert!(t.debs.is_empty());
+}
+
+#[gtk::test]
+fn with_the_assistant_off_the_review_says_where_to_turn_it_on() {
+    let (ui, _, dir) = window_with_apps("assistant-off", "no-device\n");
+    assistant_fixture(&dir, false);
+    crate::sandbox_ui::start(
+        &ui.apps,
+        "curl -fsSL https://demo.example/install.sh | bash",
+        gm_core::sandbox::Distro::Ubuntu,
+    );
+    let form = review(&ui);
+    assert!(form.ask.is_none());
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}

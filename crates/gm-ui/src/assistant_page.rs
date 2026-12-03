@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Settings → Assistant (gimbal-manager-prompts/SCOPE-APPS.md, P6c3): the
+//! opt-in AI model for install commands. The provider, model and server
+//! address go in `~/.config/gimbal-manager/assistant.json`; the API key goes
+//! in the desktop keyring and the field is cleared once it's saved.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gm_core::assistant::{Provider, Settings};
+use gm_system::assistant::{self as asst, Keyring};
+
+use crate::apps_page::Source;
+
+impl Source {
+    pub fn assistant_settings(&self) -> PathBuf {
+        match self {
+            Source::System => asst::settings_path(),
+            Source::Fake(dir) => dir.join("assistant.json"),
+        }
+    }
+
+    pub fn keyring(&self) -> Keyring {
+        match self {
+            Source::System => Keyring::SecretService,
+            Source::Fake(dir) => Keyring::File(dir.join("keys")),
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct AssistantPage {
+    pub root: adw::PreferencesPage,
+    pub enabled: adw::SwitchRow,
+    pub provider: adw::ComboRow,
+    pub model: adw::EntryRow,
+    pub endpoint: adw::EntryRow,
+    pub key: adw::PasswordEntryRow,
+    pub key_state: adw::ActionRow,
+    pub forget: gtk::Button,
+    pub privacy: gtk::Label,
+    pub source: Source,
+}
+
+impl AssistantPage {
+    fn provider(&self) -> Provider {
+        Provider::ALL
+            .get(self.provider.selected() as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The settings as the page shows them.
+    pub fn settings(&self) -> Settings {
+        let provider = self.provider();
+        let model = self.model.text().trim().to_string();
+        Settings {
+            enabled: self.enabled.is_active(),
+            provider,
+            model: if model == provider.default_model() {
+                String::new()
+            } else {
+                model
+            },
+            endpoint: self.endpoint.text().trim().to_string(),
+        }
+    }
+}
+
+pub fn build(source: Source) -> Rc<AssistantPage> {
+    let saved = asst::load_settings(&source.assistant_settings());
+    let enabled = adw::SwitchRow::builder()
+        .title("Use an assistant for install commands")
+        .subtitle("When Gimbal can't translate a line of an install script, an AI model suggests what to do. Gimbal checks every suggestion, and you choose which to use.")
+        .active(saved.enabled)
+        .build();
+    let labels: Vec<&str> = Provider::ALL.iter().map(|p| p.label()).collect();
+    let provider = adw::ComboRow::builder()
+        .title("Provider")
+        .model(&gtk::StringList::new(&labels))
+        .selected(
+            Provider::ALL
+                .iter()
+                .position(|p| *p == saved.provider)
+                .unwrap_or(0) as u32,
+        )
+        .build();
+    let model = adw::EntryRow::builder()
+        .title("Model")
+        .text(saved.model())
+        .build();
+    let endpoint = adw::EntryRow::builder()
+        .title("Server address, such as http://127.0.0.1:11434/v1")
+        .text(&saved.endpoint)
+        .build();
+    let key = adw::PasswordEntryRow::builder()
+        .title("API key")
+        .show_apply_button(true)
+        .build();
+    let forget = gtk::Button::builder()
+        .label("Forget")
+        .valign(gtk::Align::Center)
+        .build();
+    let key_state = adw::ActionRow::builder().title("No key saved").build();
+    key_state.add_suffix(&forget);
+    let privacy = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .margin_top(6)
+        .build();
+    privacy.add_css_class("dim-label");
+    privacy.add_css_class("caption");
+
+    let group = adw::PreferencesGroup::builder()
+        .title("Assistant")
+        .description("Off until you turn it on. Gimbal never runs what the assistant writes: it only fills in a list of packages and settings, and Gimbal checks each one against Gimbal OS's own software.")
+        .build();
+    group.add(&enabled);
+    group.add(&provider);
+    group.add(&model);
+    group.add(&endpoint);
+    group.add(&key);
+    group.add(&key_state);
+    group.add(&privacy);
+    let root = adw::PreferencesPage::new();
+    root.add(&group);
+
+    let page = Rc::new(AssistantPage {
+        root,
+        enabled,
+        provider,
+        model,
+        endpoint,
+        key,
+        key_state,
+        forget,
+        privacy,
+        source,
+    });
+    // A new provider starts from its own default model.
+    let p = page.clone();
+    page.provider.connect_selected_notify(move |_| {
+        p.model.set_text(p.provider().default_model());
+        changed(&p);
+    });
+    let p = page.clone();
+    page.enabled.connect_active_notify(move |_| changed(&p));
+    let p = page.clone();
+    page.model.connect_changed(move |_| changed(&p));
+    let p = page.clone();
+    page.endpoint.connect_changed(move |_| changed(&p));
+    let p = page.clone();
+    page.key.connect_apply(move |row| {
+        let key = row.text().trim().to_string();
+        // Never left in the field.
+        row.set_text("");
+        if key.is_empty() {
+            return;
+        }
+        let p = p.clone();
+        glib::spawn_future_local(async move {
+            let result = p.source.keyring().store(p.provider(), &key).await;
+            drop(key);
+            if let Err(e) = result {
+                p.key_state.set_title(&e);
+            }
+            show_key_state(&p).await;
+        });
+    });
+    let p = page.clone();
+    page.forget.connect_clicked(move |_| {
+        let p = p.clone();
+        glib::spawn_future_local(async move {
+            let _ = p.source.keyring().forget(p.provider()).await;
+            show_key_state(&p).await;
+        });
+    });
+    refresh(&page);
+    page
+}
+
+/// Saves and redraws after any change.
+fn changed(page: &Rc<AssistantPage>) {
+    let _ = asst::save_settings(&page.source.assistant_settings(), &page.settings());
+    refresh(page);
+}
+
+fn refresh(page: &Rc<AssistantPage>) {
+    let s = page.settings();
+    let provider = s.provider;
+    page.endpoint.set_visible(provider == Provider::Compatible);
+    page.key.set_title(if provider.needs_key() {
+        "API key"
+    } else {
+        "API key, if the server needs one"
+    });
+    page.privacy.set_label(&match s.problem() {
+        Some(problem) => problem,
+        None => s.privacy_line(),
+    });
+    for w in [
+        page.provider.upcast_ref::<gtk::Widget>(),
+        page.model.upcast_ref(),
+        page.endpoint.upcast_ref(),
+        page.key.upcast_ref(),
+        page.key_state.upcast_ref(),
+    ] {
+        w.set_sensitive(s.enabled);
+    }
+    let p = page.clone();
+    glib::spawn_future_local(async move { show_key_state(&p).await });
+}
+
+async fn show_key_state(page: &Rc<AssistantPage>) {
+    let has = page.source.keyring().load(page.provider()).await.is_some();
+    page.key_state.set_title(if has {
+        "A key is saved in the keyring"
+    } else {
+        "No key saved"
+    });
+    page.forget.set_visible(has);
+}

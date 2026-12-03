@@ -9,10 +9,12 @@
 //! `dir/sandbox-fixture` (gm-system's `fake_run`) instead of starting
 //! bubblewrap.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
+use gm_core::assistant::{self as asst, Action, Candidate, Lookup, Suggestion};
 use gm_core::homeapps::HomeApp;
 use gm_core::sandbox::{Distro, Ending, Report};
 use gm_core::translate::{self, Translation};
@@ -44,6 +46,46 @@ pub struct ReviewForm {
     /// The translated `apt-get install` packages (P6c2), when there are
     /// any, and whether to install them.
     pub packages: Option<gtk::CheckButton>,
+    /// The assistant (P6c3): its button when it's turned on, the status
+    /// line, and its checked suggestions.
+    pub ask: Option<gtk::Button>,
+    pub ask_status: gtk::Label,
+    pub suggestion_list: gtk::ListBox,
+    pub suggestions: RefCell<Vec<Picked>>,
+}
+
+/// One of the assistant's suggestions, after Gimbal checked it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Picked {
+    pub suggestion: Suggestion,
+    /// Set for recipes and packages that passed the check.
+    pub check: Option<gtk::CheckButton>,
+    /// What Gimbal found, in plain words.
+    pub note: String,
+}
+
+impl ReviewForm {
+    fn picked(&self, action: Action) -> Vec<String> {
+        self.suggestions
+            .borrow()
+            .iter()
+            .filter(|p| p.suggestion.action == action)
+            .filter(|p| p.check.as_ref().is_some_and(|c| c.is_active()))
+            .map(|p| p.suggestion.value.clone())
+            .collect()
+    }
+
+    /// Whether Install has something to do.
+    fn any(&self) -> bool {
+        self.report.installs_anything()
+            || self.recipes.iter().any(|(_, _, c)| c.is_active())
+            || self.packages.as_ref().is_some_and(|c| c.is_active())
+            || self
+                .suggestions
+                .borrow()
+                .iter()
+                .any(|p| p.check.as_ref().is_some_and(|c| c.is_active()))
+    }
 }
 
 impl Source {
@@ -446,6 +488,11 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
     }
     let unknown = translation.unknown();
     let cant = !unknown.is_empty() || !report.missing.is_empty() || !report.outside.is_empty();
+    let mut ask = None;
+    let ask_status = small("", "dim-label");
+    ask_status.set_visible(false);
+    let suggestion_list = boxed();
+    suggestion_list.set_visible(false);
     if cant {
         content.append(&heading("What Gimbal can't do yet"));
         if !unknown.is_empty() {
@@ -454,6 +501,24 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
                 "warning",
             ));
             content.append(&mono(&unknown.join("\n"), "dim-label"));
+            let settings = gm_system::assistant::load_settings(&page.source.assistant_settings());
+            if settings.enabled {
+                let b = gtk::Button::builder()
+                    .label("Ask the assistant")
+                    .halign(gtk::Align::Start)
+                    .margin_top(4)
+                    .build();
+                content.append(&b);
+                content.append(&small(&settings.privacy_line(), "dim-label"));
+                ask = Some(b);
+            } else {
+                content.append(&small(
+                    "An AI assistant can suggest what to do with these lines. Turn it on in Settings → Assistant.",
+                    "dim-label",
+                ));
+            }
+            content.append(&ask_status);
+            content.append(&suggestion_list);
         }
         if !report.missing.is_empty() {
             content.append(&small(
@@ -563,7 +628,21 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         translation,
         recipes,
         packages,
+        ask,
+        ask_status,
+        suggestion_list,
+        suggestions: RefCell::default(),
     });
+    if let Some(b) = &form.ask {
+        let f = Rc::downgrade(&form);
+        let p = page.clone();
+        b.connect_clicked(move |_| {
+            if let Some(f) = f.upgrade() {
+                let p = p.clone();
+                glib::spawn_future_local(async move { ask_assistant(&p, &f).await });
+            }
+        });
+    }
     // Install needs something to do: files, a recipe or the packages.
     let checks = form
         .recipes
@@ -574,10 +653,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         let f = Rc::downgrade(&form);
         check.connect_toggled(move |_| {
             if let Some(f) = f.upgrade() {
-                let any = f.report.installs_anything()
-                    || f.recipes.iter().any(|(_, _, c)| c.is_active())
-                    || f.packages.as_ref().is_some_and(|c| c.is_active());
-                f.dialog.set_response_enabled("install", any);
+                f.dialog.set_response_enabled("install", f.any());
             }
         });
     }
@@ -652,14 +728,37 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
             instead_of: link.clone(),
         })
         .collect();
-    let debs = form.translation.debs();
-    if form.packages.as_ref().is_some_and(|c| c.is_active()) && !debs.is_empty() {
-        jobs.push(crate::apps_page::Job::Translated {
-            id: format!("command-{}", gm_core::homeapps::slug(&form.name)),
-            name: form.name.clone(),
-            instead_of: link.clone(),
-            debs,
-        });
+    // The assistant's recipes, unless the fixed translator already had them.
+    let index = page.source.index();
+    for id in form.picked(Action::Recipe) {
+        let have = jobs
+            .iter()
+            .any(|j| matches!(j, crate::apps_page::Job::Recipe { id: r, .. } if *r == id));
+        if !have && let Some(r) = index.recipes.get(&id) {
+            jobs.push(crate::apps_page::Job::Recipe {
+                id: id.clone(),
+                name: r.name.clone(),
+                instead_of: link.clone(),
+            });
+        }
+    }
+    let mut debs = form.translation.debs();
+    if !form.packages.as_ref().is_some_and(|c| c.is_active()) {
+        debs.clear();
+    }
+    let packages = form.picked(Action::Package);
+    let libraries = form.picked(Action::Library);
+    if !debs.is_empty() || !packages.is_empty() || !libraries.is_empty() {
+        jobs.push(crate::apps_page::Job::Translated(
+            gm_core::apps::TranslatedApp {
+                id: format!("command-{}", gm_core::homeapps::slug(&form.name)),
+                name: form.name.clone(),
+                instead_of: link.clone(),
+                debs,
+                packages,
+                libraries,
+            },
+        ));
     }
     let copy = CopyStep {
         work: form.work.clone(),
@@ -668,6 +767,211 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
         shell: form.shell.iter().map(|c| c.is_active()).collect(),
     };
     next_job(page, jobs, copy);
+}
+
+// ---- The assistant (P6c3) -------------------------------------------------
+
+/// Packages in Gimbal OS's nixpkgs for a word. The tests' stand-in reads
+/// `assistant-fake/search.json` (word -> candidates).
+async fn lookup_search(source: &Source, term: &str) -> Vec<Candidate> {
+    match source {
+        Source::System => gm_system::assistant::search("nix", term, 5)
+            .await
+            .unwrap_or_default(),
+        Source::Fake(dir) => {
+            let text =
+                std::fs::read_to_string(dir.join("assistant-fake/search.json")).unwrap_or_default();
+            serde_json::from_str::<std::collections::BTreeMap<String, Vec<Candidate>>>(&text)
+                .ok()
+                .and_then(|m| m.get(term).cloned())
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// What Gimbal OS's nixpkgs says about an attribute. The stand-in reads
+/// `assistant-fake/known.json` (attribute -> name, free, broken).
+async fn lookup_check(source: &Source, attr: &str) -> Option<gm_system::assistant::Checked> {
+    match source {
+        Source::System => gm_system::assistant::check("nix", attr)
+            .await
+            .ok()
+            .flatten(),
+        Source::Fake(dir) => {
+            let text =
+                std::fs::read_to_string(dir.join("assistant-fake/known.json")).unwrap_or_default();
+            let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+            let e = v.get(attr)?;
+            Some(gm_system::assistant::Checked {
+                name: e.get("name")?.as_str()?.to_string(),
+                free: e.get("free")?.as_bool()?,
+                broken: e.get("broken")?.as_bool()?,
+            })
+        }
+    }
+}
+
+/// Looks the unknown lines' packages up, asks the assistant, checks every
+/// package and recipe it names, and shows the list with checkboxes.
+async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
+    let source = page.source.clone();
+    if let Some(b) = &form.ask {
+        b.set_sensitive(false);
+    }
+    let status = |text: &str, css: &str| {
+        form.ask_status.set_label(text);
+        form.ask_status.set_visible(true);
+        form.ask_status.remove_css_class("error");
+        form.ask_status.add_css_class(css);
+    };
+    status(
+        "Looking up packages in Gimbal OS's software. The first time can take a minute or two.",
+        "dim-label",
+    );
+    let unknown: Vec<String> = form
+        .translation
+        .unknown()
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut terms: Vec<String> = unknown.iter().flat_map(|l| asst::apt_packages(l)).collect();
+    terms.extend(form.report.missing.iter().cloned());
+    terms.dedup();
+    let mut lookups = Vec::new();
+    for term in terms.iter().take(12) {
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for word in asst::search_terms(term).iter().take(3) {
+            for c in lookup_search(&source, word).await {
+                if candidates.len() < 6 && !candidates.iter().any(|x| x.attr == c.attr) {
+                    candidates.push(c);
+                }
+            }
+        }
+        lookups.push(Lookup {
+            term: term.clone(),
+            candidates,
+        });
+    }
+    let settings = gm_system::assistant::load_settings(&source.assistant_settings());
+    status(
+        &format!("Asking the assistant ({})…", settings.host()),
+        "dim-label",
+    );
+    let index = source.index();
+    let recipes: Vec<(String, String)> = index
+        .recipes
+        .iter()
+        .map(|(id, r)| (id.clone(), r.name.clone()))
+        .collect();
+    let script = form
+        .report
+        .downloads
+        .iter()
+        .find(|d| !d.capture.is_empty())
+        .map(|d| d.capture.clone())
+        .unwrap_or_default();
+    let message = asst::user_message(
+        &unknown,
+        &recipes,
+        &lookups,
+        &form.report.looked_for,
+        &form.report.missing,
+        &script,
+    );
+    let answer = match &source {
+        Source::System => {
+            let key = source.keyring().load(settings.provider).await;
+            gm_system::assistant::ask(&settings, key.as_deref(), &message, &source.places().cache)
+                .await
+        }
+        Source::Fake(dir) => {
+            let _ = std::fs::write(dir.join("assistant-fake/last-request.txt"), &message);
+            asst::parse_answer(
+                &std::fs::read_to_string(dir.join("assistant-fake/answer.json"))
+                    .unwrap_or_default(),
+            )
+        }
+    };
+    let answer = match answer {
+        Ok(a) => a,
+        Err(e) => {
+            status(&e, "error");
+            if let Some(b) = &form.ask {
+                b.set_sensitive(true);
+            }
+            return;
+        }
+    };
+    status("Checking the assistant's suggestions…", "dim-label");
+    let mut picked = Vec::new();
+    for s in answer.entries {
+        let (ok, note) = match s.action {
+            Action::Recipe => match index.recipes.get(&s.value) {
+                Some(r) => (true, format!("Gimbal recipe: {}", r.name)),
+                None => (false, "Gimbal has no such recipe, so it's left out.".into()),
+            },
+            Action::Package | Action::Library => match lookup_check(&source, &s.value).await {
+                Some(c) if c.free && !c.broken => (true, format!("Checked: {}", c.name)),
+                Some(c) if !c.free => (
+                    false,
+                    format!("{} isn't free software, so it's left out.", c.name),
+                ),
+                Some(c) => (
+                    false,
+                    format!("{} is marked broken, so it's left out.", c.name),
+                ),
+                None => (
+                    false,
+                    "Gimbal OS's software has no such package, so it's left out.".into(),
+                ),
+            },
+            Action::NotNeeded => (false, "Not needed on Gimbal OS.".into()),
+            Action::Unsupported => (false, "Gimbal can't set this up.".into()),
+        };
+        let title = match s.action {
+            Action::Recipe => format!("Recipe: {}", s.value),
+            Action::Package => format!("Package: {}", s.value),
+            Action::Library => format!("Libraries for prebuilt programs: {}", s.value),
+            Action::NotNeeded => "Not needed".to_string(),
+            Action::Unsupported => "Can't set up".to_string(),
+        };
+        let r = row(&title, &format!("{}\n{}\n{note}", s.line, s.why));
+        let check = if ok {
+            let c = gtk::CheckButton::new();
+            c.set_active(true);
+            r.add_prefix(&c);
+            r.set_activatable_widget(Some(&c));
+            let f = Rc::downgrade(form);
+            c.connect_toggled(move |_| {
+                if let Some(f) = f.upgrade() {
+                    f.dialog.set_response_enabled("install", f.any());
+                }
+            });
+            Some(c)
+        } else {
+            r.add_prefix(&gtk::Image::from_icon_name(match s.action {
+                Action::NotNeeded => "object-select-symbolic",
+                _ => "action-unavailable-symbolic",
+            }));
+            None
+        };
+        form.suggestion_list.append(&r);
+        picked.push(Picked {
+            suggestion: s,
+            check,
+            note,
+        });
+    }
+    form.suggestion_list.set_visible(!picked.is_empty());
+    *form.suggestions.borrow_mut() = picked;
+    status(
+        "The assistant's suggestions. Gimbal checked each package against Gimbal OS's software; untick any you don't want.",
+        "dim-label",
+    );
+    form.dialog.set_response_enabled("install", form.any());
+    if !form.report.installs_anything() {
+        form.dialog.set_response_label("install", "Set up");
+    }
 }
 
 /// What's left after the recipes: the home-folder part of the run.

@@ -9,6 +9,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde_json.workspace = true
 gm-core.workspace = true
 gio.workspace = true
 glib.workspace = true
@@ -21,3 +22,7 @@ name = "gm-apps"
 # Runs an install command in the sandbox from a terminal, for the build VM.
 [[example]]
 name = "gm-sandbox"
+
+# The assistant's lookup and request from a terminal, for the build VM.
+[[example]]
+name = "gm-assistant"

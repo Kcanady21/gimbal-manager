@@ -95,6 +95,13 @@ pub struct TranslatedApp {
     #[serde(default)]
     pub instead_of: String,
     pub debs: Vec<String>,
+    /// nixpkgs attributes the assistant picked (P6c3), checked by gimbald:
+    /// programs installed on the system...
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
+    /// ...and packages whose libraries go to nix-ld.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -225,17 +232,25 @@ impl Apps {
     pub fn upsert_translated(&mut self, app: TranslatedApp) {
         match self.translated.iter_mut().find(|t| t.id == app.id) {
             Some(old) => {
-                for d in app.debs {
-                    if !old.debs.contains(&d) {
-                        old.debs.push(d);
+                for (from, into) in [
+                    (app.debs, &mut old.debs),
+                    (app.packages, &mut old.packages),
+                    (app.libraries, &mut old.libraries),
+                ] {
+                    for d in from {
+                        if !into.contains(&d) {
+                            into.push(d);
+                        }
                     }
+                    into.sort();
                 }
-                old.debs.sort();
             }
             None => {
                 let mut app = app;
-                app.debs.sort();
-                app.debs.dedup();
+                for list in [&mut app.debs, &mut app.packages, &mut app.libraries] {
+                    list.sort();
+                    list.dedup();
+                }
                 self.translated.push(app);
                 self.translated.sort_by(|a, b| a.id.cmp(&b.id));
             }
@@ -347,6 +362,8 @@ mod tests {
             name: "demo".into(),
             instead_of: "demo.example/install.sh".into(),
             debs: debs.iter().map(|d| d.to_string()).collect(),
+            packages: vec![],
+            libraries: vec![],
         };
         apps.upsert_translated(t(&["jq", "git", "jq"]));
         apps.upsert_translated(t(&["libfuse3-4", "git"]));

@@ -4,6 +4,7 @@
 //! Gimbal Manager's Apps tab and the `gm-apps` example use it. No GTK.
 #![forbid(unsafe_code)]
 
+pub mod assistant;
 pub mod sandbox;
 
 use std::path::Path;
@@ -129,23 +130,24 @@ impl Client {
         .await
     }
 
-    /// Installs an install command's translated `apt-get install`
-    /// packages (P6c2), by Debian name.
+    /// Installs an install command's translated packages: Debian names
+    /// (P6c2) and nixpkgs attributes the assistant picked (P6c3), which
+    /// gimbald checks.
     pub async fn install_translated(
         &self,
-        id: &str,
-        name: &str,
-        instead_of: &str,
-        debs: &[String],
+        app: &gm_core::apps::TranslatedApp,
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
-        self.job(
-            "InstallTranslated",
-            Some((id, name, instead_of, debs.to_vec()).to_variant()),
-            None,
-            on,
+        let args = (
+            app.id.as_str(),
+            app.name.as_str(),
+            app.instead_of.as_str(),
+            app.debs.clone(),
+            app.packages.clone(),
+            app.libraries.clone(),
         )
-        .await
+            .to_variant();
+        self.job("InstallTranslated", Some(args), None, on).await
     }
 
     pub async fn remove(&self, id: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {

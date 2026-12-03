@@ -6,6 +6,7 @@
 //! gm-apps install-nixpkgs ATTR [DEB-NAME]
 //! gm-apps install-recipe ID [INSTEAD-OF]
 //! gm-apps install-translated ID NAME DEB...
+//! gm-apps install-attrs ID NAME ATTR...   (nixpkgs attributes, checked)
 //! gm-apps remove ID
 //! gm-apps apply
 //!
@@ -16,7 +17,19 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use gm_core::apps::TranslatedApp;
 use gm_system::{Client, Event};
+
+fn app(id: &str, name: &str, debs: Vec<String>, packages: Vec<String>) -> TranslatedApp {
+    TranslatedApp {
+        id: id.into(),
+        name: name.into(),
+        instead_of: String::new(),
+        debs,
+        packages,
+        libraries: vec![],
+    }
+}
 
 fn show(event: Event) {
     match event {
@@ -47,9 +60,17 @@ async fn run(args: Vec<String>) -> Result<bool, String> {
         ["install", file, url] => client.install_deb(Path::new(file), url, show).await?,
         ["install-nixpkgs", attr] => client.install_nixpkgs(attr, "", show).await?,
         ["install-nixpkgs", attr, deb] => client.install_nixpkgs(attr, deb, show).await?,
+        ["install-attrs", id, name, attrs @ ..] => {
+            let attrs: Vec<String> = attrs.iter().map(|d| d.to_string()).collect();
+            client
+                .install_translated(&app(id, name, vec![], attrs), show)
+                .await?
+        }
         ["install-translated", id, name, debs @ ..] => {
             let debs: Vec<String> = debs.iter().map(|d| d.to_string()).collect();
-            client.install_translated(id, name, "", &debs, show).await?
+            client
+                .install_translated(&app(id, name, debs, vec![]), show)
+                .await?
         }
         ["install-recipe", id] => client.install_recipe(id, "", show).await?,
         ["install-recipe", id, of] => client.install_recipe(id, of, show).await?,

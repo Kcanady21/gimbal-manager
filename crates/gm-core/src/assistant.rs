@@ -1,0 +1,601 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The assistant for install commands (gimbal-manager-prompts/
+//! SCOPE-APPS.md, P6c3): an opt-in AI model that suggests what to do with
+//! the recorded lines the fixed translator couldn't settle. This module is
+//! the part without I/O: the settings, the request (the lines, what Gimbal
+//! looked up, the script), the answer's required shape, and reading the
+//! answer back. gm-system sends it.
+//!
+//! The model never gets a tool and never writes code: Gimbal looks packages
+//! up first and lists the candidates, the model fills in a fixed list
+//! (recipe, package, library, not needed, unsupported), and every package it
+//! names is checked against Gimbal's own nixpkgs before anything is shown
+//! as installable. Only Debian paths are translated (A13).
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// Who answers. Each one fills in the same list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    /// Anthropic's Messages API (Claude).
+    #[default]
+    Anthropic,
+    /// OpenAI's API (ChatGPT models).
+    Openai,
+    /// Any OpenAI-compatible server: Ollama, Lemonade, llama.cpp, LM Studio.
+    Compatible,
+}
+
+impl Provider {
+    pub const ALL: [Provider; 3] = [Provider::Anthropic, Provider::Openai, Provider::Compatible];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "Claude (Anthropic API)",
+            Provider::Openai => "ChatGPT (OpenAI API)",
+            Provider::Compatible => "A local or other server (OpenAI-compatible)",
+        }
+    }
+
+    /// The keyring entry's name, and the settings file's value.
+    pub fn id(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "anthropic",
+            Provider::Openai => "openai",
+            Provider::Compatible => "compatible",
+        }
+    }
+
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "claude-opus-5-5",
+            Provider::Openai | Provider::Compatible => "",
+        }
+    }
+
+    /// Whether it needs an API key (a local server usually doesn't).
+    pub fn needs_key(self) -> bool {
+        !matches!(self, Provider::Compatible)
+    }
+}
+
+/// `~/.config/gimbal-manager/assistant.json`. The API key isn't here: it's
+/// in the desktop keyring.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Settings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub provider: Provider,
+    #[serde(default)]
+    pub model: String,
+    /// For `Compatible`: the server's base address, such as
+    /// `http://127.0.0.1:11434/v1`.
+    #[serde(default)]
+    pub endpoint: String,
+}
+
+impl Settings {
+    pub fn parse(text: Option<&str>) -> Settings {
+        text.and_then(|t| serde_json::from_str(t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut s = serde_json::to_string_pretty(self).expect("plain data");
+        s.push('\n');
+        s
+    }
+
+    pub fn model(&self) -> String {
+        if self.model.trim().is_empty() {
+            self.provider.default_model().to_string()
+        } else {
+            self.model.trim().to_string()
+        }
+    }
+
+    /// The address requests go to.
+    pub fn url(&self) -> String {
+        match self.provider {
+            Provider::Anthropic => "https://api.anthropic.com/v1/messages".into(),
+            Provider::Openai => "https://api.openai.com/v1/chat/completions".into(),
+            Provider::Compatible => {
+                let base = self.endpoint.trim().trim_end_matches('/');
+                if base.ends_with("/chat/completions") {
+                    base.to_string()
+                } else {
+                    format!("{base}/chat/completions")
+                }
+            }
+        }
+    }
+
+    /// The host part of `url()`.
+    pub fn host(&self) -> String {
+        let url = self.url();
+        let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+        let hostport = rest.split('/').next().unwrap_or(rest);
+        if let Some(inner) = hostport.strip_prefix('[') {
+            return inner.split(']').next().unwrap_or(inner).to_string();
+        }
+        hostport.split(':').next().unwrap_or(hostport).to_string()
+    }
+
+    /// Whether the requests stay on this computer.
+    pub fn is_local(&self) -> bool {
+        matches!(self.host().as_str(), "127.0.0.1" | "localhost" | "::1")
+    }
+
+    /// What's missing before it can be asked, in plain words.
+    pub fn problem(&self) -> Option<String> {
+        if self.model().is_empty() {
+            return Some("Choose a model on the Assistant page in Settings.".into());
+        }
+        if self.provider == Provider::Compatible {
+            let e = self.endpoint.trim();
+            if !(e.starts_with("http://") || e.starts_with("https://")) {
+                return Some(
+                    "Enter the server's address on the Assistant page in Settings, such as http://127.0.0.1:11434/v1."
+                        .into(),
+                );
+            }
+        }
+        None
+    }
+
+    /// The privacy line shown beside the provider.
+    pub fn privacy_line(&self) -> String {
+        if self.is_local() {
+            "This stays on this computer: the server runs here.".into()
+        } else {
+            format!(
+                "The script and what the sandbox recorded are sent to {}. No personal files are sent.",
+                self.host()
+            )
+        }
+    }
+}
+
+/// A nixpkgs package Gimbal found for a search term.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    pub attr: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// What Gimbal looked up for one term (a Debian package or a missing
+/// command), to show the model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lookup {
+    pub term: String,
+    pub candidates: Vec<Candidate>,
+}
+
+/// Search words for a Debian package name: the name itself, then without
+/// `lib`, `-dev`, `-bin`, `python3-` and a trailing version (`libgtk-4-dev`
+/// -> `gtk-4`, `gtk4`).
+pub fn search_terms(deb: &str) -> Vec<String> {
+    let mut out = vec![deb.to_string()];
+    let mut stem = deb.to_string();
+    for suffix in [
+        "-dev", "-bin", "-tools", "-utils", "-common", "-data", "t64",
+    ] {
+        if let Some(s) = stem.strip_suffix(suffix) {
+            stem = s.to_string();
+        }
+    }
+    if let Some(s) = stem.strip_prefix("python3-") {
+        stem = s.to_string();
+    }
+    if let Some(s) = stem.strip_prefix("lib")
+        && s.len() > 2
+    {
+        stem = s.to_string();
+    }
+    // A trailing ABI number: `gtk-4-1` -> `gtk-4`, `ssl3` -> `ssl`.
+    let trimmed = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '.');
+    for t in [stem.clone(), stem.replace('-', ""), trimmed.to_string()] {
+        if t.len() > 1 && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// The package names an `apt-get install` line asks for that the fixed
+/// translator didn't know (crate::translate leaves the whole line).
+pub fn apt_packages(line: &str) -> Vec<String> {
+    let cleaned: String = line.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
+    let words: Vec<&str> = cleaned
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let Some(tool) = words
+        .iter()
+        .position(|w| matches!(w.rsplit('/').next(), Some("apt" | "apt-get" | "aptitude")))
+    else {
+        return Vec::new();
+    };
+    let rest = &words[tool + 1..];
+    let Some(install) = rest.iter().position(|w| *w == "install") else {
+        return Vec::new();
+    };
+    rest[install + 1..]
+        .iter()
+        .filter(|w| !w.starts_with('-') && !w.starts_with('>') && !w.contains('/'))
+        .map(|w| w.split(['=', ':']).next().unwrap_or(w).to_string())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// What the model may say about a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// A verified recipe (value: its id).
+    Recipe,
+    /// A nixpkgs package installed system-wide (value: its attribute).
+    Package,
+    /// A nixpkgs package whose libraries go to nix-ld (value: attribute).
+    Library,
+    /// Gimbal OS doesn't need the line.
+    NotNeeded,
+    /// Gimbal can't do it (yet).
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestion {
+    /// The recorded line it's about, as given.
+    pub line: String,
+    pub action: Action,
+    /// The recipe id or the nixpkgs attribute; empty otherwise.
+    #[serde(default)]
+    pub value: String,
+    /// Why, in a short plain sentence.
+    #[serde(default)]
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub entries: Vec<Suggestion>,
+}
+
+/// The answer's required shape (structured output / JSON schema).
+pub fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "entries": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "line": { "type": "string" },
+                        "action": {
+                            "type": "string",
+                            "enum": ["recipe", "package", "library", "not_needed", "unsupported"]
+                        },
+                        "value": { "type": "string" },
+                        "why": { "type": "string" }
+                    },
+                    "required": ["line", "action", "value", "why"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["entries"],
+        "additionalProperties": false
+    })
+}
+
+pub const SYSTEM_PROMPT: &str = "You help Gimbal OS, a desktop Linux built on NixOS, install apps whose vendors only give a shell install script for Debian or Ubuntu. Gimbal ran the script once in a sandbox and recorded the lines that would change the system (they were not run). Some lines are already handled. For each line you are given, choose exactly one action:\n\
+- recipe: one of Gimbal's verified recipes covers it (value: the recipe id from the list).\n\
+- package: a nixpkgs package provides the program it installs (value: the nixpkgs attribute). It is installed system-wide.\n\
+- library: a nixpkgs package provides the shared libraries it installs, for prebuilt programs (value: the nixpkgs attribute). They are made available through nix-ld.\n\
+- not_needed: Gimbal OS doesn't need this line (for example apt repository or key setup, apt-get update, or tools every Gimbal OS has).\n\
+- unsupported: none of the above fits, or you are not sure.\n\
+Rules: pick package and library attributes from the candidates Gimbal looked up whenever one fits; Gimbal checks every attribute against its own nixpkgs and drops any that doesn't exist, isn't free software, or is marked broken. Never invent recipe ids. Prefer unsupported over guessing. An apt-get install line may list several packages: give one entry per package, repeating the line. Keep each why to one short plain sentence. Answer only with the JSON object.";
+
+/// The request's user message: the lines, the recipes, what Gimbal looked
+/// up, what the script checked and the script itself (cut to 40 KB).
+pub fn user_message(
+    lines: &[String],
+    recipes: &[(String, String)],
+    lookups: &[Lookup],
+    looked_for: &[String],
+    missing: &[String],
+    script: &str,
+) -> String {
+    let mut script = script.to_string();
+    if script.len() > 40_000 {
+        let cut = (0..=40_000)
+            .rev()
+            .find(|i| script.is_char_boundary(*i))
+            .unwrap_or(0);
+        script.truncate(cut);
+        script.push_str("\n… (cut)");
+    }
+    let body = json!({
+        "lines_to_translate": lines,
+        "recipes": recipes.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
+        "package_lookups": lookups,
+        "commands_the_script_tried_that_gimbal_os_lacks": missing,
+        "what_the_script_checked": looked_for,
+    });
+    format!(
+        "{}\n\nThe script:\n```sh\n{}\n```",
+        serde_json::to_string_pretty(&body).expect("plain data"),
+        script
+    )
+}
+
+/// The models that take Anthropic's server-side fallback (`"default"`).
+fn takes_fallbacks(model: &str) -> bool {
+    model.starts_with("claude-opus-5-5")
+        || model.starts_with("claude-sonnet-5-5")
+        || model.starts_with("claude-fable-5")
+}
+
+/// The HTTP request: extra headers (besides the key's) and the body.
+pub fn request(settings: &Settings, user: &str) -> (Vec<(String, String)>, Value) {
+    let model = settings.model();
+    match settings.provider {
+        Provider::Anthropic => {
+            let mut headers = vec![("anthropic-version".to_string(), "2026-10-21".to_string())];
+            let mut body = json!({
+                "model": model,
+                "max_tokens": 16000,
+                "system": SYSTEM_PROMPT,
+                "messages": [{ "role": "user", "content": user }],
+                "output_config": { "format": { "type": "json_schema", "schema": schema() } }
+            });
+            if takes_fallbacks(&model) {
+                headers.push((
+                    "anthropic-beta".into(),
+                    "server-side-fallback-2026-07-01".into(),
+                ));
+                body["fallbacks"] = json!("default");
+            }
+            (headers, body)
+        }
+        Provider::Openai | Provider::Compatible => (
+            Vec::new(),
+            json!({
+                "model": model,
+                "messages": [
+                    { "role": "system", "content": SYSTEM_PROMPT },
+                    { "role": "user", "content": user }
+                ],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": { "name": "gimbal_translation", "strict": true, "schema": schema() }
+                }
+            }),
+        ),
+    }
+}
+
+/// The header that carries the key, as `name: value`.
+pub fn key_header(provider: Provider, key: &str) -> String {
+    match provider {
+        Provider::Anthropic => format!("x-api-key: {key}"),
+        Provider::Openai | Provider::Compatible => format!("Authorization: Bearer {key}"),
+    }
+}
+
+/// Reads the provider's reply into the list.
+pub fn parse_reply(provider: Provider, body: &str) -> Result<Answer, String> {
+    let v: Value = serde_json::from_str(body)
+        .map_err(|_| "The assistant's reply wasn't readable.".to_string())?;
+    if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
+        return Err(format!("The assistant's service said: {msg}"));
+    }
+    let text = match provider {
+        Provider::Anthropic => {
+            if v.get("stop_reason").and_then(Value::as_str) == Some("refusal") {
+                return Err("The assistant declined to answer.".into());
+            }
+            if v.get("stop_reason").and_then(Value::as_str) == Some("max_tokens") {
+                return Err("The assistant's answer was too long and got cut off.".into());
+            }
+            v.get("content")
+                .and_then(Value::as_array)
+                .and_then(|blocks| {
+                    blocks
+                        .iter()
+                        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                        .filter_map(|b| b.get("text").and_then(Value::as_str))
+                        .next_back()
+                })
+                .map(str::to_string)
+        }
+        Provider::Openai | Provider::Compatible => v
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    }
+    .ok_or("The assistant's reply had no answer in it.")?;
+    parse_answer(&text)
+}
+
+/// The list itself, also from a model that wrapped it in a ``` block.
+pub fn parse_answer(text: &str) -> Result<Answer, String> {
+    let t = text.trim();
+    let t = t
+        .strip_prefix("```json")
+        .or_else(|| t.strip_prefix("```"))
+        .map(|r| r.trim_end().trim_end_matches("```"))
+        .unwrap_or(t);
+    serde_json::from_str(t.trim())
+        .map_err(|_| "The assistant didn't answer in the required form.".to_string())
+}
+
+/// The Nix expression `nix eval --apply` runs on a package: its name, and
+/// whether it's free software and not marked broken. Reading `meta` never
+/// builds anything. gm-system's lookup and gimbald's check both use it.
+pub const CHECK_EXPR: &str = "p: { name = p.name or \"\"; free = builtins.all (l: l.free or true) (if builtins.isList (p.meta.license or []) then p.meta.license or [] else [ (p.meta.license or {}) ]); broken = p.meta.broken or false; }";
+
+/// A nixpkgs attribute Gimbal will look at: letters, digits and `-_.+`,
+/// dotted paths allowed, nothing that could be Nix code.
+pub fn plain_attr(attr: &str) -> bool {
+    !attr.is_empty()
+        && attr.len() <= 100
+        && !attr.starts_with('.')
+        && !attr.ends_with('.')
+        && !attr.contains("..")
+        && attr
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_and_say_where_things_go() {
+        let s = Settings::parse(None);
+        assert!(!s.enabled);
+        assert_eq!(s.model(), "claude-opus-5-5");
+        assert_eq!(s.host(), "api.anthropic.com");
+        assert!(!s.is_local());
+        assert!(s.privacy_line().contains("sent to api.anthropic.com"));
+        let local = Settings {
+            enabled: true,
+            provider: Provider::Compatible,
+            model: "qwen3".into(),
+            endpoint: "http://127.0.0.1:11434/v1/".into(),
+        };
+        assert_eq!(local.url(), "http://127.0.0.1:11434/v1/chat/completions");
+        assert!(local.is_local());
+        assert!(local.privacy_line().contains("stays on this computer"));
+        assert_eq!(Settings::parse(Some(&local.to_json())), local);
+        let no_model = Settings {
+            provider: Provider::Openai,
+            ..Settings::default()
+        };
+        assert!(no_model.problem().unwrap().contains("model"));
+        let bad = Settings {
+            provider: Provider::Compatible,
+            model: "m".into(),
+            endpoint: "file:///etc".into(),
+            ..Settings::default()
+        };
+        assert!(bad.problem().unwrap().contains("address"));
+        assert_eq!(
+            Settings {
+                endpoint: "http://[::1]:8080/v1".into(),
+                provider: Provider::Compatible,
+                ..Settings::default()
+            }
+            .host(),
+            "::1"
+        );
+    }
+
+    #[test]
+    fn debian_names_give_search_words() {
+        assert_eq!(search_terms("nginx"), ["nginx"]);
+        let t = search_terms("libgtk-4-dev");
+        assert!(t.contains(&"gtk-4".to_string()) && t.contains(&"gtk4".to_string()));
+        assert!(search_terms("python3-requests").contains(&"requests".to_string()));
+        assert!(search_terms("libssl3t64").contains(&"ssl".to_string()));
+        assert_eq!(
+            apt_packages(
+                "sudo -E sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y nginx libfoo1=2.0 >/dev/null'"
+            ),
+            ["nginx", "libfoo1"]
+        );
+        assert!(apt_packages("sudo mv a b").is_empty());
+    }
+
+    #[test]
+    fn requests_carry_the_schema_and_keys_go_in_a_header() {
+        let s = Settings::default();
+        let (headers, body) = request(&s, "hi");
+        assert_eq!(body["model"], "claude-opus-5-5");
+        assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+        assert_eq!(body["fallbacks"], "default");
+        assert!(headers.iter().any(|(k, _)| k == "anthropic-beta"));
+        assert!(!body.to_string().contains("x-api-key"));
+        assert_eq!(key_header(Provider::Anthropic, "k"), "x-api-key: k");
+        let o = Settings {
+            provider: Provider::Openai,
+            model: "gpt-x".into(),
+            ..Settings::default()
+        };
+        let (h, b) = request(&o, "hi");
+        assert!(h.is_empty());
+        assert_eq!(b["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(key_header(Provider::Openai, "k"), "Authorization: Bearer k");
+    }
+
+    #[test]
+    fn replies_are_read_from_each_provider() {
+        let list = r#"{"entries":[{"line":"sudo apt-get install -y nginx","action":"package","value":"nginx","why":"nixpkgs has nginx."}]}"#;
+        let anthropic = json!({
+            "content": [
+                {"type": "thinking", "thinking": ""},
+                {"type": "text", "text": list}
+            ],
+            "stop_reason": "end_turn"
+        })
+        .to_string();
+        let a = parse_reply(Provider::Anthropic, &anthropic).unwrap();
+        assert_eq!(a.entries[0].action, Action::Package);
+        assert_eq!(a.entries[0].value, "nginx");
+        let openai =
+            json!({"choices": [{"message": {"content": format!("```json\n{list}\n```")}}]})
+                .to_string();
+        assert_eq!(parse_reply(Provider::Compatible, &openai).unwrap(), a);
+        let refusal = json!({"content": [], "stop_reason": "refusal"}).to_string();
+        assert!(parse_reply(Provider::Anthropic, &refusal).is_err());
+        let error = json!({"error": {"message": "invalid x-api-key"}}).to_string();
+        assert!(
+            parse_reply(Provider::Anthropic, &error)
+                .unwrap_err()
+                .contains("invalid x-api-key")
+        );
+        assert!(parse_answer("not json").is_err());
+    }
+
+    #[test]
+    fn only_plain_attributes_are_looked_at() {
+        assert!(plain_attr("nginx"));
+        assert!(plain_attr("python3Packages.requests"));
+        assert!(plain_attr("gtk4"));
+        assert!(!plain_attr("a; rm -rf /"));
+        assert!(!plain_attr("x.${y}"));
+        assert!(!plain_attr("../x"));
+        assert!(!plain_attr(""));
+    }
+
+    #[test]
+    fn the_message_holds_the_lines_and_cuts_long_scripts() {
+        let m = user_message(
+            &["sudo apt-get install -y nginx".into()],
+            &[("docker".into(), "Docker".into())],
+            &[Lookup {
+                term: "nginx".into(),
+                candidates: vec![Candidate {
+                    attr: "nginx".into(),
+                    version: "1.29".into(),
+                    description: "web server".into(),
+                }],
+            }],
+            &[],
+            &["apt-get".into()],
+            &"x".repeat(50_000),
+        );
+        assert!(m.contains("lines_to_translate") && m.contains("\"nginx\""));
+        assert!(m.contains("… (cut)"));
+        assert!(m.len() < 45_000);
+    }
+}

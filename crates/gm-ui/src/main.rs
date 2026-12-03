@@ -3,6 +3,7 @@
 //! prompts/SCOPE.md). M1 has the Settings tab with the Wi-Fi page.
 
 mod apps_page;
+mod assistant_page;
 mod sandbox_ui;
 mod wifi_page;
 mod window;

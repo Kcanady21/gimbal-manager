@@ -237,6 +237,7 @@ dependencies = [
  "glib",
  "gm-core",
  "gm-system",
+ "serde_json",
 ]
 
 [[package]]
@@ -337,6 +338,7 @@ dependencies = [
  "gio",
  "glib",
  "gm-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -350,6 +352,7 @@ dependencies = [
  "gm-system",
  "gtk4",
  "libadwaita",
+ "serde_json",
 ]
 
 [[package]]

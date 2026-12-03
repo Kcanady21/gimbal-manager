@@ -76,6 +76,7 @@ impl Setup {
             .env("GIMBALD_GCROOTS", dir.join("gcroots"))
             .env("GIMBALD_REBUILD", fixture("fake-nixos-rebuild"))
             .env("GIMBALD_NIX_STORE", fixture("fake-nix-store"))
+            .env("GIMBALD_NIX", fixture("fake-nix"))
             .env("GIMBALD_NIX_INDEX", fixture("nixpkgs-apps.json"))
             .spawn()
             .expect("gimbald");
@@ -326,6 +327,27 @@ fn the_nixos_version_installs_only_from_the_index_and_removes() {
     assert!(s.apps().nixpkgs.is_empty());
 }
 
+fn t(
+    id: &str,
+    debs: &[&str],
+    packages: &[&str],
+    libraries: &[&str],
+) -> gm_core::apps::TranslatedApp {
+    let v = |x: &[&str]| x.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+    gm_core::apps::TranslatedApp {
+        id: id.into(),
+        name: id.trim_start_matches("command-").into(),
+        instead_of: if id == "command-demo" {
+            "demo.example/install.sh".into()
+        } else {
+            String::new()
+        },
+        debs: v(debs),
+        packages: v(packages),
+        libraries: v(libraries),
+    }
+}
+
 #[test]
 fn a_recipe_is_set_up_for_the_caller_and_taken_off_again() {
     let s = Setup::new("recipe");
@@ -363,13 +385,9 @@ fn a_recipe_is_set_up_for_the_caller_and_taken_off_again() {
 #[test]
 fn translated_packages_install_only_known_debian_names() {
     let s = Setup::new("translated");
-    let debs = |v: &[&str]| v.iter().map(|d| d.to_string()).collect::<Vec<_>>();
     let outcome = s.with(async |c| {
         c.install_translated(
-            "command-demo",
-            "demo",
-            "demo.example/install.sh",
-            &debs(&["git", "libfuse3-4", "libc6"]),
+            &t("command-demo", &["git", "libfuse3-4", "libc6"], &[], &[]),
             |_| {},
         )
         .await
@@ -377,19 +395,23 @@ fn translated_packages_install_only_known_debian_names() {
     });
     assert!(outcome.ok, "{}", outcome.message);
     let apps = s.apps();
-    let t = apps.translated("command-demo").unwrap();
-    assert_eq!(t.debs, ["git", "libfuse3-4"], "base names aren't recorded");
-    assert_eq!(t.instead_of, "demo.example/install.sh");
+    let got = apps.translated("command-demo").unwrap();
+    assert_eq!(
+        got.debs,
+        ["git", "libfuse3-4"],
+        "base names aren't recorded"
+    );
+    assert_eq!(got.instead_of, "demo.example/install.sh");
 
     let refused = s.with(async |c| {
-        c.install_translated("command-x", "x", "", &debs(&["git", "evil"]), |_| {})
+        c.install_translated(&t("command-x", &["git", "evil"], &[], &[]), |_| {})
             .await
             .unwrap()
     });
     assert!(!refused.ok);
     assert!(refused.message.contains("evil"));
     let bad_id = s.with(async |c| {
-        c.install_translated("vscode", "x", "", &debs(&["git"]), |_| {})
+        c.install_translated(&t("vscode", &["git"], &[], &[]), |_| {})
             .await
             .unwrap()
     });
@@ -398,6 +420,45 @@ fn translated_packages_install_only_known_debian_names() {
     let removed = s.with(async |c| c.remove("command-demo", |_| {}).await.unwrap());
     assert!(removed.ok, "{}", removed.message);
     assert!(s.apps().translated.is_empty());
+}
+
+#[test]
+fn the_assistants_picks_are_checked_against_nixpkgs() {
+    let s = Setup::new("attrs");
+    let strs = |v: &[&str]| v.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+    let ok = s.with(async |c| {
+        c.install_translated(&t("command-web", &[], &["nginx"], &["gtk4"]), |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(ok.ok, "{}", ok.message);
+    let got = s.apps().translated("command-web").unwrap().clone();
+    assert_eq!(
+        (got.packages, got.libraries),
+        (strs(&["nginx"]), strs(&["gtk4"]))
+    );
+    for (attr, says) in [
+        ("unfreeapp", "isn't free software"),
+        ("brokenapp", "marked broken"),
+        ("madeup", "has no package"),
+        ("x; rm -rf /", "isn't a package name"),
+    ] {
+        let refused = s.with(async |c| {
+            c.install_translated(&t("command-x", &[], &[attr], &[]), |_| {})
+                .await
+                .unwrap()
+        });
+        assert!(!refused.ok, "{attr}");
+        assert!(
+            refused.message.contains(says),
+            "{attr}: {}",
+            refused.message
+        );
+    }
+    assert!(
+        s.apps().translated("command-x").is_none(),
+        "nothing written"
+    );
 }
 
 #[test]

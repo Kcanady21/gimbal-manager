@@ -614,13 +614,9 @@ pub enum Job {
         name: String,
         instead_of: String,
     },
-    /// An install command's translated `apt-get install` packages (P6c2).
-    Translated {
-        id: String,
-        name: String,
-        instead_of: String,
-        debs: Vec<String>,
-    },
+    /// An install command's translated packages: Debian names (P6c2) and
+    /// the assistant's checked nixpkgs picks (P6c3).
+    Translated(TranslatedApp),
     Remove(String),
 }
 
@@ -633,7 +629,7 @@ impl Job {
             Job::Deb(_, p) => format!("Installing {}", p.control.package),
             Job::Nix { name, .. } => format!("Installing {name}"),
             Job::Recipe { name, .. } => format!("Setting up {name}"),
-            Job::Translated { name, .. } => format!("Installing the packages {name} needs"),
+            Job::Translated(t) => format!("Installing the packages {} needs", t.name),
             Job::Remove(id) => format!("Removing {id}"),
         }
     }
@@ -750,16 +746,7 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
             attr, instead_of, ..
         } => client.install_nixpkgs(attr, instead_of, on).await,
         Job::Recipe { id, instead_of, .. } => client.install_recipe(id, instead_of, on).await,
-        Job::Translated {
-            id,
-            name,
-            instead_of,
-            debs,
-        } => {
-            client
-                .install_translated(id, name, instead_of, debs, on)
-                .await
-        }
+        Job::Translated(t) => client.install_translated(t, on).await,
         Job::Remove(id) => client.remove(id, on).await,
     }
 }
@@ -830,21 +817,11 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: format!("Set up {name}."),
             }
         }
-        Job::Translated {
-            id,
-            name,
-            instead_of,
-            debs,
-        } => {
-            apps.upsert_translated(TranslatedApp {
-                id: id.clone(),
-                name: name.clone(),
-                instead_of: instead_of.clone(),
-                debs: debs.clone(),
-            });
+        Job::Translated(t) => {
+            apps.upsert_translated(t.clone());
             Outcome {
                 ok: true,
-                message: format!("Installed the packages {name} needs."),
+                message: format!("Installed the packages {} needs.", t.name),
             }
         }
         Job::Remove(id) => {

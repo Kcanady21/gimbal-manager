@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod apps;
+pub mod assistant;
 pub mod command;
 pub mod deb;
 pub mod failure;

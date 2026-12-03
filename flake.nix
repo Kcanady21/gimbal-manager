@@ -25,9 +25,10 @@
         doCheck = false;
         # The Apps tab's preview reads .deb files with dpkg-deb, unprivileged.
         # Install commands run in a bubblewrap sandbox, with curl and wget
-        # for the scripts (they're on the sandbox's PATH too).
+        # for the scripts (they're on the sandbox's PATH too). The assistant
+        # (P6c3) sends requests with curl and keeps its key with secret-tool.
         preFixup = ''
-          gappsWrapperArgs+=(--prefix PATH : "${lib.makeBinPath [ pkgs.dpkg pkgs.bubblewrap pkgs.curl pkgs.wget pkgs.bashInteractive ]}")
+          gappsWrapperArgs+=(--prefix PATH : "${lib.makeBinPath [ pkgs.dpkg pkgs.bubblewrap pkgs.curl pkgs.wget pkgs.bashInteractive pkgs.libsecret ]}")
         '';
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \
@@ -63,6 +64,17 @@
       });
       # The same for the sandbox (crates/gm-system/examples/gm-sandbox.rs);
       # it gets the app's PATH (bubblewrap, curl, wget, bash).
+      # And for the assistant's lookup and request (gm-assistant).
+      gm-assistant = gimbal-manager.overrideAttrs (old: {
+        pname = "gm-assistant";
+        cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-assistant" ];
+        postInstall = "";
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 "$(find target -path '*/release/examples/gm-assistant' -type f | head -1)" "$out/bin/gm-assistant"
+          runHook postInstall
+        '';
+      });
       gm-sandbox = gimbal-manager.overrideAttrs (old: {
         pname = "gm-sandbox";
         cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-sandbox" ];
@@ -78,7 +90,7 @@
       packages.${system} = {
         inherit gimbal-manager;
         # Test drivers for the build VM; not installed anywhere.
-        inherit gm-apps gm-sandbox;
+        inherit gm-apps gm-sandbox gm-assistant;
         default = gimbal-manager;
       };
       nixosModules.default = import ./nix/gimbald.nix { gimbalManager = gimbal-manager; };
