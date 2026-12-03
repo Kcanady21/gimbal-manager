@@ -24,8 +24,10 @@
         # The UI tests need a display; scripts/check.sh runs them.
         doCheck = false;
         # The Apps tab's preview reads .deb files with dpkg-deb, unprivileged.
+        # Install commands run in a bubblewrap sandbox, with curl and wget
+        # for the scripts (they're on the sandbox's PATH too).
         preFixup = ''
-          gappsWrapperArgs+=(--prefix PATH : "${pkgs.dpkg}/bin")
+          gappsWrapperArgs+=(--prefix PATH : "${lib.makeBinPath [ pkgs.dpkg pkgs.bubblewrap pkgs.curl pkgs.wget pkgs.bashInteractive ]}")
         '';
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \
@@ -59,10 +61,24 @@
           runHook postInstall
         '';
       });
+      # The same for the sandbox (crates/gm-system/examples/gm-sandbox.rs);
+      # it gets the app's PATH (bubblewrap, curl, wget, bash).
+      gm-sandbox = gimbal-manager.overrideAttrs (old: {
+        pname = "gm-sandbox";
+        cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-sandbox" ];
+        postInstall = "";
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 "$(find target -path '*/release/examples/gm-sandbox' -type f | head -1)" "$out/bin/gm-sandbox"
+          runHook postInstall
+        '';
+      });
     in
     {
       packages.${system} = {
         inherit gimbal-manager;
+        # Test drivers for the build VM; not installed anywhere.
+        inherit gm-apps gm-sandbox;
         default = gimbal-manager;
       };
       nixosModules.default = import ./nix/gimbald.nix { gimbalManager = gimbal-manager; };

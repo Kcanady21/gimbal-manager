@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The sandbox run of an install command, on the Apps tab
+//! (gimbal-manager-prompts/SCOPE-APPS.md, P6b): the run with its output,
+//! the review of what it did, Install (copying exactly the reviewed files),
+//! and the "Installed by command" and "Found in your home folder" lists.
+//! gm-system does the work; nothing here needs root.
+//!
+//! With `Source::Fake(dir)` the home folder is `dir/home`, and a run copies
+//! `dir/sandbox-fixture` (gm-system's `fake_run`) instead of starting
+//! bubblewrap.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gm_core::homeapps::HomeApp;
+use gm_core::sandbox::{Distro, Ending, Report};
+use gm_system::sandbox::{self as sb, Control, Places, Work};
+
+use crate::apps_page::{AppsPage, Source, present, set_note, small};
+
+/// The run's dialog, for the handlers and the tests.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct RunForm {
+    pub dialog: adw::AlertDialog,
+    pub log: gtk::TextBuffer,
+}
+
+/// The review of a finished run.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct ReviewForm {
+    pub dialog: adw::AlertDialog,
+    pub work: Work,
+    pub report: Report,
+    pub name: String,
+    /// One per `report.shell`.
+    pub shell: Vec<gtk::CheckButton>,
+    pub distro: adw::ComboRow,
+}
+
+impl Source {
+    pub fn places(&self) -> Places {
+        match self {
+            Source::System => Places::user(),
+            Source::Fake(dir) => Places {
+                home: dir.join("home"),
+                data: dir.join("data"),
+                cache: dir.join("cache"),
+            },
+        }
+    }
+}
+
+/// Starts a sandbox run of `command`, showing it the given Linux.
+pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
+    set_note(page, "", false);
+    let places = page.source.places();
+    let work = match sb::prepare(&places, command, distro) {
+        Ok(w) => w,
+        Err(e) => return set_note(page, &e, true),
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading("Trying the installer in a sandbox")
+        .body(format!(
+            "It runs in a throwaway home folder, with the rest of the system read-only and a fake sudo. Nothing on your computer changes yet. It can use the internet.{}",
+            if distro == Distro::ThisSystem {
+                String::new()
+            } else {
+                format!("\n\nThe script is told this is {}.", distro.label())
+            }
+        ))
+        .close_response("stop")
+        .prefer_wide_layout(true)
+        .build();
+    let bar = gtk::ProgressBar::new();
+    let log = gtk::TextBuffer::new(None);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.append(&bar);
+    content.append(&output_view(&log, false));
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("stop", "Stop");
+    dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
+    let control: Rc<Control> = Rc::default();
+    let form = Rc::new(RunForm {
+        dialog: dialog.clone(),
+        log: log.clone(),
+    });
+    let c = control.clone();
+    dialog.connect_response(Some("stop"), move |_, _| c.stop());
+    page.run.replace(Some(form.clone()));
+    let pulse = glib::timeout_add_local(Duration::from_millis(150), move || {
+        bar.pulse();
+        glib::ControlFlow::Continue
+    });
+    present(page, &dialog);
+
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let l = form.log.clone();
+        let on_line = move |line: &str| append(&l, line);
+        let result = match &p.source {
+            Source::System => sb::run(&work, &places, control, on_line).await,
+            Source::Fake(dir) => fake(&work, &dir.join("sandbox-fixture"), on_line).await,
+        };
+        pulse.remove();
+        p.run.replace(None);
+        form.dialog.force_close();
+        match result {
+            Ok((ending, output)) => {
+                let w = work.clone();
+                let pl = places.clone();
+                let report = gio::spawn_blocking(move || {
+                    let _ = std::fs::write(w.dir.join("output"), &output);
+                    sb::collect(&w, &pl, ending, &output)
+                })
+                .await;
+                match report {
+                    Ok(report) => show_review(&p, work, report),
+                    Err(_) => {
+                        sb::discard(&places, &work);
+                        set_note(&p, "Reading what the installer did failed.", true);
+                    }
+                }
+            }
+            Err(e) => {
+                sb::discard(&places, &work);
+                set_note(&p, &e, true);
+            }
+        }
+    });
+}
+
+async fn fake(
+    work: &Work,
+    fixture: &std::path::Path,
+    mut on_line: impl FnMut(&str),
+) -> Result<(Ending, String), String> {
+    on_line("Downloading the installer...");
+    glib::timeout_future(Duration::from_millis(20)).await;
+    let output = sb::fake_run(work, fixture)?;
+    for line in output.lines() {
+        on_line(line);
+    }
+    Ok((Ending::Finished, output))
+}
+
+fn append(log: &gtk::TextBuffer, line: &str) {
+    let mut end = log.end_iter();
+    log.insert(&mut end, line);
+    log.insert(&mut end, "\n");
+    // Keep the view to the last few thousand lines.
+    if log.line_count() > 4000 {
+        let mut start = log.start_iter();
+        let mut cut = log.iter_at_line(1000).unwrap_or(log.end_iter());
+        log.delete(&mut start, &mut cut);
+    }
+}
+
+fn output_view(buffer: &gtk::TextBuffer, wrap_in_expander: bool) -> gtk::Widget {
+    let view = gtk::TextView::builder()
+        .buffer(buffer)
+        .editable(false)
+        .monospace(true)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .min_content_height(160)
+        .build();
+    // Follow the output as it comes.
+    let adj = scroller.vadjustment();
+    buffer.connect_changed(move |_| {
+        let a = adj.clone();
+        glib::idle_add_local_once(move || a.set_value(a.upper()));
+    });
+    if wrap_in_expander {
+        gtk::Expander::builder()
+            .label("Details")
+            .child(&scroller)
+            .build()
+            .upcast()
+    } else {
+        scroller.upcast()
+    }
+}
+
+fn heading(text: &str) -> gtk::Label {
+    let l = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .margin_top(6)
+        .build();
+    l.add_css_class("heading");
+    l
+}
+
+fn boxed() -> gtk::ListBox {
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list
+}
+
+fn row(title: &str, subtitle: &str) -> adw::ActionRow {
+    adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .subtitle_lines(0)
+        .use_markup(false)
+        .build()
+}
+
+fn mono(text: &str, css: &str) -> gtk::Label {
+    let l = small(text, css);
+    l.add_css_class("monospace");
+    l.set_selectable(true);
+    l
+}
+
+fn ending_sentence(report: &Report) -> String {
+    match report.ending {
+        Ending::Finished => "The installer finished in the sandbox.".into(),
+        Ending::Failed(code) => format!(
+            "The installer stopped with an error (code {code}), so what it left may be incomplete. The output is under Details."
+        ),
+        Ending::TimedOut => format!(
+            "The installer was stopped after {} minutes, so what it left may be incomplete.",
+            sb::TIME_LIMIT.as_secs() / 60
+        ),
+        Ending::Stopped => "You stopped the installer, so what it left may be incomplete.".into(),
+    }
+}
+
+/// Whether the script seems to want another Linux.
+fn wants_other_linux(report: &Report) -> bool {
+    const TOOLS: &[&str] = &[
+        "apt", "apt-get", "dpkg", "dnf", "yum", "rpm", "zypper", "pacman",
+    ];
+    report
+        .looked_for
+        .iter()
+        .any(|l| l.starts_with("Which Linux"))
+        || report.missing.iter().any(|m| TOOLS.contains(&m.as_str()))
+}
+
+/// The review: what the run did, what Install copies, and what Gimbal
+/// can't do yet.
+pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
+    let link = gm_core::command::parse(&work.command)
+        .urls
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    let name = gm_core::sandbox::app_name(&report, &link);
+    let places = page.source.places();
+    let installs = report.installs_anything();
+    let dialog = adw::AlertDialog::builder()
+        .heading(if installs {
+            format!("Install “{name}”?")
+        } else {
+            "The installer didn't install anything here".to_string()
+        })
+        .body(ending_sentence(&report))
+        .default_response(if installs { "install" } else { "cancel" })
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+
+    if installs || !report.commands.is_empty() || !report.groups.is_empty() {
+        content.append(&heading("What it installs in your home folder"));
+        let list = boxed();
+        for c in &report.commands {
+            list.append(&row(
+                &format!("Command: {}", c.name),
+                &format!("~/{}", c.path),
+            ));
+        }
+        for m in &report.menu_entries {
+            list.append(&row("Menu entry", &format!("~/{m}")));
+        }
+        for g in &report.groups {
+            list.append(&row(
+                &format!("~/{}", g.folder),
+                &format!(
+                    "{} {} · {}",
+                    g.files,
+                    if g.files == 1 { "file" } else { "files" },
+                    gm_core::sandbox::human_size(g.bytes)
+                ),
+            ));
+        }
+        if list.first_child().is_some() {
+            content.append(&list);
+        }
+    }
+    if report.temporary > 0 {
+        content.append(&small(
+            &format!(
+                "It also left {} temporary {} in ~/.cache, which aren't copied.",
+                report.temporary,
+                if report.temporary == 1 {
+                    "file"
+                } else {
+                    "files"
+                }
+            ),
+            "dim-label",
+        ));
+    }
+    if !report.replaces.is_empty() {
+        let list: Vec<String> = report.replaces.iter().map(|p| format!("~/{p}")).collect();
+        content.append(&small(
+            &format!(
+                "Install replaces {} you already have: {}",
+                if list.len() == 1 { "a file" } else { "files" },
+                list.join(", ")
+            ),
+            "warning",
+        ));
+    }
+
+    let mut shell = Vec::new();
+    if !report.shell.is_empty() {
+        content.append(&heading("Changes to your shell's start-up files"));
+        let list = boxed();
+        for edit in &report.shell {
+            let check = gtk::CheckButton::new();
+            // On by default where you have that file (your shell reads it).
+            check.set_active(places.home.join(&edit.file).exists());
+            let r = row(&format!("Add to ~/{}", edit.file), &edit.lines.join("\n"));
+            r.add_prefix(&check);
+            r.set_activatable_widget(Some(&check));
+            list.append(&r);
+            shell.push(check);
+        }
+        content.append(&list);
+        content.append(&small(
+            "Gimbal adds these lines at the end of the file in a marked block, and Remove takes them out again.",
+            "dim-label",
+        ));
+    }
+
+    if !report.downloads.is_empty() {
+        content.append(&heading("What it downloaded"));
+        let list = boxed();
+        for d in &report.downloads {
+            list.append(&row(&d.url, &saved_where(&d.to)));
+        }
+        content.append(&list);
+    }
+
+    let cant =
+        !report.system_lines.is_empty() || !report.missing.is_empty() || !report.outside.is_empty();
+    if cant {
+        content.append(&heading("What Gimbal can't do yet"));
+        if !report.system_lines.is_empty() {
+            content.append(&small(
+                "These lines need the system changed. They were written down, not run: Gimbal never runs install scripts as root. A later Gimbal Manager will turn them into NixOS settings.",
+                "warning",
+            ));
+            content.append(&mono(&report.system_lines.join("\n"), "dim-label"));
+        }
+        if !report.missing.is_empty() {
+            content.append(&small(
+                &format!(
+                    "It tried to run {}, which {} on this system.",
+                    report.missing.join(", "),
+                    if report.missing.len() == 1 {
+                        "isn't"
+                    } else {
+                        "aren't"
+                    }
+                ),
+                "warning",
+            ));
+        }
+        if !report.outside.is_empty() {
+            content.append(&small(
+                "It tried to write outside your home folder, which the sandbox doesn't allow:",
+                "warning",
+            ));
+            content.append(&mono(&report.outside.join("\n"), "dim-label"));
+        }
+    }
+    if !report.looked_for.is_empty() {
+        let list = small(&report.looked_for.join("\n"), "dim-label");
+        list.set_margin_start(12);
+        content.append(
+            &gtk::Expander::builder()
+                .label("What it checked")
+                .child(&list)
+                .build(),
+        );
+    }
+
+    // Show the script another Linux and run it again.
+    let labels: Vec<&str> = Distro::ALL.iter().map(|d| d.label()).collect();
+    let distro = adw::ComboRow::builder()
+        .title("Tell the script this is")
+        .model(&gtk::StringList::new(&labels))
+        .selected(
+            Distro::ALL
+                .iter()
+                .position(|d| *d == report.distro)
+                .unwrap_or(0) as u32,
+        )
+        .build();
+    if report.distro == Distro::ThisSystem && wants_other_linux(&report) && !installs {
+        content.append(&small(
+            "It may only support some other Linux versions. Run it again telling it this is Ubuntu or Fedora to see what it would do there.",
+            "accent",
+        ));
+    }
+    let list = boxed();
+    list.append(&distro);
+    list.set_margin_top(6);
+    content.append(&list);
+
+    let out = gtk::TextBuffer::new(None);
+    let script = report
+        .downloads
+        .iter()
+        .find(|d| !d.capture.is_empty())
+        .map(|d| d.capture.clone());
+    let mut details = String::new();
+    if let Some(script) = &script {
+        details.push_str("── The script ──\n");
+        details.push_str(script);
+        details.push_str("\n── What it printed ──\n");
+    }
+    details.push_str(&std::fs::read_to_string(work.dir.join("output")).unwrap_or_default());
+    out.set_text(&details);
+    let details = output_view(&out, true);
+    if matches!(report.ending, Ending::Failed(_))
+        && let Some(e) = details.downcast_ref::<gtk::Expander>()
+    {
+        e.set_expanded(true);
+    }
+    content.append(&details);
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&content)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(460)
+        .build();
+    dialog.set_extra_child(Some(&scroller));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("again", "Run again");
+    dialog.add_response("install", "Install");
+    dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("install", installs);
+
+    let form = Rc::new(ReviewForm {
+        dialog: dialog.clone(),
+        work,
+        report,
+        name,
+        shell,
+        distro,
+    });
+    let p = page.clone();
+    let f = form.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.review.replace(None);
+        match response {
+            "install" => install(&p, &f),
+            "again" => {
+                sb::discard(&places, &f.work);
+                let d = Distro::ALL
+                    .get(f.distro.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
+                start(&p, &f.work.command, d);
+            }
+            _ => sb::discard(&places, &f.work),
+        }
+    });
+    page.review.replace(Some(form));
+    present(page, &dialog);
+}
+
+fn saved_where(to: &str) -> String {
+    match to {
+        "passed on" => "Not saved: passed straight to the script or the next command".into(),
+        "into the next command" => "Not saved: passed straight to the next command".into(),
+        "/dev/null" => "Not saved: it only checked the link".into(),
+        "nowhere (nothing came back)" => "Nothing came back".into(),
+        t => format!("Saved to {t}"),
+    }
+}
+
+fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
+    let places = page.source.places();
+    let (work, report, name) = (form.work.clone(), form.report.clone(), form.name.clone());
+    let shell: Vec<bool> = form.shell.iter().map(|c| c.is_active()).collect();
+    let any_shell = shell.iter().any(|b| *b);
+    let p = page.clone();
+    page.install.set_sensitive(false);
+    glib::spawn_future_local(async move {
+        let pl = places.clone();
+        let w = work.clone();
+        let result = gio::spawn_blocking(move || sb::install(&pl, &w, &report, &name, &shell))
+            .await
+            .unwrap_or_else(|_| Err("Installing failed.".into()));
+        sb::discard(&places, &work);
+        p.install.set_sensitive(true);
+        match result {
+            Ok(app) => {
+                let more = if any_shell {
+                    " Open a new terminal to use it."
+                } else {
+                    ""
+                };
+                set_note(
+                    &p,
+                    &format!("Installed {} in your home folder.{more}", app.name),
+                    false,
+                );
+            }
+            Err(e) => set_note(&p, &e, true),
+        }
+        crate::apps_page::refresh(&p);
+    });
+}
+
+/// The "Installed by command" and "Found in your home folder" lists.
+pub fn refresh_home(page: &Rc<AppsPage>) {
+    let places = page.source.places();
+    for list in [&page.home_list, &page.found_list] {
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+    }
+    let record = match sb::read_record(&places) {
+        Ok(r) => r,
+        Err(e) => {
+            set_note(page, &e, true);
+            Default::default()
+        }
+    };
+    for app in &record.apps {
+        page.home_list.append(&home_row(page, app));
+    }
+    page.home_group.set_visible(!record.apps.is_empty());
+    let found = sb::found_in_home(&places, &record);
+    for (name, file) in &found {
+        let r = row(
+            name,
+            &format!("~/.local/share/applications/{file} · not installed by Gimbal"),
+        );
+        r.add_prefix(&gtk::Image::from_icon_name(
+            "application-x-executable-symbolic",
+        ));
+        page.found_list.append(&r);
+    }
+    page.found_group.set_visible(!found.is_empty());
+}
+
+fn home_row(page: &Rc<AppsPage>, app: &HomeApp) -> adw::ActionRow {
+    let r = adw::ActionRow::builder()
+        .title(&app.name)
+        .subtitle(format!(
+            "From a command · {} {} in your home folder{}",
+            app.files.len(),
+            if app.files.len() == 1 {
+                "file"
+            } else {
+                "files"
+            },
+            if app.installed.is_empty() {
+                String::new()
+            } else {
+                format!(" · installed {}", app.installed)
+            }
+        ))
+        .tooltip_text(&app.command)
+        .use_markup(false)
+        .build();
+    r.add_prefix(&gtk::Image::from_icon_name("utilities-terminal-symbolic"));
+    let button = gtk::Button::builder()
+        .label("Remove")
+        .valign(gtk::Align::Center)
+        .build();
+    button.set_widget_name(&format!("remove-home-{}", app.id));
+    let p = page.clone();
+    let app = app.clone();
+    button.connect_clicked(move |_| confirm_remove(&p, &app));
+    r.add_suffix(&button);
+    r
+}
+
+fn confirm_remove(page: &Rc<AppsPage>, app: &HomeApp) {
+    let shell: Vec<String> = app.shell.iter().map(|s| format!("~/{}", s.file)).collect();
+    let lines = if shell.is_empty() {
+        String::new()
+    } else {
+        format!(", and its lines in {}", shell.join(" and "))
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Remove “{}”?", app.name))
+        .body(format!(
+            "This deletes the {} {} Gimbal copied into your home folder{lines}. Files the app made later, like its settings, stay.",
+            app.files.len(),
+            if app.files.len() == 1 { "file" } else { "files" }
+        ))
+        .default_response("cancel")
+        .close_response("cancel")
+        .build();
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("remove", "Remove");
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    let p = page.clone();
+    let id = app.id.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.remove_home.replace(None);
+        if response != "remove" {
+            return;
+        }
+        match sb::remove(&p.source.places(), &id) {
+            Ok(app) => set_note(&p, &format!("Removed {}.", app.name), false),
+            Err(e) => set_note(&p, &e, true),
+        }
+        refresh_home(&p);
+    });
+    page.remove_home.replace(Some(dialog.clone()));
+    present(page, &dialog);
+}

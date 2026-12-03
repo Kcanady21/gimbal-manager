@@ -586,9 +586,9 @@ fn a_known_installer_offers_its_nixos_version() {
     );
     assert_eq!(choice.key, "claude.ai/install.sh");
     assert!(choice.use_nix.is_active());
-    // The vendor's installer can't run yet: the button copies the command.
+    // The vendor's installer goes to the sandbox first.
     choice.use_vendor.set_active(true);
-    assert_eq!(choice.dialog.response_label("install"), "Copy the command");
+    assert_eq!(choice.dialog.response_label("install"), "Continue");
     choice.use_nix.set_active(true);
     assert_eq!(choice.dialog.response_label("install"), "Install");
     choice.dialog.emit_by_name::<()>("response", &[&"install"]);
@@ -601,37 +601,205 @@ fn a_known_installer_offers_its_nixos_version() {
     );
 }
 
+/// What the fake sandbox run leaves: a command, a link to it, a shell
+/// line, a cache file, and the record of a sudo line and a download.
+fn sandbox_fixture(dir: &std::path::Path) {
+    let fx = dir.join("sandbox-fixture");
+    let home = fx.join("home");
+    std::fs::create_dir_all(home.join(".demo/bin")).unwrap();
+    std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+    std::fs::create_dir_all(home.join(".cache")).unwrap();
+    let demo = home.join(".demo/bin/demo");
+    std::fs::write(&demo, "#!/bin/sh\necho demo\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&demo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(
+        dir.join("home/.demo/bin/demo"),
+        home.join(".local/bin/demo"),
+    )
+    .unwrap();
+    std::fs::write(home.join(".cache/junk"), "x").unwrap();
+    std::fs::write(
+        home.join(".bashrc"),
+        "export PATH=\"$HOME/.demo/bin:$PATH\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fx.join("events"),
+        "download\x1fdownload-1\x1fcurl\x1f-fsSL\x1fhttps://demo.example/install.sh\nroot\x1fsudo\x1fapt-get\x1finstall\x1f-y\x1flibfoo\nmissing\x1fapt-get\n",
+    )
+    .unwrap();
+    std::fs::write(fx.join("trace"), "+ . /etc/os-release\n+ uname -m\n").unwrap();
+    std::fs::write(fx.join("output"), "Installing demo...\nDone.\n").unwrap();
+    // The real home already has a .bashrc.
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    std::fs::write(dir.join("home/.bashrc"), "alias ll='ls -l'\n").unwrap();
+}
+
+fn review(ui: &Ui) -> Rc<crate::sandbox_ui::ReviewForm> {
+    settle("the review", || ui.apps.review.borrow().is_some());
+    ui.apps.review.borrow().clone().unwrap()
+}
+
+fn home_titles(ui: &Ui) -> Vec<String> {
+    rows(&ui.apps.home_list)
+        .iter()
+        .map(|r| r.title().to_string())
+        .collect()
+}
+
 #[gtk::test]
-fn choosing_the_vendors_installer_copies_the_command() {
+fn choosing_the_vendors_installer_runs_the_sandbox() {
     let (ui, _, dir) = window_with_apps("cmd-vendor", "no-device\n");
     std::fs::write(dir.join("nixpkgs-apps.json"), COMMAND_INDEX).unwrap();
+    sandbox_fixture(&dir);
     command_dialog(&ui, "curl -fsSL https://claude.ai/install.sh | bash");
     let choice = ui.apps.command_choice.borrow().clone().unwrap();
     choice.use_vendor.set_active(true);
     choice.dialog.emit_by_name::<()>("response", &[&"install"]);
-    assert!(ui.apps.progress.borrow().is_none(), "nothing installs");
-    assert!(ui.apps.note.label().starts_with("Copied the command."));
+    assert!(ui.apps.progress.borrow().is_none(), "no rebuild");
+    let form = review(&ui);
+    assert_eq!(
+        form.work.command,
+        "curl -fsSL https://claude.ai/install.sh | bash"
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(!form.work.dir.exists(), "the run is deleted");
     assert!(gm_system::installed(&dir).unwrap().nixpkgs.is_empty());
+    assert!(!dir.join("home/.demo").exists());
 }
 
 #[gtk::test]
-fn an_unknown_installer_says_so_and_mentions_sudo() {
+fn an_unknown_installer_is_offered_the_sandbox_and_mentions_sudo() {
     let (ui, _, dir) = window_with_apps("cmd-unknown", "no-device\n");
     std::fs::write(dir.join("nixpkgs-apps.json"), COMMAND_INDEX).unwrap();
     command_dialog(&ui, "curl -sSL https://get.example.com | sudo sh");
     assert!(ui.apps.command_choice.borrow().is_none());
-    let unknown = ui
-        .apps
-        .unknown
-        .borrow()
-        .clone()
-        .expect("the not-known dialog");
+    let unknown = ui.apps.unknown.borrow().clone().expect("the sandbox offer");
     assert_eq!(
         unknown.heading().unwrap(),
-        "Gimbal doesn't know this installer yet"
+        "Try this installer in a sandbox?"
     );
-    assert!(unknown.body().contains("in a sandbox first"));
+    assert!(unknown.body().contains("Nothing on your computer changes"));
     assert!(unknown.body().contains("This one uses sudo"));
     unknown.emit_by_name::<()>("response", &[&"copy"]);
     assert_eq!(ui.apps.note.label(), "Copied the command.");
+}
+
+#[gtk::test]
+fn a_sandbox_run_is_reviewed_installed_listed_and_removed() {
+    let (ui, _, dir) = window_with_apps("sandbox", "no-device\n");
+    sandbox_fixture(&dir);
+    command_dialog(&ui, "curl -fsSL https://demo.example/install.sh | bash");
+    let offer = ui.apps.unknown.borrow().clone().unwrap();
+    offer.emit_by_name::<()>("response", &[&"sandbox"]);
+    let form = review(&ui);
+    assert_eq!(form.dialog.heading().unwrap(), "Install “demo”?");
+    assert!(form.dialog.is_response_enabled("install"));
+    let r = &form.report;
+    assert_eq!(r.commands.len(), 2);
+    assert_eq!(r.system_lines, ["sudo apt-get install -y libfoo"]);
+    assert_eq!(r.missing, ["apt-get"]);
+    assert_eq!(r.downloads[0].url, "https://demo.example/install.sh");
+    assert_eq!(r.temporary, 1);
+    // The .bashrc line is on, since the real home has a .bashrc.
+    assert_eq!(form.shell.len(), 1);
+    assert!(form.shell[0].is_active());
+    assert!(!dir.join("home/.demo").exists(), "nothing installed yet");
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    settle("the install", || {
+        ui.apps.note.label().starts_with("Installed")
+    });
+    assert_eq!(
+        ui.apps.note.label(),
+        "Installed demo in your home folder. Open a new terminal to use it."
+    );
+    assert!(!form.work.dir.exists(), "the run is deleted");
+    let home = dir.join("home");
+    assert!(home.join(".demo/bin/demo").is_file());
+    assert!(home.join(".local/bin/demo").is_symlink());
+    assert!(!home.join(".cache").exists());
+    let rc = std::fs::read_to_string(home.join(".bashrc")).unwrap();
+    assert!(
+        rc.starts_with("alias ll='ls -l'\n") && rc.contains("# Added by Gimbal Manager for demo")
+    );
+    assert!(ui.apps.home_group.is_visible());
+    assert_eq!(home_titles(&ui), ["demo"]);
+
+    // Remove deletes exactly what was copied.
+    std::fs::write(home.join(".demo/settings"), "mine").unwrap();
+    let row = rows(&ui.apps.home_list).remove(0);
+    find_button(row.upcast_ref(), "remove-home-demo")
+        .expect("the Remove button")
+        .emit_clicked();
+    let confirm = ui.apps.remove_home.borrow().clone().unwrap();
+    assert!(confirm.body().contains("its lines in ~/.bashrc"));
+    confirm.emit_by_name::<()>("response", &[&"remove"]);
+    assert_eq!(ui.apps.note.label(), "Removed demo.");
+    assert!(!home.join(".demo/bin/demo").exists());
+    assert!(!home.join(".local/bin/demo").exists());
+    assert!(home.join(".demo/settings").exists());
+    assert_eq!(
+        std::fs::read_to_string(home.join(".bashrc")).unwrap(),
+        "alias ll='ls -l'\n"
+    );
+    assert!(!ui.apps.home_group.is_visible());
+}
+
+fn find_button(w: &gtk::Widget, name: &str) -> Option<gtk::Button> {
+    if w.widget_name() == name {
+        return w.clone().downcast().ok();
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if let Some(b) = find_button(&c, name) {
+            return Some(b);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+#[gtk::test]
+fn a_run_again_shows_the_script_another_linux() {
+    let (ui, _, dir) = window_with_apps("sandbox-again", "no-device\n");
+    sandbox_fixture(&dir);
+    crate::sandbox_ui::start(
+        &ui.apps,
+        "curl -fsSL https://demo.example/install.sh | bash",
+        gm_core::sandbox::Distro::ThisSystem,
+    );
+    let first = review(&ui);
+    assert_eq!(first.report.distro, gm_core::sandbox::Distro::ThisSystem);
+    first.distro.set_selected(1);
+    first.dialog.emit_by_name::<()>("response", &[&"again"]);
+    assert!(!first.work.dir.exists());
+    settle("the second review", || {
+        ui.apps
+            .review
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| f.report.distro == gm_core::sandbox::Distro::Ubuntu)
+    });
+    let second = ui.apps.review.borrow().clone().unwrap();
+    assert_eq!(second.distro.selected(), 1);
+    second.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn menu_entries_gimbal_didnt_install_are_listed_without_remove() {
+    let (ui, _, dir) = window_with_apps("found", "no-device\n");
+    let apps = dir.join("home/.local/share/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(
+        apps.join("zed.desktop"),
+        "[Desktop Entry]\nName=Zed\nExec=zed\n",
+    )
+    .unwrap();
+    crate::apps_page::refresh(&ui.apps);
+    assert!(ui.apps.found_group.is_visible());
+    let found = rows(&ui.apps.found_list);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title(), "Zed");
+    assert!(find_button(found[0].upcast_ref(), "remove-home-zed").is_none());
 }

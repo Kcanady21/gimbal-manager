@@ -4,6 +4,8 @@
 //! Gimbal Manager's Apps tab and the `gm-apps` example use it. No GTK.
 #![forbid(unsafe_code)]
 
+pub mod sandbox;
+
 use std::path::Path;
 
 use gio::prelude::*;

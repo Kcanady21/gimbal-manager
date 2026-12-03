@@ -17,3 +17,7 @@ async-channel.workspace = true
 # A terminal driver for gimbald, for the build VM.
 [[example]]
 name = "gm-apps"
+
+# Runs an install command in the sandbox from a terminal, for the build VM.
+[[example]]
+name = "gm-sandbox"

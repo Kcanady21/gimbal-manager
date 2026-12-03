@@ -99,6 +99,15 @@ pub struct AppsPage {
     pub apps: RefCell<Apps>,
     pub preview: RefCell<Option<Rc<PreviewForm>>>,
     pub progress: RefCell<Option<Rc<ProgressForm>>>,
+    /// Install commands run in the sandbox (P6b): the run, its review, and
+    /// the apps they installed.
+    pub run: RefCell<Option<Rc<crate::sandbox_ui::RunForm>>>,
+    pub review: RefCell<Option<Rc<crate::sandbox_ui::ReviewForm>>>,
+    pub home_group: adw::PreferencesGroup,
+    pub home_list: gtk::ListBox,
+    pub found_group: adw::PreferencesGroup,
+    pub found_list: gtk::ListBox,
+    pub remove_home: RefCell<Option<adw::AlertDialog>>,
 }
 
 pub fn build(source: Source) -> Rc<AppsPage> {
@@ -139,6 +148,26 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     group.add(&list);
     let root = adw::PreferencesPage::new();
     root.add(&group);
+    let home_list = gtk::ListBox::new();
+    home_list.add_css_class("boxed-list");
+    home_list.set_selection_mode(gtk::SelectionMode::None);
+    let home_group = adw::PreferencesGroup::builder()
+        .title("Installed by command")
+        .description("Installed into your home folder from an install command. Remove deletes exactly the files Gimbal copied in.")
+        .visible(false)
+        .build();
+    home_group.add(&home_list);
+    root.add(&home_group);
+    let found_list = gtk::ListBox::new();
+    found_list.add_css_class("boxed-list");
+    found_list.set_selection_mode(gtk::SelectionMode::None);
+    let found_group = adw::PreferencesGroup::builder()
+        .title("Found in your home folder")
+        .description("Menu entries Gimbal didn't install, for example from an installer run in a terminal. Gimbal doesn't know their files, so it can't remove them.")
+        .visible(false)
+        .build();
+    found_group.add(&found_list);
+    root.add(&found_group);
 
     let page = Rc::new(AppsPage {
         root,
@@ -154,6 +183,13 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         apps: RefCell::default(),
         preview: RefCell::default(),
         progress: RefCell::default(),
+        run: RefCell::default(),
+        review: RefCell::default(),
+        home_group,
+        home_list,
+        found_group,
+        found_list,
+        remove_home: RefCell::default(),
     });
     let p = page.clone();
     page.install.connect_clicked(move |b| choose_file(&p, b));
@@ -163,7 +199,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     page
 }
 
-fn set_note(page: &AppsPage, text: &str, error: bool) {
+pub(crate) fn set_note(page: &AppsPage, text: &str, error: bool) {
     page.note.set_label(text);
     page.note.set_visible(!text.is_empty());
     if error {
@@ -193,6 +229,7 @@ pub fn refresh(page: &Rc<AppsPage>) {
     let any = !apps.debs.is_empty() || !apps.nixpkgs.is_empty();
     page.list.set_visible(any);
     page.empty.set_visible(!any);
+    crate::sandbox_ui::refresh_home(page);
 }
 
 /// "Anthropic PBC <support@anthropic.com>" -> "Anthropic PBC".
@@ -316,7 +353,7 @@ fn detail_row(title: &str, value: &str) -> adw::ActionRow {
     row
 }
 
-fn small(text: &str, css: &str) -> gtk::Label {
+pub(crate) fn small(text: &str, css: &str) -> gtk::Label {
     let label = gtk::Label::builder()
         .label(text)
         .wrap(true)
@@ -476,7 +513,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
 /// Presents a dialog over the window, once the window is on screen: a
 /// double-clicked .deb can start Gimbal Manager, and a dialog presented
 /// before its window maps never shows (seen on first launch).
-fn present(page: &AppsPage, dialog: &adw::AlertDialog) {
+pub(crate) fn present(page: &AppsPage, dialog: &adw::AlertDialog) {
     let Some(window) = page.root.root().and_downcast::<gtk::Window>() else {
         dialog.present(None::<&gtk::Widget>);
         return;
@@ -817,7 +854,7 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
     let vendor_row = adw::ActionRow::builder()
         .title("The vendor's installer")
         .subtitle(format!(
-            "Installs into your home folder from {key}. {updates}Gimbal Manager can't run install scripts yet: this copies the command so you can run it in a terminal."
+            "Installs into your home folder from {key}. {updates}Gimbal runs it in a sandbox first and shows you what it would install."
         ))
         .subtitle_lines(0)
         .use_markup(false)
@@ -829,7 +866,7 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
     content.append(&choice);
     if gm_core::command::parse(&command).uses_sudo {
         content.append(&small(
-            "This command uses sudo. Gimbal never runs install scripts as root, and parts of it that change the system won't work on Gimbal OS.",
+            "This command uses sudo. Gimbal never runs install scripts as root: the parts that need it are written down, not run.",
             "warning",
         ));
     }
@@ -841,11 +878,7 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
     use_nix.connect_toggled(move |b| {
         d.set_response_label(
             "install",
-            if b.is_active() {
-                "Install"
-            } else {
-                "Copy the command"
-            },
+            if b.is_active() { "Install" } else { "Continue" },
         );
     });
     let form = Rc::new(CommandChoice {
@@ -874,12 +907,7 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
                 },
             );
         } else {
-            copy(&f.command);
-            set_note(
-                &p,
-                "Copied the command. Paste it into a terminal to run the vendor's installer.",
-                false,
-            );
+            crate::sandbox_ui::start(&p, &f.command, gm_core::sandbox::Distro::ThisSystem);
         }
     });
     page.command_choice.replace(Some(form));
@@ -889,25 +917,33 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
 fn show_unknown_command(page: &Rc<AppsPage>, command: String) {
     let parsed = gm_core::command::parse(&command);
     let mut body = String::from(
-        "Gimbal doesn't know this installer yet. A later Gimbal Manager will run unknown install scripts in a sandbox first and show you what they would do.\n\nUntil then you can run it in a terminal yourself. Installers that only put a program in your home folder usually work; ones that use sudo or apt don't, because Gimbal OS isn't Debian or Ubuntu.",
+        "Gimbal doesn't know this installer, so it runs it once in a sandbox first: a throwaway home folder, the rest of the system read-only, and a fake sudo that only writes down what it's asked. Nothing on your computer changes until you've seen what it did and chosen Install.\n\nThe script can use the internet while it runs.",
     );
     if parsed.uses_sudo {
-        body.push_str("\n\nThis one uses sudo, so it probably expects a different Linux.");
+        body.push_str("\n\nThis one uses sudo, so it probably expects a different Linux. The parts that need root are written down, not run.");
     }
     let dialog = adw::AlertDialog::builder()
-        .heading("Gimbal doesn't know this installer yet")
+        .heading("Try this installer in a sandbox?")
         .body(body)
-        .default_response("close")
-        .close_response("close")
+        .default_response("sandbox")
+        .close_response("cancel")
         .build();
+    dialog.add_response("cancel", "Cancel");
     dialog.add_response("copy", "Copy the command");
-    dialog.add_response("close", "Close");
+    dialog.add_response("sandbox", "Try it in a sandbox");
+    dialog.set_response_appearance("sandbox", adw::ResponseAppearance::Suggested);
     let p = page.clone();
     dialog.connect_response(None, move |_, response| {
         p.unknown.replace(None);
-        if response == "copy" {
-            copy(&command);
-            set_note(&p, "Copied the command.", false);
+        match response {
+            "copy" => {
+                copy(&command);
+                set_note(&p, "Copied the command.", false);
+            }
+            "sandbox" => {
+                crate::sandbox_ui::start(&p, &command, gm_core::sandbox::Distro::ThisSystem)
+            }
+            _ => {}
         }
     });
     page.unknown.replace(Some(dialog.clone()));

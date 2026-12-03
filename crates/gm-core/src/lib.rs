@@ -6,6 +6,8 @@ pub mod apps;
 pub mod command;
 pub mod deb;
 pub mod failure;
+pub mod homeapps;
 pub mod nixindex;
+pub mod sandbox;
 pub mod settings;
 pub mod wifi;
