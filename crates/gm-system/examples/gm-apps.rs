@@ -5,6 +5,10 @@
 //! gm-apps install FILE [URL]
 //! gm-apps remove ID
 //! gm-apps apply
+//!
+//! With GM_APPS_SESSION=1 it talks to a gimbald on the session bus (a test
+//! gimbald started with --test-session); GM_APPS_CONFIG_DIR sets where
+//! `list` reads apps.json (default /etc/nixos).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -21,12 +25,20 @@ fn show(event: Event) {
 async fn run(args: Vec<String>) -> Result<bool, String> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     if let ["list"] = a.as_slice() {
-        for d in gm_system::installed(Path::new("/etc/nixos"))?.debs {
+        let dir = std::env::var("GM_APPS_CONFIG_DIR").unwrap_or_else(|_| "/etc/nixos".into());
+        for d in gm_system::installed(Path::new(&dir))?.debs {
             println!("{} {} ({:?}) {}", d.id, d.version, d.mode, d.summary);
         }
         return Ok(true);
     }
-    let client = Client::system().await?;
+    let client = if std::env::var_os("GM_APPS_SESSION").is_some() {
+        let bus = gio::bus_get_future(gio::BusType::Session)
+            .await
+            .map_err(|e| e.to_string())?;
+        Client::on(bus)
+    } else {
+        Client::system().await?
+    };
     let outcome = match a.as_slice() {
         ["install", file] => client.install_deb(Path::new(file), "", show).await?,
         ["install", file, url] => client.install_deb(Path::new(file), url, show).await?,
