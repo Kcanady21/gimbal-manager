@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The main window: a tab switcher in the header (scope G1; only Settings in
+//! M1) and, in Settings, a sidebar of pages (only Wi-Fi in M1).
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gm_network::Source;
+
+use crate::wifi_page::{self, WifiPage};
+
+/// The see-through window that Mango blurs, as in Gimbal Files, Gimbal Text
+/// and the installer, and a little more room in the rows.
+const STYLE: &str = "
+window.gimbal-manager.background { background-color: alpha(@window_bg_color, 0.85); }
+window.gimbal-manager headerbar { background: transparent; box-shadow: none; }
+window.gimbal-manager .navigation-sidebar { background: transparent; }
+window.gimbal-manager .boxed-list { background-color: alpha(@card_bg_color, 0.7); }
+window.gimbal-manager row.network { min-height: 56px; }
+";
+
+// `tabs` and `wifi` are read by the tests; the app itself only shows the window.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Ui {
+    pub window: adw::ApplicationWindow,
+    pub tabs: adw::ViewStack,
+    pub wifi: Rc<WifiPage>,
+}
+
+fn add_style() {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(STYLE);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+/// One row of the Settings sidebar.
+fn sidebar_row(icon: &str, title: &str) -> gtk::ListBoxRow {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    line.set_margin_top(10);
+    line.set_margin_bottom(10);
+    line.set_margin_start(6);
+    line.append(&gtk::Image::from_icon_name(icon));
+    line.append(&gtk::Label::new(Some(title)));
+    gtk::ListBoxRow::builder().child(&line).build()
+}
+
+pub fn build(app: &adw::Application, source: Source) -> Rc<Ui> {
+    add_style();
+    let wifi = wifi_page::build(source);
+
+    let pages = gtk::ListBox::new();
+    pages.add_css_class("navigation-sidebar");
+    let wifi_row = sidebar_row("network-wireless-symbolic", "Wi-Fi");
+    pages.append(&wifi_row);
+    pages.select_row(Some(&wifi_row));
+
+    let sidebar = adw::NavigationPage::builder()
+        .title("Settings")
+        .child(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&pages)
+                .build(),
+        )
+        .build();
+    let content = adw::NavigationPage::builder()
+        .title("Wi-Fi")
+        .tag("wifi")
+        .child(&wifi.root)
+        .build();
+    let split = adw::NavigationSplitView::builder()
+        .sidebar(&sidebar)
+        .content(&content)
+        .min_sidebar_width(200.0)
+        .max_sidebar_width(260.0)
+        .build();
+
+    let tabs = adw::ViewStack::new();
+    tabs.add_titled_with_icon(
+        &split,
+        Some("settings"),
+        "Settings",
+        "preferences-system-symbolic",
+    );
+    let switcher = adw::ViewSwitcher::builder()
+        .stack(&tabs)
+        .policy(adw::ViewSwitcherPolicy::Wide)
+        .build();
+    let header = adw::HeaderBar::builder().title_widget(&switcher).build();
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&tabs));
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Gimbal Manager")
+        .default_width(960)
+        .default_height(700)
+        .width_request(720)
+        .height_request(480)
+        .content(&view)
+        .build();
+    window.add_css_class("gimbal-manager");
+
+    // The page refreshes on a timer only while the window is shown.
+    let w = wifi.clone();
+    window.connect_map(move |_| wifi_page::start(&w));
+    let w = wifi.clone();
+    window.connect_unmap(move |_| wifi_page::stop(&w));
+
+    Rc::new(Ui { window, tabs, wifi })
+}

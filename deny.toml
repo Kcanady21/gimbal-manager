@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# cargo-deny configuration for Gimbal Manager, adapted from Gimbal Text's.
+
+[graph]
+targets = []
+
+[advisories]
+
+[licenses]
+allow = [
+    "GPL-3.0-or-later",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "ISC",
+    "BSD-3-Clause",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+# Only gi-ui may touch the toolkit; gm-core and gm-network stay toolkit-free.
+deny = [
+    { crate = "gtk4", wrappers = ["gm-ui", "libadwaita"], reason = "only gm-ui may use GTK" },
+    { crate = "gtk4-sys", wrappers = ["gtk4", "libadwaita-sys"], reason = "only gm-ui may use GTK" },
+    { crate = "gdk4", wrappers = ["gsk4", "gtk4", "libadwaita"], reason = "only gm-ui may use GDK" },
+    { crate = "gdk4-sys", wrappers = ["gdk4", "gsk4-sys", "gtk4-sys", "libadwaita-sys"], reason = "only gm-ui may use GDK" },
+    { crate = "gsk4", wrappers = ["gtk4"], reason = "only gm-ui may use GSK" },
+    { crate = "gsk4-sys", wrappers = ["gsk4", "gtk4-sys"], reason = "only gm-ui may use GSK" },
+    { crate = "libadwaita", wrappers = ["gm-ui"], reason = "only gm-ui may use libadwaita" },
+    { crate = "libadwaita-sys", wrappers = ["libadwaita"], reason = "only gm-ui may use libadwaita" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

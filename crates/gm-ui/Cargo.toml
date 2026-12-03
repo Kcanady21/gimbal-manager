@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "gm-ui"
+description = "Gimbal Manager: the GTK4 + libadwaita app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gimbal-manager"
+path = "src/main.rs"
+
+[dependencies]
+gm-core.workspace = true
+gm-network.workspace = true
+gtk.workspace = true
+adw.workspace = true
+gio.workspace = true
+glib.workspace = true

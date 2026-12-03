@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "gm-network"
+description = "Gimbal Manager: NetworkManager over D-Bus (GIO), without GTK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gm-core.workspace = true
+gio.workspace = true
+glib.workspace = true
+
+# A small command-line driver for the same code, for checking it against a
+# real NetworkManager (the build VM's hwsim radios) without a display.
+[[example]]
+name = "gm-wifi"
