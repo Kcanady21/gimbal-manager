@@ -15,6 +15,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gm_core::homeapps::HomeApp;
 use gm_core::sandbox::{Distro, Ending, Report};
+use gm_core::translate::{self, Translation};
 use gm_system::sandbox::{self as sb, Control, Places, Work};
 
 use crate::apps_page::{AppsPage, Source, present, set_note, small};
@@ -36,6 +37,10 @@ pub struct ReviewForm {
     /// One per `report.shell`.
     pub shell: Vec<gtk::CheckButton>,
     pub distro: adw::ComboRow,
+    /// The recorded system lines, sorted out (P6c1).
+    pub translation: Translation,
+    /// The recipes it calls for: id, name, and whether to set it up.
+    pub recipes: Vec<(String, String, gtk::CheckButton)>,
 }
 
 impl Source {
@@ -253,10 +258,19 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         .unwrap_or_default();
     let name = gm_core::sandbox::app_name(&report, &link);
     let places = page.source.places();
-    let installs = report.installs_anything();
+    let index = page.source.index();
+    let translation = translate::translate(&report.system_lines, &index);
+    let recipe_ids = translation.recipes();
+    let recipe_names: Vec<String> = recipe_ids
+        .iter()
+        .map(|id| index.recipes.get(id).map_or(id.clone(), |r| r.name.clone()))
+        .collect();
+    let installs = report.installs_anything() || !recipe_ids.is_empty();
     let dialog = adw::AlertDialog::builder()
-        .heading(if installs {
+        .heading(if report.installs_anything() {
             format!("Install “{name}”?")
+        } else if !recipe_ids.is_empty() {
+            format!("Set up {}?", recipe_names.join(" and "))
         } else {
             "The installer didn't install anything here".to_string()
         })
@@ -350,16 +364,76 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         content.append(&list);
     }
 
-    let cant =
-        !report.system_lines.is_empty() || !report.missing.is_empty() || !report.outside.is_empty();
+    // The system lines, sorted out: Gimbal's recipes first.
+    let mut recipes = Vec::new();
+    if !recipe_ids.is_empty() {
+        content.append(&heading("Changes to the system"));
+        let list = boxed();
+        for (id, rname) in recipe_ids.iter().zip(&recipe_names) {
+            let check = gtk::CheckButton::new();
+            check.set_active(true);
+            let changes = index
+                .recipes
+                .get(id)
+                .map(|r| r.changes.join(" · "))
+                .unwrap_or_default();
+            let r = row(&format!("{rname} · Gimbal recipe"), &changes);
+            r.add_prefix(&check);
+            r.set_activatable_widget(Some(&check));
+            list.append(&r);
+            recipes.push((id.clone(), rname.clone(), check));
+        }
+        content.append(&list);
+        content.append(&small(
+            "Gimbal sets these up with Gimbal OS settings instead of the lines below, which the script wrote for another Linux. Your password is asked for, and Remove undoes them.",
+            "dim-label",
+        ));
+        let replaced: Vec<&str> = recipe_ids
+            .iter()
+            .flat_map(|id| translation.covered_by(id))
+            .collect();
+        content.append(
+            &gtk::Expander::builder()
+                .label(format!(
+                    "The script's {} {} these replace",
+                    replaced.len(),
+                    if replaced.len() == 1 { "line" } else { "lines" }
+                ))
+                .child(&mono(&replaced.join("\n"), "dim-label"))
+                .build(),
+        );
+    }
+    let not_needed = translation.not_needed();
+    if !not_needed.is_empty() {
+        let text: Vec<String> = not_needed
+            .iter()
+            .map(|(line, why)| format!("{line}\n    → {why}"))
+            .collect();
+        content.append(
+            &gtk::Expander::builder()
+                .label(format!(
+                    "Not needed on Gimbal OS ({} {})",
+                    not_needed.len(),
+                    if not_needed.len() == 1 {
+                        "line"
+                    } else {
+                        "lines"
+                    }
+                ))
+                .child(&mono(&text.join("\n"), "dim-label"))
+                .build(),
+        );
+    }
+    let unknown = translation.unknown();
+    let cant = !unknown.is_empty() || !report.missing.is_empty() || !report.outside.is_empty();
     if cant {
         content.append(&heading("What Gimbal can't do yet"));
-        if !report.system_lines.is_empty() {
+        if !unknown.is_empty() {
             content.append(&small(
-                "These lines need the system changed. They were written down, not run: Gimbal never runs install scripts as root. A later Gimbal Manager will turn them into NixOS settings.",
+                "These lines need the system changed, and Gimbal doesn't know how to do that for them yet. They were written down, not run: Gimbal never runs install scripts as root.",
                 "warning",
             ));
-            content.append(&mono(&report.system_lines.join("\n"), "dim-label"));
+            content.append(&mono(&unknown.join("\n"), "dim-label"));
         }
         if !report.missing.is_empty() {
             content.append(&small(
@@ -448,7 +522,14 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
     dialog.set_extra_child(Some(&scroller));
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("again", "Run again");
-    dialog.add_response("install", "Install");
+    dialog.add_response(
+        "install",
+        if report.installs_anything() {
+            "Install"
+        } else {
+            "Set up"
+        },
+    );
     dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
     dialog.set_response_enabled("install", installs);
 
@@ -459,7 +540,20 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         name,
         shell,
         distro,
+        translation,
+        recipes,
     });
+    // Install needs something to do: files, or a recipe left on.
+    for (_, _, check) in &form.recipes {
+        let f = Rc::downgrade(&form);
+        check.connect_toggled(move |_| {
+            if let Some(f) = f.upgrade() {
+                let any =
+                    f.report.installs_anything() || f.recipes.iter().any(|(_, _, c)| c.is_active());
+                f.dialog.set_response_enabled("install", any);
+            }
+        });
+    }
     let p = page.clone();
     let f = form.clone();
     dialog.connect_response(None, move |_, response| {
@@ -491,15 +585,84 @@ fn saved_where(to: &str) -> String {
     }
 }
 
+/// Install: the chosen recipes through gimbald first (password, rebuild),
+/// one after another; the home-folder files only once they all worked.
 fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
+    let link = gm_core::command::parse(&form.work.command)
+        .urls
+        .first()
+        .map(|u| gm_core::command::normalize(u))
+        .unwrap_or_default();
+    let recipes: Vec<(String, String)> = form
+        .recipes
+        .iter()
+        .filter(|(_, _, c)| c.is_active())
+        .map(|(id, name, _)| (id.clone(), name.clone()))
+        .collect();
+    let copy = CopyStep {
+        work: form.work.clone(),
+        report: form.report.clone(),
+        name: form.name.clone(),
+        shell: form.shell.iter().map(|c| c.is_active()).collect(),
+    };
+    next_recipe(page, recipes, link, copy);
+}
+
+/// What's left after the recipes: the home-folder part of the run.
+struct CopyStep {
+    work: Work,
+    report: Report,
+    name: String,
+    shell: Vec<bool>,
+}
+
+fn next_recipe(
+    page: &Rc<AppsPage>,
+    mut recipes: Vec<(String, String)>,
+    link: String,
+    copy: CopyStep,
+) {
+    if recipes.is_empty() {
+        return copy_home(page, copy);
+    }
+    let (id, name) = recipes.remove(0);
+    let job = crate::apps_page::Job::Recipe {
+        id,
+        name,
+        instead_of: link.clone(),
+    };
+    crate::apps_page::run_then(
+        page,
+        job,
+        Some(Box::new(move |p, ok| {
+            if ok {
+                next_recipe(p, recipes, link, copy);
+            } else {
+                // The system part failed and was put back; nothing is
+                // copied either.
+                sb::discard(&p.source.places(), &copy.work);
+            }
+        })),
+    );
+}
+
+fn copy_home(page: &Rc<AppsPage>, copy: CopyStep) {
     let places = page.source.places();
-    let (work, report, name) = (form.work.clone(), form.report.clone(), form.name.clone());
-    let shell: Vec<bool> = form.shell.iter().map(|c| c.is_active()).collect();
-    let any_shell = shell.iter().any(|b| *b);
+    if !copy.report.installs_anything() {
+        sb::discard(&places, &copy.work);
+        return;
+    }
+    let any_shell = copy.shell.iter().any(|b| *b);
     let p = page.clone();
     page.install.set_sensitive(false);
     glib::spawn_future_local(async move {
         let pl = places.clone();
+        let CopyStep {
+            work,
+            report,
+            name,
+            shell,
+        } = copy;
         let w = work.clone();
         let result = gio::spawn_blocking(move || sb::install(&pl, &w, &report, &name, &shell))
             .await

@@ -67,6 +67,21 @@ pub struct NixApp {
     pub instead_of: String,
 }
 
+/// A verified recipe (SCOPE-APPS.md, P6c1): system setup that gimbal-nix's
+/// `recipes/<id>.nix` describes, turned on for these users.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeApp {
+    /// The recipe's id in gimbal-nix's `recipes/index.nix`.
+    pub id: String,
+    pub name: String,
+    /// The accounts that set it up; the entry goes once none is left.
+    pub users: Vec<String>,
+    /// The install link or command it was chosen for.
+    #[serde(default)]
+    pub instead_of: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Apps {
     pub version: u32,
@@ -75,6 +90,9 @@ pub struct Apps {
     /// Added in schema 1 without a bump: older files simply have none.
     #[serde(default)]
     pub nixpkgs: Vec<NixApp>,
+    /// Verified recipes (P6c1); also added in schema 1.
+    #[serde(default)]
+    pub recipes: Vec<RecipeApp>,
 }
 
 impl Default for Apps {
@@ -83,6 +101,7 @@ impl Default for Apps {
             version: SCHEMA,
             debs: Vec::new(),
             nixpkgs: Vec::new(),
+            recipes: Vec::new(),
         }
     }
 }
@@ -154,6 +173,45 @@ impl Apps {
         let i = self.nixpkgs.iter().position(|n| n.attr == attr)?;
         Some(self.nixpkgs.remove(i))
     }
+
+    pub fn recipe(&self, id: &str) -> Option<&RecipeApp> {
+        self.recipes.iter().find(|r| r.id == id)
+    }
+
+    /// Turns a recipe on for a user (adding the entry if needed), sorted.
+    pub fn add_recipe_user(&mut self, id: &str, name: &str, user: &str, instead_of: &str) {
+        match self.recipes.iter_mut().find(|r| r.id == id) {
+            Some(r) => {
+                if !r.users.iter().any(|u| u == user) {
+                    r.users.push(user.to_string());
+                }
+            }
+            None => {
+                self.recipes.push(RecipeApp {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    users: vec![user.to_string()],
+                    instead_of: instead_of.to_string(),
+                });
+                self.recipes.sort_by(|a, b| a.id.cmp(&b.id));
+            }
+        }
+    }
+
+    /// Takes a user off a recipe; the entry goes with its last user.
+    /// Returns the recipe as it was, or `None` when that user didn't have it.
+    pub fn remove_recipe_user(&mut self, id: &str, user: &str) -> Option<RecipeApp> {
+        let i = self.recipes.iter().position(|r| r.id == id)?;
+        let before = self.recipes[i].clone();
+        if !before.users.iter().any(|u| u == user) {
+            return None;
+        }
+        self.recipes[i].users.retain(|u| u != user);
+        if self.recipes[i].users.is_empty() {
+            self.recipes.remove(i);
+        }
+        Some(before)
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +270,24 @@ mod tests {
         let mut back = back;
         assert_eq!(back.remove_nix("vscode").unwrap().attr, "vscode");
         assert!(back.remove_nix("vscode").is_none());
+    }
+
+    #[test]
+    fn recipes_gain_and_lose_users() {
+        let mut apps = Apps::parse(Some(r#"{"version":1,"debs":[]}"#)).unwrap();
+        apps.add_recipe_user("docker", "Docker", "kyle", "get.docker.com");
+        apps.add_recipe_user("docker", "Docker", "kyle", "get.docker.com");
+        apps.add_recipe_user("docker", "Docker", "sam", "");
+        assert_eq!(apps.recipe("docker").unwrap().users, ["kyle", "sam"]);
+        let text = apps.to_json();
+        assert!(text.contains("\"insteadOf\": \"get.docker.com\""));
+        let mut back = Apps::parse(Some(&text)).unwrap();
+        assert_eq!(back, apps);
+        assert!(back.remove_recipe_user("docker", "nobody").is_none());
+        assert!(back.remove_recipe_user("docker", "kyle").is_some());
+        assert_eq!(back.recipe("docker").unwrap().users, ["sam"]);
+        back.remove_recipe_user("docker", "sam").unwrap();
+        assert!(back.recipes.is_empty());
     }
 
     #[test]

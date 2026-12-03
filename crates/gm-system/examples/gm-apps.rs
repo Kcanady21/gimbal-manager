@@ -4,6 +4,7 @@
 //! gm-apps list
 //! gm-apps install FILE [URL]
 //! gm-apps install-nixpkgs ATTR [DEB-NAME]
+//! gm-apps install-recipe ID [INSTEAD-OF]
 //! gm-apps remove ID
 //! gm-apps apply
 //!
@@ -45,6 +46,8 @@ async fn run(args: Vec<String>) -> Result<bool, String> {
         ["install", file, url] => client.install_deb(Path::new(file), url, show).await?,
         ["install-nixpkgs", attr] => client.install_nixpkgs(attr, "", show).await?,
         ["install-nixpkgs", attr, deb] => client.install_nixpkgs(attr, deb, show).await?,
+        ["install-recipe", id] => client.install_recipe(id, "", show).await?,
+        ["install-recipe", id, of] => client.install_recipe(id, of, show).await?,
         ["remove", id] => client.remove(id, show).await?,
         ["apply"] => client.apply(show).await?,
         _ => return Err("see the usage at the top of examples/gm-apps.rs".into()),

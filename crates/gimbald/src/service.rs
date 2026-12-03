@@ -6,8 +6,12 @@
 //!   descriptor, so gimbald never opens a path the caller names;
 //! - `InstallNixpkgs(s attr) -> u job`: the NixOS version of an app instead
 //!   of its `.deb` (A10); only attributes in gimbal-nix's index;
-//! - `Remove(s id) -> u job`: an imported `.deb` (by package name) or a
-//!   nixpkgs app (by attribute);
+//! - `InstallRecipe(s id, s instead_of) -> u job`: turns a verified recipe
+//!   (gimbal-nix `recipes/`, P6c1) on for the calling user; only ids in the
+//!   index;
+//! - `Remove(s id) -> u job`: an imported `.deb` (by package name), a
+//!   nixpkgs app (by attribute), or a recipe (by id; the caller is taken
+//!   off it, and it goes with its last user);
 //! - `Apply() -> u job`: rebuild with no data change;
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
 //!   `Finished(u job, b ok, s message)`;
@@ -28,6 +32,7 @@ use std::rc::Rc;
 use gio::prelude::*;
 use gm_core::apps::{self, Apps, DebApp, Mode, NixApp};
 use gm_core::deb;
+use gm_core::nixindex::Index;
 
 use crate::{Config, polkit, run};
 
@@ -50,6 +55,11 @@ const XML: &str = r#"
     </method>
     <method name="InstallNixpkgs">
       <arg type="s" name="attr" direction="in"/>
+      <arg type="s" name="instead_of" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="InstallRecipe">
+      <arg type="s" name="id" direction="in"/>
       <arg type="s" name="instead_of" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
@@ -243,7 +253,27 @@ impl Daemon {
                 params.child_value(0).str().unwrap_or_default().to_string(),
                 params.child_value(1).str().unwrap_or_default().to_string(),
             ),
-            "Remove" => Work::Remove(params.child_value(0).str().unwrap_or_default().to_string()),
+            // Recipes are per account: who is asking comes from the bus,
+            // never from the caller's arguments. Removing a .deb or a
+            // nixpkgs app doesn't need an account.
+            "InstallRecipe" => {
+                let user = match caller_user(&self.bus, sender).await {
+                    Ok(u) => u,
+                    Err(e) => {
+                        invocation.return_dbus_error(ERROR_FAILED, &e);
+                        return;
+                    }
+                };
+                Work::InstallRecipe(
+                    params.child_value(0).str().unwrap_or_default().to_string(),
+                    params.child_value(1).str().unwrap_or_default().to_string(),
+                    user,
+                )
+            }
+            "Remove" => Work::Remove(
+                params.child_value(0).str().unwrap_or_default().to_string(),
+                caller_user(&self.bus, sender).await.ok(),
+            ),
             "Apply" => Work::Apply,
             other => {
                 invocation.return_dbus_error(
@@ -268,7 +298,10 @@ impl Daemon {
         let result = match work {
             Work::Install(fd, url) => install(&mut job, fd, &url).await,
             Work::InstallNix(attr, instead_of) => install_nix(&mut job, &attr, &instead_of).await,
-            Work::Remove(app) => remove(&mut job, &app).await,
+            Work::InstallRecipe(id, instead_of, user) => {
+                install_recipe(&mut job, &id, &instead_of, &user).await
+            }
+            Work::Remove(app, user) => remove(&mut job, &app, user.as_deref()).await,
             Work::Apply => apply(&mut job).await,
         };
         let (ok, message) = match result {
@@ -285,8 +318,41 @@ impl Daemon {
 enum Work {
     Install(OwnedFd, String),
     InstallNix(String, String),
-    Remove(String),
+    InstallRecipe(String, String, String),
+    Remove(String, Option<String>),
     Apply,
+}
+
+/// The account behind a bus name: its uid from the bus, its name from the
+/// password database. Only plain account names are accepted (they end up
+/// in the Nix configuration).
+async fn caller_user(bus: &gio::DBusConnection, sender: &str) -> Result<String, String> {
+    let reply = bus
+        .call_future(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixUser",
+            Some(&(sender,).to_variant()),
+            Some(glib::VariantTy::new("(u)").expect("type")),
+            gio::DBusCallFlags::NONE,
+            10_000,
+        )
+        .await
+        .map_err(|e| format!("Couldn't tell which account is asking: {e}"))?;
+    let uid = reply.child_value(0).get::<u32>().unwrap_or(u32::MAX);
+    let entry = run::checked(&["getent", "passwd", &uid.to_string()]).await?;
+    let name = entry.split(':').next().unwrap_or("").trim().to_string();
+    let plain = !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && !name.starts_with('-');
+    if !plain || uid == 0 {
+        return Err("Recipes are set up for a person's own account, not this one.".into());
+    }
+    Ok(name)
 }
 
 fn open_log(state_dir: &Path, id: u32) -> Option<File> {
@@ -520,7 +586,44 @@ async fn install_nix(job: &mut Job, attr: &str, instead_of: &str) -> Result<Stri
     ))
 }
 
-async fn remove(job: &mut Job, id: &str) -> Result<String, String> {
+async fn install_recipe(
+    job: &mut Job,
+    id: &str,
+    instead_of: &str,
+    user: &str,
+) -> Result<String, String> {
+    let config = job.d.config.clone();
+    // Only recipes gimbal-nix ships: never an id the caller made up.
+    let index = Index::parse(std::fs::read_to_string(&config.nix_index).ok().as_deref());
+    let Some(recipe) = index.recipes.get(id) else {
+        return Err(format!("“{id}” isn't one of Gimbal's recipes."));
+    };
+    job.log(&format!(
+        "Setting up {} for {user}: {}",
+        recipe.name,
+        recipe.changes.join("; ")
+    ));
+    let old_text = read_apps(&config)?;
+    let mut list = Apps::parse(old_text.as_deref())?;
+    if list
+        .recipe(id)
+        .is_some_and(|r| r.users.iter().any(|u| u == user))
+    {
+        return Ok(format!("{} is already set up for you.", recipe.name));
+    }
+    list.add_recipe_user(id, &recipe.name, user, instead_of);
+    write_apps(&config, Some(&list.to_json()))?;
+    if rebuild(job).await? {
+        return Ok(format!("Set up {}.", recipe.name));
+    }
+    write_apps(&config, old_text.as_deref())?;
+    Err(format!(
+        "Couldn't set up {}. Nothing was changed. The build log is under Details.",
+        recipe.name
+    ))
+}
+
+async fn remove(job: &mut Job, id: &str, user: Option<&str>) -> Result<String, String> {
     let config = job.d.config.clone();
     let old_text = read_apps(&config)?;
     let mut list = Apps::parse(old_text.as_deref())?;
@@ -533,6 +636,13 @@ async fn remove(job: &mut Job, id: &str) -> Result<String, String> {
             app.name, app.attr
         ));
         (app.name, false)
+    } else if let Some(user) = user
+        && let Some(recipe) = list.remove_recipe_user(id, user)
+    {
+        job.log(&format!("Taking {user} off the {} recipe", recipe.name));
+        (recipe.name, false)
+    } else if list.recipe(id).is_some() {
+        return Err(format!("“{id}” isn't set up for your account."));
     } else {
         return Err(format!("“{id}” isn't installed."));
     };

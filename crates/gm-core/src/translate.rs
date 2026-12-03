@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The translation layer's first step (gimbal-manager-prompts/
+//! SCOPE-APPS.md, P6c1): each line a sandbox run recorded as needing the
+//! system changed (`sandbox::Report::system_lines`) is either covered by a
+//! verified recipe, not needed on Gimbal OS at all, or left for later
+//! ("Gimbal can't set this up yet"). Nothing is guessed: a line counts as a
+//! recipe's only when the recipe says so.
+
+use crate::nixindex::{Index, Recipe};
+
+/// What becomes of one recorded line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// A verified recipe takes care of it (the recipe's id).
+    Recipe(String),
+    /// Gimbal OS doesn't need it; the reason, in plain words.
+    NotNeeded(&'static str),
+    /// Nothing covers it yet.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Translation {
+    pub lines: Vec<(String, Verdict)>,
+}
+
+impl Translation {
+    /// The recipes the lines call for, in the order first needed.
+    pub fn recipes(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (_, v) in &self.lines {
+            if let Verdict::Recipe(id) = v
+                && !out.contains(id)
+            {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
+    /// The lines one recipe covers.
+    pub fn covered_by(&self, id: &str) -> Vec<&str> {
+        self.lines
+            .iter()
+            .filter(|(_, v)| matches!(v, Verdict::Recipe(r) if r == id))
+            .map(|(l, _)| l.as_str())
+            .collect()
+    }
+
+    pub fn not_needed(&self) -> Vec<(&str, &'static str)> {
+        self.lines
+            .iter()
+            .filter_map(|(l, v)| match v {
+                Verdict::NotNeeded(why) => Some((l.as_str(), *why)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn unknown(&self) -> Vec<&str> {
+        self.lines
+            .iter()
+            .filter(|(_, v)| *v == Verdict::Unknown)
+            .map(|(l, _)| l.as_str())
+            .collect()
+    }
+}
+
+/// Packages every Gimbal OS already has, or that only exist to set up a
+/// package manager's repositories.
+const BASE_PACKAGES: &[&str] = &[
+    "ca-certificates",
+    "curl",
+    "wget",
+    "gnupg",
+    "gnupg2",
+    "gpg",
+    "lsb-release",
+    "apt-transport-https",
+    "software-properties-common",
+    "dnf-plugins-core",
+    "dnf-command(config-manager)",
+    "yum-utils",
+    "tar",
+    "gzip",
+    "unzip",
+    "xz-utils",
+];
+
+const PACKAGE_TOOLS: &[&str] = &["apt", "apt-get", "dnf", "yum", "zypper", "microdnf"];
+
+/// Words of a recorded line, ready to match: quotes dropped, `sudo` and
+/// `sh -c` unwrapped, redirections and `VAR=value` settings left out.
+fn words(line: &str) -> Vec<String> {
+    let cleaned: String = line.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
+    cleaned
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+        .filter(|w| !w.is_empty())
+        .filter(|w| !w.starts_with('>') && !w.starts_with("2>") && !w.starts_with("&>"))
+        .filter(|w| {
+            // VAR=value before a command (DEBIAN_FRONTEND=noninteractive).
+            !(w.contains('=')
+                && w.split('=').next().is_some_and(|k| {
+                    !k.is_empty() && k.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+                }))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+fn base(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// The packages a package-install line asks for, or `None` when it isn't
+/// one.
+fn installed_packages(words: &[String]) -> Option<Vec<String>> {
+    let tool = words
+        .iter()
+        .position(|w| PACKAGE_TOOLS.contains(&base(w)))?;
+    let rest = &words[tool + 1..];
+    let install = rest.iter().position(|w| w == "install")?;
+    Some(
+        rest[install + 1..]
+            .iter()
+            .filter(|w| !w.starts_with('-'))
+            // `pkg=1.2.3` pins and `pkg:amd64` both name the package.
+            .map(|w| {
+                w.split(['=', ':'])
+                    .next()
+                    .unwrap_or(w)
+                    .trim_end_matches(".x86_64")
+                    .to_string()
+            })
+            .filter(|w| !w.is_empty())
+            .collect(),
+    )
+}
+
+fn has_tool(words: &[String], tools: &[&str]) -> bool {
+    words.iter().any(|w| tools.contains(&base(w)))
+}
+
+/// Whether a line contains every word of a `covers` entry, each as part of
+/// one of its words (`systemctl docker` matches `systemctl enable --now
+/// docker.service`).
+fn covers(entry: &str, words: &[String]) -> bool {
+    entry
+        .split_whitespace()
+        .all(|needle| words.iter().any(|w| w.contains(needle)))
+}
+
+fn judge(line: &str, index: &Index) -> Verdict {
+    let w = words(line);
+    let recipes: Vec<(&String, &Recipe)> = index.recipes.iter().collect();
+
+    if let Some(packages) = installed_packages(&w) {
+        if packages.is_empty() || packages.iter().all(|p| BASE_PACKAGES.contains(&p.as_str())) {
+            return Verdict::NotNeeded("base tools Gimbal OS already has");
+        }
+        for (id, r) in &recipes {
+            let all_known = packages.iter().all(|p| {
+                BASE_PACKAGES.contains(&p.as_str()) || r.packages.iter().any(|rp| rp == p)
+            });
+            if all_known {
+                return Verdict::Recipe((*id).clone());
+            }
+        }
+        return Verdict::Unknown;
+    }
+    for (id, r) in &recipes {
+        if r.covers.iter().any(|c| covers(c, &w)) {
+            return Verdict::Recipe((*id).clone());
+        }
+    }
+    // Package-manager housekeeping and repository setup.
+    if has_tool(&w, PACKAGE_TOOLS)
+        && w.iter().any(|x| {
+            matches!(
+                x.as_str(),
+                "update" | "makecache" | "upgrade" | "check-update"
+            )
+        })
+    {
+        return Verdict::NotNeeded("package-list refresh: Gimbal OS doesn't use apt or dnf");
+    }
+    let repo_words = [
+        "/etc/apt/",
+        "/usr/share/keyrings",
+        "sources.list",
+        "/etc/yum.repos.d",
+        "config-manager",
+        "addrepo",
+    ];
+    if has_tool(&w, &["apt-key", "add-apt-repository"])
+        || w.iter().any(|x| repo_words.iter().any(|r| x.contains(r)))
+        || (has_tool(&w, &["rpm"]) && w.iter().any(|x| x == "--import"))
+    {
+        return Verdict::NotNeeded("package repository setup: Gimbal OS doesn't use apt or dnf");
+    }
+    // `sudo -v`, `sudo true`: checking that sudo works.
+    let after_sudo: Vec<&String> = w
+        .iter()
+        .skip_while(|x| matches!(base(x), "sudo" | "doas" | "pkexec"))
+        .filter(|x| !x.starts_with('-'))
+        .collect();
+    if after_sudo.is_empty()
+        || after_sudo
+            .iter()
+            .all(|x| matches!(x.as_str(), "true" | ":"))
+    {
+        return Verdict::NotNeeded("a check that sudo works");
+    }
+    Verdict::Unknown
+}
+
+pub fn translate(lines: &[String], index: &Index) -> Translation {
+    Translation {
+        lines: lines.iter().map(|l| (l.clone(), judge(l, index))).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index() -> Index {
+        Index::parse(Some(
+            r#"{"version":1,"recipes":{
+              "docker":{"name":"Docker","links":["get.docker.com"],
+                "packages":["docker-ce","docker-ce-cli","containerd.io","docker-compose-plugin",
+                  "docker-ce-rootless-extras","docker-buildx-plugin","docker-model-plugin"],
+                "covers":["usermod docker","systemctl docker","download.docker.com","docker.list","docker.asc"],
+                "distro":"ubuntu"},
+              "tailscale":{"name":"Tailscale","links":["tailscale.com/install.sh"],
+                "packages":["tailscale"],"covers":["systemctl tailscaled","pkgs.tailscale.com"]}}}"#,
+        ))
+    }
+
+    /// The 8 lines Docker's script recorded in the build VM, shown Ubuntu.
+    const DOCKER: &[&str] = &[
+        "sudo -E sh -c 'apt-get -qq update >/dev/null'",
+        "sudo -E sh -c 'DEBIAN_FRONTEND=noninteractive apt-get -y -qq install ca-certificates curl >/dev/null'",
+        "sudo -E sh -c 'install -m 0755 -d /etc/apt/keyrings'",
+        "sudo -E sh -c 'curl -fsSL \"https://download.docker.com/linux/ubuntu/gpg\" -o /etc/apt/keyrings/docker.asc'",
+        "sudo -E sh -c 'chmod a+r /etc/apt/keyrings/docker.asc'",
+        "sudo -E sh -c 'echo \"deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable\" > /etc/apt/sources.list.d/docker.list'",
+        "sudo -E sh -c 'DEBIAN_FRONTEND=noninteractive apt-get -y -qq install docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-ce-rootless-extras docker-buildx-plugin docker-model-plugin >/dev/null'",
+        "sudo -E sh -c 'systemctl enable --now docker.service 2>/dev/null'",
+    ];
+
+    #[test]
+    fn dockers_script_is_all_docker_or_not_needed() {
+        let lines: Vec<String> = DOCKER.iter().map(|s| s.to_string()).collect();
+        let t = translate(&lines, &index());
+        let verdicts: Vec<&Verdict> = t.lines.iter().map(|(_, v)| v).collect();
+        let docker = Verdict::Recipe("docker".into());
+        assert!(
+            matches!(verdicts[0], Verdict::NotNeeded(_)),
+            "apt-get update"
+        );
+        assert!(
+            matches!(verdicts[1], Verdict::NotNeeded(_)),
+            "base packages"
+        );
+        assert!(
+            matches!(verdicts[2], Verdict::NotNeeded(_)),
+            "the keyrings folder"
+        );
+        for i in 3..8 {
+            assert_eq!(verdicts[i], &docker, "line {i}: {}", DOCKER[i]);
+        }
+        assert_eq!(t.recipes(), ["docker"]);
+        assert_eq!(t.covered_by("docker").len(), 5);
+        assert!(t.unknown().is_empty());
+    }
+
+    #[test]
+    fn a_package_line_counts_only_when_every_package_is_known() {
+        let line = |s: &str| vec![s.to_string()];
+        let i = index();
+        assert_eq!(
+            translate(&line("sudo apt-get install -y docker-ce nginx"), &i).lines[0].1,
+            Verdict::Unknown
+        );
+        assert_eq!(
+            translate(&line("sudo dnf install -y tailscale"), &i).lines[0].1,
+            Verdict::Recipe("tailscale".into())
+        );
+        assert_eq!(
+            translate(
+                &line("sudo apt-get install -y docker-ce=5:28.0.0-1~ubuntu"),
+                &i
+            )
+            .lines[0]
+                .1,
+            Verdict::Recipe("docker".into())
+        );
+        assert_eq!(
+            translate(&line("sudo usermod -aG docker kyle"), &i).lines[0].1,
+            Verdict::Recipe("docker".into())
+        );
+        assert!(matches!(
+            translate(&line("sudo apt-key add -"), &i).lines[0].1,
+            Verdict::NotNeeded(_)
+        ));
+        assert!(matches!(
+            translate(&line("sudo -v"), &i).lines[0].1,
+            Verdict::NotNeeded(_)
+        ));
+        assert_eq!(
+            translate(&line("sudo mv foo /usr/local/bin/foo"), &i).lines[0].1,
+            Verdict::Unknown
+        );
+        assert_eq!(
+            translate(&line("sudo ln -s /opt/x /usr/bin/x"), &i).lines[0].1,
+            Verdict::Unknown
+        );
+    }
+
+    #[test]
+    fn a_link_a_recipe_stands_for_is_found() {
+        let i = index();
+        let (id, r) = i
+            .recipe_for_command("curl -fsSL https://get.docker.com | sh")
+            .unwrap();
+        assert_eq!((id, r.name.as_str()), ("docker", "Docker"));
+        assert_eq!(
+            i.recipe_for_command("curl -fsSL https://tailscale.com/install.sh | sh")
+                .unwrap()
+                .0,
+            "tailscale"
+        );
+        assert!(
+            i.recipe_for_command("https://get.docker.com.evil/x")
+                .is_none()
+        );
+        assert!(i.recipe_for_command("https://example.com").is_none());
+    }
+}

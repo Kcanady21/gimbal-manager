@@ -31,6 +31,29 @@ pub struct Entry {
     pub self_updating: bool,
 }
 
+/// A verified recipe (gimbal-nix `recipes/index.nix`, P6c1).
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct Recipe {
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+    /// What turning it on does, in plain words.
+    #[serde(default)]
+    pub changes: Vec<String>,
+    /// Install links it stands for (normalized, like `commands` keys).
+    #[serde(default)]
+    pub links: Vec<String>,
+    /// Debian/Fedora package names it provides.
+    #[serde(default)]
+    pub packages: Vec<String>,
+    /// Recorded lines it makes unnecessary (`translate`).
+    #[serde(default)]
+    pub covers: Vec<String>,
+    /// The Linux to show its script in the sandbox: `ubuntu` or `fedora`.
+    #[serde(default)]
+    pub distro: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct Index {
     #[serde(default)]
@@ -42,6 +65,9 @@ pub struct Index {
     /// nixpkgs app (P6a).
     #[serde(default)]
     pub commands: BTreeMap<String, Entry>,
+    /// Recipe id -> the recipe (P6c1).
+    #[serde(default)]
+    pub recipes: BTreeMap<String, Recipe>,
 }
 
 impl Index {
@@ -63,6 +89,20 @@ impl Index {
             .values()
             .chain(self.commands.values())
             .find(|e| e.attr == attr)
+    }
+
+    /// The recipe a pasted command's link stands for (`get.docker.com`):
+    /// the recipe's id and the recipe. The longest matching link wins.
+    pub fn recipe_for_command(&self, text: &str) -> Option<(&str, &Recipe)> {
+        crate::command::parse(text).urls.iter().find_map(|url| {
+            let normalized = crate::command::normalize(url);
+            self.recipes
+                .iter()
+                .flat_map(|(id, r)| r.links.iter().map(move |l| (l, id, r)))
+                .filter(|(link, _, _)| crate::command::matches_key(&normalized, link))
+                .max_by_key(|(link, _, _)| link.len())
+                .map(|(_, id, r)| (id.as_str(), r))
+        })
     }
 
     /// The known installer behind a pasted command: the first of its links

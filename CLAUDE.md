@@ -10,11 +10,13 @@ Kyle owns it and approves every change.
 ```
 crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, failure messages,
                     apps.json (schema 1), .deb control parsing, install commands (command,
-                    sandbox reports, homeapps = commands.json). No GTK, no D-Bus.
+                    sandbox reports, homeapps = commands.json, translate = recorded lines
+                    -> recipes). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver); sandbox.rs runs
                     install commands in bubblewrap as the user (examples/gm-sandbox)
-crates/gimbald      the root service: InstallDeb/Remove/Apply over D-Bus, polkit, jobs, rollback;
+crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/Remove/Apply over
+                    D-Bus, polkit, jobs, rollback;
                     tests/ run it on a private dbus-daemon with fake nix-store and nixos-rebuild
 crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs, Settings sidebar), wifi_page.rs,
                     apps_page.rs, sandbox_ui.rs (the sandbox run, review and home-folder lists)

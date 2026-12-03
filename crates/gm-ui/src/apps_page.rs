@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gm_core::apps::{Apps, DebApp, NixApp};
+use gm_core::apps::{Apps, DebApp, NixApp, RecipeApp};
 use gm_core::nixindex::{self, Index};
 use gm_system::{Event, Outcome, Preview};
 
@@ -34,7 +34,7 @@ impl Source {
         }
     }
 
-    fn index(&self) -> Index {
+    pub(crate) fn index(&self) -> Index {
         let path = match self {
             Source::System => PathBuf::from(nixindex::PATH),
             Source::Fake(dir) => dir.join("nixpkgs-apps.json"),
@@ -94,6 +94,8 @@ pub struct AppsPage {
     pub command_choice: RefCell<Option<Rc<CommandChoice>>>,
     /// The "not known yet" dialog for an unknown installer.
     pub unknown: RefCell<Option<adw::AlertDialog>>,
+    /// A verified recipe's offer (P6c1).
+    pub recipe_choice: RefCell<Option<adw::AlertDialog>>,
     pub note: gtk::Label,
     pub source: Source,
     pub apps: RefCell<Apps>,
@@ -130,7 +132,9 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .margin_bottom(6)
         .build();
     let empty = gtk::Label::builder()
-        .label("Apps you install from .deb files, or their NixOS versions, show here.")
+        .label(
+            "Apps you install from .deb files, their NixOS versions, and Gimbal recipes show here.",
+        )
         .wrap(true)
         .xalign(0.0)
         .build();
@@ -178,6 +182,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         command: RefCell::default(),
         command_choice: RefCell::default(),
         unknown: RefCell::default(),
+        recipe_choice: RefCell::default(),
         note,
         source,
         apps: RefCell::default(),
@@ -226,7 +231,10 @@ pub fn refresh(page: &Rc<AppsPage>) {
     for n in &apps.nixpkgs {
         page.list.append(&nix_row(page, n));
     }
-    let any = !apps.debs.is_empty() || !apps.nixpkgs.is_empty();
+    for r in &apps.recipes {
+        page.list.append(&recipe_row(page, r));
+    }
+    let any = !apps.debs.is_empty() || !apps.nixpkgs.is_empty() || !apps.recipes.is_empty();
     page.list.set_visible(any);
     page.empty.set_visible(!any);
     crate::sandbox_ui::refresh_home(page);
@@ -289,6 +297,20 @@ fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
         "system-software-install-symbolic",
     ));
     row.add_suffix(&remove_button(page, &n.attr, &n.name));
+    row
+}
+
+fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(&r.name)
+        .subtitle(format!(
+            "Gimbal recipe · set up for {} · updates with Gimbal OS",
+            r.users.join(", ")
+        ))
+        .use_markup(false)
+        .build();
+    row.add_prefix(&gtk::Image::from_icon_name("emblem-system-symbolic"));
+    row.add_suffix(&remove_button(page, &r.id, &r.name));
     row
 }
 
@@ -563,6 +585,12 @@ pub enum Job {
         version: String,
         instead_of: String,
     },
+    /// A verified recipe (P6c1), for the calling account.
+    Recipe {
+        id: String,
+        name: String,
+        instead_of: String,
+    },
     Remove(String),
 }
 
@@ -574,6 +602,7 @@ impl Job {
             }
             Job::Deb(_, p) => format!("Installing {}", p.control.package),
             Job::Nix { name, .. } => format!("Installing {name}"),
+            Job::Recipe { name, .. } => format!("Setting up {name}"),
             Job::Remove(id) => format!("Removing {id}"),
         }
     }
@@ -642,6 +671,15 @@ fn show_event(form: &ProgressForm, event: Event) {
 
 /// Runs a change with the progress dialog, then refreshes the list.
 pub fn run(page: &Rc<AppsPage>, job: Job) {
+    run_then(page, job, None);
+}
+
+/// What to do after a change (the next recipe, or copying a sandbox run's
+/// files); told whether the change worked.
+pub type Then = Box<dyn FnOnce(&Rc<AppsPage>, bool)>;
+
+/// `run`, then `then` with whether the change worked.
+pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
     let form = progress_dialog(page, &job);
     page.progress.replace(Some(form.clone()));
     page.install.set_sensitive(false);
@@ -667,6 +705,9 @@ pub fn run(page: &Rc<AppsPage>, job: Job) {
         set_note(&p, &outcome.message, !outcome.ok);
         p.install.set_sensitive(true);
         refresh(&p);
+        if let Some(then) = then {
+            then(&p, outcome.ok);
+        }
     });
 }
 
@@ -677,6 +718,7 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::Nix {
             attr, instead_of, ..
         } => client.install_nixpkgs(attr, instead_of, on).await,
+        Job::Recipe { id, instead_of, .. } => client.install_recipe(id, instead_of, on).await,
         Job::Remove(id) => client.remove(id, on).await,
     }
 }
@@ -736,8 +778,22 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: format!("Installed {name}, version {version}, from NixOS."),
             }
         }
+        Job::Recipe {
+            id,
+            name,
+            instead_of,
+        } => {
+            apps.add_recipe_user(id, name, &fake_user(), instead_of);
+            Outcome {
+                ok: true,
+                message: format!("Set up {name}."),
+            }
+        }
         Job::Remove(id) => {
-            if apps.remove(id).is_some() || apps.remove_nix(id).is_some() {
+            if apps.remove(id).is_some()
+                || apps.remove_nix(id).is_some()
+                || apps.remove_recipe_user(id, &fake_user()).is_some()
+            {
                 Outcome {
                     ok: true,
                     message: format!("Removed {id}."),
@@ -755,6 +811,11 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
     }
     on(Event::Log(outcome.message.clone()));
     Ok(outcome)
+}
+
+/// The account the tests' gimbald acts for.
+fn fake_user() -> String {
+    std::env::var("USER").unwrap_or_else(|_| "tester".into())
 }
 
 // ---- Install commands (P6a) ---------------------------------------------
@@ -817,10 +878,13 @@ fn copy(text: &str) {
 pub fn check_command(page: &Rc<AppsPage>, text: &str) {
     let text = text.trim().to_string();
     let index = page.source.index();
-    match index.for_command(&text) {
-        Some((key, app)) => show_command_choice(page, key.to_string(), app.clone(), text),
-        None => show_unknown_command(page, text),
+    if let Some((key, app)) = index.for_command(&text) {
+        return show_command_choice(page, key.to_string(), app.clone(), text);
     }
+    if let Some((id, recipe)) = index.recipe_for_command(&text) {
+        return show_recipe_choice(page, id.to_string(), recipe.clone(), text);
+    }
+    show_unknown_command(page, text);
 }
 
 fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, command: String) {
@@ -911,6 +975,78 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
         }
     });
     page.command_choice.replace(Some(form));
+    present(page, &dialog);
+}
+
+/// A verified recipe's offer (P6c1): set the app up with NixOS settings,
+/// or still try the vendor's installer in the sandbox.
+fn show_recipe_choice(
+    page: &Rc<AppsPage>,
+    id: String,
+    recipe: gm_core::nixindex::Recipe,
+    command: String,
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Set up “{}” the Gimbal way?", recipe.name))
+        .body(&recipe.summary)
+        .default_response("setup")
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    for change in &recipe.changes {
+        let row = adw::ActionRow::builder()
+            .title(change)
+            .use_markup(false)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name("object-select-symbolic"));
+        list.append(&row);
+    }
+    content.append(&list);
+    content.append(&small(
+        &format!(
+            "The vendor's installer expects a Linux with apt or dnf, so it can't set {} up on Gimbal OS. This recipe does the same with Gimbal OS settings, checked by Gimbal, and Remove undoes it. Your password is asked for.",
+            recipe.name
+        ),
+        "dim-label",
+    ));
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("vendor", "Try the vendor's installer");
+    dialog.add_response("setup", "Set up");
+    dialog.set_response_appearance("setup", adw::ResponseAppearance::Suggested);
+    let p = page.clone();
+    let key = gm_core::command::parse(&command)
+        .urls
+        .first()
+        .map(|u| gm_core::command::normalize(u))
+        .unwrap_or_default();
+    dialog.connect_response(None, move |_, response| {
+        p.recipe_choice.replace(None);
+        match response {
+            "setup" => run(
+                &p,
+                Job::Recipe {
+                    id: id.clone(),
+                    name: recipe.name.clone(),
+                    instead_of: key.clone(),
+                },
+            ),
+            "vendor" => {
+                let distro = match recipe.distro.as_str() {
+                    "fedora" => gm_core::sandbox::Distro::Fedora,
+                    "ubuntu" => gm_core::sandbox::Distro::Ubuntu,
+                    _ => gm_core::sandbox::Distro::ThisSystem,
+                };
+                crate::sandbox_ui::start(&p, &command, distro);
+            }
+            _ => {}
+        }
+    });
+    page.recipe_choice.replace(Some(dialog.clone()));
     present(page, &dialog);
 }
 

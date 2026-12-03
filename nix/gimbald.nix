@@ -45,13 +45,15 @@ in
       # A switch must not restart gimbald while gimbald is running that
       # switch; a new gimbald starts on the next call after it exits.
       restartIfChanged = false;
-      # What the jobs run: the rebuild, Nix, and dpkg-deb to read packages.
+      # What the jobs run: the rebuild, Nix, dpkg-deb to read packages, and
+      # getent to name the account asking for a recipe.
       path = [
         config.system.build.nixos-rebuild
         config.nix.package
         pkgs.dpkg
         pkgs.coreutils
         pkgs.git
+        pkgs.getent
       ];
       environment.HOME = "/root";
     };

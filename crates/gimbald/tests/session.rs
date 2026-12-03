@@ -327,6 +327,40 @@ fn the_nixos_version_installs_only_from_the_index_and_removes() {
 }
 
 #[test]
+fn a_recipe_is_set_up_for_the_caller_and_taken_off_again() {
+    let s = Setup::new("recipe");
+    let me = std::process::Command::new("id")
+        .arg("-un")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap();
+    let outcome = s.with(async |c| {
+        c.install_recipe("docker", "get.docker.com", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(outcome.message, "Set up Docker.");
+    let apps = s.apps();
+    let r = apps.recipe("docker").unwrap();
+    assert_eq!(r.users, [me], "the caller, from the bus");
+    assert_eq!(r.instead_of, "get.docker.com");
+
+    let again = s.with(async |c| c.install_recipe("docker", "", |_| {}).await.unwrap());
+    assert!(again.ok);
+    assert_eq!(again.message, "Docker is already set up for you.");
+
+    let refused = s.with(async |c| c.install_recipe("rootkit", "", |_| {}).await.unwrap());
+    assert!(!refused.ok);
+    assert!(refused.message.contains("isn't one of Gimbal's recipes"));
+
+    let removed = s.with(async |c| c.remove("docker", |_| {}).await.unwrap());
+    assert!(removed.ok, "{}", removed.message);
+    assert_eq!(removed.message, "Removed Docker.");
+    assert!(s.apps().recipes.is_empty());
+}
+
+#[test]
 fn the_preview_reads_a_deb_without_root() {
     let s = Setup::new("preview");
     let deb = s.deb("hello-app", "2.0", "amd64");

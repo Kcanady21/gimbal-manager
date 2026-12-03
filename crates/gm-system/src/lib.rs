@@ -113,6 +113,22 @@ impl Client {
         .await
     }
 
+    /// Turns a verified recipe (P6c1) on for the calling account.
+    pub async fn install_recipe(
+        &self,
+        id: &str,
+        instead_of: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job(
+            "InstallRecipe",
+            Some((id, instead_of).to_variant()),
+            None,
+            on,
+        )
+        .await
+    }
+
     pub async fn remove(&self, id: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("Remove", Some((id,).to_variant()), None, on).await
     }

@@ -3,5 +3,11 @@
   "apps": {
     "code": { "attr": "vscode", "name": "Visual Studio Code", "version": "1.95.3",
               "description": "Code editor redefined", "unfree": true }
+  },
+  "recipes": {
+    "docker": { "name": "Docker", "summary": "Runs containers.",
+                "changes": ["Turn on the Docker service", "Add you to the docker group"],
+                "links": ["get.docker.com"], "packages": ["docker-ce"], "covers": [],
+                "distro": "ubuntu" }
   }
 }

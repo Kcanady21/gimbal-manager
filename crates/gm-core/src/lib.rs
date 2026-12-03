@@ -10,4 +10,5 @@ pub mod homeapps;
 pub mod nixindex;
 pub mod sandbox;
 pub mod settings;
+pub mod translate;
 pub mod wifi;

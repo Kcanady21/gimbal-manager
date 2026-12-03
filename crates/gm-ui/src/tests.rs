@@ -604,6 +604,13 @@ fn a_known_installer_offers_its_nixos_version() {
 /// What the fake sandbox run leaves: a command, a link to it, a shell
 /// line, a cache file, and the record of a sudo line and a download.
 fn sandbox_fixture(dir: &std::path::Path) {
+    sandbox_fixture_with(
+        dir,
+        "download\x1fdownload-1\x1fcurl\x1f-fsSL\x1fhttps://demo.example/install.sh\nroot\x1fsudo\x1fapt-get\x1finstall\x1f-y\x1flibfoo\nmissing\x1fapt-get\n",
+    );
+}
+
+fn sandbox_fixture_with(dir: &std::path::Path, events: &str) {
     let fx = dir.join("sandbox-fixture");
     let home = fx.join("home");
     std::fs::create_dir_all(home.join(".demo/bin")).unwrap();
@@ -624,11 +631,7 @@ fn sandbox_fixture(dir: &std::path::Path) {
         "export PATH=\"$HOME/.demo/bin:$PATH\"\n",
     )
     .unwrap();
-    std::fs::write(
-        fx.join("events"),
-        "download\x1fdownload-1\x1fcurl\x1f-fsSL\x1fhttps://demo.example/install.sh\nroot\x1fsudo\x1fapt-get\x1finstall\x1f-y\x1flibfoo\nmissing\x1fapt-get\n",
-    )
-    .unwrap();
+    std::fs::write(fx.join("events"), events).unwrap();
     std::fs::write(fx.join("trace"), "+ . /etc/os-release\n+ uname -m\n").unwrap();
     std::fs::write(fx.join("output"), "Installing demo...\nDone.\n").unwrap();
     // The real home already has a .bashrc.
@@ -802,4 +805,113 @@ fn menu_entries_gimbal_didnt_install_are_listed_without_remove() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].title(), "Zed");
     assert!(find_button(found[0].upcast_ref(), "remove-home-zed").is_none());
+}
+
+const RECIPE_INDEX: &str = r#"{"version":1,"apps":{},"commands":{},"recipes":{
+  "docker":{"name":"Docker","summary":"Runs containers.",
+    "changes":["Turn on the Docker service","Add you to the docker group"],
+    "links":["get.docker.com"],
+    "packages":["docker-ce","docker-ce-cli","containerd.io"],
+    "covers":["usermod docker","systemctl docker","download.docker.com","docker.list","docker.asc"],
+    "distro":"ubuntu"}}}"#;
+
+#[gtk::test]
+fn a_link_a_recipe_stands_for_is_set_up_the_gimbal_way() {
+    let (ui, _, dir) = window_with_apps("recipe-link", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), RECIPE_INDEX).unwrap();
+    command_dialog(&ui, "curl -fsSL https://get.docker.com | sh");
+    assert!(ui.apps.unknown.borrow().is_none(), "no sandbox offer");
+    let offer = ui
+        .apps
+        .recipe_choice
+        .borrow()
+        .clone()
+        .expect("the recipe offer");
+    assert_eq!(offer.heading().unwrap(), "Set up “Docker” the Gimbal way?");
+    offer.emit_by_name::<()>("response", &[&"setup"]);
+    assert!(finish(&ui).ok);
+    assert_eq!(app_titles(&ui), ["Docker"]);
+    let apps = gm_system::installed(&dir).unwrap();
+    let r = apps.recipe("docker").unwrap();
+    assert_eq!(r.instead_of, "get.docker.com");
+    assert_eq!(r.users.len(), 1);
+
+    crate::apps_page::run(&ui.apps, crate::apps_page::Job::Remove("docker".into()));
+    assert!(finish(&ui).ok);
+    assert!(gm_system::installed(&dir).unwrap().recipes.is_empty());
+}
+
+/// Docker's real recorded lines, plus the fixture's home-folder files.
+const DOCKER_EVENTS: &str = "root\x1fsudo\x1f-E\x1fsh\x1f-c\x1fapt-get -qq update >/dev/null\nroot\x1fsudo\x1f-E\x1fsh\x1f-c\x1fDEBIAN_FRONTEND=noninteractive apt-get -y -qq install ca-certificates curl >/dev/null\nroot\x1fsudo\x1f-E\x1fsh\x1f-c\x1fcurl -fsSL \"https://download.docker.com/linux/ubuntu/gpg\" -o /etc/apt/keyrings/docker.asc\nroot\x1fsudo\x1f-E\x1fsh\x1f-c\x1fDEBIAN_FRONTEND=noninteractive apt-get -y -qq install docker-ce docker-ce-cli containerd.io >/dev/null\nroot\x1fsudo\x1f-E\x1fsh\x1f-c\x1fsystemctl enable --now docker.service 2>/dev/null\nroot\x1fsudo\x1fcp\x1fdemo\x1f/usr/local/bin/demo\n";
+
+#[gtk::test]
+fn a_sandbox_run_sets_up_its_recipe_first_then_copies_its_files() {
+    let (ui, _, dir) = window_with_apps("recipe-sandbox", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), RECIPE_INDEX).unwrap();
+    sandbox_fixture_with(&dir, DOCKER_EVENTS);
+    crate::sandbox_ui::start(
+        &ui.apps,
+        "curl -fsSL https://demo.example/install.sh | bash",
+        gm_core::sandbox::Distro::Ubuntu,
+    );
+    let form = review(&ui);
+    assert_eq!(form.dialog.heading().unwrap(), "Install “demo”?");
+    let t = &form.translation;
+    assert_eq!(t.recipes(), ["docker"]);
+    assert_eq!(t.covered_by("docker").len(), 3);
+    assert_eq!(t.not_needed().len(), 2);
+    assert_eq!(t.unknown(), ["sudo cp demo /usr/local/bin/demo"]);
+    assert_eq!(form.recipes.len(), 1);
+    assert!(form.recipes[0].2.is_active());
+
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    // The recipe's job first...
+    assert!(finish(&ui).ok);
+    assert!(
+        gm_system::installed(&dir)
+            .unwrap()
+            .recipe("docker")
+            .is_some()
+    );
+    // ...then the files.
+    settle("the copy", || {
+        ui.apps.note.label().starts_with("Installed demo")
+    });
+    assert!(dir.join("home/.demo/bin/demo").is_file());
+    assert!(!form.work.dir.exists());
+}
+
+#[gtk::test]
+fn a_run_with_only_a_recipe_offers_to_set_it_up() {
+    let (ui, _, dir) = window_with_apps("recipe-only", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), RECIPE_INDEX).unwrap();
+    sandbox_fixture_with(&dir, DOCKER_EVENTS);
+    // Nothing in the home folder this time.
+    std::fs::remove_dir_all(dir.join("sandbox-fixture/home")).unwrap();
+    std::fs::create_dir_all(dir.join("sandbox-fixture/home")).unwrap();
+    crate::sandbox_ui::start(
+        &ui.apps,
+        "curl -fsSL https://demo.example/install.sh | bash",
+        gm_core::sandbox::Distro::Ubuntu,
+    );
+    let form = review(&ui);
+    assert_eq!(form.dialog.heading().unwrap(), "Set up Docker?");
+    assert_eq!(form.dialog.response_label("install"), "Set up");
+    // Unticking the recipe leaves nothing to do.
+    form.recipes[0].2.set_active(false);
+    assert!(!form.dialog.is_response_enabled("install"));
+    form.recipes[0].2.set_active(true);
+    assert!(form.dialog.is_response_enabled("install"));
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    assert!(
+        gm_system::installed(&dir)
+            .unwrap()
+            .recipe("docker")
+            .is_some()
+    );
+    for _ in 0..20 {
+        glib::MainContext::default().iteration(false);
+    }
+    assert!(!form.work.dir.exists());
 }
