@@ -361,6 +361,46 @@ fn a_recipe_is_set_up_for_the_caller_and_taken_off_again() {
 }
 
 #[test]
+fn translated_packages_install_only_known_debian_names() {
+    let s = Setup::new("translated");
+    let debs = |v: &[&str]| v.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+    let outcome = s.with(async |c| {
+        c.install_translated(
+            "command-demo",
+            "demo",
+            "demo.example/install.sh",
+            &debs(&["git", "libfuse3-4", "libc6"]),
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(outcome.ok, "{}", outcome.message);
+    let apps = s.apps();
+    let t = apps.translated("command-demo").unwrap();
+    assert_eq!(t.debs, ["git", "libfuse3-4"], "base names aren't recorded");
+    assert_eq!(t.instead_of, "demo.example/install.sh");
+
+    let refused = s.with(async |c| {
+        c.install_translated("command-x", "x", "", &debs(&["git", "evil"]), |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!refused.ok);
+    assert!(refused.message.contains("evil"));
+    let bad_id = s.with(async |c| {
+        c.install_translated("vscode", "x", "", &debs(&["git"]), |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!bad_id.ok);
+
+    let removed = s.with(async |c| c.remove("command-demo", |_| {}).await.unwrap());
+    assert!(removed.ok, "{}", removed.message);
+    assert!(s.apps().translated.is_empty());
+}
+
+#[test]
 fn the_preview_reads_a_deb_without_root() {
     let s = Setup::new("preview");
     let deb = s.deb("hello-app", "2.0", "amd64");

@@ -41,6 +41,9 @@ pub struct ReviewForm {
     pub translation: Translation,
     /// The recipes it calls for: id, name, and whether to set it up.
     pub recipes: Vec<(String, String, gtk::CheckButton)>,
+    /// The translated `apt-get install` packages (P6c2), when there are
+    /// any, and whether to install them.
+    pub packages: Option<gtk::CheckButton>,
 }
 
 impl Source {
@@ -265,9 +268,10 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         .iter()
         .map(|id| index.recipes.get(id).map_or(id.clone(), |r| r.name.clone()))
         .collect();
-    let installs = report.installs_anything() || !recipe_ids.is_empty();
+    let debs = translation.debs();
+    let installs = report.installs_anything() || !recipe_ids.is_empty() || !debs.is_empty();
     let dialog = adw::AlertDialog::builder()
-        .heading(if report.installs_anything() {
+        .heading(if report.installs_anything() || !debs.is_empty() {
             format!("Install “{name}”?")
         } else if !recipe_ids.is_empty() {
             format!("Set up {}?", recipe_names.join(" and "))
@@ -364,9 +368,11 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         content.append(&list);
     }
 
-    // The system lines, sorted out: Gimbal's recipes first.
+    // The system lines, sorted out: Gimbal's recipes first, then the
+    // packages Gimbal translates.
     let mut recipes = Vec::new();
-    if !recipe_ids.is_empty() {
+    let mut packages = None;
+    if !recipe_ids.is_empty() || !debs.is_empty() {
         content.append(&heading("Changes to the system"));
         let list = boxed();
         for (id, rname) in recipe_ids.iter().zip(&recipe_names) {
@@ -383,15 +389,29 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
             list.append(&r);
             recipes.push((id.clone(), rname.clone(), check));
         }
+        if !debs.is_empty() {
+            let check = gtk::CheckButton::new();
+            check.set_active(true);
+            let r = row("Packages from Gimbal OS", &packages_line(&debs, &index));
+            r.add_prefix(&check);
+            r.set_activatable_widget(Some(&check));
+            list.append(&r);
+            packages = Some(check);
+        }
         content.append(&list);
         content.append(&small(
-            "Gimbal sets these up with Gimbal OS settings instead of the lines below, which the script wrote for another Linux. Your password is asked for, and Remove undoes them.",
+            "Gimbal sets these up with Gimbal OS settings instead of the lines below, which the script wrote for Debian or Ubuntu. Your password is asked for, and Remove undoes them.",
             "dim-label",
         ));
-        let replaced: Vec<&str> = recipe_ids
+        let mut replaced: Vec<&str> = recipe_ids
             .iter()
             .flat_map(|id| translation.covered_by(id))
             .collect();
+        for l in translation.package_lines() {
+            if !replaced.contains(&l) {
+                replaced.push(l);
+            }
+        }
         content.append(
             &gtk::Expander::builder()
                 .label(format!(
@@ -482,7 +502,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         .build();
     if report.distro == Distro::ThisSystem && wants_other_linux(&report) && !installs {
         content.append(&small(
-            "It may only support some other Linux versions. Run it again telling it this is Ubuntu or Fedora to see what it would do there.",
+            "It may only support some other Linux versions. Run it again telling it this is Ubuntu to see what it would do there; Gimbal can translate its Ubuntu steps.",
             "accent",
         ));
     }
@@ -542,14 +562,21 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         distro,
         translation,
         recipes,
+        packages,
     });
-    // Install needs something to do: files, or a recipe left on.
-    for (_, _, check) in &form.recipes {
+    // Install needs something to do: files, a recipe or the packages.
+    let checks = form
+        .recipes
+        .iter()
+        .map(|(_, _, c)| c)
+        .chain(form.packages.as_ref());
+    for check in checks {
         let f = Rc::downgrade(&form);
         check.connect_toggled(move |_| {
             if let Some(f) = f.upgrade() {
-                let any =
-                    f.report.installs_anything() || f.recipes.iter().any(|(_, _, c)| c.is_active());
+                let any = f.report.installs_anything()
+                    || f.recipes.iter().any(|(_, _, c)| c.is_active())
+                    || f.packages.as_ref().is_some_and(|c| c.is_active());
                 f.dialog.set_response_enabled("install", any);
             }
         });
@@ -585,27 +612,62 @@ fn saved_where(to: &str) -> String {
     }
 }
 
-/// Install: the chosen recipes through gimbald first (password, rebuild),
-/// one after another; the home-folder files only once they all worked.
+/// "git → git-2.51.0, jq → jq-1.8.1 · for prebuilt programs: libfuse3-4".
+fn packages_line(debs: &[String], index: &gm_core::nixindex::Index) -> String {
+    let mut programs = Vec::new();
+    let mut libraries = Vec::new();
+    for d in debs {
+        match index.deb_packages.get(d.as_str()) {
+            Some(k) if k.kind == "library" => libraries.push(d.clone()),
+            Some(k) => programs.push(format!("{d} → {}", k.provides.join(" + "))),
+            None => programs.push(d.clone()),
+        }
+    }
+    let mut parts = Vec::new();
+    if !programs.is_empty() {
+        parts.push(programs.join(", "));
+    }
+    if !libraries.is_empty() {
+        parts.push(format!("for prebuilt programs: {}", libraries.join(", ")));
+    }
+    parts.join(" · ")
+}
+
+/// Install: the chosen recipes, then the packages, through gimbald first
+/// (password, rebuild), one after another; the home-folder files only once
+/// they all worked.
 fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
     let link = gm_core::command::parse(&form.work.command)
         .urls
         .first()
         .map(|u| gm_core::command::normalize(u))
         .unwrap_or_default();
-    let recipes: Vec<(String, String)> = form
+    let mut jobs: Vec<crate::apps_page::Job> = form
         .recipes
         .iter()
         .filter(|(_, _, c)| c.is_active())
-        .map(|(id, name, _)| (id.clone(), name.clone()))
+        .map(|(id, name, _)| crate::apps_page::Job::Recipe {
+            id: id.clone(),
+            name: name.clone(),
+            instead_of: link.clone(),
+        })
         .collect();
+    let debs = form.translation.debs();
+    if form.packages.as_ref().is_some_and(|c| c.is_active()) && !debs.is_empty() {
+        jobs.push(crate::apps_page::Job::Translated {
+            id: format!("command-{}", gm_core::homeapps::slug(&form.name)),
+            name: form.name.clone(),
+            instead_of: link.clone(),
+            debs,
+        });
+    }
     let copy = CopyStep {
         work: form.work.clone(),
         report: form.report.clone(),
         name: form.name.clone(),
         shell: form.shell.iter().map(|c| c.is_active()).collect(),
     };
-    next_recipe(page, recipes, link, copy);
+    next_job(page, jobs, copy);
 }
 
 /// What's left after the recipes: the home-folder part of the run.
@@ -616,27 +678,17 @@ struct CopyStep {
     shell: Vec<bool>,
 }
 
-fn next_recipe(
-    page: &Rc<AppsPage>,
-    mut recipes: Vec<(String, String)>,
-    link: String,
-    copy: CopyStep,
-) {
-    if recipes.is_empty() {
+fn next_job(page: &Rc<AppsPage>, mut jobs: Vec<crate::apps_page::Job>, copy: CopyStep) {
+    if jobs.is_empty() {
         return copy_home(page, copy);
     }
-    let (id, name) = recipes.remove(0);
-    let job = crate::apps_page::Job::Recipe {
-        id,
-        name,
-        instead_of: link.clone(),
-    };
+    let job = jobs.remove(0);
     crate::apps_page::run_then(
         page,
         job,
         Some(Box::new(move |p, ok| {
             if ok {
-                next_recipe(p, recipes, link, copy);
+                next_job(p, jobs, copy);
             } else {
                 // The system part failed and was put back; nothing is
                 // copied either.

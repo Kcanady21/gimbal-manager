@@ -813,7 +813,11 @@ const RECIPE_INDEX: &str = r#"{"version":1,"apps":{},"commands":{},"recipes":{
     "links":["get.docker.com"],
     "packages":["docker-ce","docker-ce-cli","containerd.io"],
     "covers":["usermod docker","systemctl docker","download.docker.com","docker.list","docker.asc"],
-    "distro":"ubuntu"}}}"#;
+    "distro":"ubuntu"}},
+  "debPackages":{
+    "git":{"kind":"program","provides":["git-2.51.0"]},
+    "jq":{"kind":"program","provides":["jq-1.8.1"]},
+    "libfuse3-4":{"kind":"library","provides":["fuse-3.18.2"]}}}"#;
 
 #[gtk::test]
 fn a_link_a_recipe_stands_for_is_set_up_the_gimbal_way() {
@@ -914,4 +918,60 @@ fn a_run_with_only_a_recipe_offers_to_set_it_up() {
         glib::MainContext::default().iteration(false);
     }
     assert!(!form.work.dir.exists());
+}
+
+#[gtk::test]
+fn apt_packages_install_after_the_recipe_and_before_the_files() {
+    let (ui, _, dir) = window_with_apps("translated", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), RECIPE_INDEX).unwrap();
+    sandbox_fixture_with(
+        &dir,
+        "root\x1fsudo\x1fapt-get\x1finstall\x1f-y\x1fdocker-ce\x1fgit\nroot\x1fsudo\x1fapt-get\x1finstall\x1f-y\x1fjq\x1flibfuse3-4\x1fcurl\n",
+    );
+    crate::sandbox_ui::start(
+        &ui.apps,
+        "curl -fsSL https://demo.example/install.sh | bash",
+        gm_core::sandbox::Distro::Ubuntu,
+    );
+    let form = review(&ui);
+    assert_eq!(form.translation.recipes(), ["docker"]);
+    assert_eq!(form.translation.debs(), ["git", "jq", "libfuse3-4"]);
+    assert!(form.translation.unknown().is_empty());
+    let packages = form.packages.clone().expect("the packages row");
+    assert!(packages.is_active());
+    // With the files, the recipe and the packages all unticked or absent,
+    // there's still the files: Install stays on.
+    form.recipes[0].2.set_active(false);
+    packages.set_active(false);
+    assert!(form.dialog.is_response_enabled("install"));
+    form.recipes[0].2.set_active(true);
+    packages.set_active(true);
+
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok, "the recipe");
+    // The next job's dialog replaces the first.
+    settle("the packages job", || {
+        gm_system::installed(&dir)
+            .unwrap()
+            .translated("command-demo")
+            .is_some()
+    });
+    let apps = gm_system::installed(&dir).unwrap();
+    assert!(apps.recipe("docker").is_some());
+    assert_eq!(
+        apps.translated("command-demo").unwrap().debs,
+        ["git", "jq", "libfuse3-4"]
+    );
+    settle("the copy", || {
+        ui.apps.note.label().starts_with("Installed demo")
+    });
+    assert!(dir.join("home/.demo/bin/demo").is_file());
+    assert!(app_titles(&ui).contains(&"Packages for demo".to_string()));
+
+    crate::apps_page::run(
+        &ui.apps,
+        crate::apps_page::Job::Remove("command-demo".into()),
+    );
+    assert!(finish(&ui).ok);
+    assert!(gm_system::installed(&dir).unwrap().translated.is_empty());
 }

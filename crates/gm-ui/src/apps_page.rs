@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gm_core::apps::{Apps, DebApp, NixApp, RecipeApp};
+use gm_core::apps::{Apps, DebApp, NixApp, RecipeApp, TranslatedApp};
 use gm_core::nixindex::{self, Index};
 use gm_system::{Event, Outcome, Preview};
 
@@ -234,7 +234,13 @@ pub fn refresh(page: &Rc<AppsPage>) {
     for r in &apps.recipes {
         page.list.append(&recipe_row(page, r));
     }
-    let any = !apps.debs.is_empty() || !apps.nixpkgs.is_empty() || !apps.recipes.is_empty();
+    for t in &apps.translated {
+        page.list.append(&translated_row(page, t));
+    }
+    let any = !apps.debs.is_empty()
+        || !apps.nixpkgs.is_empty()
+        || !apps.recipes.is_empty()
+        || !apps.translated.is_empty();
     page.list.set_visible(any);
     page.empty.set_visible(!any);
     crate::sandbox_ui::refresh_home(page);
@@ -311,6 +317,23 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
         .build();
     row.add_prefix(&gtk::Image::from_icon_name("emblem-system-symbolic"));
     row.add_suffix(&remove_button(page, &r.id, &r.name));
+    row
+}
+
+fn translated_row(page: &Rc<AppsPage>, t: &TranslatedApp) -> adw::ActionRow {
+    let title = format!("Packages for {}", t.name);
+    let row = adw::ActionRow::builder()
+        .title(&title)
+        .subtitle(format!(
+            "From an install command · {} · updates with Gimbal OS",
+            t.debs.join(", ")
+        ))
+        .use_markup(false)
+        .build();
+    row.add_prefix(&gtk::Image::from_icon_name(
+        "system-software-install-symbolic",
+    ));
+    row.add_suffix(&remove_button(page, &t.id, &title));
     row
 }
 
@@ -591,6 +614,13 @@ pub enum Job {
         name: String,
         instead_of: String,
     },
+    /// An install command's translated `apt-get install` packages (P6c2).
+    Translated {
+        id: String,
+        name: String,
+        instead_of: String,
+        debs: Vec<String>,
+    },
     Remove(String),
 }
 
@@ -603,6 +633,7 @@ impl Job {
             Job::Deb(_, p) => format!("Installing {}", p.control.package),
             Job::Nix { name, .. } => format!("Installing {name}"),
             Job::Recipe { name, .. } => format!("Setting up {name}"),
+            Job::Translated { name, .. } => format!("Installing the packages {name} needs"),
             Job::Remove(id) => format!("Removing {id}"),
         }
     }
@@ -719,6 +750,16 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
             attr, instead_of, ..
         } => client.install_nixpkgs(attr, instead_of, on).await,
         Job::Recipe { id, instead_of, .. } => client.install_recipe(id, instead_of, on).await,
+        Job::Translated {
+            id,
+            name,
+            instead_of,
+            debs,
+        } => {
+            client
+                .install_translated(id, name, instead_of, debs, on)
+                .await
+        }
         Job::Remove(id) => client.remove(id, on).await,
     }
 }
@@ -789,9 +830,27 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: format!("Set up {name}."),
             }
         }
+        Job::Translated {
+            id,
+            name,
+            instead_of,
+            debs,
+        } => {
+            apps.upsert_translated(TranslatedApp {
+                id: id.clone(),
+                name: name.clone(),
+                instead_of: instead_of.clone(),
+                debs: debs.clone(),
+            });
+            Outcome {
+                ok: true,
+                message: format!("Installed the packages {name} needs."),
+            }
+        }
         Job::Remove(id) => {
             if apps.remove(id).is_some()
                 || apps.remove_nix(id).is_some()
+                || apps.remove_translated(id).is_some()
                 || apps.remove_recipe_user(id, &fake_user()).is_some()
             {
                 Outcome {
@@ -1008,7 +1067,7 @@ fn show_recipe_choice(
     content.append(&list);
     content.append(&small(
         &format!(
-            "The vendor's installer expects a Linux with apt or dnf, so it can't set {} up on Gimbal OS. This recipe does the same with Gimbal OS settings, checked by Gimbal, and Remove undoes it. Your password is asked for.",
+            "The vendor's installer expects a Linux with apt, so it can't set {} up on Gimbal OS. This recipe does the same with Gimbal OS settings, checked by Gimbal, and Remove undoes it. Your password is asked for.",
             recipe.name
         ),
         "dim-label",
@@ -1037,7 +1096,6 @@ fn show_recipe_choice(
             ),
             "vendor" => {
                 let distro = match recipe.distro.as_str() {
-                    "fedora" => gm_core::sandbox::Distro::Fedora,
                     "ubuntu" => gm_core::sandbox::Distro::Ubuntu,
                     _ => gm_core::sandbox::Distro::ThisSystem,
                 };

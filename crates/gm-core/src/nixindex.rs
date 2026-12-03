@@ -43,15 +43,27 @@ pub struct Recipe {
     /// Install links it stands for (normalized, like `commands` keys).
     #[serde(default)]
     pub links: Vec<String>,
-    /// Debian/Fedora package names it provides.
+    /// Debian package names it provides.
     #[serde(default)]
     pub packages: Vec<String>,
     /// Recorded lines it makes unnecessary (`translate`).
     #[serde(default)]
     pub covers: Vec<String>,
-    /// The Linux to show its script in the sandbox: `ubuntu` or `fedora`.
+    /// The Linux to show its script in the sandbox: `ubuntu`.
     #[serde(default)]
     pub distro: String,
+}
+
+/// A Debian package name Gimbal can translate (gimbal-nix
+/// `lib/deb-programs.nix` and `lib/deb-depends.nix`, P6c2).
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct DebPackage {
+    /// `program` (installed on the system), `library` (for nix-ld), or
+    /// `base` (every Gimbal OS has it).
+    pub kind: String,
+    /// The nixpkgs packages it becomes, with versions (`git-2.51.0`).
+    #[serde(default)]
+    pub provides: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
@@ -68,6 +80,9 @@ pub struct Index {
     /// Recipe id -> the recipe (P6c1).
     #[serde(default)]
     pub recipes: BTreeMap<String, Recipe>,
+    /// Debian package name -> what it becomes (P6c2).
+    #[serde(default, rename = "debPackages")]
+    pub deb_packages: BTreeMap<String, DebPackage>,
 }
 
 impl Index {

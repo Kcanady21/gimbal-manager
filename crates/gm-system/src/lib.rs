@@ -129,6 +129,25 @@ impl Client {
         .await
     }
 
+    /// Installs an install command's translated `apt-get install`
+    /// packages (P6c2), by Debian name.
+    pub async fn install_translated(
+        &self,
+        id: &str,
+        name: &str,
+        instead_of: &str,
+        debs: &[String],
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job(
+            "InstallTranslated",
+            Some((id, name, instead_of, debs.to_vec()).to_variant()),
+            None,
+            on,
+        )
+        .await
+    }
+
     pub async fn remove(&self, id: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("Remove", Some((id,).to_variant()), None, on).await
     }

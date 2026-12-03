@@ -15,26 +15,26 @@
 //! - `download-*`: what a download printed instead of saving (the script
 //!   piped into `bash`).
 
-/// The Linux the script is shown. Gimbal OS is the real system; the others
-/// add a matching `/etc/os-release`, `lsb_release` and the fake package
-/// tools, so a script that only supports them takes its usual path and
+/// The Linux the script is shown. Gimbal OS is the real system; Ubuntu adds
+/// a matching `/etc/os-release`, `lsb_release` and fake apt tools, so a
+/// script that only supports Debian-based Linux takes its usual path and
 /// the sandbox records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Distro {
     #[default]
     ThisSystem,
     Ubuntu,
-    Fedora,
 }
 
 impl Distro {
-    pub const ALL: [Distro; 3] = [Distro::ThisSystem, Distro::Ubuntu, Distro::Fedora];
+    /// Scripts are translated from their Debian path only (SCOPE-APPS.md,
+    /// A13), so Ubuntu is the one other Linux offered.
+    pub const ALL: [Distro; 2] = [Distro::ThisSystem, Distro::Ubuntu];
 
     pub fn label(self) -> &'static str {
         match self {
             Distro::ThisSystem => "Gimbal OS",
             Distro::Ubuntu => "Ubuntu 24.04",
-            Distro::Fedora => "Fedora 42",
         }
     }
 
@@ -44,9 +44,6 @@ impl Distro {
             Distro::ThisSystem => None,
             Distro::Ubuntu => Some(
                 "PRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.3 LTS (Noble Numbat)\"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\nUBUNTU_CODENAME=noble\n",
-            ),
-            Distro::Fedora => Some(
-                "NAME=\"Fedora Linux\"\nVERSION=\"42 (Workstation Edition)\"\nID=fedora\nVERSION_ID=42\nPRETTY_NAME=\"Fedora Linux 42 (Workstation Edition)\"\nPLATFORM_ID=\"platform:f42\"\n",
             ),
         }
     }
@@ -62,11 +59,6 @@ impl Distro {
                     "DISTRIB_ID=Ubuntu\nDISTRIB_RELEASE=24.04\nDISTRIB_CODENAME=noble\nDISTRIB_DESCRIPTION=\"Ubuntu 24.04.3 LTS\"\n",
                 ),
             ],
-            Distro::Fedora => &[
-                ("fedora-release", "Fedora release 42 (Adams)\n"),
-                ("redhat-release", "Fedora release 42 (Adams)\n"),
-                ("system-release", "Fedora release 42 (Adams)\n"),
-            ],
         }
     }
 
@@ -75,7 +67,6 @@ impl Distro {
         match self {
             Distro::ThisSystem => None,
             Distro::Ubuntu => Some(["Ubuntu", "24.04", "noble", "Ubuntu 24.04.3 LTS"]),
-            Distro::Fedora => Some(["Fedora", "42", "Adams", "Fedora Linux 42"]),
         }
     }
 
@@ -94,7 +85,6 @@ impl Distro {
                 "add-apt-repository",
                 "lsb_release",
             ],
-            Distro::Fedora => &["dnf", "yum", "rpm", "lsb_release"],
         }
     }
 }

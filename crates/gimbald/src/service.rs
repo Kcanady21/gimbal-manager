@@ -9,6 +9,9 @@
 //! - `InstallRecipe(s id, s instead_of) -> u job`: turns a verified recipe
 //!   (gimbal-nix `recipes/`, P6c1) on for the calling user; only ids in the
 //!   index;
+//! - `InstallTranslated(s id, s name, s instead_of, as debs) -> u job`: an
+//!   install command's `apt-get install` packages, by Debian name (P6c2);
+//!   only names in the index's `debPackages`;
 //! - `Remove(s id) -> u job`: an imported `.deb` (by package name), a
 //!   nixpkgs app (by attribute), or a recipe (by id; the caller is taken
 //!   off it, and it goes with its last user);
@@ -30,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gio::prelude::*;
-use gm_core::apps::{self, Apps, DebApp, Mode, NixApp};
+use gm_core::apps::{self, Apps, DebApp, Mode, NixApp, TranslatedApp};
 use gm_core::deb;
 use gm_core::nixindex::Index;
 
@@ -61,6 +64,13 @@ const XML: &str = r#"
     <method name="InstallRecipe">
       <arg type="s" name="id" direction="in"/>
       <arg type="s" name="instead_of" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="InstallTranslated">
+      <arg type="s" name="id" direction="in"/>
+      <arg type="s" name="name" direction="in"/>
+      <arg type="s" name="instead_of" direction="in"/>
+      <arg type="as" name="debs" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Remove">
@@ -270,6 +280,15 @@ impl Daemon {
                     user,
                 )
             }
+            "InstallTranslated" => Work::InstallTranslated(TranslatedApp {
+                id: params.child_value(0).str().unwrap_or_default().to_string(),
+                name: params.child_value(1).str().unwrap_or_default().to_string(),
+                instead_of: params.child_value(2).str().unwrap_or_default().to_string(),
+                debs: params
+                    .child_value(3)
+                    .get::<Vec<String>>()
+                    .unwrap_or_default(),
+            }),
             "Remove" => Work::Remove(
                 params.child_value(0).str().unwrap_or_default().to_string(),
                 caller_user(&self.bus, sender).await.ok(),
@@ -301,6 +320,7 @@ impl Daemon {
             Work::InstallRecipe(id, instead_of, user) => {
                 install_recipe(&mut job, &id, &instead_of, &user).await
             }
+            Work::InstallTranslated(app) => install_translated(&mut job, app).await,
             Work::Remove(app, user) => remove(&mut job, &app, user.as_deref()).await,
             Work::Apply => apply(&mut job).await,
         };
@@ -319,6 +339,7 @@ enum Work {
     Install(OwnedFd, String),
     InstallNix(String, String),
     InstallRecipe(String, String, String),
+    InstallTranslated(TranslatedApp),
     Remove(String, Option<String>),
     Apply,
 }
@@ -623,6 +644,82 @@ async fn install_recipe(
     ))
 }
 
+async fn install_translated(job: &mut Job, app: TranslatedApp) -> Result<String, String> {
+    let config = job.d.config.clone();
+    // Only `command-<name>` ids, never one that could be a .deb's or an
+    // attribute's; only Debian names gimbal-nix translates.
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '+')
+            })
+    };
+    if !app.id.starts_with("command-") || !plain(&app.id) {
+        return Err("That isn't a name Gimbal gives install-command packages.".into());
+    }
+    let index = Index::parse(std::fs::read_to_string(&config.nix_index).ok().as_deref());
+    let unknown: Vec<&str> = app
+        .debs
+        .iter()
+        .filter(|d| !index.deb_packages.contains_key(d.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "Gimbal doesn't know how to install these on Gimbal OS: {}.",
+            unknown.join(", ")
+        ));
+    }
+    let wanted: Vec<String> = app
+        .debs
+        .iter()
+        .filter(|d| {
+            index
+                .deb_packages
+                .get(d.as_str())
+                .is_some_and(|k| k.kind != "base")
+        })
+        .cloned()
+        .collect();
+    if wanted.is_empty() {
+        return Ok("Gimbal OS already has everything those packages provide.".into());
+    }
+    for d in &wanted {
+        let k = &index.deb_packages[d.as_str()];
+        job.log(&format!(
+            "{d} -> {}{}",
+            k.provides.join(", "),
+            if k.kind == "library" {
+                " (for prebuilt programs, through nix-ld)"
+            } else {
+                ""
+            }
+        ));
+    }
+    let name = if app.name.trim().is_empty() {
+        app.id.clone()
+    } else {
+        app.name.clone()
+    };
+    let old_text = read_apps(&config)?;
+    let mut list = Apps::parse(old_text.as_deref())?;
+    list.upsert_translated(TranslatedApp {
+        id: app.id.clone(),
+        name: name.clone(),
+        instead_of: app.instead_of.clone(),
+        debs: wanted,
+    });
+    write_apps(&config, Some(&list.to_json()))?;
+    if rebuild(job).await? {
+        return Ok(format!("Installed the packages {name} needs."));
+    }
+    write_apps(&config, old_text.as_deref())?;
+    Err(format!(
+        "Couldn't install the packages {name} needs. Nothing was changed. The build log is under Details."
+    ))
+}
+
 async fn remove(job: &mut Job, id: &str, user: Option<&str>) -> Result<String, String> {
     let config = job.d.config.clone();
     let old_text = read_apps(&config)?;
@@ -636,6 +733,13 @@ async fn remove(job: &mut Job, id: &str, user: Option<&str>) -> Result<String, S
             app.name, app.attr
         ));
         (app.name, false)
+    } else if let Some(t) = list.remove_translated(id) {
+        job.log(&format!(
+            "Removing the packages for {}: {}",
+            t.name,
+            t.debs.join(", ")
+        ));
+        (format!("the packages for {}", t.name), false)
     } else if let Some(user) = user
         && let Some(recipe) = list.remove_recipe_user(id, user)
     {

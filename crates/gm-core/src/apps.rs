@@ -82,6 +82,21 @@ pub struct RecipeApp {
     pub instead_of: String,
 }
 
+/// What an install command's `apt-get install` lines became (P6c2), by
+/// Debian package name; gimbal-nix turns them into nixpkgs programs and
+/// nix-ld libraries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslatedApp {
+    /// `command-<app>`, so it never clashes with a `.deb` or attribute.
+    pub id: String,
+    pub name: String,
+    /// The install link it was translated from.
+    #[serde(default)]
+    pub instead_of: String,
+    pub debs: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Apps {
     pub version: u32,
@@ -93,6 +108,9 @@ pub struct Apps {
     /// Verified recipes (P6c1); also added in schema 1.
     #[serde(default)]
     pub recipes: Vec<RecipeApp>,
+    /// Translated install-command packages (P6c2); also schema 1.
+    #[serde(default)]
+    pub translated: Vec<TranslatedApp>,
 }
 
 impl Default for Apps {
@@ -102,6 +120,7 @@ impl Default for Apps {
             debs: Vec::new(),
             nixpkgs: Vec::new(),
             recipes: Vec::new(),
+            translated: Vec::new(),
         }
     }
 }
@@ -198,6 +217,36 @@ impl Apps {
         }
     }
 
+    pub fn translated(&self, id: &str) -> Option<&TranslatedApp> {
+        self.translated.iter().find(|t| t.id == id)
+    }
+
+    /// Adds an install command's packages, merged with any it had, sorted.
+    pub fn upsert_translated(&mut self, app: TranslatedApp) {
+        match self.translated.iter_mut().find(|t| t.id == app.id) {
+            Some(old) => {
+                for d in app.debs {
+                    if !old.debs.contains(&d) {
+                        old.debs.push(d);
+                    }
+                }
+                old.debs.sort();
+            }
+            None => {
+                let mut app = app;
+                app.debs.sort();
+                app.debs.dedup();
+                self.translated.push(app);
+                self.translated.sort_by(|a, b| a.id.cmp(&b.id));
+            }
+        }
+    }
+
+    pub fn remove_translated(&mut self, id: &str) -> Option<TranslatedApp> {
+        let i = self.translated.iter().position(|t| t.id == id)?;
+        Some(self.translated.remove(i))
+    }
+
     /// Takes a user off a recipe; the entry goes with its last user.
     /// Returns the recipe as it was, or `None` when that user didn't have it.
     pub fn remove_recipe_user(&mut self, id: &str, user: &str) -> Option<RecipeApp> {
@@ -288,6 +337,28 @@ mod tests {
         assert_eq!(back.recipe("docker").unwrap().users, ["sam"]);
         back.remove_recipe_user("docker", "sam").unwrap();
         assert!(back.recipes.is_empty());
+    }
+
+    #[test]
+    fn translated_packages_merge_and_go() {
+        let mut apps = Apps::default();
+        let t = |debs: &[&str]| TranslatedApp {
+            id: "command-demo".into(),
+            name: "demo".into(),
+            instead_of: "demo.example/install.sh".into(),
+            debs: debs.iter().map(|d| d.to_string()).collect(),
+        };
+        apps.upsert_translated(t(&["jq", "git", "jq"]));
+        apps.upsert_translated(t(&["libfuse3-4", "git"]));
+        assert_eq!(
+            apps.translated("command-demo").unwrap().debs,
+            ["git", "jq", "libfuse3-4"]
+        );
+        let back = Apps::parse(Some(&apps.to_json())).unwrap();
+        assert_eq!(back, apps);
+        let mut back = back;
+        assert!(back.remove_translated("command-demo").is_some());
+        assert!(back.translated.is_empty());
     }
 
     #[test]

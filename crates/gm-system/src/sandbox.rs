@@ -188,13 +188,6 @@ case $name in
       --print-architecture) echo amd64; exit 0 ;;
       -s|--status|-l|--list|-L|--listfiles|-S|--search|-W|--show|--get-selections) exit 1 ;;
     esac ;;
-  rpm)
-    case ${{1:-}} in
-      -q|-qa|-qi|--query) echo "package ${{2:-}} is not installed"; exit 1 ;;
-      -E|--eval)
-        case ${{2:-}} in %fedora) echo 42 ;; %_arch|'%{{_arch}}') echo x86_64 ;; *) echo "${{2:-}}" ;; esac
-        exit 0 ;;
-    esac ;;
   apt-cache) exit 0 ;;
 esac
 rec tool "${{GIMBAL_SANDBOX_SUDO:-0}}" "$name" "$@"

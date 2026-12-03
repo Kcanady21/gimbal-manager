@@ -15,7 +15,7 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, fa
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver); sandbox.rs runs
                     install commands in bubblewrap as the user (examples/gm-sandbox)
-crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/Remove/Apply over
+crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback;
                     tests/ run it on a private dbus-daemon with fake nix-store and nixos-rebuild
 crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs, Settings sidebar), wifi_page.rs,

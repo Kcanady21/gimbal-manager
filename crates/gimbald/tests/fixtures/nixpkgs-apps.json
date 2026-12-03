@@ -9,5 +9,10 @@
                 "changes": ["Turn on the Docker service", "Add you to the docker group"],
                 "links": ["get.docker.com"], "packages": ["docker-ce"], "covers": [],
                 "distro": "ubuntu" }
+  },
+  "debPackages": {
+    "git": { "kind": "program", "provides": ["git-2.51.0"] },
+    "libfuse3-4": { "kind": "library", "provides": ["fuse-3.18.2"] },
+    "libc6": { "kind": "base", "provides": [] }
   }
 }

@@ -2,9 +2,12 @@
 //! `gm-sandbox`: runs an install command in Gimbal Manager's sandbox from a
 //! terminal and prints the review, for the build VM. Not shipped.
 //!
-//! gm-sandbox [--distro ubuntu|fedora] [--install] COMMAND
+//! gm-sandbox [--distro ubuntu] [--install] COMMAND
 //! gm-sandbox list
 //! gm-sandbox remove ID
+//!
+//! The recorded system lines are translated with gimbal-nix's index
+//! (GM_SANDBOX_INDEX, default the system's own).
 //!
 //! GM_SANDBOX_ROOT=DIR puts the home folder, the record and the runs under
 //! DIR (DIR/home must exist); without it they're the user's own.
@@ -72,7 +75,6 @@ fn main() -> ExitCode {
             "--distro" if args.len() > 1 => {
                 distro = match args[1].as_str() {
                     "ubuntu" => Distro::Ubuntu,
-                    "fedora" => Distro::Fedora,
                     _ => Distro::ThisSystem,
                 };
                 args.drain(..2);
@@ -155,6 +157,13 @@ fn main() -> ExitCode {
     }
     for o in &r.outside {
         println!("outside: {o}");
+    }
+    let index_path =
+        std::env::var("GM_SANDBOX_INDEX").unwrap_or_else(|_| gm_core::nixindex::PATH.to_string());
+    let index =
+        gm_core::nixindex::Index::parse(std::fs::read_to_string(index_path).ok().as_deref());
+    for (line, verdict) in gm_core::translate::translate(&r.system_lines, &index).lines {
+        println!("translated: {verdict:?} <- {line}");
     }
     let mut ok = true;
     if install {
