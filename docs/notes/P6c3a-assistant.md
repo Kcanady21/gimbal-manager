@@ -113,9 +113,27 @@ Maya started Hy4-Flash (Maya-L, both cards) in 5½ minutes, serving the OpenAI-c
 
 **Afterwards:** Maya was left running for Kyle to decide. It holds about 17 GB on each card.
 
+## Qwen 3.6 35B-A3B on Strata (Dec 3, Kyle's choice: "a more accessible model")
+
+- **Setup:** Unsloth's UD-Q4_K_XL (22.9 GB), downloaded with Strata's own setup and served by Strata's headless llama-swap on 127.0.0.1:8040 (model `qwen3.6-35b-a3b-ud-q4_k_xl`). It runs on the AI card only, with most experts in RAM. Details are in `~/Documents/01.) Linux Script Notes/strata-headless-llama-swap.md`.
+- **The test:** the same six lines and the same `gm-assistant ask-full` from the build VM.
+
+**[observed] Results:**
+
+| Run | Time | Answer |
+|---|---|---|
+| No thinking (`reasoning_effort` "none"), run 1 | 5.5 s | All right: nginx and `postgresql_16` as packages; vips and libheif as libraries; the Docker recipe; the other three unsupported. Every package passed the check. |
+| No thinking, run 2 | 5.1 s | The same. |
+| Thinking "low" | 52 s | Packages and libraries right, but it called the `usermod` line unsupported instead of the Docker recipe. That's cautious, not harmful. |
+
+**What this says:**
+- **No thinking is the right default for local models.** It's the fastest, and with these instructions it was also the most accurate on both models.
+- **The model most people run locally is enough** for this job: matching names against a looked-up list.
+- **The AI card was left with only ~0.37 GB free** while Qwen 3.6 was loaded, because Strata's engine for it ignores the memory reserve. It was unloaded right after.
+
 ## Not done
 
-- **Claude or ChatGPT** haven't been tried for real (each needs a billed key). Only Hy4-Flash on Maya has.
+- **Claude or ChatGPT** haven't been tried for real (each needs a billed key). Hy4-Flash on Maya and Qwen 3.6 on Strata have.
 - **P6c3b:** agent CLIs.
 - **P6c3c:** saved recipes.
 - **P6c4:** the test set.
