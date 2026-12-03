@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Stand-in for `nixos-rebuild switch` in gimbald's tests. Records each call
+# with the apps.json it saw, and fails the way a real build would for the
+# test apps named "broken" (always) and "needs-fhs" (until mode is fhs).
+apps="$GIMBALD_CONFIG_DIR/apps.json"
+{ echo "--- rebuild"; cat "$apps" 2>/dev/null; } >> "$GIMBALD_STATE_DIR/rebuilds"
+echo "building '/nix/store/00000000000000000000000000000000-gimbal-system.drv'..."
+if [ -e "$GIMBALD_STATE_DIR/slow" ]; then sleep 2; fi
+if grep -q '"id": "broken"' "$apps" 2>/dev/null; then
+  echo "error: builder for 'broken' failed with exit code 1"
+  exit 1
+fi
+if grep -A20 '"id": "needs-fhs"' "$apps" 2>/dev/null | grep -m1 '"mode"' | grep -q '"patch"'; then
+  echo "error: auto-patchelf could not satisfy dependency libfoo.so.1"
+  exit 1
+fi
+echo "activating the configuration..."

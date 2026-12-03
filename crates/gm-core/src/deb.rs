@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Reading a `.deb`'s control file (as `dpkg-deb --field FILE` prints it)
+//! and checking it before anything is installed (SCOPE-APPS.md, A8, A9).
+//! Format: Debian Policy 5.1 (control file syntax) and 7.1 (relationship
+//! fields).
+
+/// What the Apps tab and gimbald need from the control file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Control {
+    pub package: String,
+    pub version: String,
+    pub architecture: String,
+    pub maintainer: String,
+    /// The first line of `Description:`.
+    pub summary: String,
+    /// The rest of `Description:`, with Debian's " ." blank lines as empty
+    /// lines.
+    pub description: String,
+    pub homepage: Option<String>,
+    /// `Depends:` names: the first choice of each `a | b`, without versions
+    /// or architecture qualifiers.
+    pub depends: Vec<String>,
+    pub installed_size_kib: Option<u64>,
+}
+
+/// Parses the control paragraph. Unknown fields are ignored.
+pub fn parse_control(text: &str) -> Control {
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if let Some((_, value)) = fields.last_mut() {
+                value.push('\n');
+                value.push_str(line.trim_start());
+            }
+        } else if let Some((name, value)) = line.split_once(':') {
+            fields.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+    let get = |name: &str| {
+        fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+    };
+    let description = get("description").unwrap_or_default();
+    let (summary, long) = description
+        .split_once('\n')
+        .unwrap_or((description.as_str(), ""));
+    let long = long
+        .lines()
+        .map(|l| if l == "." { "" } else { l })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Control {
+        package: get("package").unwrap_or_default(),
+        version: get("version").unwrap_or_default(),
+        architecture: get("architecture").unwrap_or_default(),
+        maintainer: get("maintainer").unwrap_or_default(),
+        summary: summary.trim().to_string(),
+        description: long,
+        homepage: get("homepage").filter(|h| !h.is_empty()),
+        depends: get("depends").map(|d| depends(&d)).unwrap_or_default(),
+        installed_size_kib: get("installed-size").and_then(|s| s.parse().ok()),
+    }
+}
+
+/// `libgtk-3-0 (>= 3.0), libnss3 | libnss3-tools, libc6:amd64` ->
+/// `["libgtk-3-0", "libnss3", "libc6"]`.
+pub fn depends(field: &str) -> Vec<String> {
+    field
+        .split(',')
+        .filter_map(|group| {
+            let first = group.split('|').next()?.trim();
+            let name = first
+                .split(|c: char| c.is_whitespace() || c == '(' || c == '[')
+                .next()?
+                .split(':')
+                .next()?
+                .trim();
+            (!name.is_empty()).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// Debian package names: lowercase letters, digits and `+ - .`, at least two
+/// characters, starting with a letter or digit (Policy 5.6.1). Also what
+/// makes the name safe as an id, a file name and a Nix attribute.
+pub fn valid_package(name: &str) -> bool {
+    name.len() >= 2
+        && name.len() <= 100
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+-.".contains(c))
+}
+
+/// Whether the `.deb` can be installed here, in plain words when not.
+pub fn check(control: &Control) -> Result<(), String> {
+    if !valid_package(&control.package) {
+        return Err(
+            "This file isn't a usable .deb package (its name is missing or invalid).".into(),
+        );
+    }
+    if control.version.is_empty() || control.version.len() > 100 {
+        return Err("This .deb has no usable version.".into());
+    }
+    match control.architecture.as_str() {
+        "amd64" | "all" => Ok(()),
+        "" => Err("This .deb doesn't say which computers it's for.".into()),
+        other => Err(format!(
+            "This .deb is for {other} computers. Gimbal OS here needs one for amd64 (64-bit PC)."
+        )),
+    }
+}
+
+/// The name the `.deb` gets in the Nix store: `<package>_<version>_<arch>.deb`
+/// with anything a store path can't hold replaced by `-`. Nix store names
+/// allow `A-Za-z0-9+-._?=` (Nix manual, "Store path"), may not start with
+/// `.`, and are at most 211 bytes.
+pub fn store_file_name(control: &Control) -> String {
+    let raw = format!(
+        "{}_{}_{}.deb",
+        control.package, control.version, control.architecture
+    );
+    let mut name: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "+-._?=".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.starts_with('.') {
+        name.insert(0, 'x');
+    }
+    if name.len() > 200 {
+        name.truncate(196);
+        name.push_str(".deb");
+    }
+    name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLAUDE: &str = "Package: claude-desktop
+Version: 6.28899.6
+Architecture: amd64
+Maintainer: Anthropic <support@anthropic.com>
+Installed-Size: 512000
+Depends: libgtk-3-0 (>= 3.24), libnss3, libasound2t64 | libasound2, libc6:amd64 (>= 2.17)
+Homepage: https://claude.ai
+Description: Claude for desktop
+ Talk to Claude from your desktop.
+ .
+ Second paragraph.
+";
+
+    #[test]
+    fn the_control_file_parses() {
+        let c = parse_control(CLAUDE);
+        assert_eq!(c.package, "claude-desktop");
+        assert_eq!(c.version, "6.28899.6");
+        assert_eq!(c.architecture, "amd64");
+        assert_eq!(c.maintainer, "Anthropic <support@anthropic.com>");
+        assert_eq!(c.summary, "Claude for desktop");
+        assert_eq!(
+            c.description,
+            "Talk to Claude from your desktop.\n\nSecond paragraph."
+        );
+        assert_eq!(c.homepage.as_deref(), Some("https://claude.ai"));
+        assert_eq!(
+            c.depends,
+            ["libgtk-3-0", "libnss3", "libasound2t64", "libc6"]
+        );
+        assert_eq!(c.installed_size_kib, Some(512000));
+        assert!(check(&c).is_ok());
+        assert_eq!(store_file_name(&c), "claude-desktop_6.28899.6_amd64.deb");
+    }
+
+    #[test]
+    fn bad_packages_are_refused_in_plain_words() {
+        let arm = Control {
+            architecture: "arm64".into(),
+            ..parse_control(CLAUDE)
+        };
+        assert!(check(&arm).unwrap_err().contains("arm64"));
+        let bad_name = Control {
+            package: "../etc".into(),
+            ..parse_control(CLAUDE)
+        };
+        assert!(check(&bad_name).is_err());
+        assert!(check(&parse_control("")).is_err());
+        assert!(!valid_package("A"));
+        assert!(!valid_package("-x"));
+        assert!(valid_package("g++-13"));
+    }
+
+    #[test]
+    fn store_names_lose_what_a_store_path_cant_hold() {
+        let c = Control {
+            package: "zoom".into(),
+            version: "6.2.5:1 beta~2".into(),
+            architecture: "amd64".into(),
+            ..Control::default()
+        };
+        assert_eq!(store_file_name(&c), "zoom_6.2.5-1-beta-2_amd64.deb");
+        assert!(
+            store_file_name(&Control {
+                package: "x".repeat(250),
+                ..c
+            })
+            .len()
+                <= 200
+        );
+    }
+}

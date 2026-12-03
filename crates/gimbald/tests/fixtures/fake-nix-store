@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Stand-in for nix-store in gimbald's tests: --add-fixed copies the file into
+# a fake store, --realise PATH --add-root ROOT makes the root symlink.
+store="$GIMBALD_STATE_DIR/fake-store"
+mkdir -p "$store"
+case "$1" in
+  --add-fixed)
+    f="$3"
+    h=$(sha256sum "$f" | cut -c1-32)
+    p="$store/$h-$(basename "$f")"
+    cp "$f" "$p" && echo "$p"
+    ;;
+  --realise)
+    ln -sfn "$2" "$4" && echo "$4"
+    ;;
+  *)
+    echo "fake nix-store: unexpected $*" >&2
+    exit 1
+    ;;
+esac

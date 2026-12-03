@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Running helper programs (dpkg-deb, sha256sum, nix-store, nixos-rebuild)
+//! without blocking the main loop.
+
+use std::ffi::OsStr;
+
+use gio::prelude::*;
+
+/// A finished program: whether it exited 0, and what it printed.
+pub struct Output {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn spawn(argv: &[&str], flags: gio::SubprocessFlags) -> Result<gio::Subprocess, String> {
+    let args: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
+    gio::Subprocess::newv(&args, flags).map_err(|e| format!("couldn't start {}: {e}", argv[0]))
+}
+
+/// Runs to the end and collects the output.
+pub async fn output(argv: &[&str]) -> Result<Output, String> {
+    let child = spawn(
+        argv,
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
+    )?;
+    let (stdout, stderr) = child
+        .communicate_utf8_future(None)
+        .await
+        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    Ok(Output {
+        ok: child.is_successful(),
+        stdout: stdout.map(|s| s.to_string()).unwrap_or_default(),
+        stderr: stderr.map(|s| s.to_string()).unwrap_or_default(),
+    })
+}
+
+/// Like `output`, but an error unless it exited 0; the error carries the
+/// last line it printed.
+pub async fn checked(argv: &[&str]) -> Result<String, String> {
+    let out = output(argv).await?;
+    if out.ok {
+        Ok(out.stdout)
+    } else {
+        let last = out
+            .stderr
+            .lines()
+            .chain(out.stdout.lines())
+            .rfind(|l| !l.trim().is_empty())
+            .unwrap_or("no output")
+            .to_string();
+        Err(format!("{} failed: {last}", argv[0]))
+    }
+}
+
+/// Runs a long program (the rebuild), handing every output line to `line`
+/// as it comes. Returns whether it exited 0.
+pub async fn streamed(argv: &[&str], mut line: impl FnMut(&str)) -> Result<bool, String> {
+    let child = spawn(
+        argv,
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
+    )?;
+    let stdout = child
+        .stdout_pipe()
+        .ok_or_else(|| format!("{}: no output pipe", argv[0]))?;
+    let lines = gio::DataInputStream::new(&stdout);
+    loop {
+        match lines.read_line_future(glib::Priority::DEFAULT).await {
+            Ok(Some(bytes)) => line(String::from_utf8_lossy(&bytes).trim_end()),
+            Ok(None) => break,
+            Err(e) => {
+                line(&format!("(reading the output failed: {e})"));
+                break;
+            }
+        }
+    }
+    child
+        .wait_future()
+        .await
+        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    Ok(child.is_successful())
+}

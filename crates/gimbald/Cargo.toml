@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "gimbald"
+description = "Gimbal OS's root service: installs and removes apps and rebuilds the system, guarded by polkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gm-core.workspace = true
+gio.workspace = true
+glib.workspace = true
+
+[dev-dependencies]
+gm-system.workspace = true

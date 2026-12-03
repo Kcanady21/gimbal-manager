@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `apps.json`: the apps a user installed through Gimbal Manager, beside the
+//! machine's `configuration.nix` (SCOPE-APPS.md, A4). gimbald writes it;
+//! gimbal-nix reads it (`builtins.fromJSON`) and builds each app; the Apps
+//! tab reads it to show the list. Architecture section 3: GUIs write data,
+//! Nix reads it, and the file has a schema version.
+
+use serde::{Deserialize, Serialize};
+
+/// The schema this code reads and writes.
+pub const SCHEMA: u32 = 1;
+
+/// The file name, next to `configuration.nix`.
+pub const FILE_NAME: &str = "apps.json";
+
+/// How an imported `.deb` is made to run on NixOS (SCOPE-APPS.md, A6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Programs patched (autoPatchelf) to find their libraries in nixpkgs.
+    #[default]
+    Patch,
+    /// Run inside an FHS environment with a broad library set.
+    Fhs,
+}
+
+/// One app imported from a `.deb`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebApp {
+    /// The `.deb`'s `Package:` name; also the app's id here.
+    pub id: String,
+    pub version: String,
+    /// `Maintainer:`, shown as the publisher.
+    pub maintainer: String,
+    /// The first line of `Description:`.
+    pub summary: String,
+    /// The store file name: what `requireFile` looks for.
+    pub file: String,
+    /// SHA-256 of the `.deb`, hex.
+    pub sha256: String,
+    pub size: u64,
+    /// Where it came from, when known (for updates and a new machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// `Depends:` package names (first of each alternative).
+    #[serde(default)]
+    pub depends: Vec<String>,
+    #[serde(default)]
+    pub mode: Mode,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Apps {
+    pub version: u32,
+    #[serde(default)]
+    pub debs: Vec<DebApp>,
+}
+
+impl Default for Apps {
+    fn default() -> Self {
+        Apps {
+            version: SCHEMA,
+            debs: Vec::new(),
+        }
+    }
+}
+
+impl Apps {
+    /// Reads the file's text. A missing file is an empty list; a newer
+    /// schema than this code knows is an error, so nothing is lost by
+    /// rewriting it.
+    pub fn parse(text: Option<&str>) -> Result<Apps, String> {
+        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+            return Ok(Apps::default());
+        };
+        let apps: Apps =
+            serde_json::from_str(text).map_err(|e| format!("apps.json is unreadable: {e}"))?;
+        if apps.version > SCHEMA {
+            return Err(format!(
+                "apps.json uses schema {}, newer than this Gimbal Manager ({SCHEMA}). Update Gimbal OS first.",
+                apps.version
+            ));
+        }
+        Ok(apps)
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut text = serde_json::to_string_pretty(self).expect("apps serialize");
+        text.push('\n');
+        text
+    }
+
+    pub fn deb(&self, id: &str) -> Option<&DebApp> {
+        self.debs.iter().find(|d| d.id == id)
+    }
+
+    /// Adds or replaces (an update) the app with this id, keeping the list
+    /// sorted by id so the file diffs cleanly. Returns the replaced one.
+    pub fn upsert(&mut self, app: DebApp) -> Option<DebApp> {
+        let old = self
+            .debs
+            .iter()
+            .position(|d| d.id == app.id)
+            .map(|i| self.debs.remove(i));
+        self.debs.push(app);
+        self.debs.sort_by(|a, b| a.id.cmp(&b.id));
+        old
+    }
+
+    pub fn remove(&mut self, id: &str) -> Option<DebApp> {
+        let i = self.debs.iter().position(|d| d.id == id)?;
+        Some(self.debs.remove(i))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(id: &str, version: &str) -> DebApp {
+        DebApp {
+            id: id.into(),
+            version: version.into(),
+            maintainer: "Anthropic".into(),
+            summary: "Claude for desktop".into(),
+            file: format!("{id}_{version}_amd64.deb"),
+            sha256: "ab".repeat(32),
+            size: 1234,
+            url: None,
+            depends: vec!["libgtk-3-0".into()],
+            mode: Mode::Patch,
+        }
+    }
+
+    #[test]
+    fn a_missing_file_is_empty_and_round_trips() {
+        let mut apps = Apps::parse(None).unwrap();
+        assert_eq!(apps, Apps::default());
+        assert!(apps.upsert(app("zed", "1")).is_none());
+        assert!(apps.upsert(app("claude-desktop", "1")).is_none());
+        let old = apps.upsert(app("claude-desktop", "2")).unwrap();
+        assert_eq!(old.version, "1");
+        let ids: Vec<_> = apps.debs.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["claude-desktop", "zed"]);
+        let text = apps.to_json();
+        assert!(text.contains("\"sha256\""));
+        assert!(!text.contains("\"url\""), "absent URLs aren't written");
+        assert_eq!(Apps::parse(Some(&text)).unwrap(), apps);
+        assert_eq!(apps.remove("zed").unwrap().id, "zed");
+        assert!(apps.remove("zed").is_none());
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused() {
+        let err = Apps::parse(Some(r#"{"version": 2, "debs": []}"#)).unwrap_err();
+        assert!(err.contains("Update Gimbal OS"));
+        assert!(Apps::parse(Some("{")).is_err());
+        assert_eq!(Apps::parse(Some("  ")).unwrap(), Apps::default());
+    }
+
+    #[test]
+    fn mode_is_lowercase_and_defaults_to_patch() {
+        let text = r#"{"version":1,"debs":[{"id":"x","version":"1","maintainer":"m","summary":"s","file":"x.deb","sha256":"00","size":1}]}"#;
+        let apps = Apps::parse(Some(text)).unwrap();
+        assert_eq!(apps.debs[0].mode, Mode::Patch);
+        let mut a = apps.debs[0].clone();
+        a.mode = Mode::Fhs;
+        assert!(
+            serde_json::to_string(&a)
+                .unwrap()
+                .contains("\"mode\":\"fhs\"")
+        );
+    }
+}

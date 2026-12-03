@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! gimbald: Gimbal OS's one privileged service (GIMBAL-OS-ARCHITECTURE.md
+//! section 4; gimbal-manager-prompts/SCOPE-APPS.md, P1).
+//!
+//! It runs as root on the system bus as `io.github.kcanady21.Gimbal1`. Every
+//! request is checked with polkit first; one job runs at a time; each job
+//! changes the machine's data (`apps.json`), rebuilds, and puts the data
+//! back if the rebuild fails. Gimbal Manager and, later, the `gimbal`
+//! command are its clients; neither runs a rebuild itself.
+//!
+//! `gimbald --test-session` runs it on the session bus for the tests: no
+//! polkit, refused as root, and every path and tool comes from
+//! `GIMBALD_*` variables (see `Config::from_env`).
+#![forbid(unsafe_code)]
+
+mod polkit;
+mod run;
+mod service;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// Where things are and which programs to run.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The session bus, without polkit: tests only.
+    pub test_session: bool,
+    /// The machine config folder: `configuration.nix`, `flake.nix`, and the
+    /// `apps.json` gimbald writes.
+    pub config_dir: PathBuf,
+    /// gimbald's own files: `incoming/` for a `.deb` being installed, `logs/`.
+    pub state_dir: PathBuf,
+    /// GC roots that keep each imported `.deb` in the Nix store.
+    pub gcroots: PathBuf,
+    /// The rebuild, as argv.
+    pub rebuild: Vec<String>,
+    pub nix_store: String,
+    pub dpkg_deb: String,
+}
+
+impl Config {
+    fn system() -> Config {
+        let config_dir = PathBuf::from("/etc/nixos");
+        Config {
+            test_session: false,
+            rebuild: vec![
+                "nixos-rebuild".into(),
+                "switch".into(),
+                "--flake".into(),
+                format!("{}#gimbal", config_dir.display()),
+            ],
+            config_dir,
+            state_dir: PathBuf::from("/var/lib/gimbal"),
+            gcroots: PathBuf::from("/nix/var/nix/gcroots/gimbal"),
+            nix_store: "nix-store".into(),
+            dpkg_deb: "dpkg-deb".into(),
+        }
+    }
+
+    /// The test setup: every path and tool from the environment.
+    fn from_env() -> Result<Config, String> {
+        let var =
+            |name: &str| std::env::var(name).map_err(|_| format!("--test-session needs {name}"));
+        Ok(Config {
+            test_session: true,
+            config_dir: var("GIMBALD_CONFIG_DIR")?.into(),
+            state_dir: var("GIMBALD_STATE_DIR")?.into(),
+            gcroots: var("GIMBALD_GCROOTS")?.into(),
+            rebuild: vec![var("GIMBALD_REBUILD")?],
+            nix_store: var("GIMBALD_NIX_STORE")?,
+            dpkg_deb: std::env::var("GIMBALD_DPKG_DEB").unwrap_or_else(|_| "dpkg-deb".into()),
+        })
+    }
+}
+
+/// The effective uid, from /proc (gimbald forbids unsafe code, and std has
+/// no getuid).
+fn running_as_root() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(2).map(|u| u == "0"))
+        })
+        .unwrap_or(false)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let config = match args.as_slice() {
+        [] => {
+            if !running_as_root() {
+                eprintln!("gimbald: runs as root (systemd starts it). Tests use --test-session.");
+                return ExitCode::FAILURE;
+            }
+            Config::system()
+        }
+        [flag] if flag == "--test-session" => {
+            if running_as_root() {
+                eprintln!("gimbald: --test-session skips polkit and is refused as root.");
+                return ExitCode::FAILURE;
+            }
+            match Config::from_env() {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("gimbald: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: gimbald [--test-session]");
+            return ExitCode::FAILURE;
+        }
+    };
+    match service::run(config) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("gimbald: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

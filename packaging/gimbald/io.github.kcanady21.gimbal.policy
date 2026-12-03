@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- gimbald's polkit actions (GIMBAL-OS-ARCHITECTURE.md D7): the password
+     of an administrator, kept for a few minutes. -->
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Gimbal OS</vendor>
+  <vendor_url>https://github.com/Kcanady21/gimbal-manager</vendor_url>
+  <action id="io.github.kcanady21.gimbal.manage-apps">
+    <description>Install or remove apps</description>
+    <message>Authentication is required to install or remove apps on this computer.</message>
+    <icon_name>system-software-install</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.kcanady21.gimbal.apply">
+    <description>Rebuild the system</description>
+    <message>Authentication is required to rebuild Gimbal OS from its configuration.</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

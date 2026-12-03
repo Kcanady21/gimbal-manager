@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Asking polkit whether the caller may do something (architecture section
+//! 4, D7). The caller is identified by its unique bus name, which polkit
+//! maps to its process and session itself; nothing the caller sends is
+//! trusted for this.
+//!
+//! API: polkit's org.freedesktop.PolicyKit1.Authority.CheckAuthorization
+//! (polkit(8), "Authority" D-Bus interface).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use gio::prelude::*;
+
+/// Manage imported apps (install, update, remove).
+pub const MANAGE_APPS: &str = "io.github.kcanady21.gimbal.manage-apps";
+/// Rebuild the system from its current configuration.
+pub const APPLY: &str = "io.github.kcanady21.gimbal.apply";
+
+/// `AllowUserInteraction`: polkit may show the password prompt.
+const ALLOW_USER_INTERACTION: u32 = 1;
+/// Long enough to type a password.
+const TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Whether `sender` (a unique bus name) may do `action`. An error means
+/// polkit couldn't be asked.
+pub async fn check(
+    system: &gio::DBusConnection,
+    sender: &str,
+    action: &str,
+) -> Result<bool, String> {
+    let mut subject_details = HashMap::new();
+    subject_details.insert("name".to_string(), sender.to_variant());
+    let subject = ("system-bus-name", subject_details).to_variant();
+    let details: HashMap<String, String> = HashMap::new();
+    let args = glib::Variant::tuple_from_iter([
+        subject,
+        action.to_variant(),
+        details.to_variant(),
+        ALLOW_USER_INTERACTION.to_variant(),
+        "".to_variant(),
+    ]);
+    let reply = system
+        .call_future(
+            Some("org.freedesktop.PolicyKit1"),
+            "/org/freedesktop/PolicyKit1/Authority",
+            "org.freedesktop.PolicyKit1.Authority",
+            "CheckAuthorization",
+            Some(&args),
+            Some(glib::VariantTy::new("((bba{ss}))").expect("reply type")),
+            gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION,
+            TIMEOUT.as_millis() as i32,
+        )
+        .await
+        .map_err(|e| format!("couldn't ask polkit: {e}"))?;
+    Ok(reply
+        .child_value(0)
+        .child_value(0)
+        .get::<bool>()
+        .unwrap_or(false))
+}

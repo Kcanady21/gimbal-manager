@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# D-Bus activation: the first call starts gimbald through systemd.
+[D-BUS Service]
+Name=io.github.kcanady21.Gimbal1
+Exec=@gimbald@
+User=root
+SystemdService=gimbald.service

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "gm-system"
+description = "Gimbal Manager: the client side of gimbald (GIO, no GTK)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gm-core.workspace = true
+gio.workspace = true
+glib.workspace = true
+async-channel.workspace = true
+
+# A terminal driver for gimbald, for the build VM.
+[[example]]
+name = "gm-apps"

@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The client side of gimbald (gimbal-manager-prompts/SCOPE-APPS.md, P1):
+//! install a `.deb`, remove an app, rebuild, and follow the job's progress.
+//! Gimbal Manager's Apps tab and the `gm-apps` example use it. No GTK.
+#![forbid(unsafe_code)]
+
+use std::path::Path;
+
+use gio::prelude::*;
+
+pub const NAME: &str = "io.github.kcanady21.Gimbal1";
+pub const PATH: &str = "/io/github/kcanady21/Gimbal1";
+
+/// What a running job reports.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Progress(f64, String),
+    Log(String),
+}
+
+/// How a job ended. `message` is plain words for the page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub ok: bool,
+    pub message: String,
+}
+
+/// A connection to gimbald.
+pub struct Client {
+    bus: gio::DBusConnection,
+}
+
+/// "GDBus.Error:io.github...Error.Busy: Gimbal is already…" -> the message.
+fn plain(e: &glib::Error) -> String {
+    let text = e.message();
+    match text.strip_prefix("GDBus.Error:") {
+        Some(rest) => rest
+            .split_once(": ")
+            .map_or(rest, |(_, msg)| msg)
+            .to_string(),
+        None => text.to_string(),
+    }
+}
+
+impl Client {
+    /// gimbald on the system bus.
+    pub async fn system() -> Result<Client, String> {
+        let bus = gio::bus_get_future(gio::BusType::System)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Client { bus })
+    }
+
+    /// A gimbald on another bus (the tests' private one).
+    pub fn on(bus: gio::DBusConnection) -> Client {
+        Client { bus }
+    }
+
+    /// Whether a job is running now.
+    pub async fn busy(&self) -> Result<bool, String> {
+        let reply = self
+            .bus
+            .call_future(
+                Some(NAME),
+                PATH,
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                Some(&(NAME, "Busy").to_variant()),
+                Some(glib::VariantTy::new("(v)").expect("type")),
+                gio::DBusCallFlags::NONE,
+                10_000,
+            )
+            .await
+            .map_err(|e| plain(&e))?;
+        Ok(reply
+            .child_value(0)
+            .as_variant()
+            .and_then(|v| v.get::<bool>())
+            .unwrap_or(false))
+    }
+
+    /// Installs (or updates) the `.deb` at `path`. `url` is where it was
+    /// downloaded from, or empty.
+    pub async fn install_deb(
+        &self,
+        path: &Path,
+        url: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("Couldn't open the file: {e}"))?;
+        let fds = gio::UnixFDList::new();
+        let index = fds.append(&file).map_err(|e| e.to_string())?;
+        let args = (glib::variant::Handle(index), url).to_variant();
+        self.job("InstallDeb", Some(args), Some(fds), on).await
+    }
+
+    pub async fn remove(&self, id: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("Remove", Some((id,).to_variant()), None, on).await
+    }
+
+    pub async fn apply(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("Apply", None, None, on).await
+    }
+
+    /// Calls `method` (which may wait for the password), then follows the
+    /// job's signals until it finishes.
+    async fn job(
+        &self,
+        method: &str,
+        args: Option<glib::Variant>,
+        fds: Option<gio::UnixFDList>,
+        mut on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        // Subscribe first: the job's first signals can follow the reply
+        // closely.
+        let (send, receive) = async_channel::unbounded::<(u32, Signal)>();
+        let _subscription = self.bus.subscribe_to_signal(
+            Some(NAME),
+            Some(NAME),
+            None,
+            Some(PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let p = signal.parameters;
+                let job = p.child_value(0).get::<u32>().unwrap_or(0);
+                let parsed = match signal.signal_name {
+                    "Progress" => p
+                        .get::<(u32, f64, String)>()
+                        .map(|(_, f, s)| Signal::Progress(f, s)),
+                    "Log" => p.get::<(u32, String)>().map(|(_, l)| Signal::Log(l)),
+                    "Finished" => p
+                        .get::<(u32, bool, String)>()
+                        .map(|(_, ok, m)| Signal::Finished(ok, m)),
+                    _ => None,
+                };
+                if let Some(s) = parsed {
+                    let _ = send.try_send((job, s));
+                }
+            },
+        );
+        let reply = self
+            .bus
+            .call_with_unix_fd_list_future(
+                Some(NAME),
+                PATH,
+                NAME,
+                method,
+                args.as_ref(),
+                Some(glib::VariantTy::new("(u)").expect("type")),
+                gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION,
+                // The password prompt is inside this call.
+                600_000,
+                fds.as_ref(),
+            )
+            .await
+            .map_err(|e| plain(&e))?;
+        let id = reply.0.child_value(0).get::<u32>().unwrap_or(0);
+        while let Ok((job, signal)) = receive.recv().await {
+            if job != id {
+                continue;
+            }
+            match signal {
+                Signal::Progress(f, s) => on(Event::Progress(f, s)),
+                Signal::Log(l) => on(Event::Log(l)),
+                Signal::Finished(ok, message) => return Ok(Outcome { ok, message }),
+            }
+        }
+        Err("Lost contact with gimbald.".into())
+    }
+}
+
+enum Signal {
+    Progress(f64, String),
+    Log(String),
+    Finished(bool, String),
+}
+
+/// The installed apps, read straight from `apps.json` (world-readable).
+pub fn installed(config_dir: &Path) -> Result<gm_core::apps::Apps, String> {
+    let text = match std::fs::read_to_string(config_dir.join(gm_core::apps::FILE_NAME)) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    gm_core::apps::Apps::parse(text.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dbus_errors_lose_their_prefix() {
+        let e = glib::Error::new(
+            gio::DBusError::Failed,
+            "GDBus.Error:io.github.kcanady21.Gimbal1.Error.Busy: Gimbal is already making a change.",
+        );
+        assert_eq!(super::plain(&e), "Gimbal is already making a change.");
+        let e = glib::Error::new(gio::DBusError::Failed, "plain");
+        assert_eq!(super::plain(&e), "plain");
+    }
+}

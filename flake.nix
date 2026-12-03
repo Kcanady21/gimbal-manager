@@ -18,7 +18,7 @@
           fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./packaging ];
         };
         cargoLock.lockFile = ./Cargo.lock;
-        cargoBuildFlags = [ "-p" "gm-ui" ];
+        cargoBuildFlags = [ "-p" "gm-ui" "-p" "gimbald" ];
         nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook4 ];
         buildInputs = [ pkgs.glib pkgs.gtk4 pkgs.libadwaita ];
         # The UI tests need a display; scripts/check.sh runs them.
@@ -26,6 +26,14 @@
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \
             "$out/share/applications/io.github.kcanady21.GimbalManager.desktop"
+          install -Dm644 packaging/gimbald/io.github.kcanady21.Gimbal1.conf \
+            "$out/share/dbus-1/system.d/io.github.kcanady21.Gimbal1.conf"
+          install -Dm644 packaging/gimbald/io.github.kcanady21.gimbal.policy \
+            "$out/share/polkit-1/actions/io.github.kcanady21.gimbal.policy"
+          mkdir -p "$out/share/dbus-1/system-services"
+          substitute packaging/gimbald/io.github.kcanady21.Gimbal1.service.in \
+            "$out/share/dbus-1/system-services/io.github.kcanady21.Gimbal1.service" \
+            --replace-fail @gimbald@ "$out/bin/gimbald"
         '';
         meta = {
           description = "Settings and app manager for Gimbal OS";
@@ -35,11 +43,29 @@
           platforms = [ system ];
         };
       };
+      # The gm-apps terminal driver (crates/gm-system/examples), for the VM
+      # test below. Not installed anywhere.
+      gm-apps = gimbal-manager.overrideAttrs (old: {
+        pname = "gm-apps";
+        cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-apps" ];
+        postInstall = "";
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 "$(find target -path '*/release/examples/gm-apps' -type f | head -1)" "$out/bin/gm-apps"
+          runHook postInstall
+        '';
+      });
     in
     {
       packages.${system} = {
         inherit gimbal-manager;
         default = gimbal-manager;
+      };
+      nixosModules.default = import ./nix/gimbald.nix { gimbalManager = gimbal-manager; };
+      checks.${system}.gimbald = import ./nix/gimbald-test.nix {
+        inherit pkgs;
+        gimbaldModule = self.nixosModules.default;
+        inherit gm-apps;
       };
     };
 }
