@@ -79,3 +79,26 @@ The first version was too narrow, so the comparison and notes scrolled out of si
 - **The see-through look** can't be shown by Broadway.
 - **P5** (update checks), so every `.deb` gets the "can't check this vendor" sentence for now.
 - **Updating a nixpkgs app** happens with `gimbal update`, as for the rest of the system.
+
+## Dec 4: the dialog closes when a change works
+
+Kyle, from the laptop: the progress dialog stayed open after a good `.deb`
+install. Now (`run_then` in `apps_page.rs`):
+
+- **A change that worked closes its dialog** and says so in plain words: the
+  note above the list and a toast on the Apps tab ("Brave Origin is
+  installed. Find it in your apps.", "Visual Studio Code is installed.",
+  "Docker is set up."). When the window isn't the one in front (a rebuild
+  takes minutes), a desktop notification says the same (`gio::Notification`;
+  never from the tests' stand-in).
+- **A failure keeps the dialog open** with the error and Details opened, as
+  before, and no toast.
+- **A chain** (a sandbox run's recipes → packages → files) closes each step's
+  dialog as it works and says it once, at the end ("Installed demo in your
+  home folder.", or the last step's sentence when there are no files).
+- The dialog's response handler now clears `page.progress` only when the slot
+  still holds that dialog: in a chain the next step's dialog is already there
+  when the previous one finishes closing.
+- Tests: `finish()` waits for `last_outcome` and checks the dialog closed
+  (success) or still open with Close (failure); toasts checked for a `.deb`,
+  the NixOS version, a recipe-only run, and the end of a chain.

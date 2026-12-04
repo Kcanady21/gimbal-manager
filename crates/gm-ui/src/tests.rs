@@ -378,17 +378,20 @@ fn preview(ui: &Ui, path: &std::path::Path) -> Rc<crate::apps_page::PreviewForm>
     ui.apps.preview.borrow().clone().unwrap()
 }
 
+/// Waits for a change to end. One that worked closes its dialog; one that
+/// failed keeps it open, with Close.
 fn finish(ui: &Ui) -> gm_system::Outcome {
-    settle("the job", || {
-        ui.apps
-            .progress
-            .borrow()
-            .as_ref()
-            .is_some_and(|p| p.outcome.borrow().is_some())
-    });
-    let form = ui.apps.progress.borrow().clone().unwrap();
-    assert!(form.dialog.is_response_enabled("close"));
-    let outcome = form.outcome.borrow().clone().unwrap();
+    settle("the job", || ui.apps.last_outcome.borrow().is_some());
+    let outcome = ui.apps.last_outcome.borrow().clone().unwrap();
+    if outcome.ok {
+        settle("the dialog to close", || {
+            ui.apps.progress.borrow().is_none()
+        });
+    } else {
+        let form = ui.apps.progress.borrow().clone().unwrap();
+        assert!(form.dialog.is_response_enabled("close"));
+        assert_eq!(form.outcome.borrow().as_ref(), Some(&outcome));
+    }
     // The list is read again after every job.
     for _ in 0..20 {
         glib::MainContext::default().iteration(false);
@@ -426,7 +429,14 @@ fn a_deb_previews_with_the_trust_note_and_installs() {
         rows(&ui.apps.list)[0].subtitle().unwrap(),
         "2.0 · from Test Vendor · .deb"
     );
-    assert_eq!(ui.apps.note.label(), "Installed hello-app, version 2.0.");
+    assert_eq!(
+        ui.apps.note.label(),
+        "hello-app for tests is installed. Find it in your apps."
+    );
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "hello-app for tests is installed. Find it in your apps."
+    );
 }
 
 #[gtk::test]
@@ -450,6 +460,10 @@ fn the_nixos_version_is_offered_first_with_the_comparison() {
     form.dialog.emit_by_name::<()>("response", &[&"install"]);
     assert!(finish(&ui).ok);
     assert_eq!(app_titles(&ui), ["Visual Studio Code"]);
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "Visual Studio Code is installed."
+    );
     assert_eq!(
         rows(&ui.apps.list)[0].subtitle().unwrap(),
         "NixOS version · updates with Gimbal OS"
@@ -499,6 +513,11 @@ fn a_failed_install_says_so_and_opens_the_details() {
     assert!(log.contains("building '/nix/store/fake-system.drv'"));
     assert!(ui.apps.note.has_css_class("error"));
     assert!(ui.apps.empty.is_visible());
+    assert!(
+        ui.apps.last_toast.borrow().is_empty(),
+        "no toast for a failure"
+    );
+    assert!(progress.dialog.is_mapped(), "the dialog stays open");
 }
 
 #[gtk::test]
@@ -883,6 +902,10 @@ fn a_sandbox_run_sets_up_its_recipe_first_then_copies_its_files() {
     });
     assert!(dir.join("home/.demo/bin/demo").is_file());
     assert!(!form.work.dir.exists());
+    assert!(
+        ui.apps.last_toast.borrow().starts_with("Installed demo"),
+        "one toast, at the end of the chain"
+    );
 }
 
 #[gtk::test]
@@ -918,6 +941,7 @@ fn a_run_with_only_a_recipe_offers_to_set_it_up() {
         glib::MainContext::default().iteration(false);
     }
     assert!(!form.work.dir.exists());
+    assert_eq!(*ui.apps.last_toast.borrow(), "Docker is set up.");
 }
 
 #[gtk::test]

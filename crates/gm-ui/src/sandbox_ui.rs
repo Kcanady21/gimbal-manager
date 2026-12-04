@@ -1019,11 +1019,18 @@ fn next_job(page: &Rc<AppsPage>, mut jobs: Vec<crate::apps_page::Job>, copy: Cop
         return copy_home(page, copy);
     }
     let job = jobs.remove(0);
+    let done = job.done();
     crate::apps_page::run_then(
         page,
         job,
         Some(Box::new(move |p, ok| {
-            if ok {
+            if ok && jobs.is_empty() && !copy.report.installs_anything() {
+                // The system part was all there was: say it's done here.
+                if let Some(text) = done {
+                    crate::apps_page::confirm(p, &text);
+                }
+                sb::discard(&p.source.places(), &copy.work);
+            } else if ok {
                 next_job(p, jobs, copy);
             } else {
                 // The system part failed and was put back; nothing is
@@ -1064,11 +1071,9 @@ fn copy_home(page: &Rc<AppsPage>, copy: CopyStep) {
                 } else {
                     ""
                 };
-                set_note(
-                    &p,
-                    &format!("Installed {} in your home folder.{more}", app.name),
-                    false,
-                );
+                let text = format!("Installed {} in your home folder.{more}", app.name);
+                set_note(&p, &text, false);
+                crate::apps_page::confirm(&p, &text);
             }
             Err(e) => set_note(&p, &e, true),
         }

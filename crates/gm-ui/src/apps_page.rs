@@ -86,6 +86,10 @@ pub struct CommandChoice {
 
 pub struct AppsPage {
     pub root: adw::PreferencesPage,
+    /// Wraps `root`: the tab's widget, where a finished install says so.
+    pub toasts: adw::ToastOverlay,
+    /// The last thing a toast said, for the tests.
+    pub last_toast: RefCell<String>,
     pub list: gtk::ListBox,
     pub empty: gtk::Label,
     pub install: gtk::Button,
@@ -101,6 +105,8 @@ pub struct AppsPage {
     pub apps: RefCell<Apps>,
     pub preview: RefCell<Option<Rc<PreviewForm>>>,
     pub progress: RefCell<Option<Rc<ProgressForm>>>,
+    /// How the last change ended (the dialog of one that worked has closed).
+    pub last_outcome: RefCell<Option<Outcome>>,
     /// Install commands run in the sandbox (P6b): the run, its review, and
     /// the apps they installed.
     pub run: RefCell<Option<Rc<crate::sandbox_ui::RunForm>>>,
@@ -173,8 +179,12 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     found_group.add(&found_list);
     root.add(&found_group);
 
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&root));
     let page = Rc::new(AppsPage {
         root,
+        toasts,
+        last_toast: RefCell::default(),
         list,
         empty,
         install,
@@ -188,6 +198,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         apps: RefCell::default(),
         preview: RefCell::default(),
         progress: RefCell::default(),
+        last_outcome: RefCell::default(),
         run: RefCell::default(),
         review: RefCell::default(),
         home_group,
@@ -633,6 +644,55 @@ impl Job {
             Job::Remove(id) => format!("Removing {id}"),
         }
     }
+
+    /// What a finished change says, in plain words, once its dialog has
+    /// closed. `None` when gimbald's own message is the best there is.
+    pub(crate) fn done(&self) -> Option<String> {
+        match self {
+            Job::Deb(..) => Some(format!(
+                "{} is installed. Find it in your apps.",
+                deb_name(self)?
+            )),
+            Job::Nix { name, .. } => Some(format!("{name} is installed.")),
+            Job::Recipe { name, .. } => Some(format!("{name} is set up.")),
+            Job::Translated(t) => Some(format!("The packages {} needs are installed.", t.name)),
+            Job::Remove(_) => None,
+        }
+    }
+}
+
+/// A .deb's name on the screen: its summary, as in the list, else its
+/// package name.
+fn deb_name(job: &Job) -> Option<String> {
+    let Job::Deb(_, p) = job else { return None };
+    Some(if p.control.summary.is_empty() {
+        p.control.package.clone()
+    } else {
+        p.control.summary.clone()
+    })
+}
+
+/// Says a change worked: a toast on the Apps tab and, when the window isn't
+/// the one in front (a rebuild takes minutes, people switch away), a
+/// desktop notification. The tests' stand-in never notifies.
+pub(crate) fn confirm(page: &AppsPage, text: &str) {
+    let toast = adw::Toast::builder().title(text).timeout(6).build();
+    page.toasts.add_toast(toast);
+    page.last_toast.replace(text.to_string());
+    if page.source != Source::System {
+        return;
+    }
+    let Some(window) = page.root.root().and_downcast::<gtk::Window>() else {
+        return;
+    };
+    if window.is_active() {
+        return;
+    }
+    if let Some(app) = window.application() {
+        let n = gio::Notification::new("Gimbal Manager");
+        n.set_body(Some(text));
+        app.send_notification(Some("apps-done"), &n);
+    }
 }
 
 fn progress_dialog(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
@@ -675,8 +735,13 @@ fn progress_dialog(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
         outcome: RefCell::default(),
     });
     let p = page.clone();
-    dialog.connect_response(None, move |_, _| {
-        p.progress.replace(None);
+    dialog.connect_response(None, move |d, _| {
+        // Only this dialog's own slot: in a chain the next job's dialog
+        // may already be there when this one finishes closing.
+        let mine = p.progress.borrow().as_ref().is_some_and(|f| f.dialog == *d);
+        if mine {
+            p.progress.replace(None);
+        }
     });
     present(page, &dialog);
     form
@@ -709,6 +774,7 @@ pub type Then = Box<dyn FnOnce(&Rc<AppsPage>, bool)>;
 pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
     let form = progress_dialog(page, &job);
     page.progress.replace(Some(form.clone()));
+    page.last_outcome.replace(None);
     page.install.set_sensitive(false);
     let p = page.clone();
     glib::spawn_future_local(async move {
@@ -720,16 +786,27 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         };
         let outcome = result.unwrap_or_else(|message| Outcome { ok: false, message });
         form.stage.set_label(&outcome.message);
+        form.dialog.set_response_enabled("close", true);
+        form.outcome.replace(Some(outcome.clone()));
+        p.last_outcome.replace(Some(outcome.clone()));
         if outcome.ok {
+            // A change that worked needs nothing more from the dialog: it
+            // closes, and the page says so. A chain (`then`) carries on with
+            // its next step, which says so at its end.
             form.bar.set_fraction(1.0);
+            form.dialog.force_close();
+            let text = job.done().unwrap_or_else(|| outcome.message.clone());
+            set_note(&p, &text, false);
+            if then.is_none() {
+                confirm(&p, &text);
+            }
         } else {
+            // A failure keeps the dialog open with the log.
             form.stage.remove_css_class("dim-label");
             form.stage.add_css_class("error");
             form.details.set_expanded(true);
+            set_note(&p, &outcome.message, true);
         }
-        form.dialog.set_response_enabled("close", true);
-        form.outcome.replace(Some(outcome.clone()));
-        set_note(&p, &outcome.message, !outcome.ok);
         p.install.set_sensitive(true);
         refresh(&p);
         if let Some(then) = then {

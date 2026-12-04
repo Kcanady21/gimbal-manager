@@ -115,7 +115,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         "Settings",
         "preferences-system-symbolic",
     );
-    tabs.add_titled_with_icon(&apps.root, Some("apps"), "Apps", "view-app-grid-symbolic");
+    tabs.add_titled_with_icon(&apps.toasts, Some("apps"), "Apps", "view-app-grid-symbolic");
     let switcher = adw::ViewSwitcher::builder()
         .stack(&tabs)
         .policy(adw::ViewSwitcherPolicy::Wide)
