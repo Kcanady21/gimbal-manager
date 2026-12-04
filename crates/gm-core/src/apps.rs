@@ -104,6 +104,32 @@ pub struct TranslatedApp {
     pub libraries: Vec<String>,
 }
 
+/// One app imported from an AppImage (P5a-appimages.md). Stored like a
+/// `.deb` (B3): the file in the Nix store under `file`, with a GC root.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppImageApp {
+    /// The top-level desktop file's name without `.desktop`, made safe
+    /// (`gm_core::appimage::meta`); also the app's id.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub publisher: String,
+    #[serde(default)]
+    pub summary: String,
+    /// The store file name: what the build looks for.
+    pub file: String,
+    /// SHA-256 of the AppImage, hex.
+    pub sha256: String,
+    pub size: u64,
+    /// Where it was downloaded from, when known (B9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The runtime's `.upd_info` text, if any (part 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_info: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Apps {
     pub version: u32,
@@ -118,6 +144,11 @@ pub struct Apps {
     /// Translated install-command packages (P6c2); also schema 1.
     #[serde(default)]
     pub translated: Vec<TranslatedApp>,
+    /// Imported AppImages (P5a); also schema 1. An older Gimbal Manager
+    /// rewriting the file would drop this list; that's accepted, as for the
+    /// earlier additions, because gimbald and Gimbal Manager ship together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub appimages: Vec<AppImageApp>,
 }
 
 impl Default for Apps {
@@ -128,6 +159,7 @@ impl Default for Apps {
             nixpkgs: Vec::new(),
             recipes: Vec::new(),
             translated: Vec::new(),
+            appimages: Vec::new(),
         }
     }
 }
@@ -257,6 +289,46 @@ impl Apps {
         }
     }
 
+    pub fn appimage(&self, id: &str) -> Option<&AppImageApp> {
+        self.appimages.iter().find(|a| a.id == id)
+    }
+
+    /// Adds or replaces (an update) the AppImage with this id, sorted.
+    pub fn upsert_appimage(&mut self, app: AppImageApp) -> Option<AppImageApp> {
+        let old = self
+            .appimages
+            .iter()
+            .position(|a| a.id == app.id)
+            .map(|i| self.appimages.remove(i));
+        self.appimages.push(app);
+        self.appimages.sort_by(|a, b| a.id.cmp(&b.id));
+        old
+    }
+
+    pub fn remove_appimage(&mut self, id: &str) -> Option<AppImageApp> {
+        let i = self.appimages.iter().position(|a| a.id == id)?;
+        Some(self.appimages.remove(i))
+    }
+
+    /// `Remove(id)` looks an id up in every list, so an AppImage may not
+    /// take an id another kind of app has: the message says what has it.
+    pub fn appimage_id_clash(&self, id: &str, name: &str) -> Option<String> {
+        if self.deb(id).is_some() {
+            Some(format!(
+                "“{name}” is already installed from a .deb. Remove it first."
+            ))
+        } else if self.nix(id).is_some()
+            || self.translated(id).is_some()
+            || self.recipe(id).is_some()
+        {
+            Some(format!(
+                "Another app called “{id}” is already installed. Remove it first."
+            ))
+        } else {
+            None
+        }
+    }
+
     pub fn remove_translated(&mut self, id: &str) -> Option<TranslatedApp> {
         let i = self.translated.iter().position(|t| t.id == id)?;
         Some(self.translated.remove(i))
@@ -376,6 +448,58 @@ mod tests {
         let mut back = back;
         assert!(back.remove_translated("command-demo").is_some());
         assert!(back.translated.is_empty());
+    }
+
+    fn image(id: &str, version: &str) -> AppImageApp {
+        AppImageApp {
+            id: id.into(),
+            name: "LocalSend".into(),
+            version: version.into(),
+            publisher: "Tien Do Nam".into(),
+            summary: String::new(),
+            file: format!("{id}-{version}.AppImage"),
+            sha256: "cd".repeat(32),
+            size: 99,
+            url: Some(
+                "https://github.com/localsend/localsend/releases/download/v1/x.AppImage".into(),
+            ),
+            update_info: None,
+        }
+    }
+
+    #[test]
+    fn appimages_sit_beside_debs_update_and_go() {
+        let mut apps = Apps::default();
+        assert!(!apps.to_json().contains("appimages"));
+        apps.upsert(app("claude-desktop", "1.0"));
+        assert_eq!(
+            apps.upsert_appimage(image("org.localsend.localsend_app", "1.16")),
+            None
+        );
+        let old = apps.upsert_appimage(image("org.localsend.localsend_app", "1.17"));
+        assert_eq!(old.map(|o| o.version).as_deref(), Some("1.16"));
+        let back = Apps::parse(Some(&apps.to_json())).unwrap();
+        assert_eq!(back, apps);
+        assert!(!apps.to_json().contains("\"updateInfo\""));
+        assert!(
+            apps.appimage_id_clash("claude-desktop", "Claude")
+                .unwrap()
+                .contains("from a .deb")
+        );
+        assert_eq!(
+            apps.appimage_id_clash("org.localsend.localsend_app", "LocalSend"),
+            None
+        );
+        assert_eq!(
+            apps.remove_appimage("org.localsend.localsend_app")
+                .map(|a| a.version)
+                .as_deref(),
+            Some("1.17")
+        );
+        assert!(apps.appimages.is_empty());
+        // Files from before AppImages read as before.
+        let old_file = r#"{"version":1,"debs":[]}"#;
+        assert!(Apps::parse(Some(old_file)).unwrap().appimages.is_empty());
     }
 
     #[test]

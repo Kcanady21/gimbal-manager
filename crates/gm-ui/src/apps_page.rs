@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Apps tab (gimbal-manager-prompts/SCOPE-APPS.md, P3): the apps you
-//! installed, "Install a .deb…", the preview with the NixOS-version choice
-//! (A10), progress with the build log under Details, and Remove. Every
+//! installed, "Install a .deb…" and "Install an AppImage…" (P5a), the
+//! previews with the NixOS-version choice (A10, B7), progress with the build
+//! log under Details, and Remove. Every
 //! change goes through gimbald (gm-system); this page never needs root.
 //!
 //! `Source::Fake` stands in for gimbald in the UI tests: a folder with
-//! `apps.json` and `nixpkgs-apps.json`, changed in-process. A package named
-//! `broken` fails to install.
+//! `apps.json` and `nixpkgs-apps.json`, changed in-process. A package (or
+//! AppImage id) named `broken` fails to install. "Run once" and starting an
+//! installed AppImage are recorded in `ran.log` and `launched.log` there.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -14,9 +16,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gm_core::apps::{Apps, DebApp, NixApp, RecipeApp, TranslatedApp};
+use gm_core::apps::{AppImageApp, Apps, DebApp, NixApp, RecipeApp, TranslatedApp};
 use gm_core::nixindex::{self, Index};
-use gm_system::{Event, Outcome, Preview};
+use gm_system::{AppImagePreview, Event, Outcome, Preview};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
@@ -54,6 +56,17 @@ pub struct PreviewForm {
     pub use_nix: Option<gtk::CheckButton>,
     pub use_deb: Option<gtk::CheckButton>,
     pub comparison: Option<gtk::Label>,
+}
+
+/// The open AppImage preview (P5a, B6-B8).
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct AppImageForm {
+    pub dialog: adw::AlertDialog,
+    pub preview: AppImagePreview,
+    pub path: PathBuf,
+    /// Set when the index has this app: the NixOS-version choice (B7).
+    pub nix: Option<nixindex::Entry>,
+    pub use_nix: Option<gtk::CheckButton>,
 }
 
 /// The open progress dialog.
@@ -94,6 +107,7 @@ pub struct AppsPage {
     pub list: gtk::ListBox,
     pub empty: gtk::Label,
     pub install: gtk::Button,
+    pub install_appimage: gtk::Button,
     pub from_command: gtk::Button,
     pub command: RefCell<Option<Rc<CommandForm>>>,
     pub command_choice: RefCell<Option<Rc<CommandChoice>>>,
@@ -105,6 +119,7 @@ pub struct AppsPage {
     pub source: Source,
     pub apps: RefCell<Apps>,
     pub preview: RefCell<Option<Rc<PreviewForm>>>,
+    pub appimage_preview: RefCell<Option<Rc<AppImageForm>>>,
     pub progress: RefCell<Option<Rc<ProgressForm>>>,
     /// How the last change ended (the dialog of one that worked has closed).
     pub last_outcome: RefCell<Option<Outcome>>,
@@ -125,12 +140,24 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .valign(gtk::Align::Center)
         .build();
     install.add_css_class("suggested-action");
+    let install_appimage = gtk::Button::builder()
+        .label("Install an AppImage…")
+        .valign(gtk::Align::Center)
+        .build();
     let from_command = gtk::Button::builder()
         .label("Install from a command…")
         .valign(gtk::Align::Center)
         .build();
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    // Their own row under the heading: three buttons in the header would
+    // squeeze its title and description into a narrow column.
+    let buttons = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk::Align::End)
+        .margin_bottom(6)
+        .build();
     buttons.append(&from_command);
+    buttons.append(&install_appimage);
     buttons.append(&install);
     let note = gtk::Label::builder()
         .wrap(true)
@@ -140,7 +167,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .build();
     let empty = gtk::Label::builder()
         .label(
-            "Apps you install from .deb files, their NixOS versions, and Gimbal recipes show here.",
+            "Apps you install from .deb files and AppImages, their NixOS versions, and Gimbal recipes show here.",
         )
         .wrap(true)
         .xalign(0.0)
@@ -152,8 +179,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     let group = adw::PreferencesGroup::builder()
         .title("Installed by you")
         .description("Gimbal OS's own apps update with the system and aren't listed here.")
-        .header_suffix(&buttons)
         .build();
+    group.add(&buttons);
     group.add(&note);
     group.add(&empty);
     group.add(&list);
@@ -189,6 +216,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         list,
         empty,
         install,
+        install_appimage,
         from_command,
         command: RefCell::default(),
         command_choice: RefCell::default(),
@@ -198,6 +226,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         source,
         apps: RefCell::default(),
         preview: RefCell::default(),
+        appimage_preview: RefCell::default(),
         progress: RefCell::default(),
         last_outcome: RefCell::default(),
         run: RefCell::default(),
@@ -209,7 +238,11 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         remove_home: RefCell::default(),
     });
     let p = page.clone();
-    page.install.connect_clicked(move |b| choose_file(&p, b));
+    page.install
+        .connect_clicked(move |b| choose_file(&p, b, Kind::Deb));
+    let p = page.clone();
+    page.install_appimage
+        .connect_clicked(move |b| choose_file(&p, b, Kind::AppImage));
     let p = page.clone();
     page.from_command.connect_clicked(move |_| open_command(&p));
     refresh(&page);
@@ -249,7 +282,11 @@ pub fn refresh(page: &Rc<AppsPage>) {
     for t in &apps.translated {
         page.list.append(&translated_row(page, t));
     }
+    for a in &apps.appimages {
+        page.list.append(&appimage_row(page, a));
+    }
     let any = !apps.debs.is_empty()
+        || !apps.appimages.is_empty()
         || !apps.nixpkgs.is_empty()
         || !apps.recipes.is_empty()
         || !apps.translated.is_empty();
@@ -349,15 +386,51 @@ fn translated_row(page: &Rc<AppsPage>, t: &TranslatedApp) -> adw::ActionRow {
     row
 }
 
-fn choose_file(page: &Rc<AppsPage>, button: &gtk::Button) {
+fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(&a.name)
+        .subtitle(format!(
+            "AppImage · version {} · from {}",
+            a.version, a.publisher
+        ))
+        .use_markup(false)
+        .build();
+    row.add_prefix(&gtk::Image::from_icon_name(
+        "application-x-executable-symbolic",
+    ));
+    row.add_suffix(&remove_button(page, &a.id, &a.name));
+    row
+}
+
+/// Which file chooser.
+#[derive(Clone, Copy)]
+enum Kind {
+    Deb,
+    AppImage,
+}
+
+fn choose_file(page: &Rc<AppsPage>, button: &gtk::Button, kind: Kind) {
     let filter = gtk::FileFilter::new();
-    filter.set_name(Some(".deb packages"));
-    filter.add_pattern("*.deb");
-    filter.add_mime_type("application/vnd.debian.binary-package");
+    let title = match kind {
+        Kind::Deb => {
+            filter.set_name(Some(".deb packages"));
+            filter.add_pattern("*.deb");
+            filter.add_mime_type("application/vnd.debian.binary-package");
+            "Choose a .deb package"
+        }
+        Kind::AppImage => {
+            filter.set_name(Some("AppImages"));
+            filter.add_pattern("*.AppImage");
+            filter.add_pattern("*.appimage");
+            filter.add_mime_type("application/vnd.appimage");
+            filter.add_mime_type("application/x-iso9660-appimage");
+            "Choose an AppImage"
+        }
+    };
     let filters = gio::ListStore::new::<gtk::FileFilter>();
     filters.append(&filter);
     let chooser = gtk::FileDialog::builder()
-        .title("Choose a .deb package")
+        .title(title)
         .filters(&filters)
         .build();
     let parent = button.root().and_downcast::<gtk::Window>();
@@ -366,7 +439,34 @@ fn choose_file(page: &Rc<AppsPage>, button: &gtk::Button) {
         if let Ok(file) = chooser.open_future(parent.as_ref()).await
             && let Some(path) = file.path()
         {
-            open_deb(&p, &path);
+            open_file(&p, &path);
+        }
+    });
+}
+
+/// Opens a file for its preview, by what it is rather than its name: an
+/// AppImage or a `.deb`. The double-click entry point (P4, B8).
+pub fn open_file(page: &Rc<AppsPage>, path: &Path) {
+    if gm_system::is_appimage(path) {
+        open_appimage(page, path);
+    } else {
+        open_deb(page, path);
+    }
+}
+
+/// Reads an AppImage (off the main thread) and shows its preview.
+pub fn open_appimage(page: &Rc<AppsPage>, path: &Path) {
+    set_note(page, "", false);
+    let p = page.clone();
+    let path = path.to_path_buf();
+    glib::spawn_future_local(async move {
+        let file = path.clone();
+        let result = gio::spawn_blocking(move || gm_system::inspect_appimage(&file, "unsquashfs"))
+            .await
+            .unwrap_or_else(|_| Err("Reading the AppImage failed.".into()));
+        match result {
+            Ok(preview) => show_appimage_preview(&p, path, preview),
+            Err(e) => set_note(&p, &e, true),
         }
     });
 }
@@ -567,6 +667,203 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
     present(page, &dialog);
 }
 
+/// The AppImage preview (B6-B8): what it is, the trust note, the NixOS
+/// choice when nixpkgs has it, and "Run once" (the default: nothing is
+/// installed) or "Add to apps and run".
+fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePreview) {
+    let m = &preview.meta;
+    let index = page.source.index();
+    let nix = if preview.problem.is_none() {
+        index.for_appimage(&m.id, &m.name).cloned()
+    } else {
+        None
+    };
+    let heading = match &nix {
+        Some(n) => format!("“{}” is also available from NixOS", n.name),
+        None => format!("Run or add “{}”?", m.name),
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .default_response("run")
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let details = gtk::ListBox::new();
+    details.add_css_class("boxed-list");
+    details.set_selection_mode(gtk::SelectionMode::None);
+    details.append(&detail_row("App", &m.name));
+    if !m.summary.is_empty() {
+        details.append(&detail_row("What it is", &m.summary));
+    }
+    if nix.is_none() {
+        details.append(&detail_row("Version", &m.version));
+        details.append(&detail_row("Publisher", &m.publisher));
+    }
+    details.append(&detail_row("AppImage size", &human_size(preview.size)));
+    if let Some(url) = &preview.url {
+        details.append(&detail_row("Downloaded from", url));
+    }
+    content.append(&details);
+
+    let mut use_nix = None;
+    if let Some(n) = &nix {
+        let choice = gtk::ListBox::new();
+        choice.add_css_class("boxed-list");
+        choice.set_selection_mode(gtk::SelectionMode::None);
+        let nix_check = gtk::CheckButton::new();
+        let app_check = gtk::CheckButton::new();
+        app_check.set_group(Some(&nix_check));
+        nix_check.set_active(true);
+        let nix_row = adw::ActionRow::builder()
+            .title(format!("NixOS version — {} · Recommended", n.version))
+            .subtitle("Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.")
+            .subtitle_lines(0)
+            .use_markup(false)
+            .activatable_widget(&nix_check)
+            .build();
+        nix_row.add_prefix(&nix_check);
+        let app_row = adw::ActionRow::builder()
+            .title(format!("This AppImage — {}, from {}", m.version, m.publisher))
+            .subtitle("Comes straight from the publisher, so it can be newer. Choose it if you need this exact version or something the NixOS version doesn't have yet.")
+            .subtitle_lines(0)
+            .use_markup(false)
+            .activatable_widget(&app_check)
+            .build();
+        app_row.add_prefix(&app_check);
+        choice.append(&nix_row);
+        choice.append(&app_row);
+        content.append(&choice);
+        content.append(&small(
+            nixindex::appimage_comparison_line(&m.version, &n.version),
+            "dim-label",
+        ));
+        use_nix = Some(nix_check);
+    }
+    content.append(&small(
+        "The AppImage doesn't come from Gimbal OS. It runs with your account's access to your files, so only run apps from publishers you trust. Run once starts it without installing anything; Add to apps installs it so it's in your apps and comes back on a new computer.",
+        "warning",
+    ));
+    if let Some(problem) = &preview.problem {
+        content.append(&small(problem, "error"));
+    }
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("add", "Add to apps and run");
+    dialog.add_response("run", "Run once");
+    dialog.set_response_appearance("run", adw::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("add", preview.problem.is_none());
+    let form = Rc::new(AppImageForm {
+        dialog: dialog.clone(),
+        preview,
+        path,
+        nix,
+        use_nix,
+    });
+    let p = page.clone();
+    let f = form.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.appimage_preview.replace(None);
+        match response {
+            "run" => match run_once(&p, &f.path) {
+                Ok(()) => set_note(&p, &format!("Starting {}…", f.preview.meta.name), false),
+                Err(e) => set_note(&p, &e, true),
+            },
+            "add" => {
+                let nix_chosen = f.use_nix.as_ref().is_some_and(|b| b.is_active());
+                match (&f.nix, nix_chosen) {
+                    (Some(n), true) => run(
+                        &p,
+                        Job::Nix {
+                            attr: n.attr.clone(),
+                            name: n.name.clone(),
+                            version: n.version.clone(),
+                            instead_of: f.preview.meta.id.clone(),
+                        },
+                    ),
+                    _ => add_appimage_and_run(&p, &f.path, f.preview.clone()),
+                }
+            }
+            _ => {}
+        }
+    });
+    page.appimage_preview.replace(Some(form));
+    present(page, &dialog);
+}
+
+/// "Run once": the system's `appimage-run`, as the user, nothing installed.
+fn run_once(page: &AppsPage, path: &Path) -> Result<(), String> {
+    match &page.source {
+        Source::System => gm_system::appimage::run_once(path, "appimage-run"),
+        Source::Fake(dir) => append_line(&dir.join("ran.log"), &path.to_string_lossy()),
+    }
+}
+
+fn append_line(file: &Path, line: &str) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .and_then(|mut f| writeln!(f, "{line}"))
+        .map_err(|e| e.to_string())
+}
+
+/// "Add to apps and run": install through gimbald, then start the installed
+/// app (never the downloaded file). A failed install starts nothing.
+fn add_appimage_and_run(page: &Rc<AppsPage>, path: &Path, preview: AppImagePreview) {
+    let id = preview.meta.id.clone();
+    let name = preview.meta.name.clone();
+    let job = Job::AppImage(path.to_path_buf(), preview);
+    run_then(
+        page,
+        job,
+        Some(Box::new(move |p: &Rc<AppsPage>, ok: bool| {
+            if !ok {
+                return;
+            }
+            let text = match launch_installed(p, &id) {
+                Ok(()) => {
+                    format!("{name} is installed and starting. Next time, find it in your apps.")
+                }
+                Err(_) => format!("{name} is installed. Find it in your apps."),
+            };
+            set_note(p, &text, false);
+            confirm(p, &text);
+        })),
+    );
+}
+
+/// Starts an installed AppImage by its desktop file (the Nix package keeps
+/// the AppImage's own name, `<id>.desktop`), else its program.
+fn launch_installed(page: &AppsPage, id: &str) -> Result<(), String> {
+    match &page.source {
+        Source::Fake(dir) => append_line(&dir.join("launched.log"), id),
+        Source::System => {
+            use gio::prelude::AppInfoExt;
+            let wanted = format!("{id}.desktop");
+            if let Some(info) = gio::AppInfo::all()
+                .into_iter()
+                .find(|i| i.id().as_deref() == Some(wanted.as_str()))
+            {
+                return info
+                    .launch(&[], gio::AppLaunchContext::NONE)
+                    .map_err(|e| e.to_string());
+            }
+            let program = format!(
+                "/run/current-system/sw/bin/{}",
+                gm_core::appimage::program_name(id)
+            );
+            gio::Subprocess::newv(
+                &[std::ffi::OsStr::new(&program)],
+                gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
+            )
+            .map(|child| child.wait_async(gio::Cancellable::NONE, |_| {}))
+            .map_err(|e| e.to_string())
+        }
+    }
+}
+
 /// Presents a dialog over the window, once the window is on screen: a
 /// double-clicked .deb can start Gimbal Manager, and a dialog presented
 /// before its window maps never shows (seen on first launch).
@@ -614,6 +911,8 @@ fn confirm_remove(page: &Rc<AppsPage>, id: &str, label: &str) {
 #[derive(Debug, Clone)]
 pub enum Job {
     Deb(PathBuf, Preview),
+    /// An AppImage (P5a), with where the browser saved it from.
+    AppImage(PathBuf, AppImagePreview),
     Nix {
         attr: String,
         name: String,
@@ -639,6 +938,7 @@ impl Job {
                 format!("Installing {}", p.control.summary)
             }
             Job::Deb(_, p) => format!("Installing {}", p.control.package),
+            Job::AppImage(_, p) => format!("Installing {}", p.meta.name),
             Job::Nix { name, .. } => format!("Installing {name}"),
             Job::Recipe { name, .. } => format!("Setting up {name}"),
             Job::Translated(t) => format!("Installing the packages {} needs", t.name),
@@ -654,6 +954,10 @@ impl Job {
             Job::Deb(..) => Some(format!(
                 "{} is installed. Find it in your apps.",
                 app_name.map_or_else(|| deb_name(self), |n| Some(n.to_string()))?
+            )),
+            Job::AppImage(_, p) => Some(format!(
+                "{} is installed. Find it in your apps.",
+                p.meta.name
             )),
             Job::Nix { name, .. } => Some(format!("{name} is installed.")),
             Job::Recipe { name, .. } => Some(format!("{name} is set up.")),
@@ -837,6 +1141,11 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
     let client = gm_system::Client::system().await?;
     match job {
         Job::Deb(path, _) => client.install_deb(path, "", on).await,
+        Job::AppImage(path, p) => {
+            client
+                .install_appimage(path, p.url.as_deref().unwrap_or(""), on)
+                .await
+        }
         Job::Nix {
             attr, instead_of, ..
         } => client.install_nixpkgs(attr, instead_of, on).await,
@@ -884,6 +1193,32 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: format!("Installed {}, version {}.", c.package, c.version),
             }
         }
+        Job::AppImage(_, p) if p.meta.id == "broken" => Outcome {
+            ok: false,
+            message: format!(
+                "Couldn't install {}. Nothing was changed. The build log is under Details.",
+                p.meta.name
+            ),
+        },
+        Job::AppImage(_, p) => {
+            let m = &p.meta;
+            apps.upsert_appimage(AppImageApp {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                version: m.version.clone(),
+                publisher: m.publisher.clone(),
+                summary: m.summary.clone(),
+                file: gm_core::appimage::store_file_name(&m.id, &m.version),
+                sha256: "00".repeat(32),
+                size: p.size,
+                url: p.url.clone(),
+                update_info: p.update_info.clone(),
+            });
+            Outcome {
+                ok: true,
+                message: format!("Installed {}, version {}.", m.name, m.version),
+            }
+        }
         Job::Nix {
             attr,
             name,
@@ -921,6 +1256,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         }
         Job::Remove(id) => {
             if apps.remove(id).is_some()
+                || apps.remove_appimage(id).is_some()
                 || apps.remove_nix(id).is_some()
                 || apps.remove_translated(id).is_some()
                 || apps.remove_recipe_user(id, &fake_user()).is_some()

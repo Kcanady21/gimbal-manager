@@ -14,7 +14,7 @@ pkgs.testers.runNixOSTest {
       isNormalUser = true;
       password = "test";
     };
-    environment.systemPackages = [ gm-apps pkgs.dpkg ];
+    environment.systemPackages = [ gm-apps pkgs.dpkg pkgs.squashfsTools pkgs.python3 ];
   };
   testScript = ''
     machine.wait_for_unit("multi-user.target")
@@ -59,5 +59,28 @@ pkgs.testers.runNixOSTest {
     # The policy and the actions are installed.
     machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.manage-apps")
     machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.apply")
+
+    # P5a: an AppImage, made of a minimal ELF runtime (64-byte header, one
+    # null section header) and a real SquashFS image. gimbald reads it with
+    # its own unsquashfs, adds it to the real store, and rolls back when the
+    # rebuild fails, as for the .deb.
+    machine.succeed(
+        "mkdir -p /root/appdir/usr/share/applications",
+        "printf '[Desktop Entry]\\nName=Example Tool\\nExec=tool\\n' > /root/appdir/usr/share/applications/org.example.Tool.desktop",
+        "ln -s usr/share/applications/org.example.Tool.desktop /root/appdir/org.example.Tool.desktop",
+        "mksquashfs /root/appdir /root/image.sqfs -quiet -all-root -noappend",
+        "python3 -c 'import struct,sys; h=bytearray(64); h[0:4]=b\"\\x7fELF\"; h[4]=2; h[5]=1; h[6]=1; h[8:11]=b\"AI\\x02\"; h[18:20]=struct.pack(\"<H\",62); h[40:48]=struct.pack(\"<Q\",64); h[58:60]=struct.pack(\"<H\",64); h[60:62]=struct.pack(\"<H\",1); sys.stdout.buffer.write(bytes(h)+bytes(64)+open(\"/root/image.sqfs\",\"rb\").read())' > /root/Tool-1.0-x86_64.AppImage",
+    )
+    print(machine.succeed("gm-apps inspect-appimage /root/Tool-1.0-x86_64.AppImage"))
+    out = machine.fail("gm-apps install-appimage /root/Tool-1.0-x86_64.AppImage https://example.com/Tool.AppImage")
+    print(out)
+    assert "Example Tool 1.0 (org.example.Tool)" in out, out
+    assert "failed: Couldn't install Example Tool. Nothing was changed." in out, out
+    machine.fail("test -e /etc/nixos/apps.json")
+    machine.fail("test -e /nix/var/nix/gcroots/gimbal/org.example.Tool")
+    machine.succeed("test -z \"$(ls -A /var/lib/gimbal/incoming)\"")
+    machine.succeed("test -n \"$(find /nix/store -maxdepth 1 -name '*-org.example.Tool-1.0.AppImage')\"")
+    out = machine.fail("su - ada -c 'gm-apps install-appimage /root/Tool-1.0-x86_64.AppImage'")
+    assert "Not allowed" in out or "Couldn't open" in out, out
   '';
 }

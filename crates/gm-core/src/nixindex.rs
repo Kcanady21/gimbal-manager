@@ -123,6 +123,10 @@ pub struct Index {
     /// Debian package name -> what it becomes (P6c2).
     #[serde(default, rename = "debPackages")]
     pub deb_packages: BTreeMap<String, DebPackage>,
+    /// AppImage desktop id, or lowercased app name -> the nixpkgs app
+    /// (P5a, B7; gimbal-nix `lib/appimage-nixpkgs.nix`).
+    #[serde(default)]
+    pub appimages: BTreeMap<String, Entry>,
 }
 
 impl Index {
@@ -131,6 +135,14 @@ impl Index {
     pub fn parse(text: Option<&str>) -> Index {
         text.and_then(|t| serde_json::from_str(t).ok())
             .unwrap_or_default()
+    }
+
+    /// The nixpkgs app for an AppImage: by its desktop id, else by its name
+    /// lowercased.
+    pub fn for_appimage(&self, id: &str, name: &str) -> Option<&Entry> {
+        self.appimages
+            .get(id)
+            .or_else(|| self.appimages.get(&name.to_lowercase()))
     }
 
     /// The nixpkgs app for a `.deb` package name.
@@ -143,6 +155,7 @@ impl Index {
         self.apps
             .values()
             .chain(self.commands.values())
+            .chain(self.appimages.values())
             .find(|e| e.attr == attr)
     }
 
@@ -236,9 +249,53 @@ pub fn comparison_line(deb_version: &str, nix_version: &str) -> &'static str {
     }
 }
 
+/// The same line for an AppImage's preview (P5a, B7).
+pub fn appimage_comparison_line(appimage_version: &str, nix_version: &str) -> &'static str {
+    match compare(appimage_version, nix_version) {
+        Some(Ordering::Greater) => "The AppImage is newer.",
+        Some(_) => "The NixOS version is as new or newer.",
+        None => "Can't compare the versions.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appimages_match_by_desktop_id_then_name() {
+        let index = Index::parse(Some(
+            r#"{"version":1,"appimages":{
+                "md.obsidian.Obsidian":{"attr":"obsidian","name":"Obsidian","version":"1.8.9","unfree":true},
+                "localsend":{"attr":"localsend","name":"LocalSend","version":"1.17.0"}}}"#,
+        ));
+        assert_eq!(
+            index
+                .for_appimage("md.obsidian.Obsidian", "Whatever")
+                .map(|e| e.attr.as_str()),
+            Some("obsidian")
+        );
+        assert_eq!(
+            index
+                .for_appimage("org.localsend.localsend_app", "LocalSend")
+                .map(|e| e.attr.as_str()),
+            Some("localsend")
+        );
+        assert_eq!(index.for_appimage("x", "Unknown"), None);
+        assert_eq!(
+            appimage_comparison_line("1.19.0", "1.18.0"),
+            "The AppImage is newer."
+        );
+        assert_eq!(
+            appimage_comparison_line("1.18.0", "1.18.0"),
+            "The NixOS version is as new or newer."
+        );
+        // gimbald's InstallNixpkgs accepts these attributes too.
+        assert_eq!(
+            index.by_attr("localsend").map(|e| e.name.as_str()),
+            Some("LocalSend")
+        );
+    }
 
     const INDEX: &str = r#"{
       "version": 1,

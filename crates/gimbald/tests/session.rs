@@ -125,6 +125,52 @@ impl Setup {
         std::fs::read_link(self.dir.join("gcroots").join(id)).ok()
     }
 
+    /// An AppImage: a fake ELF runtime (gm-core's fixture builder) and a real
+    /// SquashFS image made with mksquashfs, holding a desktop file named
+    /// `<id>.desktop` and metainfo with `version`.
+    fn appimage(&self, id: &str, name: &str, version: &str, kind: u8) -> PathBuf {
+        let app = self.dir.join(format!("appdir-{id}-{version}"));
+        std::fs::create_dir_all(app.join("usr/share/applications")).unwrap();
+        std::fs::create_dir_all(app.join("usr/share/metainfo")).unwrap();
+        std::fs::write(
+            app.join(format!("usr/share/applications/{id}.desktop")),
+            format!("[Desktop Entry]\nName={name}\nComment=A test app\nExec=app\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            app.join(format!("usr/share/metainfo/{id}.metainfo.xml")),
+            format!("<component><developer_name>Test Vendor</developer_name><releases><release version=\"{version}\"/></releases></component>"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            format!("usr/share/applications/{id}.desktop"),
+            app.join(format!("{id}.desktop")),
+        )
+        .unwrap();
+        let image = self.dir.join(format!("{id}-{version}.sqfs"));
+        let ok = Command::new("mksquashfs")
+            .arg(&app)
+            .arg(&image)
+            .args(["-quiet", "-all-root", "-noappend"])
+            .stdout(Stdio::null())
+            .status()
+            .expect("mksquashfs (squashfs-tools)")
+            .success();
+        assert!(ok);
+        let (mut bytes, _) = gm_core::appimage::testing::fake_runtime(
+            kind,
+            &[(
+                ".upd_info",
+                b"gh-releases-zsync|vendor|app|latest|App-*.AppImage.zsync\0",
+            )],
+            &[],
+        );
+        bytes.extend(std::fs::read(&image).unwrap());
+        let out = self.dir.join(format!("{name}-{version}-x86_64.AppImage"));
+        std::fs::write(&out, bytes).unwrap();
+        out
+    }
+
     /// A real `.deb`, built with dpkg-deb.
     fn deb(&self, package: &str, version: &str, arch: &str) -> PathBuf {
         let root = self.dir.join(format!("build-{package}-{version}"));
@@ -482,4 +528,115 @@ fn the_preview_reads_a_deb_without_root() {
     let junk = s.dir.join("junk.deb");
     std::fs::write(&junk, b"nope").unwrap();
     assert!(gm_system::inspect_deb(&junk, "dpkg-deb").is_err());
+}
+
+#[test]
+fn an_appimage_installs_with_its_store_copy_and_update_information() {
+    let s = Setup::new("appimage");
+    let file = s.appimage("org.example.Tool", "Example Tool", "2.4.1", 2);
+    let outcome = s.with(async |c| {
+        c.install_appimage(&file, "https://example.com/Tool.AppImage", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(outcome.message, "Installed Example Tool, version 2.4.1.");
+    let apps = s.apps();
+    let app = apps.appimage("org.example.Tool").unwrap();
+    assert_eq!(app.name, "Example Tool");
+    assert_eq!(app.publisher, "Test Vendor");
+    assert_eq!(app.file, "org.example.Tool-2.4.1.AppImage");
+    assert_eq!(
+        app.url.as_deref(),
+        Some("https://example.com/Tool.AppImage")
+    );
+    assert_eq!(
+        app.update_info.as_deref(),
+        Some("gh-releases-zsync|vendor|app|latest|App-*.AppImage.zsync")
+    );
+    assert_eq!(app.sha256.len(), 64);
+    let root = s.root("org.example.Tool").expect("a GC root");
+    assert!(
+        root.to_string_lossy()
+            .ends_with("-org.example.Tool-2.4.1.AppImage")
+    );
+    // Nothing left in incoming: the copy, the extraction folder.
+    assert_eq!(
+        std::fs::read_dir(s.dir.join("state/incoming"))
+            .unwrap()
+            .count(),
+        0
+    );
+    // Non-https links aren't kept.
+    let again = s.appimage("org.example.Tool", "Example Tool", "2.5", 2);
+    s.with(async |c| {
+        assert!(
+            c.install_appimage(&again, "http://x/y", |_| {})
+                .await
+                .unwrap()
+                .ok
+        )
+    });
+    let app = s.apps().appimage("org.example.Tool").cloned().unwrap();
+    assert_eq!((app.version.as_str(), app.url), ("2.5", None));
+
+    let outcome = s.with(async |c| c.remove("org.example.Tool", |_| {}).await.unwrap());
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(outcome.message, "Removed Example Tool.");
+    assert!(s.apps().appimages.is_empty());
+    assert!(s.root("org.example.Tool").is_none());
+}
+
+#[test]
+fn a_failed_appimage_build_puts_everything_back() {
+    let s = Setup::new("appimage-broken");
+    let good = s.appimage("org.example.Tool", "Example Tool", "1", 2);
+    let broken = s.appimage("broken", "Broken", "1", 2);
+    s.with(async |c| assert!(c.install_appimage(&good, "", |_| {}).await.unwrap().ok));
+    let before = std::fs::read_to_string(s.dir.join("config/apps.json")).unwrap();
+    let outcome = s.with(async |c| c.install_appimage(&broken, "", |_| {}).await.unwrap());
+    assert!(!outcome.ok);
+    assert_eq!(
+        outcome.message,
+        "Couldn't install Broken. Nothing was changed. The build log is under Details."
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("config/apps.json")).unwrap(),
+        before
+    );
+    assert!(s.root("broken").is_none());
+}
+
+#[test]
+fn appimages_gimbal_cant_install_or_that_clash_are_refused() {
+    let s = Setup::new("appimage-refuse");
+    let type1 = s.appimage("org.example.Old", "Old", "1", 1);
+    let outcome = s.with(async |c| c.install_appimage(&type1, "", |_| {}).await.unwrap());
+    assert!(!outcome.ok);
+    assert_eq!(outcome.message, gm_core::appimage::UNSUPPORTED);
+    let junk = s.dir.join("junk.AppImage");
+    std::fs::write(&junk, b"not an appimage at all, really").unwrap();
+    let outcome = s.with(async |c| c.install_appimage(&junk, "", |_| {}).await.unwrap());
+    assert_eq!(outcome.message, gm_core::appimage::NOT_FOR_THIS);
+    assert!(!s.dir.join("config/apps.json").exists(), "nothing written");
+    assert!(!s.dir.join("state/rebuilds").exists(), "no rebuild");
+
+    // An AppImage may not take a .deb's id.
+    let deb = s.deb("hello-app", "1", "amd64");
+    s.with(async |c| assert!(c.install_deb(&deb, "", |_| {}).await.unwrap().ok));
+    let clash = s.appimage("hello-app", "Hello", "2", 2);
+    let outcome = s.with(async |c| c.install_appimage(&clash, "", |_| {}).await.unwrap());
+    assert!(!outcome.ok);
+    assert_eq!(
+        outcome.message,
+        "“Hello” is already installed from a .deb. Remove it first."
+    );
+    assert!(s.apps().appimages.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("state/rebuilds"))
+            .unwrap()
+            .matches("--- rebuild")
+            .count(),
+        1
+    );
 }

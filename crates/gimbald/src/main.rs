@@ -38,6 +38,8 @@ pub struct Config {
     /// `nix`, for checking attributes the assistant picked (P6c3).
     pub nix: String,
     pub dpkg_deb: String,
+    /// `unsquashfs`, for reading an AppImage's desktop file (P5a).
+    pub unsquashfs: String,
     /// gimbal-nix's index of nixpkgs apps (`gm_core::nixindex`): the only
     /// attributes `InstallNixpkgs` accepts.
     pub nix_index: PathBuf,
@@ -60,6 +62,7 @@ impl Config {
             nix_store: "nix-store".into(),
             nix: "nix".into(),
             dpkg_deb: "dpkg-deb".into(),
+            unsquashfs: "unsquashfs".into(),
             nix_index: PathBuf::from(gm_core::nixindex::PATH),
         }
     }
@@ -77,6 +80,7 @@ impl Config {
             nix_store: var("GIMBALD_NIX_STORE")?,
             nix: std::env::var("GIMBALD_NIX").unwrap_or_else(|_| "nix".into()),
             dpkg_deb: std::env::var("GIMBALD_DPKG_DEB").unwrap_or_else(|_| "dpkg-deb".into()),
+            unsquashfs: std::env::var("GIMBALD_UNSQUASHFS").unwrap_or_else(|_| "unsquashfs".into()),
             nix_index: std::env::var("GIMBALD_NIX_INDEX")
                 .unwrap_or_else(|_| gm_core::nixindex::PATH.into())
                 .into(),

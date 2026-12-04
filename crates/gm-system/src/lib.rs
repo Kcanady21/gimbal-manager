@@ -4,8 +4,11 @@
 //! Gimbal Manager's Apps tab and the `gm-apps` example use it. No GTK.
 #![forbid(unsafe_code)]
 
+pub mod appimage;
 pub mod assistant;
 pub mod sandbox;
+
+pub use appimage::{AppImagePreview, inspect_appimage, is_appimage};
 
 use std::path::Path;
 
@@ -95,6 +98,25 @@ impl Client {
         let index = fds.append(&file).map_err(|e| e.to_string())?;
         let args = (glib::variant::Handle(index), url).to_variant();
         self.job("InstallDeb", Some(args), Some(fds), on).await
+    }
+
+    /// Installs (or updates) the AppImage at `path` (P5a). `url` is where it
+    /// was downloaded from, or empty.
+    pub async fn install_appimage(
+        &self,
+        path: &Path,
+        url: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("Couldn't open the file: {e}"))?;
+        let fds = gio::UnixFDList::new();
+        let index = fds.append(&file).map_err(|e| e.to_string())?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let args = (glib::variant::Handle(index), url, name).to_variant();
+        self.job("InstallAppImage", Some(args), Some(fds), on).await
     }
 
     /// Installs the NixOS version of an app (an attribute from the index)

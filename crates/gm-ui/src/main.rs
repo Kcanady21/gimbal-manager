@@ -51,15 +51,15 @@ fn main() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
     app.connect_activate(|app| ui(app).window.present());
-    // Opening a .deb (double-click in Gimbal Files, or `gimbal-manager
-    // FILE`): the Apps tab with its preview (P4).
+    // Opening a .deb or an AppImage (double-click in Gimbal Files, or
+    // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
         let ui = ui(app);
         ui.window.present();
         ui.tabs.set_visible_child_name("apps");
         for file in files {
             if let Some(path) = file.path() {
-                apps_page::open_deb(&ui.apps, &path);
+                apps_page::open_file(&ui.apps, &path);
             }
         }
     });

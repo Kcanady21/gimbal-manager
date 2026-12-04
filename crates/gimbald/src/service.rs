@@ -4,6 +4,11 @@
 //! Interface `io.github.kcanady21.Gimbal1` at `/io/github/kcanady21/Gimbal1`:
 //! - `InstallDeb(h deb, s url) -> u job`: the `.deb` arrives as an open file
 //!   descriptor, so gimbald never opens a path the caller names;
+//! - `InstallAppImage(h appimage, s url, s file_name) -> u job`: an
+//!   AppImage, as a file descriptor like a `.deb` (P5a): checked, stored in
+//!   the Nix store with a GC root, and built by gimbal-nix's
+//!   `lib/appimage-app.nix`. `file_name` is only the last place a version
+//!   is read from, when the AppImage itself states none;
 //! - `InstallNixpkgs(s attr) -> u job`: the NixOS version of an app instead
 //!   of its `.deb` (A10); only attributes in gimbal-nix's index;
 //! - `InstallRecipe(s id, s instead_of) -> u job`: turns a verified recipe
@@ -15,7 +20,8 @@
 //!   nixpkgs attributes the assistant picked (P6c3), each checked with `nix
 //!   eval` against the system's nixpkgs: it must exist, be free software
 //!   and not be marked broken;
-//! - `Remove(s id) -> u job`: an imported `.deb` (by package name), a
+//! - `Remove(s id) -> u job`: an imported `.deb` (by package name) or
+//!   AppImage (by its desktop id), a
 //!   nixpkgs app (by attribute), or a recipe (by id; the caller is taken
 //!   off it, and it goes with its last user);
 //! - `Apply() -> u job`: rebuild with no data change;
@@ -36,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gio::prelude::*;
-use gm_core::apps::{self, Apps, DebApp, Mode, NixApp, TranslatedApp};
+use gm_core::apps::{self, AppImageApp, Apps, DebApp, Mode, NixApp, TranslatedApp};
 use gm_core::deb;
 use gm_core::nixindex::Index;
 
@@ -57,6 +63,12 @@ const XML: &str = r#"
     <method name="InstallDeb">
       <arg type="h" name="deb" direction="in"/>
       <arg type="s" name="url" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="InstallAppImage">
+      <arg type="h" name="appimage" direction="in"/>
+      <arg type="s" name="url" direction="in"/>
+      <arg type="s" name="file_name" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="InstallNixpkgs">
@@ -264,6 +276,22 @@ impl Daemon {
                 };
                 Work::Install(fd, url)
             }
+            "InstallAppImage" => {
+                let handle = params.child_value(0).get::<glib::variant::Handle>();
+                let url = params.child_value(1).str().unwrap_or_default().to_string();
+                let fd = handle.and_then(|h| {
+                    invocation
+                        .message()
+                        .unix_fd_list()
+                        .and_then(|list| list.get(h.0).ok())
+                });
+                let Some(fd) = fd else {
+                    invocation.return_dbus_error(ERROR_FAILED, "No file was passed.");
+                    return;
+                };
+                let name = params.child_value(2).str().unwrap_or_default().to_string();
+                Work::InstallAppImage(fd, url, name)
+            }
             "InstallNixpkgs" => Work::InstallNix(
                 params.child_value(0).str().unwrap_or_default().to_string(),
                 params.child_value(1).str().unwrap_or_default().to_string(),
@@ -329,6 +357,9 @@ impl Daemon {
         };
         let result = match work {
             Work::Install(fd, url) => install(&mut job, fd, &url).await,
+            Work::InstallAppImage(fd, url, name) => {
+                install_appimage(&mut job, fd, &url, &name).await
+            }
             Work::InstallNix(attr, instead_of) => install_nix(&mut job, &attr, &instead_of).await,
             Work::InstallRecipe(id, instead_of, user) => {
                 install_recipe(&mut job, &id, &instead_of, &user).await
@@ -350,6 +381,7 @@ impl Daemon {
 
 enum Work {
     Install(OwnedFd, String),
+    InstallAppImage(OwnedFd, String, String),
     InstallNix(String, String),
     InstallRecipe(String, String, String),
     InstallTranslated(TranslatedApp),
@@ -576,6 +608,138 @@ async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String
     ))
 }
 
+/// Only `https://` links, and nothing that could break the JSON or a log.
+fn clean_url(url: &str) -> Option<String> {
+    (url.starts_with("https://")
+        && url.len() < 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control()))
+    .then(|| url.to_string())
+}
+
+async fn install_appimage(
+    job: &mut Job,
+    fd: OwnedFd,
+    url: &str,
+    file_name: &str,
+) -> Result<String, String> {
+    use gm_core::appimage;
+    let config = job.d.config.clone();
+    job.progress(0.02, "Reading the AppImage");
+    let incoming = config.state_dir.join("incoming");
+    std::fs::create_dir_all(&incoming).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&incoming, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&config.gcroots).map_err(|e| e.to_string())?;
+    let received = incoming.join(format!("job-{}.AppImage", job.id));
+    let scratch = incoming.join(format!("job-{}.d", job.id));
+    let size = receive(fd, received.clone()).await?;
+    let received_s = received.to_string_lossy().to_string();
+
+    // gimbald reads the file again itself and never trusts the preview.
+    let result = async {
+        let r = received.clone();
+        let (offset, runtime, image) = gio::spawn_blocking(move || appimage::read_runtime(&r))
+            .await
+            .map_err(|_| "reading the file failed".to_string())??;
+        appimage::check_image(&image)?;
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir(&scratch).map_err(|e| e.to_string())?;
+        let dest = scratch.join("root");
+        let args = appimage::unsquashfs_args(offset, &dest.to_string_lossy(), &received_s);
+        let mut argv: Vec<&str> = vec![&config.unsquashfs];
+        argv.extend(args.iter().map(String::as_str));
+        run::checked(&argv)
+            .await
+            .map_err(|_| "Gimbal couldn't read this AppImage.".to_string())?;
+        // Only a plain file name, and only for the version.
+        let file_name: String = file_name
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(255)
+            .collect();
+        let (_, meta) = appimage::read_extracted(&dest, &file_name)?;
+        // Refuse a clash before anything is added to the store.
+        if let Some(clash) =
+            Apps::parse(read_apps(&config)?.as_deref())?.appimage_id_clash(&meta.id, &meta.name)
+        {
+            return Err(clash);
+        }
+        let sum = run::checked(&["sha256sum", &received_s]).await?;
+        let sha256 = sum
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let file = appimage::store_file_name(&meta.id, &meta.version);
+        let named = incoming.join(&file);
+        std::fs::rename(&received, &named).map_err(|e| e.to_string())?;
+        job.log(&format!(
+            "{} {} ({}) from {} ({} bytes, sha256 {sha256})",
+            meta.name, meta.version, meta.id, meta.publisher, size
+        ));
+        job.progress(0.1, "Adding the AppImage to the system");
+        let added = run::checked(&[
+            &config.nix_store,
+            "--add-fixed",
+            "sha256",
+            &named.to_string_lossy(),
+        ])
+        .await;
+        let _ = std::fs::remove_file(&named);
+        let store_path = added?.lines().last().unwrap_or_default().trim().to_string();
+        Ok::<_, String>((
+            meta,
+            sha256,
+            file,
+            store_path,
+            appimage::update_info(&runtime),
+        ))
+    }
+    .await;
+    let _ = std::fs::remove_file(&received);
+    let _ = std::fs::remove_dir_all(&scratch);
+    let (meta, sha256, file, store_path, update_info) = result?;
+    let id = meta.id.clone();
+
+    let old_text = read_apps(&config)?;
+    let mut list = Apps::parse(old_text.as_deref())?;
+    if let Some(clash) = list.appimage_id_clash(&id, &meta.name) {
+        return Err(clash);
+    }
+    let old_root = std::fs::read_link(config.gcroots.join(&id))
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
+    set_root(&config, &id, Some(&store_path)).await?;
+    list.upsert_appimage(AppImageApp {
+        id: id.clone(),
+        name: meta.name.clone(),
+        version: meta.version.clone(),
+        publisher: meta.publisher.clone(),
+        summary: meta.summary.clone(),
+        file,
+        sha256,
+        size,
+        url: clean_url(url),
+        update_info,
+    });
+    write_apps(&config, Some(&list.to_json()))?;
+    if rebuild(job).await? {
+        return Ok(format!(
+            "Installed {}, version {}.",
+            meta.name, meta.version
+        ));
+    }
+    write_apps(&config, old_text.as_deref())?;
+    set_root(&config, &id, old_root.as_deref()).await?;
+    Err(format!(
+        "Couldn't install {}. Nothing was changed. The build log is under Details.",
+        meta.name
+    ))
+}
+
 async fn install_nix(job: &mut Job, attr: &str, instead_of: &str) -> Result<String, String> {
     let config = job.d.config.clone();
     // Only what gimbal-nix's index lists: never an attribute the caller
@@ -788,6 +952,10 @@ async fn remove(job: &mut Job, id: &str, user: Option<&str>) -> Result<String, S
     let (label, is_deb) = if let Some(app) = list.remove(id) {
         job.log(&format!("Removing {} {}", app.id, app.version));
         (app.summary_or_id(), true)
+    } else if let Some(app) = list.remove_appimage(id) {
+        job.log(&format!("Removing the AppImage {} {}", app.id, app.version));
+        // Its GC root goes after a good rebuild, as a .deb's does.
+        (app.name, true)
     } else if let Some(app) = list.remove_nix(id) {
         job.log(&format!(
             "Removing {} ({}) from nixpkgs",

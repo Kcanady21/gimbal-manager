@@ -1230,3 +1230,161 @@ fn with_the_assistant_off_the_review_says_where_to_turn_it_on() {
     assert!(form.ask.is_none());
     form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
+
+// ---- AppImages (P5a) -----------------------------------------------------
+
+/// An AppImage: gm-core's fake ELF runtime and a real SquashFS image
+/// (mksquashfs) with a desktop file and metainfo.
+fn appimage(dir: &std::path::Path, id: &str, name: &str, version: &str, kind: u8) -> PathBuf {
+    let app = dir.join(format!("appdir-{id}-{version}-{kind}"));
+    std::fs::create_dir_all(app.join("usr/share/applications")).unwrap();
+    std::fs::create_dir_all(app.join("usr/share/metainfo")).unwrap();
+    std::fs::write(
+        app.join(format!("usr/share/applications/{id}.desktop")),
+        format!("[Desktop Entry]\nName={name}\nComment=Does things\nExec=tool %U\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join(format!("usr/share/metainfo/{id}.metainfo.xml")),
+        format!("<component><developer><name>Example Inc</name></developer><releases><release version=\"{version}\"/></releases></component>"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        format!("usr/share/applications/{id}.desktop"),
+        app.join(format!("{id}.desktop")),
+    )
+    .unwrap();
+    let image = dir.join(format!("{id}-{version}-{kind}.sqfs"));
+    let ok = std::process::Command::new("mksquashfs")
+        .arg(&app)
+        .arg(&image)
+        .args(["-quiet", "-all-root", "-noappend"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("mksquashfs (squashfs-tools)")
+        .success();
+    assert!(ok);
+    let (mut bytes, _) = gm_core::appimage::testing::fake_runtime(kind, &[], &[]);
+    bytes.extend(std::fs::read(&image).unwrap());
+    let out = dir.join(format!("{name}-{version}-{kind}-x86_64.AppImage").replace(' ', "_"));
+    std::fs::write(&out, bytes).unwrap();
+    out
+}
+
+fn appimage_preview(ui: &Ui, path: &std::path::Path) -> Rc<crate::apps_page::AppImageForm> {
+    crate::apps_page::open_file(&ui.apps, path);
+    settle("the AppImage preview", || {
+        ui.apps.appimage_preview.borrow().is_some()
+    });
+    ui.apps.appimage_preview.borrow().clone().unwrap()
+}
+
+fn read(path: PathBuf) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+#[gtk::test]
+fn an_appimage_runs_once_without_installing_anything() {
+    let (ui, _, dir) = window_with_apps("appimage-run", "no-device\n");
+    let file = appimage(&dir, "org.example.Tool", "Example Tool", "2.4.1", 2);
+    let form = appimage_preview(&ui, &file);
+    assert_eq!(form.dialog.heading().unwrap(), "Run or add “Example Tool”?");
+    assert_eq!(form.dialog.default_response().unwrap(), "run");
+    assert!(form.dialog.is_response_enabled("add"));
+    assert_eq!(form.preview.meta.publisher, "Example Inc");
+    assert!(form.nix.is_none());
+    form.dialog.emit_by_name::<()>("response", &[&"run"]);
+    assert_eq!(read(dir.join("ran.log")).trim(), file.to_string_lossy());
+    assert_eq!(ui.apps.note.label(), "Starting Example Tool…");
+    assert!(!dir.join("apps.json").exists(), "nothing installed");
+    assert!(ui.apps.appimage_preview.borrow().is_none());
+}
+
+#[gtk::test]
+fn add_to_apps_installs_then_starts_the_installed_app() {
+    let (ui, _, dir) = window_with_apps("appimage-add", "no-device\n");
+    let file = appimage(&dir, "org.example.Tool", "Example Tool", "2.4.1", 2);
+    let form = appimage_preview(&ui, &file);
+    form.dialog.emit_by_name::<()>("response", &[&"add"]);
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(app_titles(&ui), ["Example Tool"]);
+    assert_eq!(
+        rows(&ui.apps.list)[0].subtitle().unwrap(),
+        "AppImage · version 2.4.1 · from Example Inc"
+    );
+    settle("the app to start", || {
+        !read(dir.join("launched.log")).is_empty()
+    });
+    assert_eq!(read(dir.join("launched.log")).trim(), "org.example.Tool");
+    assert!(
+        read(dir.join("ran.log")).is_empty(),
+        "the download isn't run"
+    );
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "Example Tool is installed and starting. Next time, find it in your apps."
+    );
+    // Remove takes it off the list.
+    crate::apps_page::run(
+        &ui.apps,
+        crate::apps_page::Job::Remove("org.example.Tool".into()),
+    );
+    assert!(finish(&ui).ok);
+    assert!(app_titles(&ui).is_empty());
+}
+
+#[gtk::test]
+fn a_failed_add_starts_nothing() {
+    let (ui, _, dir) = window_with_apps("appimage-broken", "no-device\n");
+    let file = appimage(&dir, "broken", "Broken", "1.0", 2);
+    let form = appimage_preview(&ui, &file);
+    form.dialog.emit_by_name::<()>("response", &[&"add"]);
+    let outcome = finish(&ui);
+    assert!(!outcome.ok);
+    for _ in 0..50 {
+        glib::MainContext::default().iteration(false);
+    }
+    assert!(read(dir.join("launched.log")).is_empty());
+    assert!(app_titles(&ui).is_empty());
+}
+
+#[gtk::test]
+fn an_appimage_with_a_nixos_version_offers_it_first() {
+    let (ui, _, dir) = window_with_apps("appimage-nix", "no-device\n");
+    std::fs::write(
+        dir.join("nixpkgs-apps.json"),
+        r#"{"version":1,"appimages":{"org.example.Tool":{"attr":"example-tool","name":"Example Tool","version":"2.3.0"}}}"#,
+    )
+    .unwrap();
+    let file = appimage(&dir, "org.example.Tool", "Example Tool", "2.4.1", 2);
+    let form = appimage_preview(&ui, &file);
+    assert_eq!(
+        form.dialog.heading().unwrap(),
+        "“Example Tool” is also available from NixOS"
+    );
+    assert!(form.use_nix.as_ref().unwrap().is_active());
+    form.dialog.emit_by_name::<()>("response", &[&"add"]);
+    assert!(finish(&ui).ok);
+    let apps = gm_system::installed(&dir).unwrap();
+    assert_eq!(
+        apps.nix("example-tool").unwrap().instead_of,
+        "org.example.Tool"
+    );
+    assert!(apps.appimages.is_empty());
+}
+
+#[gtk::test]
+fn an_appimage_gimbal_cant_install_can_still_run_once() {
+    let (ui, _, dir) = window_with_apps("appimage-type1", "no-device\n");
+    let file = appimage(&dir, "org.example.Old", "Old App", "1.0", 1);
+    let form = appimage_preview(&ui, &file);
+    assert_eq!(
+        form.preview.problem.as_deref(),
+        Some(gm_core::appimage::UNSUPPORTED)
+    );
+    assert!(!form.dialog.is_response_enabled("add"));
+    assert!(form.dialog.is_response_enabled("run"));
+    form.dialog.emit_by_name::<()>("response", &[&"run"]);
+    assert_eq!(read(dir.join("ran.log")).trim(), file.to_string_lossy());
+}

@@ -3,6 +3,8 @@
 //!
 //! gm-apps list
 //! gm-apps install FILE [URL]
+//! gm-apps inspect-appimage FILE          (the preview's reading, no gimbald)
+//! gm-apps install-appimage FILE [URL]
 //! gm-apps install-nixpkgs ATTR [DEB-NAME]
 //! gm-apps install-recipe ID [INSTEAD-OF]
 //! gm-apps install-translated ID NAME DEB...
@@ -42,10 +44,19 @@ async fn run(args: Vec<String>) -> Result<bool, String> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     if let ["list"] = a.as_slice() {
         let dir = std::env::var("GM_APPS_CONFIG_DIR").unwrap_or_else(|_| "/etc/nixos".into());
-        for d in gm_system::installed(Path::new(&dir))?.debs {
+        let apps = gm_system::installed(Path::new(&dir))?;
+        for d in apps.debs {
             println!("{} {} ({:?}) {}", d.id, d.version, d.mode, d.summary);
         }
+        for a in apps.appimages {
+            println!("{} {} (AppImage) {}", a.id, a.version, a.name);
+        }
         return Ok(true);
+    }
+    if let ["inspect-appimage", file] = a.as_slice() {
+        let p = gm_system::inspect_appimage(Path::new(file), "unsquashfs")?;
+        println!("{p:#?}");
+        return Ok(p.problem.is_none());
     }
     let client = if std::env::var_os("GM_APPS_SESSION").is_some() {
         let bus = gio::bus_get_future(gio::BusType::Session)
@@ -58,6 +69,10 @@ async fn run(args: Vec<String>) -> Result<bool, String> {
     let outcome = match a.as_slice() {
         ["install", file] => client.install_deb(Path::new(file), "", show).await?,
         ["install", file, url] => client.install_deb(Path::new(file), url, show).await?,
+        ["install-appimage", file] => client.install_appimage(Path::new(file), "", show).await?,
+        ["install-appimage", file, url] => {
+            client.install_appimage(Path::new(file), url, show).await?
+        }
         ["install-nixpkgs", attr] => client.install_nixpkgs(attr, "", show).await?,
         ["install-nixpkgs", attr, deb] => client.install_nixpkgs(attr, deb, show).await?,
         ["install-attrs", id, name, attrs @ ..] => {

@@ -45,12 +45,14 @@ in
       # A switch must not restart gimbald while gimbald is running that
       # switch; a new gimbald starts on the next call after it exits.
       restartIfChanged = false;
-      # What the jobs run: the rebuild, Nix, dpkg-deb to read packages, and
-      # getent to name the account asking for a recipe.
+      # What the jobs run: the rebuild, Nix, dpkg-deb and unsquashfs to read
+      # packages and AppImages, and getent to name the account asking for a
+      # recipe.
       path = [
         config.system.build.nixos-rebuild
         config.nix.package
         pkgs.dpkg
+        pkgs.squashfsTools
         pkgs.coreutils
         pkgs.git
         pkgs.getent
