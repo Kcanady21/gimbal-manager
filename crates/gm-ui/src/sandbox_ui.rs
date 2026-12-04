@@ -1019,7 +1019,7 @@ fn next_job(page: &Rc<AppsPage>, mut jobs: Vec<crate::apps_page::Job>, copy: Cop
         return copy_home(page, copy);
     }
     let job = jobs.remove(0);
-    let done = job.done();
+    let done = job.done(None);
     crate::apps_page::run_then(
         page,
         job,

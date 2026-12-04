@@ -164,9 +164,41 @@ pub fn maintainer_scripts(info: &str) -> Vec<String> {
     found
 }
 
+/// The app's name as the launcher shows it: the first plain `Name=` of a
+/// `[Desktop Entry]` group in the `.deb`'s desktop files (given one after
+/// another). `Name[de]=` and the names of actions (`[Desktop Action new]`)
+/// are skipped. A `.deb`'s summary is often a sentence ("The web browser
+/// from Brave"); this is "Brave Origin".
+pub fn desktop_name(desktop_files: &str) -> Option<String> {
+    let mut in_entry = false;
+    for line in desktop_files.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+        } else if in_entry && let Some(name) = line.strip_prefix("Name=") {
+            let name = name.trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_desktop_name_skips_translations_and_actions() {
+        let text = "[Desktop Entry]\nName[de]=Brave Origin DE\nName=Brave Origin\n[Desktop Action new-window]\nName=New Window\n";
+        assert_eq!(desktop_name(text).as_deref(), Some("Brave Origin"));
+        let actions_first =
+            "[Desktop Action x]\nName=New Window\n[Desktop Entry]\nType=Application\nName=App\n";
+        assert_eq!(desktop_name(actions_first).as_deref(), Some("App"));
+        assert_eq!(desktop_name(""), None);
+        assert_eq!(desktop_name("[Desktop Entry]\nName=\n"), None);
+    }
 
     const CLAUDE: &str = "Package: claude-desktop
 Version: 6.28899.6

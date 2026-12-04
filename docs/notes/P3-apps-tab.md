@@ -102,3 +102,9 @@ install. Now (`run_then` in `apps_page.rs`):
 - Tests: `finish()` waits for `last_outcome` and checks the dialog closed
   (success) or still open with Close (failure); toasts checked for a `.deb`,
   the NixOS version, a recipe-only run, and the end of a chain.
+- **The name it says is the launcher's**: a `.deb`'s summary is often a
+  sentence (Brave Origin's is "The web browser from Brave"), so the toast
+  takes the first `Name=` of the `.deb`'s desktop files
+  (`gm_system::deb_app_name`, `gm_core::deb::desktop_name`), else the
+  summary. Unpacking the data archive takes about 3 s for Brave's 140 MB
+  `.deb` (build VM), so it runs beside the install job, not in the preview.

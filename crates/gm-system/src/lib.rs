@@ -272,6 +272,36 @@ pub fn inspect_deb(path: &Path, dpkg_deb: &str) -> Result<Preview, String> {
     })
 }
 
+/// The app's name from the `.deb`'s desktop files (`gm_core::deb::
+/// desktop_name`), for saying it's installed. Unpacks the data archive
+/// (seconds for a large browser), so it runs beside the install job rather
+/// than in the preview. `None` when there's no desktop file or no `tar`.
+pub fn deb_app_name(path: &Path, dpkg_deb: &str) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut unpack = Command::new(dpkg_deb)
+        .arg("--fsys-tarfile")
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let data = unpack.stdout.take()?;
+    let out = Command::new("tar")
+        .args(["-xOf", "-", "--wildcards"])
+        .args([
+            "./usr/share/applications/*.desktop",
+            "usr/share/applications/*.desktop",
+        ])
+        .stdin(Stdio::from(data))
+        .stderr(Stdio::null())
+        .output();
+    let _ = unpack.kill();
+    let _ = unpack.wait();
+    // tar fails when one of the two patterns matches nothing; what it
+    // printed is still the files.
+    gm_core::deb::desktop_name(&String::from_utf8_lossy(&out.ok()?.stdout))
+}
+
 /// The installed apps, read straight from `apps.json` (world-readable).
 pub fn installed(config_dir: &Path) -> Result<gm_core::apps::Apps, String> {
     let text = match std::fs::read_to_string(config_dir.join(gm_core::apps::FILE_NAME)) {

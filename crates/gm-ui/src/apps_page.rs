@@ -646,12 +646,13 @@ impl Job {
     }
 
     /// What a finished change says, in plain words, once its dialog has
-    /// closed. `None` when gimbald's own message is the best there is.
-    pub(crate) fn done(&self) -> Option<String> {
+    /// closed; `app_name` is a `.deb`'s name from its desktop files. `None`
+    /// when gimbald's own message is the best there is.
+    pub(crate) fn done(&self, app_name: Option<&str>) -> Option<String> {
         match self {
             Job::Deb(..) => Some(format!(
                 "{} is installed. Find it in your apps.",
-                deb_name(self)?
+                app_name.map_or_else(|| deb_name(self), |n| Some(n.to_string()))?
             )),
             Job::Nix { name, .. } => Some(format!("{name} is installed.")),
             Job::Recipe { name, .. } => Some(format!("{name} is set up.")),
@@ -776,6 +777,16 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
     page.progress.replace(Some(form.clone()));
     page.last_outcome.replace(None);
     page.install.set_sensitive(false);
+    // A .deb's launcher name, read while the job runs.
+    let app_name = match &job {
+        Job::Deb(path, _) => {
+            let path = path.clone();
+            Some(gio::spawn_blocking(move || {
+                gm_system::deb_app_name(&path, "dpkg-deb")
+            }))
+        }
+        _ => None,
+    };
     let p = page.clone();
     glib::spawn_future_local(async move {
         let f = form.clone();
@@ -795,7 +806,13 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
             // its next step, which says so at its end.
             form.bar.set_fraction(1.0);
             form.dialog.force_close();
-            let text = job.done().unwrap_or_else(|| outcome.message.clone());
+            let name = match app_name {
+                Some(task) => task.await.ok().flatten(),
+                None => None,
+            };
+            let text = job
+                .done(name.as_deref())
+                .unwrap_or_else(|| outcome.message.clone());
             set_note(&p, &text, false);
             if then.is_none() {
                 confirm(&p, &text);

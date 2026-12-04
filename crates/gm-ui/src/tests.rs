@@ -357,6 +357,14 @@ fn deb(dir: &std::path::Path, package: &str, version: &str, arch: &str, postinst
             .unwrap();
     }
     std::fs::write(root.join("usr/bin").join(package), "#!/bin/sh\n").unwrap();
+    // The launcher name a finished install says (not the summary).
+    std::fs::create_dir_all(root.join("usr/share/applications")).unwrap();
+    std::fs::write(
+        root.join("usr/share/applications")
+            .join(format!("{package}.desktop")),
+        format!("[Desktop Entry]\nType=Application\nName=Test {package}\nExec={package}\n"),
+    )
+    .unwrap();
     let out = dir.join(format!("{package}_{version}_{arch}.deb"));
     let ok = std::process::Command::new("dpkg-deb")
         .args(["--build", "--root-owner-group"])
@@ -431,11 +439,11 @@ fn a_deb_previews_with_the_trust_note_and_installs() {
     );
     assert_eq!(
         ui.apps.note.label(),
-        "hello-app for tests is installed. Find it in your apps."
+        "Test hello-app is installed. Find it in your apps."
     );
     assert_eq!(
         *ui.apps.last_toast.borrow(),
-        "hello-app for tests is installed. Find it in your apps."
+        "Test hello-app is installed. Find it in your apps."
     );
 }
 
