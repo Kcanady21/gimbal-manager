@@ -250,6 +250,15 @@ pub async fn ask(
     if let Some(problem) = settings.problem() {
         return Err(problem);
     }
+    if settings.provider.is_agent() {
+        let program = find_program(settings.provider).ok_or_else(|| {
+            format!(
+                "{} isn't installed, or Gimbal can't find it.",
+                agent_name(settings.provider)
+            )
+        })?;
+        return ask_agent(settings, &program, user_message, scratch).await;
+    }
     if settings.provider.needs_key() && key.is_none() {
         return Err("Save an API key on the Assistant page in Settings first.".into());
     }
@@ -304,6 +313,113 @@ pub async fn ask(
         ));
     }
     assistant::parse_reply(settings.provider, &out)
+}
+
+fn agent_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Opencode => "OpenCode",
+        _ => "Claude Code",
+    }
+}
+
+/// Where an agent program is: on `PATH`, or where its own installer puts
+/// it (an app started from the desktop menu may not have `~/.local/bin` on
+/// its `PATH`).
+pub fn find_program(provider: Provider) -> Option<PathBuf> {
+    let name = provider.program()?;
+    if let Some(found) = glib::find_program_in_path(name) {
+        return Some(found);
+    }
+    let home = glib::home_dir();
+    [
+        ".local/bin",
+        ".opencode/bin",
+        ".claude/local",
+        ".npm-global/bin",
+        ".bun/bin",
+    ]
+    .iter()
+    .map(|dir| home.join(dir).join(name))
+    .find(|p| {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+/// Runs Claude Code or OpenCode once (`assistant::agent_run`): in an empty
+/// folder of its own, so no project's settings or instructions are picked
+/// up; the message on its standard input; at most 10 minutes.
+pub async fn ask_agent(
+    settings: &Settings,
+    program: &Path,
+    user_message: &str,
+    scratch: &Path,
+) -> Result<Answer, String> {
+    let run = assistant::agent_run(settings, user_message)
+        .ok_or("This provider isn't a program Gimbal runs.")?;
+    let name = agent_name(settings.provider);
+    let dir = scratch.join(format!("assistant-agent-{}", std::process::id()));
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let result = async {
+        let launcher = gio::SubprocessLauncher::new(
+            gio::SubprocessFlags::STDIN_PIPE
+                | gio::SubprocessFlags::STDOUT_PIPE
+                | gio::SubprocessFlags::STDERR_PIPE,
+        );
+        launcher.set_cwd(&work);
+        if let Some(config) = &run.opencode_config {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let path = dir.join("opencode.json");
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(|e| e.to_string())?;
+            f.write_all(config.as_bytes()).map_err(|e| e.to_string())?;
+            launcher.setenv("OPENCODE_CONFIG", &path, true);
+        }
+        let mut argv: Vec<&OsStr> = ["timeout", "--kill-after=10", "600"]
+            .iter()
+            .map(OsStr::new)
+            .collect();
+        argv.push(program.as_os_str());
+        argv.extend(run.args.iter().map(OsStr::new));
+        let child = launcher
+            .spawn(&argv)
+            .map_err(|e| format!("Couldn't start {name}: {e}"))?;
+        let (out, err) = child
+            .communicate_utf8_future(Some(run.stdin.clone()))
+            .await
+            .map_err(|e| format!("{name}: {e}"))?;
+        let out = out.map(|s| s.to_string()).unwrap_or_default();
+        let err = err.map(|s| s.to_string()).unwrap_or_default();
+        if child.has_exited() && child.exit_status() == 124 {
+            return Err(format!(
+                "{name} took longer than 10 minutes, so Gimbal stopped it."
+            ));
+        }
+        if out.trim().is_empty() {
+            let last = err
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("");
+            return Err(if last.is_empty() {
+                format!("{name} stopped without an answer.")
+            } else {
+                format!("{name} stopped without an answer: {}", last.trim())
+            });
+        }
+        assistant::parse_reply(settings.provider, &out)
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    result
 }
 
 #[cfg(test)]
@@ -391,6 +507,152 @@ mod tests {
         std::env::var_os("PATH")
             .map(|p| !std::env::split_paths(&p).any(|d| d.join(name).is_file()))
             .unwrap_or(true)
+    }
+
+    /// A stand-in agent program: records its arguments, standard input,
+    /// folder and OpenCode config into `rec`, then prints `reply`.
+    fn fake_agent(dir: &Path, reply: &str, exit: i32) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let rec = dir.join("rec");
+        std::fs::write(dir.join("reply"), reply).unwrap();
+        let program = dir.join("agent");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nrec='{rec}'\nmkdir -p \"$rec\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$rec/args\"\ncat > \"$rec/stdin\"\npwd > \"$rec/cwd\"\nls -A > \"$rec/ls\"\n[ -n \"$OPENCODE_CONFIG\" ] && cp \"$OPENCODE_CONFIG\" \"$rec/config\" && echo \"$OPENCODE_CONFIG\" > \"$rec/config-path\"\necho 'not logged in' >&2\ncat '{reply}'\nexit {exit}\n",
+                rec = rec.display(),
+                reply = dir.join("reply").display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (program, rec)
+    }
+
+    fn agent_scratch(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch")
+            .join(name)
+    }
+
+    #[test]
+    fn claude_code_gets_the_message_on_stdin_in_an_empty_folder() {
+        if system_program_missing("timeout") {
+            eprintln!("skipped: no timeout");
+            return;
+        }
+        let list = serde_json::json!({"entries": [{"line": "apt-get install -y jq",
+            "action": "package", "value": "jq", "why": "nixpkgs has it."}]});
+        let reply = serde_json::json!({"type": "result", "subtype": "success",
+            "is_error": false, "result": "", "structured_output": list});
+        let (program, rec) = fake_agent(&agent_scratch("fake-claude"), &reply.to_string(), 0);
+        let scratch = agent_scratch("agent-claude");
+        let settings = Settings {
+            enabled: true,
+            provider: Provider::ClaudeCode,
+            ..Settings::default()
+        };
+        let answer = glib::MainContext::new()
+            .block_on(ask_agent(&settings, &program, "the lines", &scratch))
+            .unwrap();
+        assert_eq!(answer.entries[0].value, "jq");
+        let args = std::fs::read_to_string(rec.join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args[..4], ["-p", "--tools", "", "--restricted"]);
+        assert_eq!(
+            std::fs::read_to_string(rec.join("stdin")).unwrap(),
+            "the lines"
+        );
+        assert!(
+            std::fs::read_to_string(rec.join("cwd"))
+                .unwrap()
+                .trim()
+                .ends_with("/work")
+        );
+        assert_eq!(
+            std::fs::read_to_string(rec.join("ls")).unwrap(),
+            "",
+            "an empty folder"
+        );
+        assert!(
+            !rec.join("config").exists(),
+            "no OpenCode config for Claude Code"
+        );
+        assert!(
+            std::fs::read_dir(&scratch)
+                .map(|d| d.count() == 0)
+                .unwrap_or(true),
+            "its folder is gone afterwards"
+        );
+    }
+
+    #[test]
+    fn opencode_gets_its_no_tool_agent_in_a_private_file() {
+        if system_program_missing("timeout") {
+            eprintln!("skipped: no timeout");
+            return;
+        }
+        let list = serde_json::json!({"entries": []}).to_string();
+        let reply = [
+            serde_json::json!({"type": "step_start", "part": {}}),
+            serde_json::json!({"type": "text", "part": {"type": "text", "text": list}}),
+        ]
+        .map(|e| e.to_string())
+        .join("\n");
+        let (program, rec) = fake_agent(&agent_scratch("fake-opencode"), &reply, 0);
+        let scratch = agent_scratch("agent-opencode");
+        let settings = Settings {
+            enabled: true,
+            provider: Provider::Opencode,
+            model: "strata/qwen36".into(),
+            ..Settings::default()
+        };
+        let answer = glib::MainContext::new()
+            .block_on(ask_agent(&settings, &program, "the lines", &scratch))
+            .unwrap();
+        assert!(answer.entries.is_empty());
+        let config: Value =
+            serde_json::from_str(&std::fs::read_to_string(rec.join("config")).unwrap()).unwrap();
+        assert_eq!(
+            config["agent"][assistant::OPENCODE_AGENT]["permission"]["*"],
+            "deny"
+        );
+        let path = std::fs::read_to_string(rec.join("config-path")).unwrap();
+        assert!(
+            !Path::new(path.trim()).exists(),
+            "the config file is gone afterwards"
+        );
+        let args = std::fs::read_to_string(rec.join("args")).unwrap();
+        assert!(args.starts_with("run\n--standalone\n"));
+        assert_eq!(
+            std::fs::read_to_string(rec.join("stdin")).unwrap(),
+            "the lines"
+        );
+    }
+
+    #[test]
+    fn an_agent_that_stops_says_why() {
+        if system_program_missing("timeout") {
+            eprintln!("skipped: no timeout");
+            return;
+        }
+        let (program, _) = fake_agent(&agent_scratch("fake-failing"), "", 1);
+        let settings = Settings {
+            enabled: true,
+            provider: Provider::ClaudeCode,
+            ..Settings::default()
+        };
+        let err = glib::MainContext::new()
+            .block_on(ask_agent(
+                &settings,
+                &program,
+                "x",
+                &agent_scratch("agent-failing"),
+            ))
+            .unwrap_err();
+        assert_eq!(err, "Claude Code stopped without an answer: not logged in");
     }
 
     #[test]

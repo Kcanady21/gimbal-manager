@@ -73,6 +73,11 @@ keyboard focus.
   only through pipes (`secret-tool`'s and `curl`'s standard input). Tests
   use a local stand-in server; calling a real model (a paid API or a local
   model that loads into memory) needs Kyle's yes first.
+- **Agent programs as the assistant** (Claude Code, OpenCode, P6c3b) always
+  run with every tool off, in an empty folder of their own, with the message
+  on standard input; Gimbal never stores their sign-in. Tests use stand-in
+  programs; a real Claude Code run uses Kyle's subscription and needs his
+  yes. Check any new flag against the installed version before using it.
 - **Certificates go to NetworkManager as data, not paths**: NixOS runs
   wpa_supplicant sandboxed and unprivileged (docs/notes/M1.md).
 - **Every user-facing string is plain words.**

@@ -11,6 +11,11 @@
 //! (recipe, package, library, not needed, unsupported), and every package it
 //! names is checked against Gimbal's own nixpkgs before anything is shown
 //! as installable. Only Debian paths are translated (A13).
+//!
+//! P6c3b adds the agent programs a user may already be signed in to (Claude
+//! Code, OpenCode). Gimbal runs them once, non-interactively, with every tool
+//! turned off, so they act as a plain model: the same message in, the same
+//! list out.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,16 +31,29 @@ pub enum Provider {
     Openai,
     /// Any OpenAI-compatible server: Ollama, Lemonade, llama.cpp, LM Studio.
     Compatible,
+    /// The Claude Code program, with the user's own Claude sign-in.
+    #[serde(rename = "claude-code")]
+    ClaudeCode,
+    /// The OpenCode program, with whatever model it's set up to use.
+    Opencode,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 3] = [Provider::Anthropic, Provider::Openai, Provider::Compatible];
+    pub const ALL: [Provider; 5] = [
+        Provider::Anthropic,
+        Provider::Openai,
+        Provider::Compatible,
+        Provider::ClaudeCode,
+        Provider::Opencode,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Provider::Anthropic => "Claude (Anthropic API)",
             Provider::Openai => "ChatGPT (OpenAI API)",
             Provider::Compatible => "A local or other server (OpenAI-compatible)",
+            Provider::ClaudeCode => "Claude Code (your Claude sign-in)",
+            Provider::Opencode => "OpenCode (its own model settings)",
         }
     }
 
@@ -45,13 +63,18 @@ impl Provider {
             Provider::Anthropic => "anthropic",
             Provider::Openai => "openai",
             Provider::Compatible => "compatible",
+            Provider::ClaudeCode => "claude-code",
+            Provider::Opencode => "opencode",
         }
     }
 
     pub fn default_model(self) -> &'static str {
         match self {
             Provider::Anthropic => "claude-opus-5-5",
-            Provider::Openai | Provider::Compatible => "",
+            // Blank: the agent program's own default.
+            Provider::Openai | Provider::Compatible | Provider::ClaudeCode | Provider::Opencode => {
+                ""
+            }
         }
     }
 
@@ -60,14 +83,40 @@ impl Provider {
     /// seconds at "none", the same list but one line); the APIs are fast.
     pub fn default_thinking(self) -> Thinking {
         match self {
-            Provider::Compatible => Thinking::Off,
-            Provider::Anthropic | Provider::Openai => Thinking::Low,
+            Provider::Compatible | Provider::Opencode => Thinking::Off,
+            Provider::Anthropic | Provider::Openai | Provider::ClaudeCode => Thinking::Low,
         }
     }
 
     /// Whether it needs an API key (a local server usually doesn't).
     pub fn needs_key(self) -> bool {
-        !matches!(self, Provider::Compatible)
+        matches!(self, Provider::Anthropic | Provider::Openai)
+    }
+
+    /// Whether Gimbal talks to the model itself (and so may keep a key for
+    /// it). The agent programs keep their own sign-in.
+    pub fn takes_key(self) -> bool {
+        !self.is_agent()
+    }
+
+    /// Claude Code and OpenCode: a program Gimbal runs, not an address.
+    pub fn is_agent(self) -> bool {
+        matches!(self, Provider::ClaudeCode | Provider::Opencode)
+    }
+
+    /// Whether the thinking setting means anything. OpenCode's thinking is
+    /// a per-model "variant" set in OpenCode itself.
+    pub fn has_thinking(self) -> bool {
+        !matches!(self, Provider::Opencode)
+    }
+
+    /// The program's name, for agent providers.
+    pub fn program(self) -> Option<&'static str> {
+        match self {
+            Provider::ClaudeCode => Some("claude"),
+            Provider::Opencode => Some("opencode"),
+            _ => None,
+        }
     }
 }
 
@@ -142,6 +191,7 @@ impl Settings {
         match self.provider {
             Provider::Anthropic => "https://api.anthropic.com/v1/messages".into(),
             Provider::Openai => "https://api.openai.com/v1/chat/completions".into(),
+            Provider::ClaudeCode | Provider::Opencode => String::new(),
             Provider::Compatible => {
                 let base = self.endpoint.trim().trim_end_matches('/');
                 if base.ends_with("/chat/completions") {
@@ -164,6 +214,16 @@ impl Settings {
         hostport.split(':').next().unwrap_or(hostport).to_string()
     }
 
+    /// Who's being asked, for the status line: the program's name, or the
+    /// host.
+    pub fn who(&self) -> String {
+        match self.provider {
+            Provider::ClaudeCode => "Claude Code".into(),
+            Provider::Opencode => "OpenCode".into(),
+            _ => self.host(),
+        }
+    }
+
     /// Whether the requests stay on this computer.
     pub fn is_local(&self) -> bool {
         matches!(self.host().as_str(), "127.0.0.1" | "localhost" | "::1")
@@ -171,6 +231,19 @@ impl Settings {
 
     /// What's missing before it can be asked, in plain words.
     pub fn problem(&self) -> Option<String> {
+        if self.provider == Provider::Opencode {
+            let m = self.model();
+            if !m.is_empty() && !m.contains('/') {
+                return Some(
+                    "Enter OpenCode's model as provider/model, such as anthropic/claude-sonnet-5-5, or leave it blank for OpenCode's own choice."
+                        .into(),
+                );
+            }
+            return None;
+        }
+        if self.provider == Provider::ClaudeCode {
+            return None;
+        }
         if self.model().is_empty() {
             return Some("Choose a model on the Assistant page in Settings.".into());
         }
@@ -188,6 +261,15 @@ impl Settings {
 
     /// The privacy line shown beside the provider.
     pub fn privacy_line(&self) -> String {
+        match self.provider {
+            Provider::ClaudeCode => {
+                return "The script and what the sandbox recorded are sent through Claude Code to Anthropic, with your Claude sign-in. Claude Code gets no tools: it can't run, read or change anything here. No personal files are sent.".into();
+            }
+            Provider::Opencode => {
+                return "The script and what the sandbox recorded are sent through OpenCode to the model it's set up to use (a local model keeps it on this computer). OpenCode gets no tools: it can't run, read or change anything here. No personal files are sent.".into();
+            }
+            _ => {}
+        }
         if self.is_local() {
             "This stays on this computer: the server runs here.".into()
         } else {
@@ -542,7 +624,8 @@ pub fn request(settings: &Settings, user: &str) -> (Vec<(String, String)>, Value
             }
             (headers, body)
         }
-        Provider::Openai | Provider::Compatible => {
+        // The agent programs don't take an HTTP request (`agent_run`).
+        Provider::Openai | Provider::Compatible | Provider::ClaudeCode | Provider::Opencode => {
             let mut body = json!({
                 "model": model,
                 "messages": [
@@ -568,12 +651,19 @@ pub fn request(settings: &Settings, user: &str) -> (Vec<(String, String)>, Value
 pub fn key_header(provider: Provider, key: &str) -> String {
     match provider {
         Provider::Anthropic => format!("x-api-key: {key}"),
-        Provider::Openai | Provider::Compatible => format!("Authorization: Bearer {key}"),
+        Provider::Openai | Provider::Compatible | Provider::ClaudeCode | Provider::Opencode => {
+            format!("Authorization: Bearer {key}")
+        }
     }
 }
 
 /// Reads the provider's reply into the list.
 pub fn parse_reply(provider: Provider, body: &str) -> Result<Answer, String> {
+    match provider {
+        Provider::ClaudeCode => return parse_claude_code(body),
+        Provider::Opencode => return parse_opencode(body),
+        Provider::Anthropic | Provider::Openai | Provider::Compatible => {}
+    }
     let v: Value = serde_json::from_str(body)
         .map_err(|_| "The assistant's reply wasn't readable.".to_string())?;
     if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
@@ -598,6 +688,8 @@ pub fn parse_reply(provider: Provider, body: &str) -> Result<Answer, String> {
                 })
                 .map(str::to_string)
         }
+        // Read above, by their own readers.
+        Provider::ClaudeCode | Provider::Opencode => None,
         Provider::Openai | Provider::Compatible => v
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)
@@ -615,8 +707,178 @@ pub fn parse_answer(text: &str) -> Result<Answer, String> {
         .or_else(|| t.strip_prefix("```"))
         .map(|r| r.trim_end().trim_end_matches("```"))
         .unwrap_or(t);
-    serde_json::from_str(t.trim())
-        .map_err(|_| "The assistant didn't answer in the required form.".to_string())
+    let wrong = || "The assistant didn't answer in the required form.".to_string();
+    serde_json::from_str(t.trim()).or_else(|_| {
+        // A model that can't be held to the shape (OpenCode's) may put a
+        // sentence around the object: read from the first { to the last }.
+        let start = t.find('{').ok_or_else(wrong)?;
+        let end = t.rfind('}').ok_or_else(wrong)?;
+        if end < start {
+            return Err(wrong());
+        }
+        serde_json::from_str(&t[start..=end]).map_err(|_| wrong())
+    })
+}
+
+/// The OpenCode agent Gimbal defines for the run (in its own config file,
+/// passed with `OPENCODE_CONFIG`).
+pub const OPENCODE_AGENT: &str = "gimbal-translate";
+
+/// How Gimbal runs an agent program once: the arguments after the program's
+/// name, the message for its standard input, and for OpenCode the extra
+/// config file's contents.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentRun {
+    pub args: Vec<String>,
+    pub stdin: String,
+    pub opencode_config: Option<String>,
+}
+
+/// The system prompt plus the answer's shape, for OpenCode, which has no way
+/// to require it.
+fn prompt_with_shape() -> String {
+    format!(
+        "{SYSTEM_PROMPT}\n\nThe JSON object must match this JSON Schema exactly, with no other text around it:\n{}",
+        schema()
+    )
+}
+
+/// The command for `Provider::ClaudeCode` and `Provider::Opencode`; `None`
+/// for the others. Every tool is off:
+/// - **Claude Code** (checked with 2.1.325): `--tools ""` gives it none,
+///   `--restricted` also drops the command-running tools and the user's
+///   settings files, `--strict-mcp-config` drops MCP servers, and
+///   `--json-schema` makes it answer in the list's shape.
+/// - **OpenCode** (checked with 2.2.6): an agent whose last permission rule
+///   denies everything, so OpenCode offers no tool the model could use (it
+///   still lists its `skill` loader, which the rule refuses); the title
+///   request is turned off so the lines go out once. `--standalone` uses a
+///   private server, `--archived` keeps the run out of OpenCode's session
+///   list.
+pub fn agent_run(settings: &Settings, user: &str) -> Option<AgentRun> {
+    let model = settings.model();
+    match settings.provider {
+        Provider::ClaudeCode => {
+            let mut args: Vec<String> = [
+                "-p",
+                "--tools",
+                "",
+                "--restricted",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--permission-mode",
+                "dontAsk",
+                "--no-session-persistence",
+                "--output-format",
+                "json",
+            ]
+            .map(String::from)
+            .to_vec();
+            args.extend([
+                "--json-schema".into(),
+                schema().to_string(),
+                "--system-prompt".into(),
+                SYSTEM_PROMPT.into(),
+            ]);
+            if !model.is_empty() {
+                args.extend(["--model".into(), model]);
+            }
+            // Claude's thinking can't be turned off; "low" is the least.
+            if settings.thinking != Thinking::Auto {
+                args.extend(["--effort".into(), "low".into()]);
+            }
+            Some(AgentRun {
+                args,
+                stdin: user.to_string(),
+                opencode_config: None,
+            })
+        }
+        Provider::Opencode => {
+            let mut args: Vec<String> = [
+                "run",
+                "--standalone",
+                "--archived",
+                "--agent",
+                OPENCODE_AGENT,
+                "--format",
+                "json",
+            ]
+            .map(String::from)
+            .to_vec();
+            if !model.is_empty() {
+                args.extend(["--model".into(), model]);
+            }
+            let config = json!({
+                "$schema": "https://opencode.ai/config.json",
+                "agent": {
+                    OPENCODE_AGENT: {
+                        "mode": "primary",
+                        "description": "Gimbal Manager: fills in a list for install commands, with no tools",
+                        "prompt": prompt_with_shape(),
+                        "permission": { "*": "deny" }
+                    },
+                    "title": { "disable": true }
+                }
+            });
+            Some(AgentRun {
+                args,
+                stdin: user.to_string(),
+                opencode_config: Some(serde_json::to_string_pretty(&config).expect("plain data")),
+            })
+        }
+        Provider::Anthropic | Provider::Openai | Provider::Compatible => None,
+    }
+}
+
+/// Claude Code's `--output-format json` result: the list is in
+/// `structured_output` (or, failing that, the `result` text).
+pub fn parse_claude_code(out: &str) -> Result<Answer, String> {
+    let v: Value = serde_json::from_str(out.trim())
+        .map_err(|_| "Claude Code's reply wasn't readable.".to_string())?;
+    let said = v.get("result").and_then(Value::as_str).unwrap_or("").trim();
+    if v.get("is_error").and_then(Value::as_bool) == Some(true)
+        || v.get("subtype")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s != "success")
+    {
+        return Err(if said.is_empty() {
+            "Claude Code couldn't answer.".into()
+        } else {
+            format!("Claude Code said: {said}")
+        });
+    }
+    if let Some(list) = v.get("structured_output").filter(|s| s.is_object()) {
+        return serde_json::from_value(list.clone())
+            .map_err(|_| "The assistant didn't answer in the required form.".to_string());
+    }
+    parse_answer(said)
+}
+
+/// OpenCode's `--format json` events, one per line: the last text part is
+/// the answer; an `error` event is OpenCode's own message.
+pub fn parse_opencode(out: &str) -> Result<Answer, String> {
+    let mut text = None;
+    for line in out.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match v.get("type").and_then(Value::as_str) {
+            Some("error") => {
+                let msg = v
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("it stopped with an error");
+                return Err(format!("OpenCode said: {msg}"));
+            }
+            Some("text") => {
+                if let Some(t) = v.pointer("/part/text").and_then(Value::as_str) {
+                    text = Some(t.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    parse_answer(&text.ok_or("OpenCode's reply had no answer in it.")?)
 }
 
 /// The Nix expression `nix eval --apply` runs on a package: its name, and
@@ -681,6 +943,163 @@ mod tests {
             .host(),
             "::1"
         );
+    }
+
+    #[test]
+    fn agent_programs_need_no_key_or_address() {
+        let cc = Settings {
+            enabled: true,
+            provider: Provider::ClaudeCode,
+            ..Settings::default()
+        };
+        assert_eq!(cc.problem(), None);
+        assert!(!cc.provider.needs_key() && !cc.provider.takes_key());
+        assert!(cc.privacy_line().contains("through Claude Code"));
+        assert_eq!(cc.who(), "Claude Code");
+        assert_eq!(Settings::default().who(), "api.anthropic.com");
+        assert!(cc.to_json().contains("\"claude-code\""));
+        assert_eq!(Settings::parse(Some(&cc.to_json())), cc);
+        let oc = Settings {
+            provider: Provider::Opencode,
+            model: "qwen36".into(),
+            ..Settings::default()
+        };
+        assert!(oc.problem().unwrap().contains("provider/model"));
+        let oc = Settings {
+            model: "strata/qwen36".into(),
+            ..oc
+        };
+        assert_eq!(oc.problem(), None);
+        assert!(!oc.provider.has_thinking());
+        assert!(oc.privacy_line().contains("through OpenCode"));
+        assert_eq!(agent_run(&Settings::default(), "x"), None);
+    }
+
+    #[test]
+    fn claude_code_runs_with_no_tools() {
+        let s = Settings {
+            provider: Provider::ClaudeCode,
+            ..Settings::default()
+        };
+        let run = agent_run(&s, "the lines").unwrap();
+        assert_eq!(run.stdin, "the lines");
+        assert_eq!(run.opencode_config, None);
+        let a = &run.args;
+        let at = |flag: &str| a.iter().position(|x| x == flag).unwrap();
+        assert_eq!(a[0], "-p");
+        assert_eq!(a[at("--tools") + 1], "");
+        for flag in [
+            "--restricted",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--no-session-persistence",
+        ] {
+            assert!(a.iter().any(|x| x == flag), "{flag}");
+        }
+        assert_eq!(a[at("--permission-mode") + 1], "dontAsk");
+        assert_eq!(a[at("--output-format") + 1], "json");
+        let schema_arg: Value = serde_json::from_str(&a[at("--json-schema") + 1]).unwrap();
+        assert_eq!(schema_arg, schema());
+        assert_eq!(a[at("--system-prompt") + 1], SYSTEM_PROMPT);
+        assert_eq!(a[at("--effort") + 1], "low");
+        assert!(
+            !a.iter().any(|x| x == "--model"),
+            "blank: Claude Code's own model"
+        );
+        assert!(!a.iter().any(|x| x == "the lines"), "the lines go on stdin");
+        let picked = agent_run(
+            &Settings {
+                model: "sonnet".into(),
+                thinking: Thinking::Auto,
+                ..s
+            },
+            "x",
+        )
+        .unwrap();
+        let p = picked.args.iter().position(|x| x == "--model").unwrap();
+        assert_eq!(picked.args[p + 1], "sonnet");
+        assert!(!picked.args.iter().any(|x| x == "--effort"));
+    }
+
+    #[test]
+    fn opencode_runs_a_no_tool_agent() {
+        let s = Settings {
+            provider: Provider::Opencode,
+            model: "strata/qwen36".into(),
+            ..Settings::default()
+        };
+        let run = agent_run(&s, "the lines").unwrap();
+        assert_eq!(
+            run.args,
+            [
+                "run",
+                "--standalone",
+                "--archived",
+                "--agent",
+                OPENCODE_AGENT,
+                "--format",
+                "json",
+                "--model",
+                "strata/qwen36"
+            ]
+        );
+        assert_eq!(run.stdin, "the lines");
+        let config: Value = serde_json::from_str(&run.opencode_config.unwrap()).unwrap();
+        let agent = &config["agent"][OPENCODE_AGENT];
+        assert_eq!(agent["permission"], json!({ "*": "deny" }));
+        assert!(agent["prompt"].as_str().unwrap().starts_with(SYSTEM_PROMPT));
+        assert!(agent["prompt"].as_str().unwrap().contains("\"entries\""));
+        assert_eq!(config["agent"]["title"]["disable"], json!(true));
+        let blank = agent_run(
+            &Settings {
+                model: String::new(),
+                ..s
+            },
+            "x",
+        )
+        .unwrap();
+        assert!(!blank.args.iter().any(|x| x == "--model"));
+    }
+
+    #[test]
+    fn agent_replies_are_read() {
+        let entry = json!({"line": "apt-get install -y jq", "action": "package", "value": "jq", "why": "jq"});
+        let structured = json!({"type": "result", "subtype": "success", "is_error": false,
+            "result": "", "structured_output": {"entries": [entry]}});
+        let a = parse_reply(Provider::ClaudeCode, &structured.to_string()).unwrap();
+        assert_eq!(a.entries[0].value, "jq");
+        let text = json!({"type": "result", "subtype": "success", "is_error": false,
+            "result": format!("```json\n{}\n```", json!({"entries": [entry]}))});
+        assert_eq!(
+            parse_claude_code(&text.to_string()).unwrap().entries.len(),
+            1
+        );
+        let failed = json!({"type": "result", "subtype": "success", "is_error": true,
+            "result": "Not logged in · Please run /login"});
+        assert_eq!(
+            parse_claude_code(&failed.to_string()).unwrap_err(),
+            "Claude Code said: Not logged in · Please run /login"
+        );
+        assert!(parse_claude_code("not json").is_err());
+
+        let events = [
+            json!({"type": "step_start", "part": {}}),
+            json!({"type": "text", "part": {"type": "text", "text": "thinking aloud"}}),
+            json!({"type": "text", "part": {"type": "text",
+                "text": format!("Here it is: {} Done.", json!({"entries": [entry]}))}}),
+            json!({"type": "step_finish", "part": {}}),
+        ]
+        .map(|e| e.to_string())
+        .join("\n");
+        let a = parse_reply(Provider::Opencode, &events).unwrap();
+        assert_eq!(a.entries[0].action, Action::Package);
+        let error = json!({"type": "error", "error": {"type": "provider.no-route",
+            "message": "Model unavailable: nope/x"}});
+        assert_eq!(
+            parse_opencode(&error.to_string()).unwrap_err(),
+            "OpenCode said: Model unavailable: nope/x"
+        );
+        assert!(parse_opencode("").unwrap_err().contains("no answer"));
     }
 
     #[test]

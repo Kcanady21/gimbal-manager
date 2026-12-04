@@ -859,12 +859,12 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
     }
     let settings = gm_system::assistant::load_settings(&source.assistant_settings());
     status(
-        &format!("Asking the assistant ({})…", settings.host()),
+        &format!("Asking the assistant ({})…", settings.who()),
         "dim-label",
     );
     // A running clock: a local model can take minutes.
     let started = std::time::Instant::now();
-    let host = settings.host();
+    let host = settings.who();
     let label = form.ask_status.clone();
     let ticker = glib::timeout_add_seconds_local(1, move || {
         let s = started.elapsed().as_secs();

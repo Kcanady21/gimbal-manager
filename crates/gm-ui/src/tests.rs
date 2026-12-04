@@ -1023,6 +1023,35 @@ fn the_assistant_page_saves_settings_and_keeps_the_key_out_of_files() {
     assert_eq!(saved.model, "qwen3");
 }
 
+#[gtk::test]
+fn agent_programs_on_the_assistant_page_have_no_key_or_address() {
+    use gm_core::assistant::Provider;
+    let (ui, _, dir) = window_with_apps("assistant-agents", "no-device\n");
+    let page = ui.assistant.clone();
+    page.enabled.set_active(true);
+    let at = |p: Provider| Provider::ALL.iter().position(|x| *x == p).unwrap() as u32;
+
+    page.provider.set_selected(at(Provider::ClaudeCode));
+    assert_eq!(page.model.text(), "", "blank: Claude Code's own model");
+    assert!(!page.endpoint.is_visible());
+    assert!(!page.key.is_visible() && !page.key_state.is_visible());
+    assert!(page.thinking.is_visible());
+    assert!(page.privacy.label().contains("through Claude Code"));
+    let saved = gm_system::assistant::load_settings(&dir.join("assistant.json"));
+    assert_eq!(saved.provider, Provider::ClaudeCode);
+
+    page.provider.set_selected(at(Provider::Opencode));
+    assert!(!page.thinking.is_visible(), "OpenCode sets thinking itself");
+    assert!(!page.key.is_visible() && !page.endpoint.is_visible());
+    page.model.set_text("qwen36");
+    assert!(page.privacy.label().contains("provider/model"));
+    page.model.set_text("strata/qwen36");
+    assert!(page.privacy.label().contains("through OpenCode"));
+    let saved = gm_system::assistant::load_settings(&dir.join("assistant.json"));
+    assert_eq!(saved.provider, Provider::Opencode);
+    assert_eq!(saved.model, "strata/qwen36");
+}
+
 fn assistant_fixture(dir: &std::path::Path, enabled: bool) {
     std::fs::write(dir.join("nixpkgs-apps.json"), RECIPE_INDEX).unwrap();
     std::fs::write(

@@ -2,7 +2,9 @@
 //! Settings → Assistant (gimbal-manager-prompts/SCOPE-APPS.md, P6c3): the
 //! opt-in AI model for install commands. The provider, model and server
 //! address go in `~/.config/gimbal-manager/assistant.json`; the API key goes
-//! in the desktop keyring and the field is cleared once it's saved.
+//! in the desktop keyring and the field is cleared once it's saved. Claude
+//! Code and OpenCode (P6c3b) keep their own sign-in, so they have no key or
+//! address rows.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -18,6 +20,15 @@ impl Source {
         match self {
             Source::System => asst::settings_path(),
             Source::Fake(dir) => dir.join("assistant.json"),
+        }
+    }
+
+    /// Whether the agent program for `provider` is installed. The tests'
+    /// fake system has them all.
+    pub fn agent_found(&self, provider: Provider) -> bool {
+        match self {
+            Source::System => asst::find_program(provider).is_some(),
+            Source::Fake(_) => true,
         }
     }
 
@@ -214,13 +225,26 @@ fn refresh(page: &Rc<AssistantPage>) {
     let s = page.settings();
     let provider = s.provider;
     page.endpoint.set_visible(provider == Provider::Compatible);
+    page.key.set_visible(provider.takes_key());
+    page.key_state.set_visible(provider.takes_key());
+    page.thinking.set_visible(provider.has_thinking());
+    page.model.set_title(match provider {
+        Provider::ClaudeCode => "Model, such as sonnet (blank: Claude Code's own choice)",
+        Provider::Opencode => "Model as provider/model (blank: OpenCode's own choice)",
+        _ => "Model",
+    });
     page.key.set_title(if provider.needs_key() {
         "API key"
     } else {
         "API key, if the server needs one"
     });
+    let missing = provider.is_agent() && !page.source.agent_found(provider);
     page.privacy.set_label(&match s.problem() {
         Some(problem) => problem,
+        None if missing => format!(
+            "{} isn't installed, or Gimbal can't find it. Install it and sign in to it first.",
+            s.who()
+        ),
         None => s.privacy_line(),
     });
     for w in [
