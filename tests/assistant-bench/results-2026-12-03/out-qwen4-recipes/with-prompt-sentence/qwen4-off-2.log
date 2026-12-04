@@ -1,0 +1,53 @@
+lookup redis-server: redis, haskellPackages.redis, redis-dump
+lookup mosquitto: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup mosquitto-clients: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup postgresql-client-16: postgresql_16, postgresql_16_jit
+lookup tesseract-ocr: gImageReader, gimagereader, qt-box-editor, tesseract, tesseract3, tesseract4
+lookup tesseract-ocr-eng: tesseract, tesseract3, tesseract4
+lookup ghostscript: ghostscript, ghostscript_headless, ghostscriptX
+lookup poppler-utils: poppler-utils, poppler, haskellPackages.poppler, poppler_gi
+lookup pandoc: pandoc, haskellPackages.pandoc, pandoc-acro
+lookup graphviz: graphviz, graphviz-nox, haskellPackages.graphviz
+lookup mariadb-server: mariadb, mariadb_114, mariadb_118
+lookup xvfb: xvfb, xvfb-run, drawio-headless
+lookup python3.12: python312, texlivePackages.python, minimal-bootstrap.python, edl
+lookup python3.12-venv: 
+lookup libvips42: vipsdisp, haskellPackages.gi-vips, python313Packages.pyvips, vips, texlivePackages.dvips
+lookup libheif1: libheif, haskellPackages.libheif-hs, timewall
+lookup libzmq5: zeromq, haskellPackages.zeromq-haskell, haskellPackages.zeromq4-simple, zmqpp, haskellPackages.zmqat, azmq
+lookup libsodium23: libsodium, haskellPackages.libsodium, haskellPackages.libsodium-bindings, haskellPackages.sodium, liboprf
+lookup libpq5: libpq, haskellPackages.libpq, libpqxx, pql, pqiv, pqrs
+lookup libjemalloc2: jemalloc, rust-jemalloc-sys, rust-jemalloc-sys-unprefixed
+lookup acme-vendor-agent: acme, acme-sh, acme-dns
+lookups took 50.3 s
+request: 15825 characters
+answer took 55.5 s
+Package "redis" <- sudo apt-get install -y redis-server | Redis is an open source key-value store available in nixpkgs. | checked ok (redis-8.10.3)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | mosquitto-clients is bundled in the same nixpkgs mosquitto package. | checked ok (mosquitto-2.1.4)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | mosquitto is the MQTT broker available in nixpkgs. | checked ok (mosquitto-2.1.4)
+Package "postgresql_16" <- sudo apt-get install -y postgresql-client-16 | Debian carries version 16; nixpkgs postgresql_16 matches that version. | checked ok (postgresql-16.16)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | tesseract-ocr is the OCR engine provided by the tesseract nixpkgs package. | checked ok (tesseract-5.5.4)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | English language data is included in the main tesseract package. | checked ok (tesseract-5.5.4)
+Package "ghostscript" <- sudo apt-get install -y ghostscript poppler-utils | ghostscript is the PostScript interpreter available in nixpkgs. | checked ok (ghostscript-with-X-10.08.0)
+Package "poppler-utils" <- sudo apt-get install -y ghostscript poppler-utils | poppler-utils provides the PDF rendering command-line tools. | checked ok (poppler-utils-26.11.0)
+Package "pandoc" <- sudo apt-get install -y pandoc graphviz | pandoc is the documentation format conversion tool in nixpkgs. | checked ok (pandoc-cli-3.11)
+Package "graphviz" <- sudo apt-get install -y pandoc graphviz | graphviz provides graph visualization tools in nixpkgs. | checked ok (graphviz-15.1.1)
+Package "mariadb" <- sudo apt-get install -y mariadb-server | mariadb is the MySQL-compatible database server in nixpkgs. | checked ok (mariadb-server-11.4.13)
+Package "xvfb" <- sudo apt-get install -y xvfb | xvfb is the X virtual framebuffer available in nixpkgs. | checked ok (xvfb-21.1.25)
+Package "python312" <- sudo apt-get install -y python3.12 python3.12-venv | Debian carries version 3.12; nixpkgs python312 matches that version. | checked ok (python3-3.12.16)
+Package "python312" <- sudo apt-get install -y python3.12 python3.12-venv | venv is built into the python312 package; no separate package needed. | checked ok (python3-3.12.16)
+Library "vips" <- sudo apt-get install -y libvips42 libheif1 | vips is the image processing library for prebuilt programs via nix-ld. | checked ok (vips-8.18.7)
+Library "libheif" <- sudo apt-get install -y libvips42 libheif1 | libheif provides HEIF image codec support for prebuilt programs via nix-ld. | checked ok (libheif-1.23.7)
+Library "zeromq" <- sudo apt-get install -y libzmq5 libsodium23 | zeromq provides the ZeroMQ messaging library for prebuilt programs via nix-ld. | checked ok (zeromq-4.3.5)
+Library "libsodium" <- sudo apt-get install -y libzmq5 libsodium23 | libsodium provides the crypto library for prebuilt programs via nix-ld. | checked ok (libsodium-1.0.22-unstable-2026-11-07)
+Library "libpq" <- sudo apt-get install -y libpq5 | libpq is the PostgreSQL client library for prebuilt programs via nix-ld. | checked ok (libpq-18.7)
+Library "jemalloc" <- sudo apt-get install -y libjemalloc2 | jemalloc is the malloc implementation library for prebuilt programs via nix-ld. | checked ok (jemalloc-5.4.0)
+Recipe "docker" <- sudo usermod -aG docker kyle | The docker recipe adds the user to the docker group. | recipe ok
+Package "redis" <- sudo systemctl enable --now redis-server | Ensures the redis-server package is installed as a system service. | checked ok (redis-8.10.3)
+Unsupported "" <- sudo mv demo /usr/local/bin/demo | Copying a downloaded binary into the system path is outside Gimbal's packaging model. | 
+Unsupported "" <- sudo apt-get install -y acme-vendor-agent | No nixpkgs candidate matches this proprietary vendor agent; acme-sh is unrelated software. | 
+Unsupported "" <- sudo sysctl -w vm.max_map_count=262144 | Changing kernel parameters at runtime is a NixOS declarative boot setting, not a package. | 
+NotNeeded "" <- sudo ufw allow 8080/tcp | Gimbal OS manages firewall rules declaratively through NixOS configuration. | 
+Unsupported "" <- sudo modprobe v4l2loopback | Loading a kernel module is a NixOS declarative kernel setting, not a package. | 
+NotNeeded "" <- sudo ldconfig | Gimbal OS does not use ldconfig; nix-ld handles shared library paths. | 
+NotNeeded "" <- sudo apt-get autoremove -y | There is no apt in Gimbal OS; package cleanup is handled by Nix GC. | 

@@ -35,7 +35,7 @@ async fn main_async(args: Vec<String>) -> Result<(), String> {
             let settings = asst::load_settings(Path::new(settings));
             let key = Keyring::SecretService.load(settings.provider).await;
             let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-            let message = assistant::user_message(&lines, &[], &[], &[], &[], "");
+            let message = assistant::user_message(&lines, &Default::default(), &[], &[], &[], "");
             let scratch = std::env::temp_dir().join("gm-assistant");
             let answer = asst::ask(&settings, key.as_deref(), &message, &scratch).await?;
             for e in answer.entries {
@@ -90,12 +90,8 @@ async fn main_async(args: Vec<String>) -> Result<(), String> {
                 }
             }
             println!("lookups took {:.1} s", started.elapsed().as_secs_f64());
-            let recipes: Vec<(String, String)> = index
-                .recipes
-                .iter()
-                .map(|(id, r)| (id.clone(), r.name.clone()))
-                .collect();
-            let message = assistant::user_message(&lines, &recipes, &lookups, &[], &[], &script);
+            let message =
+                assistant::user_message(&lines, &index.recipes, &lookups, &[], &[], &script);
             println!("request: {} characters", message.len());
             let key = Keyring::SecretService.load(settings.provider).await;
             let scratch = std::env::temp_dir().join("gm-assistant");

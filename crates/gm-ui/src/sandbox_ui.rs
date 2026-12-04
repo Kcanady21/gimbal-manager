@@ -876,11 +876,6 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
         glib::ControlFlow::Continue
     });
     let index = source.index();
-    let recipes: Vec<(String, String)> = index
-        .recipes
-        .iter()
-        .map(|(id, r)| (id.clone(), r.name.clone()))
-        .collect();
     let script = form
         .report
         .downloads
@@ -890,7 +885,7 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
         .unwrap_or_default();
     let message = asst::user_message(
         &unknown,
-        &recipes,
+        &index.recipes,
         &lookups,
         &form.report.looked_for,
         &form.report.missing,

@@ -1,0 +1,50 @@
+lookup redis-server: redis, haskellPackages.redis, redis-dump
+lookup mosquitto: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup mosquitto-clients: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup postgresql-client-16: postgresql_16, postgresql_16_jit
+lookup tesseract-ocr: gImageReader, gimagereader, qt-box-editor, tesseract, tesseract3, tesseract4
+lookup tesseract-ocr-eng: tesseract, tesseract3, tesseract4
+lookup ghostscript: ghostscript, ghostscript_headless, ghostscriptX
+lookup poppler-utils: poppler-utils, poppler, haskellPackages.poppler, poppler_gi
+lookup pandoc: pandoc, haskellPackages.pandoc, pandoc-acro
+lookup graphviz: graphviz, graphviz-nox, haskellPackages.graphviz
+lookup mariadb-server: mariadb, mariadb_114, mariadb_118
+lookup xvfb: xvfb, xvfb-run, drawio-headless
+lookup python3.12: python312, texlivePackages.python, minimal-bootstrap.python, edl
+lookup python3.12-venv: 
+lookup libvips42: vipsdisp, haskellPackages.gi-vips, python313Packages.pyvips, vips, texlivePackages.dvips
+lookup libheif1: libheif, haskellPackages.libheif-hs, timewall
+lookup libzmq5: zeromq, haskellPackages.zeromq-haskell, haskellPackages.zeromq4-simple, zmqpp, haskellPackages.zmqat, azmq
+lookup libsodium23: libsodium, haskellPackages.libsodium, haskellPackages.libsodium-bindings, haskellPackages.sodium, liboprf
+lookup libpq5: libpq, haskellPackages.libpq, libpqxx, pql, pqiv, pqrs
+lookup libjemalloc2: jemalloc, rust-jemalloc-sys, rust-jemalloc-sys-unprefixed
+lookup acme-vendor-agent: acme, acme-sh, acme-dns
+lookups took 50.2 s
+request: 15825 characters
+answer took 51.5 s
+Package "redis" <- sudo apt-get install -y redis-server | The nixpkgs redis package is the same Redis key-value store. | checked ok (redis-8.10.3)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | The nixpkgs mosquitto package provides the MQTT broker and clients. | checked ok (mosquitto-2.1.4)
+Package "postgresql_16" <- sudo apt-get install -y postgresql-client-16 | The Debian package is the PostgreSQL 16 client tools, so use the postgresql_16 nixpkgs attribute. | checked ok (postgresql-16.16)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | The nixpkgs tesseract package is the OCR engine and includes trained language data. | checked ok (tesseract-5.5.4)
+Package "ghostscript" <- sudo apt-get install -y ghostscript poppler-utils | The nixpkgs ghostscript package is the same PostScript/PDF interpreter. | checked ok (ghostscript-with-X-10.08.0)
+Package "poppler-utils" <- sudo apt-get install -y ghostscript poppler-utils | The nixpkgs poppler-utils package provides the same PDF command-line utilities. | checked ok (poppler-utils-26.11.0)
+Package "pandoc" <- sudo apt-get install -y pandoc graphviz | The nixpkgs pandoc package is the same document conversion tool. | checked ok (pandoc-cli-3.11)
+Package "graphviz" <- sudo apt-get install -y pandoc graphviz | The nixpkgs graphviz package is the same graph visualization tool. | checked ok (graphviz-15.1.1)
+Package "mariadb" <- sudo apt-get install -y mariadb-server | The nixpkgs mariadb package provides the MariaDB server. | checked ok (mariadb-server-11.4.13)
+Package "xvfb" <- sudo apt-get install -y xvfb | The nixpkgs xvfb package is the same X virtual framebuffer. | checked ok (xvfb-21.1.25)
+Package "python312" <- sudo apt-get install -y python3.12 python3.12-venv | The Debian package is Python 3.12, so use the python312 nixpkgs attribute; venv is built in. | checked ok (python3-3.12.16)
+Library "vips" <- sudo apt-get install -y libvips42 libheif1 | The nixpkgs vips package provides the libvips shared library. | checked ok (vips-8.18.7)
+Library "libheif" <- sudo apt-get install -y libvips42 libheif1 | The nixpkgs libheif package provides the libheif shared library. | checked ok (libheif-1.23.7)
+Library "zeromq" <- sudo apt-get install -y libzmq5 libsodium23 | The nixpkgs zeromq package provides the libzmq shared library. | checked ok (zeromq-4.3.5)
+Library "libsodium" <- sudo apt-get install -y libzmq5 libsodium23 | The nixpkgs libsodium package provides the libsodium shared library. | checked ok (libsodium-1.0.22-unstable-2026-11-07)
+Library "libpq" <- sudo apt-get install -y libpq5 | The nixpkgs libpq package provides the PostgreSQL C client shared library. | checked ok (libpq-18.7)
+Library "jemalloc" <- sudo apt-get install -y libjemalloc2 | The nixpkgs jemalloc package provides the jemalloc shared library. | checked ok (jemalloc-5.4.0)
+Recipe "docker" <- sudo usermod -aG docker kyle | The Docker recipe adds the user to the docker group. | recipe ok
+Unsupported "" <- sudo systemctl enable --now redis-server | Installing a package never starts a service, so this is unsupported without a recipe. | 
+Unsupported "" <- sudo mv demo /usr/local/bin/demo | Moving a manually downloaded file to /usr/local/bin is not covered by any recipe or package. | 
+Unsupported "" <- sudo apt-get install -y acme-vendor-agent | None of the nixpkgs candidates is the same software; acme-sh is a different ACME client and acme is a 6502 assembler. | 
+Unsupported "" <- sudo sysctl -w vm.max_map_count=262144 | Setting a kernel parameter at runtime is not covered by any recipe or package. | 
+Unsupported "" <- sudo ufw allow 8080/tcp | Gimbal OS does not use ufw; firewall rules are handled differently. | 
+Unsupported "" <- sudo modprobe v4l2loopback | Loading a kernel module at runtime is not covered by any recipe or package. | 
+NotNeeded "" <- sudo ldconfig | NixOS manages the shared-library cache; ldconfig is not needed. | 
+NotNeeded "" <- sudo apt-get autoremove -y | NixOS uses garbage collection instead of apt-get autoremove. | 

@@ -57,6 +57,15 @@ minutes). Gimbal can't turn that off from its own agent config (OpenCode 2.2.6 i
 OpenCode config, then `strata/qwen3.6-35b-a3b-ud-q4_k_xl#nothink` as the model in Gimbal. Output in
 `results-2026-12-03/out-agents/`.
 
+**Recipe descriptions, Dec 3** (`out-qwen4-recipes/`). Every model that missed the Docker group line said
+"installing a package never changes groups" — they only saw the recipe as `docker` / "Docker". The request now
+sends each recipe's `summary` and `changes` from the index (what it turns on, which group it adds you to).
+- First try also added a prompt sentence ("a line that does one of those things … is covered by it"). Qwen4 then
+  got Docker right but called the `systemctl`, `sysctl`, `ufw` and `modprobe` lines "not needed" ("NixOS does it
+  declaratively"), and once picked `redis` for the systemctl line: 18, 20, 21. That sentence was removed.
+- Descriptions only: **22, 21** (Docker right both times; the third run was cut off when another session stopped
+  the server). Before the change: 21, 21, 20.
+
 **Candidates for machines without a GPU, Dec 3** (Kyle's picks after a search; `out-cpu-candidates/`). Served by
 Lemonade's llama.cpp binary run directly. **Gemma 4 26B A4B** is close to Qwen 3.6: 19–21 on the GPU, 20 on the CPU
 in 167 s (150 tok/s reading, 12.6 tok/s writing), about as slow as Qwen 3.6's 152 s on the CPU but in 17 GB instead

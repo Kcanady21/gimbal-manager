@@ -646,7 +646,7 @@ Rules: a candidate that only shares a first word with the Debian name (acme-sh f
 /// up, what the script checked and the script itself (cut to 40 KB).
 pub fn user_message(
     lines: &[String],
-    recipes: &[(String, String)],
+    recipes: &std::collections::BTreeMap<String, crate::nixindex::Recipe>,
     lookups: &[Lookup],
     looked_for: &[String],
     missing: &[String],
@@ -663,7 +663,12 @@ pub fn user_message(
     }
     let body = json!({
         "lines_to_translate": lines,
-        "recipes": recipes.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
+        // What each recipe sets up, so the model can tell a line it
+        // covers (`usermod -aG docker`) from one it doesn't.
+        "recipes": recipes
+            .iter()
+            .map(|(id, r)| json!({"id": id, "name": r.name, "what_it_does": r.summary, "it_changes": r.changes}))
+            .collect::<Vec<_>>(),
         "package_lookups": lookups,
         "commands_the_script_tried_that_gimbal_os_lacks": missing,
         "what_the_script_checked": looked_for,
@@ -1412,7 +1417,17 @@ mod tests {
     fn the_message_holds_the_lines_and_cuts_long_scripts() {
         let m = user_message(
             &["sudo apt-get install -y nginx".into()],
-            &[("docker".into(), "Docker".into())],
+            &[(
+                "docker".to_string(),
+                crate::nixindex::Recipe {
+                    name: "Docker".into(),
+                    summary: "Runs containers.".into(),
+                    changes: vec!["Add you to the docker group".into()],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
             &[Lookup {
                 term: "nginx".into(),
                 candidates: vec![Candidate {
@@ -1427,6 +1442,8 @@ mod tests {
             &"x".repeat(50_000),
         );
         assert!(m.contains("lines_to_translate") && m.contains("\"nginx\""));
+        assert!(m.contains("\"what_it_does\": \"Runs containers.\""));
+        assert!(m.contains("Add you to the docker group"));
         assert!(m.contains("… (cut)"));
         assert!(m.len() < 45_000);
     }

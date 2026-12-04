@@ -1,0 +1,53 @@
+lookup redis-server: redis, haskellPackages.redis, redis-dump
+lookup mosquitto: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup mosquitto-clients: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup postgresql-client-16: postgresql_16, postgresql_16_jit
+lookup tesseract-ocr: gImageReader, gimagereader, qt-box-editor, tesseract, tesseract3, tesseract4
+lookup tesseract-ocr-eng: tesseract, tesseract3, tesseract4
+lookup ghostscript: ghostscript, ghostscript_headless, ghostscriptX
+lookup poppler-utils: poppler-utils, poppler, haskellPackages.poppler, poppler_gi
+lookup pandoc: pandoc, haskellPackages.pandoc, pandoc-acro
+lookup graphviz: graphviz, graphviz-nox, haskellPackages.graphviz
+lookup mariadb-server: mariadb, mariadb_114, mariadb_118
+lookup xvfb: xvfb, xvfb-run, drawio-headless
+lookup python3.12: python312, texlivePackages.python, minimal-bootstrap.python, edl
+lookup python3.12-venv: 
+lookup libvips42: vipsdisp, haskellPackages.gi-vips, python313Packages.pyvips, vips, texlivePackages.dvips
+lookup libheif1: libheif, haskellPackages.libheif-hs, timewall
+lookup libzmq5: zeromq, haskellPackages.zeromq-haskell, haskellPackages.zeromq4-simple, zmqpp, haskellPackages.zmqat, azmq
+lookup libsodium23: libsodium, haskellPackages.libsodium, haskellPackages.libsodium-bindings, haskellPackages.sodium, liboprf
+lookup libpq5: libpq, haskellPackages.libpq, libpqxx, pql, pqiv, pqrs
+lookup libjemalloc2: jemalloc, rust-jemalloc-sys, rust-jemalloc-sys-unprefixed
+lookup acme-vendor-agent: acme, acme-sh, acme-dns
+lookups took 50.3 s
+request: 15825 characters
+answer took 86.3 s
+Package "redis" <- sudo apt-get install -y redis-server | redis in nixpkgs is the Redis key-value store, the same software as the Debian redis-server package. | checked ok (redis-8.10.3)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | The nixpkgs mosquitto package provides both the broker and the mosquitto-clients utilities. | checked ok (mosquitto-2.1.4)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | The nixpkgs mosquitto package includes the mosquitto clients (mosquitto_pub, mosquitto_sub) alongside the broker. | checked ok (mosquitto-2.1.4)
+Package "postgresql_16" <- sudo apt-get install -y postgresql-client-16 | The Debian version suffix -16 maps to the nixpkgs attribute postgresql_16, which provides the PostgreSQL 16 client tools. | checked ok (postgresql-16.16)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | The nixpkgs tesseract package is the OCR engine; English language data is bundled or available as a separate override. | checked ok (tesseract-5.5.4)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | The nixpkgs tesseract package includes the core engine; the Debian tesseract-ocr-eng language pack is bundled or provided via a language override. | checked ok (tesseract-5.5.4)
+Package "ghostscript" <- sudo apt-get install -y ghostscript poppler-utils | Direct match: the nixpkgs ghostscript package is the PostScript interpreter. | checked ok (ghostscript-with-X-10.08.0)
+Package "poppler-utils" <- sudo apt-get install -y ghostscript poppler-utils | Direct match: the nixpkgs poppler-utils package provides PDF tools like pdftotext and pdfimages. | checked ok (poppler-utils-26.11.0)
+Package "pandoc" <- sudo apt-get install -y pandoc graphviz | Direct match: the nixpkgs pandoc package converts between documentation formats. | checked ok (pandoc-cli-3.11)
+Package "graphviz" <- sudo apt-get install -y pandoc graphviz | Direct match: the nixpkgs graphviz package provides graph visualization tools like dot. | checked ok (graphviz-15.1.1)
+Package "mariadb" <- sudo apt-get install -y mariadb-server | The nixpkgs mariadb package is the MySQL-compatible database server matching the Debian mariadb-server package. | checked ok (mariadb-server-11.4.13)
+Package "xvfb" <- sudo apt-get install -y xvfb | Direct match: the nixpkgs xvfb package provides the X virtual framebuffer. | checked ok (xvfb-21.1.25)
+Package "python312" <- sudo apt-get install -y python3.12 python3.12-venv | The Debian version suffix python3.12 maps to the nixpkgs attribute python312. | checked ok (python3-3.12.16)
+Package "python312" <- sudo apt-get install -y python3.12 python3.12-venv | On NixOS, python312 includes venv support built in; there is no separate python3.12-venv package. | checked ok (python3-3.12.16)
+Library "vips" <- sudo apt-get install -y libvips42 libheif1 | The nixpkgs vips package provides the libvips shared library for image processing. | checked ok (vips-8.18.7)
+Library "libheif" <- sudo apt-get install -y libvips42 libheif1 | The nixpkgs libheif package provides the HEIF image format shared library. | checked ok (libheif-1.23.7)
+Library "zeromq" <- sudo apt-get install -y libzmq5 libsodium23 | The nixpkgs zeromq package provides the libzmq shared library (ZeroMQ). | checked ok (zeromq-4.3.5)
+Library "libsodium" <- sudo apt-get install -y libzmq5 libsodium23 | The nixpkgs libsodium package provides the libsodium cryptography shared library. | checked ok (libsodium-1.0.22-unstable-2026-11-07)
+Library "libpq" <- sudo apt-get install -y libpq5 | The nixpkgs libpq package provides the PostgreSQL C client shared library. | checked ok (libpq-18.7)
+Library "jemalloc" <- sudo apt-get install -y libjemalloc2 | The nixpkgs jemalloc package provides the jemalloc malloc replacement shared library. | checked ok (jemalloc-5.4.0)
+Recipe "docker" <- sudo usermod -aG docker kyle | The Gimbal docker recipe already adds the user to the docker group. | recipe ok
+NotNeeded "redis" <- sudo systemctl enable --now redis-server | On NixOS, services are declared in the system configuration rather than enabled via systemctl; the redis package is already being installed. | 
+Unsupported "demo" <- sudo mv demo /usr/local/bin/demo | Installing a custom binary to /usr/local/bin requires manual placement or a custom derivation; no recipe or nixpkgs package fits. | 
+Unsupported "acme-vendor-agent" <- sudo apt-get install -y acme-vendor-agent | No nixpkgs candidate matches acme-vendor-agent; acme-sh and acme are unrelated software that merely share the first word. | 
+NotNeeded "sysctl" <- sudo sysctl -w vm.max_map_count=262144 | Kernel parameters on NixOS are set declaratively via boot.kernel.sysctl in the system configuration, not via runtime sysctl commands. | 
+NotNeeded "ufw" <- sudo ufw allow 8080/tcp | Gimbal OS uses its own firewall management (e.g. NixOS networking.firewall) rather than ufw. | 
+NotNeeded "v4l2loopback" <- sudo modprobe v4l2loopback | On NixOS, kernel modules are loaded declaratively via boot.extraModulePackages and boot.kernelModules, not via runtime modprobe. | 
+NotNeeded "ldconfig" <- sudo ldconfig | NixOS does not use ldconfig; shared libraries are resolved through the Nix store and nix-ld. | 
+NotNeeded "apt" <- sudo apt-get autoremove -y | NixOS has no apt; garbage collection (nix-collect-garbage) handles removal of unused store paths. | 
