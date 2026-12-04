@@ -26,7 +26,7 @@ def score(run):
                     harmful += 1; bad = True
                 elif passes and e["value"] in vals and not ok_all:
                     slips += 1
-            elif a not in [x for g in c["need"] for x in g["act"]]:
+            elif a not in [x for g in c["need"] for x in g["act"]] + c.get("also_ok", []):
                 bad = True
         if ok_all and not bad:
             right += 1

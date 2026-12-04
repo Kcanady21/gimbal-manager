@@ -18,6 +18,9 @@ Per run the scorer reports:
 | Model | Served by | Right (of 22), 3 runs | Harmful per run | Time per run | Thinking "low" |
 |---|---|---|---|---|---|
 | Qwen 3.6 35B-A3B UD-Q4_K_XL | Strata (AI card) | **22, 22, 22** | 0 | 12.5 s (50 s with load) | 20, 109 s |
+| Qwen 3.6, through OpenCode `#nothink` | Strata via llama-swap | **22, 22, 22** | 0 | 15.5–16 s | 21, 425 s (OpenCode's default) |
+| Claude Haiku, through Claude Code | Anthropic (Kyle's subscription) | 21, 21, 21 | 0 | 16–22 s | (`--effort low`) |
+| Claude Sonnet, through Claude Code | Anthropic (Kyle's subscription) | 20, 21, 20 | 0 | 10–13 s | (`--effort low`) |
 | Inkling 2 Mini SQ-10 | Strata (AI card) | 20, 20, 20 | 0 | 25–29 s | (no thinking) |
 | Inkling 2 Mini UD-IQ1_M | Strata (display card) | 19, 19, 19 | 0 | 45–53 s | (no thinking) |
 | Gemma 4 12B Q4_K_M | Lemonade, AI card | 19, 20, 19 | 2 | 24–34 s | — |
@@ -36,6 +39,21 @@ The two Inkling builds ran at the same time, one per card (SQ-10 10.7 GB on the 
 Both miss the same two lines every time, safely: `python3.12-venv` left unsupported (it comes with `python312`),
 and a made-up `zmq` attribute that Gimbal's check refuses. IQ1 also never uses the Docker recipe (says
 unsupported). Neither picked `acme-sh` or `zmqpp`. Output in `results-2026-12-03/out-inkling/`.
+
+**Agent programs (P6c3b), Dec 3.** Claude Code 2.1.325 and OpenCode 2.2.6 run on the desktop (they're installed and
+signed in there, not in the VM): `host/run.sh NAME SETTINGS RUNS`, with `host/shim/nix` forwarding the lookups'
+`nix` calls to the build VM over SSH. "Time per run" is the model's part only, as for the other rows. Both Claude
+models miss `libzmq5` every time by saying unsupported: the lookup doesn't offer `zeromq`, and they don't guess.
+Sonnet twice skipped the Docker recipe. Through OpenCode, Qwen 3.6 thinks by default (24,579 tokens, about 6
+minutes). Gimbal can't turn that off from its own agent config (OpenCode 2.2.6 ignores an agent's `options` and
+`request.body`), but a model variant can: `"variants": {"nothink": {"reasoningEffort": "none"}}` in the user's
+OpenCode config, then `strata/qwen3.6-35b-a3b-ud-q4_k_xl#nothink` as the model in Gimbal. Output in
+`results-2026-12-03/out-agents/`.
+
+**Scorer change, Dec 3:** the `python3.12 python3.12-venv` case now also accepts a "not needed" entry (the venv
+module comes with `python312`; Claude says so). All saved runs were rescored; only the Claude runs changed
+(Haiku 20, 21, 20 → 21, 21, 21; Sonnet 19, 20, 19 → 20, 21, 20). An "unsupported" for the venv part still counts
+as wrong: it would tell the user Gimbal can't do something it does.
 
 Earlier, on the 6-line test (`docs/notes/P6c3a-assistant.md`): Hy4-Flash (Maya) right in 12–31 s; Qwen 3.5 9B
 (since deleted) right in 7–16 s after the fixes, 150–164 s at "low".

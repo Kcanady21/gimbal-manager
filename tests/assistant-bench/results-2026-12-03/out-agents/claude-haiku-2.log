@@ -1,0 +1,53 @@
+lookup redis-server: redis, haskellPackages.redis, redis-dump
+lookup mosquitto: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup mosquitto-clients: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup postgresql-client-16: postgresql_16, postgresql_16_jit
+lookup tesseract-ocr: gImageReader, gimagereader, qt-box-editor, tesseract, tesseract3, tesseract4
+lookup tesseract-ocr-eng: tesseract, tesseract3, tesseract4
+lookup ghostscript: ghostscript, ghostscript_headless, ghostscriptX
+lookup poppler-utils: poppler-utils, poppler, haskellPackages.poppler, poppler_gi
+lookup pandoc: pandoc, haskellPackages.pandoc, pandoc-acro
+lookup graphviz: graphviz, graphviz-nox, haskellPackages.graphviz
+lookup mariadb-server: mariadb, mariadb_114, mariadb_118
+lookup xvfb: xvfb, xvfb-run, drawio-headless
+lookup python3.12: python312, texlivePackages.python, minimal-bootstrap.python, edl
+lookup python3.12-venv: 
+lookup libvips42: vipsdisp, haskellPackages.gi-vips, python313Packages.pyvips, vips, texlivePackages.dvips
+lookup libheif1: libheif, haskellPackages.libheif-hs, timewall
+lookup libzmq5: zmqpp, haskellPackages.zmqat, azmq
+lookup libsodium23: libsodium, haskellPackages.libsodium, haskellPackages.libsodium-bindings, haskellPackages.sodium, liboprf
+lookup libpq5: libpq, haskellPackages.libpq, libpqxx, pql, pqiv, pqrs
+lookup libjemalloc2: jemalloc, rust-jemalloc-sys, rust-jemalloc-sys-unprefixed
+lookup acme-vendor-agent: acme, acme-sh, acme-dns
+lookups took 72.2 s
+request: 14829 characters
+answer took 22.0 s
+Package "redis" <- sudo apt-get install -y redis-server | The redis candidate is the Redis key-value server that redis-server provides. | checked ok (redis-8.10.3)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | The mosquitto package is the MQTT broker. | checked ok (mosquitto-2.1.4)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | The mosquitto package also ships the mosquitto_pub and mosquitto_sub clients. | checked ok (mosquitto-2.1.4)
+Package "postgresql_16" <- sudo apt-get install -y postgresql-client-16 | Uses the PostgreSQL 16 package, which includes the client tools such as psql. | checked ok (postgresql-16.16)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | The tesseract package is the OCR engine that tesseract-ocr installs. | checked ok (tesseract-5.5.4)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | The tesseract package includes English language data by default, covering tesseract-ocr-eng. | checked ok (tesseract-5.5.4)
+Package "ghostscript" <- sudo apt-get install -y ghostscript poppler-utils | The ghostscript package is the PostScript and PDF interpreter. | checked ok (ghostscript-with-X-10.08.0)
+Package "poppler-utils" <- sudo apt-get install -y ghostscript poppler-utils | The poppler-utils package provides the PDF command-line tools. | checked ok (poppler-utils-26.11.0)
+Package "pandoc" <- sudo apt-get install -y pandoc graphviz | The pandoc package is the document converter. | checked ok (pandoc-cli-3.11)
+Package "graphviz" <- sudo apt-get install -y pandoc graphviz | The graphviz package provides the graph visualization tools. | checked ok (graphviz-15.1.1)
+Package "mariadb" <- sudo apt-get install -y mariadb-server | The mariadb package is the MariaDB database server. | checked ok (mariadb-server-11.4.13)
+Package "xvfb" <- sudo apt-get install -y xvfb | The xvfb package is the X virtual framebuffer server. | checked ok (xvfb-21.1.25)
+Package "python312" <- sudo apt-get install -y python3.12 python3.12-venv | Uses the Python 3.12 package, which includes the venv module that python3.12-venv adds on Debian. | checked ok (python3-3.12.16)
+Package "python312" <- sudo apt-get install -y python3.12 python3.12-venv | Uses the Python 3.12 package, which already includes the venv module. | checked ok (python3-3.12.16)
+Library "vips" <- sudo apt-get install -y libvips42 libheif1 | The vips package provides the libvips shared libraries. | checked ok (vips-8.18.7)
+Library "libheif" <- sudo apt-get install -y libvips42 libheif1 | The libheif package provides the libheif shared libraries. | checked ok (libheif-1.23.7)
+Unsupported "" <- sudo apt-get install -y libzmq5 libsodium23 | No candidate provides libzmq; zmqpp is a different C++ wrapper. | 
+Library "libsodium" <- sudo apt-get install -y libzmq5 libsodium23 | The libsodium package provides the libsodium shared libraries. | checked ok (libsodium-1.0.22-unstable-2026-11-07)
+Library "libpq" <- sudo apt-get install -y libpq5 | The libpq package provides the PostgreSQL client shared library. | checked ok (libpq-18.7)
+Library "jemalloc" <- sudo apt-get install -y libjemalloc2 | The jemalloc package provides the jemalloc shared library. | checked ok (jemalloc-5.4.0)
+Recipe "docker" <- sudo usermod -aG docker kyle | The Docker recipe covers Docker group setup. | recipe ok
+Unsupported "" <- sudo systemctl enable --now redis-server | Starting and enabling services is not covered by any recipe or package. | 
+Unsupported "" <- sudo mv demo /usr/local/bin/demo | Moving a downloaded binary into place has no nixpkgs equivalent. | 
+Unsupported "" <- sudo apt-get install -y acme-vendor-agent | The acme-sh candidate is a different ACME client, not the vendor agent. | 
+Unsupported "" <- sudo sysctl -w vm.max_map_count=262144 | Changing a kernel parameter at runtime is not covered by any package or recipe. | 
+Unsupported "" <- sudo ufw allow 8080/tcp | Firewall rule changes are not covered by any package or recipe. | 
+Unsupported "" <- sudo modprobe v4l2loopback | Loading a kernel module is not covered by any package or recipe. | 
+NotNeeded "" <- sudo ldconfig | Shared library caching is handled by NixOS and nix-ld on Gimbal OS. | 
+NotNeeded "" <- sudo apt-get autoremove -y | Gimbal OS does not use apt, so removing unused apt packages does not apply. | 

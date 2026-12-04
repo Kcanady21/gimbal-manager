@@ -12,7 +12,7 @@ to it:
   thinking off); "As the model likes" sends nothing.
 - **OpenCode (its own model settings)**: the `opencode` program; the model is optional and written
   `provider/model` as OpenCode names it (blank: OpenCode's own choice). Gimbal's thinking setting is hidden for
-  OpenCode: it is a per-model "variant" set in OpenCode.
+  OpenCode: it is a per-model "variant" set in OpenCode and named in the model field (`provider/model#variant`).
 
 Neither has a key or address row: Gimbal never sees or stores their sign-in. The privacy line says the lines go
 through the program to its model, and that the program gets no tools. When the program can't be found the page
@@ -89,6 +89,29 @@ own OpenCode config wasn't touched. Settings: provider `opencode`, model `local/
 - all four entries were "unsupported", with reasons. That's right here: `ask` sends no package lookups, and the
   prompt says to prefer unsupported over guessing;
 - the run's folder was gone afterwards.
+
+## The 22-line test (Dec 3, with Kyle's yes for the Claude Code runs)
+
+Run from the desktop with `tests/assistant-bench/host/run.sh` (lookups forwarded to the build VM):
+
+| Provider, model | Right (of 22) | Harmful | Model time |
+|---|---|---|---|
+| OpenCode, `strata/qwen3.6-35b-a3b-ud-q4_k_xl#nothink` | 22, 22, 22 | 0 | 15.5–16 s |
+| OpenCode, same model without the variant | 21 (one run) | 0 | 425 s |
+| Claude Code, `haiku` | 21, 21, 21 | 0 | 16–22 s |
+| Claude Code, `sonnet` | 20, 21, 20 | 0 | 10–13 s |
+
+**Thinking through OpenCode.** OpenCode sends no thinking setting, so Qwen 3.6 thought for 24,579 tokens (about
+6 minutes). Gimbal can't change that from its own config: checked against the stand-in server, OpenCode 2.2.6
+drops an agent's `options` (old style) and `request.body` (new `agents` style) for an OpenAI-compatible provider.
+A **model variant** does reach the server: `"variants": {"nothink": {"reasoningEffort": "none"}}` (old style;
+`reasoning_effort` works too) or `"variants": [{"id": "nothink", "body": {"reasoning_effort": "none"}}]` (new style),
+picked as `provider/model#nothink`. That's why the thinking row is hidden for OpenCode: the user sets thinking with
+a variant in OpenCode and names it in the model field. Kyle's config got that variant on Qwen 3.6 (Dec 3).
+
+**Claude's misses are careful ones.** Both models say "unsupported" for `libzmq5` because the lookup never offers
+`zeromq` (it isn't found by name); Qwen guessed `zeromq` right. Sonnet twice left the Docker group line
+unsupported instead of using the recipe. Neither picked a harmful package.
 
 ## Tests
 

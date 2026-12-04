@@ -1,0 +1,7 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Forwards nix to the build VM (the desktop has no Nix). Test-only.
+q=$(printf '%q ' "$@")
+exec ssh -o UserKnownHostsFile=/mnt/nvme-storage/gimbal-nix/vm/known_hosts -o LogLevel=ERROR \
+  -o ControlMaster=auto -o ControlPath=$HOME/.cache/gmb/cm-%C -o ControlPersist=300 \
+  -i "$HOME/.ssh/gimbal_nixvm" -p 2222 kyle@127.0.0.1 "nix $q"
