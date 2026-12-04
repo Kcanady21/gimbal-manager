@@ -82,6 +82,7 @@ pub struct CommandChoice {
     pub command: String,
     pub use_nix: gtk::CheckButton,
     pub use_vendor: gtk::CheckButton,
+    pub vendor_row: adw::ActionRow,
 }
 
 pub struct AppsPage {
@@ -1045,11 +1046,18 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
     } else {
         ""
     };
+    let link = key.split_whitespace().next().unwrap_or(&key);
+    let vendor_text = if app.distro.is_empty() {
+        format!(
+            "Installs into your home folder from {link}. {updates}Gimbal runs it in a sandbox first and shows you what it would install."
+        )
+    } else {
+        // It installs with another Linux's package manager, as root.
+        "Adds the vendor's package source for Ubuntu and installs from it as root, which Gimbal OS can't use. Gimbal runs it in a sandbox as Ubuntu and shows you the Gimbal OS packages it comes to.".to_string()
+    };
     let vendor_row = adw::ActionRow::builder()
         .title("The vendor's installer")
-        .subtitle(format!(
-            "Installs into your home folder from {key}. {updates}Gimbal runs it in a sandbox first and shows you what it would install."
-        ))
+        .subtitle(vendor_text)
         .subtitle_lines(0)
         .use_markup(false)
         .activatable_widget(&use_vendor)
@@ -1082,6 +1090,7 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
         command,
         use_nix,
         use_vendor,
+        vendor_row: vendor_row.clone(),
     });
     let p = page.clone();
     let f = form.clone();
@@ -1101,7 +1110,11 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
                 },
             );
         } else {
-            crate::sandbox_ui::start(&p, &f.command, gm_core::sandbox::Distro::ThisSystem);
+            let distro = match f.app.distro.as_str() {
+                "ubuntu" => gm_core::sandbox::Distro::Ubuntu,
+                _ => gm_core::sandbox::Distro::ThisSystem,
+            };
+            crate::sandbox_ui::start(&p, &f.command, distro);
         }
     });
     page.command_choice.replace(Some(form));

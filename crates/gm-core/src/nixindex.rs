@@ -29,6 +29,46 @@ pub struct Entry {
     /// sooner than NixOS: the choice screen says so.
     #[serde(default, rename = "selfUpdating")]
     pub self_updating: bool,
+    /// Commands only: the variables the vendor's script reads and the
+    /// values this entry stands for when the command doesn't set them
+    /// (Brave's `install.sh`: FLAVOR=browser, CHANNEL=release). The key may
+    /// add `NAME=value` words after its link ("dl.brave.com/install.sh
+    /// FLAVOR=origin"); a command matches when, for each variable here,
+    /// its value (or this default) equals the key's (or this default).
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+    /// Commands only: the Linux the vendor's script expects (`ubuntu`): it
+    /// installs with that system's package manager, so the choice screen
+    /// says so and the sandbox shows it that Linux.
+    #[serde(default)]
+    pub distro: String,
+}
+
+impl Entry {
+    /// Whether a command's variables are the ones this key stands for.
+    fn vars_match(&self, key_vars: &[(&str, &str)], parsed: &crate::command::Parsed) -> bool {
+        let wanted = |name: &str| {
+            key_vars
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| *v)
+                .or_else(|| self.vars.get(name).map(String::as_str))
+        };
+        let names = self
+            .vars
+            .keys()
+            .map(String::as_str)
+            .chain(key_vars.iter().map(|(n, _)| *n));
+        for name in names {
+            let given = parsed
+                .var(name)
+                .or_else(|| self.vars.get(name).map(String::as_str));
+            if given != wanted(name) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// A verified recipe (gimbal-nix `recipes/index.nix`, P6c1).
@@ -121,14 +161,22 @@ impl Index {
     }
 
     /// The known installer behind a pasted command: the first of its links
-    /// that falls under an index key (the longest key wins). Returns the
-    /// key and the app.
+    /// that falls under an index key whose variables match (`Entry::vars`;
+    /// the longest key wins). Returns the key and the app.
     pub fn for_command(&self, text: &str) -> Option<(&str, &Entry)> {
-        crate::command::parse(text).urls.iter().find_map(|url| {
+        let parsed = crate::command::parse(text);
+        parsed.urls.iter().find_map(|url| {
             let normalized = crate::command::normalize(url);
             self.commands
                 .iter()
-                .filter(|(key, _)| crate::command::matches_key(&normalized, key))
+                .filter(|(key, entry)| {
+                    let mut words = key.split_whitespace();
+                    let link = words.next().unwrap_or_default();
+                    let key_vars: Vec<(&str, &str)> =
+                        words.filter_map(|w| w.split_once('=')).collect();
+                    crate::command::matches_key(&normalized, link)
+                        && entry.vars_match(&key_vars, &parsed)
+                })
                 .max_by_key(|(key, _)| key.len())
                 .map(|(key, entry)| (key.as_str(), entry))
         })
@@ -250,6 +298,58 @@ mod tests {
             "Claude Code"
         );
         assert_eq!(Index::parse(Some("{")), Index::default());
+    }
+
+    #[test]
+    fn brave_s_one_script_is_two_apps_by_its_variables() {
+        let index = Index::parse(Some(
+            r#"{"version":1,"apps":{},"commands":{
+              "dl.brave.com/install.sh":{"attr":"brave","name":"Brave","version":"1.100.59","vars":{"FLAVOR":"browser","CHANNEL":"release"},"distro":"ubuntu"},
+              "dl.brave.com/install.sh FLAVOR=origin":{"attr":"brave-origin","name":"Brave Origin","version":"1.100.59","vars":{"FLAVOR":"browser","CHANNEL":"release"},"distro":"ubuntu"}}}"#,
+        ));
+        let attr = |cmd: &str| index.for_command(cmd).map(|(_, e)| e.attr.clone());
+        assert_eq!(
+            attr("curl -fsS https://dl.brave.com/install.sh | FLAVOR=origin sh").as_deref(),
+            Some("brave-origin")
+        );
+        assert_eq!(
+            index
+                .for_command("curl -fsS https://dl.brave.com/install.sh | FLAVOR=origin sh")
+                .unwrap()
+                .0,
+            "dl.brave.com/install.sh FLAVOR=origin"
+        );
+        assert_eq!(
+            attr("curl -fsS https://dl.brave.com/install.sh | sh").as_deref(),
+            Some("brave")
+        );
+        assert_eq!(
+            attr("curl -fsS https://dl.brave.com/install.sh | FLAVOR=browser CHANNEL=release sh")
+                .as_deref(),
+            Some("brave")
+        );
+        // NixOS has only the release channel: beta and nightly aren't it.
+        assert_eq!(
+            attr("curl -fsS https://dl.brave.com/install.sh | FLAVOR=origin CHANNEL=beta sh"),
+            None
+        );
+        assert_eq!(
+            attr("curl -fsS https://dl.brave.com/install.sh | CHANNEL=nightly sh"),
+            None
+        );
+        // The link alone is the default: Brave.
+        assert_eq!(
+            attr("https://dl.brave.com/install.sh").as_deref(),
+            Some("brave")
+        );
+        assert_eq!(
+            index
+                .for_command("https://dl.brave.com/install.sh")
+                .unwrap()
+                .1
+                .distro,
+            "ubuntu"
+        );
     }
 
     #[test]

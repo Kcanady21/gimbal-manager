@@ -14,6 +14,28 @@ pub struct Parsed {
     pub pipes_to_shell: bool,
     /// It runs something with sudo (or doas).
     pub uses_sudo: bool,
+    /// Shell variables it sets for the installer, `NAME=value` words in
+    /// order (`curl -fsS https://dl.brave.com/install.sh | FLAVOR=origin
+    /// sh` -> FLAVOR=origin), quotes taken off the value.
+    pub vars: Vec<(String, String)>,
+}
+
+/// A `NAME=value` word: a shell variable assignment.
+fn assignment(word: &str) -> Option<(String, String)> {
+    let (name, value) = word.split_once('=')?;
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let value = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+        .unwrap_or(value);
+    Some((name.to_string(), value.to_string()))
 }
 
 /// Characters that end a link inside a shell command.
@@ -44,10 +66,11 @@ pub fn parse(text: &str) -> Parsed {
         .filter(|w| !w.is_empty())
         .collect();
     let uses_sudo = words.iter().any(|w| matches!(*w, "sudo" | "doas"));
+    let vars = words.iter().filter_map(|w| assignment(w)).collect();
     let pipes_to_shell = text.split('|').skip(1).any(|segment| {
         segment
             .split_whitespace()
-            .find(|w| !matches!(*w, "sudo" | "doas" | "-E" | "env"))
+            .find(|w| !matches!(*w, "sudo" | "doas" | "-E" | "env") && assignment(w).is_none())
             .is_some_and(|w| {
                 let base = w.rsplit('/').next().unwrap_or(w);
                 matches!(base, "sh" | "bash" | "zsh" | "dash" | "fish")
@@ -57,6 +80,18 @@ pub fn parse(text: &str) -> Parsed {
         urls,
         pipes_to_shell,
         uses_sudo,
+        vars,
+    }
+}
+
+impl Parsed {
+    /// The value the command gives a variable, if it sets it.
+    pub fn var(&self, name: &str) -> Option<&str> {
+        self.vars
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -109,6 +144,16 @@ mod tests {
 
         let p = parse("wget -qO- https://a.example/x.sh | /bin/bash -s -- --yes");
         assert!(p.pipes_to_shell);
+
+        let p =
+            parse(r#"curl -fsS https://dl.brave.com/install.sh | FLAVOR="origin" CHANNEL=beta sh"#);
+        assert!(p.pipes_to_shell, "variables before the shell");
+        assert_eq!(p.var("FLAVOR"), Some("origin"));
+        assert_eq!(p.var("CHANNEL"), Some("beta"));
+        assert_eq!(p.var("HOME"), None);
+        let p = parse("curl -fsSL https://a.example/i.sh?x=1 | sudo -E env A_1='b' bash --x=2");
+        assert!(p.pipes_to_shell);
+        assert_eq!(p.vars, [("A_1".to_string(), "b".to_string())]);
 
         let p = parse("https://bun.sh/install");
         assert_eq!(p.urls, ["https://bun.sh/install"]);

@@ -69,3 +69,51 @@ Built by Claude (Kyle: "go ahead and get started" on P6). Scope:
 
 - **P6b:** the sandbox run for unknown installers.
 - **P6c:** the translation layer, with the agent providers.
+
+## Dec 4: Brave Origin, one script for two apps
+
+Kyle pasted Brave Origin's command on the laptop. "Install from a command…"
+didn't know it, ran it in the sandbox, offered to show it Ubuntu, got one
+step further, then didn't know what to do.
+
+- **The command** (brave.com/origin/linux, checked Dec 4):
+  `curl -fsS https://dl.brave.com/install.sh | FLAVOR=origin sh`. The beta
+  and nightly pages add `CHANNEL=beta` / `CHANNEL=nightly`. Plain Brave is
+  the same link without `FLAVOR`.
+- **What the script does** (read in the build VM): on apt systems it writes
+  Brave's keyring to `/usr/share/keyrings`, `brave-browser.sources` to
+  `/etc/apt/sources.list.d`, runs `apt-get update` and
+  `apt-get install -y brave-$FLAVOR` (`brave-origin`), all with sudo.
+  Otherwise dnf/zypper/pacman/rpm-ostree, or "Could not find a supported
+  package manager", which is what NixOS gets. Nothing goes into the home
+  folder.
+- **Why the NixOS version, not a vendor `.deb` download:** nixpkgs (Gimbal's
+  pin 8ce6465) has `brave-origin` 1.100.59 (free licence, same version line
+  as Brave's repo, 1.100.62). That is the P6a design: a known installer
+  link goes to the choice screen with the NixOS version recommended, and it
+  updates with Gimbal OS. Downloading the vendor's `.deb` from Brave's apt
+  repository would need a new download path in Gimbal Manager (apt index,
+  signature check) for an app NixOS already packages; it's only worth it
+  for an app nixpkgs lacks.
+- **One link, two apps:** keys can now carry `NAME=value` words
+  (`"dl.brave.com/install.sh FLAVOR=origin"`), and an entry lists the
+  variables its script reads with their defaults (`vars = { FLAVOR =
+  "browser"; CHANNEL = "release"; }`). A command matches when each variable
+  it sets (or the default) equals the key's (or the default), so
+  `| FLAVOR=origin sh` is Brave Origin, `| sh` is Brave, and
+  `CHANNEL=beta` or `nightly` matches neither (NixOS has only the release
+  channel) and goes to the sandbox as before. `command::parse` now collects
+  `NAME=value` words (`Parsed::vars`) and skips them when deciding whether a
+  command pipes into a shell (`| FLAVOR=origin sh` didn't count as one).
+- **`distro = "ubuntu"`** on an entry: the vendor's script installs with
+  Ubuntu's package manager, so the choice screen says so ("Adds the vendor's
+  package source for Ubuntu and installs from it as root…") and choosing it
+  starts the sandbox as Ubuntu. Its recorded apt lines now translate in
+  full: the keyring and sources lines are "not needed" (P6c2), and gimbal-nix
+  maps `brave-origin` and `brave-browser` in `lib/deb-programs.nix`.
+- **The `.deb` itself:** gimbal-nix adds `brave-origin` to
+  `lib/deb-nixpkgs.nix`, so opening Brave Origin's `.deb` offers the NixOS
+  version too.
+- **Order:** a Gimbal Manager older than this treats the plain
+  `dl.brave.com/install.sh` key as Brave whatever `FLAVOR` says (it ignores
+  `vars`), so gimbal-nix's Brave entries go out with this release.

@@ -575,7 +575,9 @@ fn the_window_has_settings_and_apps_tabs() {
 // ---- Install commands (P6a) -----------------------------------------------
 
 const COMMAND_INDEX: &str = r#"{"version":1,"apps":{},"commands":{
-  "claude.ai/install.sh":{"attr":"claude-code","name":"Claude Code","version":"2.1.331","unfree":true,"selfUpdating":true}}}"#;
+  "claude.ai/install.sh":{"attr":"claude-code","name":"Claude Code","version":"2.1.331","unfree":true,"selfUpdating":true},
+  "dl.brave.com/install.sh":{"attr":"brave","name":"Brave","version":"1.100.59","vars":{"FLAVOR":"browser","CHANNEL":"release"},"distro":"ubuntu"},
+  "dl.brave.com/install.sh FLAVOR=origin":{"attr":"brave-origin","name":"Brave Origin","version":"1.100.59","vars":{"FLAVOR":"browser","CHANNEL":"release"},"distro":"ubuntu"}}}"#;
 
 fn command_dialog(ui: &Ui, text: &str) {
     ui.apps.from_command.emit_clicked();
@@ -625,6 +627,40 @@ fn a_known_installer_offers_its_nixos_version() {
     assert_eq!(
         apps.nix("claude-code").unwrap().instead_of,
         "claude.ai/install.sh"
+    );
+}
+
+#[gtk::test]
+fn brave_origin_s_command_offers_the_nixos_brave_origin() {
+    let (ui, _, dir) = window_with_apps("cmd-brave", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), COMMAND_INDEX).unwrap();
+    // The command from brave.com/origin/linux: Brave's script, FLAVOR=origin.
+    command_dialog(
+        &ui,
+        "curl -fsS https://dl.brave.com/install.sh | FLAVOR=origin sh",
+    );
+    let choice = ui
+        .apps
+        .command_choice
+        .borrow()
+        .clone()
+        .expect("the choice screen");
+    assert_eq!(
+        choice.dialog.heading().unwrap(),
+        "“Brave Origin” is available from NixOS"
+    );
+    assert_eq!(choice.key, "dl.brave.com/install.sh FLAVOR=origin");
+    let vendor = choice.vendor_row.subtitle().unwrap();
+    assert!(vendor.contains("package source for Ubuntu"), "{vendor}");
+    assert!(!vendor.contains("FLAVOR"), "{vendor}");
+    choice.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    assert_eq!(app_titles(&ui), ["Brave Origin"]);
+    assert_eq!(*ui.apps.last_toast.borrow(), "Brave Origin is installed.");
+    let apps = gm_system::installed(&dir).unwrap();
+    assert_eq!(
+        apps.nix("brave-origin").unwrap().instead_of,
+        "dl.brave.com/install.sh FLAVOR=origin"
     );
 }
 
