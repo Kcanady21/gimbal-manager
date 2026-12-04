@@ -156,9 +156,48 @@ Maya started Hy4-Flash (Maya-L, both cards) in 5½ minutes, serving the OpenAI-c
 
 **What this says:** with Gimbal's checks and tidying, even a 4B-class model gives a usable, safe list in seconds. The checks matter more as the model gets smaller.
 
+## The 22-line scored test (Dec 3)
+
+A larger test set with expected answers and a scorer, now in `tests/assistant-bench/`. Its README has the full table.
+Rounds two and three found and fixed more lookup gaps:
+- `libpq5` now also searches `libpq`;
+- `python3.12` searches `python312`;
+- `postgresql-client-16` searches `postgresql_16`;
+- `redis-server` and `tesseract-ocr` search their first word;
+- up to 10 candidates per term, 3 per search word;
+- nixpkgs' internal `tests.` attributes are dropped.
+
+`settle` also maps the script's spelling of a line (`"$USER"` for `kyle`) back to the recorded one, and the instructions now say a shared first word doesn't make it the same software.
+
+**[observed] Final round:**
+- **Qwen 3.6 35B-A3B (Strata):** 22 of 22 in all three runs, 12.5 s each.
+- **Gemma 4 12B:** 19–20.
+- **Gemma 4 E4B:** 11–18.
+- **The Gemma models make the same two harmful picks almost every run.** Both pass Gimbal's check because the packages exist:
+  - `acme-sh` for `acme-vendor-agent`;
+  - `zmqpp` for `libzmq5`.
+
+  A rule can't block them without blocking good picks (`redis` for `redis-server` looks the same), so the review is the safeguard there.
+
+**[observed] One card vs two:** Lemonade's llama.cpp had spread each Gemma model over both cards. On the AI card alone, scores are the same within run-to-run noise, and times drop:
+
+| Model | Two cards | AI card only |
+|---|---|---|
+| Gemma 4 E4B Q4 | 19–26 s | 11–13 s |
+| Gemma 4 E4B UD-Q8 | 22–32 s | 15–26 s |
+| Gemma 4 12B | 34–48 s | 24–34 s |
+
+Set with `lemonade config set "llamacpp.vulkan_args=--split-mode none --main-gpu 1"`, since Lemonade reserves `--device`. **Vulkan numbers the cards the other way round from ROCm:** Vulkan1 is the AI card (03:00.0), Vulkan0 the display card.
+
+**What it means for Gimbal:**
+- **Qwen 3.6 35B-A3B is the model to recommend** for local use. It was perfect and fast.
+- **Gemma 4 12B is usable.** The 4B-class models get most packages right, but more often need the user to untick something.
+- **Name search has a limit:** some answers (`zeromq` for `libzmq5`) need a "which package has this library file" search. That's the nix-index lookup left for later.
+
 ## Not done
 
 - **Claude or ChatGPT** haven't been tried for real (each needs a billed key). Hy4-Flash on Maya and Qwen 3.6 on Strata have.
+- **Possible improvement:** show each package's nixpkgs description beside the assistant's pick, so a wrong one (`acme-sh`) is easier to spot.
 - **P6c3b:** agent CLIs.
 - **P6c3c:** saved recipes.
 - **P6c4:** the test set.

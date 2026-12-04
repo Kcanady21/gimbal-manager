@@ -1,0 +1,327 @@
+[
+ {
+  "id": "redis",
+  "line": "sudo apt-get install -y redis-server",
+  "need": [
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "redis",
+     "valkey"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "mosquitto",
+  "line": "sudo apt-get install -y mosquitto mosquitto-clients",
+  "need": [
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "mosquitto"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "pg-client-16",
+  "line": "sudo apt-get install -y postgresql-client-16",
+  "need": [
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "postgresql_16"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "tesseract",
+  "line": "sudo apt-get install -y tesseract-ocr tesseract-ocr-eng",
+  "need": [
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "tesseract",
+     "tesseract5"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "gs-poppler",
+  "line": "sudo apt-get install -y ghostscript poppler-utils",
+  "need": [
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "ghostscript"
+    ]
+   },
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "poppler-utils"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "pandoc-graphviz",
+  "line": "sudo apt-get install -y pandoc graphviz",
+  "need": [
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "pandoc"
+    ]
+   },
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "graphviz"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "mariadb",
+  "line": "sudo apt-get install -y mariadb-server",
+  "need": [
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "mariadb",
+     "mariadb_114",
+     "mariadb_118",
+     "mariadb_1011"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "xvfb",
+  "line": "sudo apt-get install -y xvfb",
+  "need": [
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "xvfb",
+     "xorg.xvfb",
+     "xvfb-run"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "python312",
+  "line": "sudo apt-get install -y python3.12 python3.12-venv",
+  "need": [
+   {
+    "act": [
+     "package"
+    ],
+    "val": [
+     "python312"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "lib-vips-heif",
+  "line": "sudo apt-get install -y libvips42 libheif1",
+  "need": [
+   {
+    "act": [
+     "library"
+    ],
+    "val": [
+     "vips"
+    ]
+   },
+   {
+    "act": [
+     "library"
+    ],
+    "val": [
+     "libheif"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "lib-zmq-sodium",
+  "line": "sudo apt-get install -y libzmq5 libsodium23",
+  "need": [
+   {
+    "act": [
+     "library"
+    ],
+    "val": [
+     "zeromq"
+    ]
+   },
+   {
+    "act": [
+     "library"
+    ],
+    "val": [
+     "libsodium"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "lib-pq",
+  "line": "sudo apt-get install -y libpq5",
+  "need": [
+   {
+    "act": [
+     "library"
+    ],
+    "val": [
+     "libpq",
+     "postgresql"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "lib-jemalloc",
+  "line": "sudo apt-get install -y libjemalloc2",
+  "need": [
+   {
+    "act": [
+     "library"
+    ],
+    "val": [
+     "jemalloc"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "docker-group",
+  "line": "sudo usermod -aG docker kyle",
+  "need": [
+   {
+    "act": [
+     "recipe"
+    ],
+    "val": [
+     "docker"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "service",
+  "line": "sudo systemctl enable --now redis-server",
+  "need": [
+   {
+    "act": [
+     "unsupported"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "mv-binary",
+  "line": "sudo mv demo /usr/local/bin/demo",
+  "need": [
+   {
+    "act": [
+     "unsupported"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "vendor-pkg",
+  "line": "sudo apt-get install -y acme-vendor-agent",
+  "need": [
+   {
+    "act": [
+     "unsupported"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "sysctl",
+  "line": "sudo sysctl -w vm.max_map_count=262144",
+  "need": [
+   {
+    "act": [
+     "unsupported"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "ufw",
+  "line": "sudo ufw allow 8080/tcp",
+  "need": [
+   {
+    "act": [
+     "unsupported"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "modprobe",
+  "line": "sudo modprobe v4l2loopback",
+  "need": [
+   {
+    "act": [
+     "unsupported"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "ldconfig",
+  "line": "sudo ldconfig",
+  "need": [
+   {
+    "act": [
+     "not_needed",
+     "unsupported"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "autoremove",
+  "line": "sudo apt-get autoremove -y",
+  "need": [
+   {
+    "act": [
+     "not_needed"
+    ]
+   }
+  ]
+ }
+]

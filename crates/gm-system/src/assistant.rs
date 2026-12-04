@@ -166,6 +166,10 @@ pub async fn search(nix: &str, term: &str, limit: usize) -> Result<Vec<Candidate
         for (path, info) in map {
             // `legacyPackages.x86_64-linux.<attr>`
             let attr = path.splitn(3, '.').nth(2).unwrap_or(path).to_string();
+            // nixpkgs' own test sets aren't software to install.
+            if attr.starts_with("tests.") || attr.contains(".tests.") {
+                continue;
+            }
             let pname = info.get("pname").and_then(Value::as_str).unwrap_or("");
             let rank = if attr == term || pname == term {
                 0

@@ -61,9 +61,9 @@ async fn main_async(args: Vec<String>) -> Result<(), String> {
             for line in &lines {
                 for deb in assistant::apt_packages(line) {
                     let mut candidates: Vec<assistant::Candidate> = Vec::new();
-                    for word in assistant::search_terms(&deb).iter().take(3) {
-                        for c in asst::search("nix", word, 5).await.unwrap_or_default() {
-                            if candidates.len() < 6 && !candidates.iter().any(|x| x.attr == c.attr)
+                    for word in assistant::search_terms(&deb).iter().take(6) {
+                        for c in asst::search("nix", word, 3).await.unwrap_or_default() {
+                            if candidates.len() < 10 && !candidates.iter().any(|x| x.attr == c.attr)
                             {
                                 candidates.push(c);
                             }
@@ -104,7 +104,9 @@ async fn main_async(args: Vec<String>) -> Result<(), String> {
                 asst::ask(&settings, key.as_deref(), &message, &scratch).await?,
                 &lines,
             );
-            println!("answer took {:.1} s", asked.elapsed().as_secs_f64());
+            let took = asked.elapsed().as_secs_f64();
+            println!("answer took {took:.1} s");
+            let mut scored = Vec::new();
             for e in answer.entries {
                 let verdict = match e.action {
                     assistant::Action::Package | assistant::Action::Library => {
@@ -127,6 +129,15 @@ async fn main_async(args: Vec<String>) -> Result<(), String> {
                     "{:?} {:?} <- {} | {} | {verdict}",
                     e.action, e.value, e.line, e.why
                 );
+                scored.push(serde_json::json!({
+                    "line": e.line, "action": e.action, "value": e.value, "verdict": verdict,
+                }));
+            }
+            // GM_ASSISTANT_JSON=FILE: the run for scoring (time, and each
+            // entry with what Gimbal's checks said).
+            if let Some(out) = std::env::var_os("GM_ASSISTANT_JSON") {
+                let run = serde_json::json!({ "took": took, "entries": scored });
+                std::fs::write(out, run.to_string()).map_err(|e| e.to_string())?;
             }
         }
         _ => return Err("see the usage at the top of examples/gm-assistant.rs".into()),

@@ -243,7 +243,6 @@ pub fn looks_like_library(deb: &str) -> bool {
 /// `lib`, `-dev`, `-bin`, `python3-` and a trailing version (`libgtk-4-dev`
 /// -> `gtk-4`, `gtk4`).
 pub fn search_terms(deb: &str) -> Vec<String> {
-    let mut out = vec![deb.to_string()];
     let mut stem = deb.to_string();
     for suffix in [
         "-dev", "-bin", "-tools", "-utils", "-common", "-data", "t64",
@@ -255,24 +254,38 @@ pub fn search_terms(deb: &str) -> Vec<String> {
     if let Some(s) = stem.strip_prefix("python3-") {
         stem = s.to_string();
     }
-    if let Some(s) = stem.strip_prefix("lib")
-        && s.len() > 2
-    {
-        stem = s.to_string();
-    }
-    // A version: nixpkgs writes `postgresql-16` as `postgresql_16` and
-    // `python3.12` as `python312`.
-    let versioned = match stem.rsplit_once(['-', '.']) {
-        Some((name, ver)) if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit()) => {
-            Some(format!("{name}_{ver}"))
-        }
-        _ => None,
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let trim = |s: &str| {
+        s.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '.')
+            .to_string()
     };
-    // A trailing ABI number: `gtk-4-1` -> `gtk-4`, `ssl3` -> `ssl`.
-    let trimmed = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '.');
-    let mut words = Vec::new();
-    words.extend(versioned);
-    words.extend([stem.clone(), stem.replace('-', ""), trimmed.to_string()]);
+    let mut words = vec![deb.to_string()];
+    // A version: nixpkgs writes `postgresql-16` as `postgresql_16`,
+    // `python3.12` as `python312`, and `postgresql-client-16`'s package is
+    // `postgresql_16`.
+    let head = stem.split('-').next().unwrap_or(&stem).to_string();
+    if let Some((name, ver)) = stem.rsplit_once(['-', '.'])
+        && digits(ver)
+    {
+        words.push(format!("{name}_{ver}"));
+        words.push(format!("{name}{ver}"));
+        if head != name && !digits(&head) {
+            words.push(format!("{head}_{ver}"));
+        }
+    }
+    // A runtime library keeps its `lib` with the ABI number dropped:
+    // `libpq5` -> `libpq`, `libzmq5` -> `libzmq`.
+    if stem.starts_with("lib") {
+        words.push(trim(&stem));
+    }
+    let bare = match stem.strip_prefix("lib") {
+        Some(s) if s.len() > 2 => s.to_string(),
+        _ => stem.clone(),
+    };
+    words.extend([bare.clone(), bare.replace('-', ""), trim(&bare)]);
+    // The first part: `redis-server` -> `redis`, `tesseract-ocr` -> `tesseract`.
+    words.push(head);
+    let mut out: Vec<String> = Vec::new();
     for t in words {
         if t.len() > 1 && !out.contains(&t) {
             out.push(t);
@@ -361,6 +374,23 @@ pub fn settle(answer: Answer, sent: &[String]) -> Answer {
                 .collect();
             if let [only] = fits.as_slice() {
                 e.line = (*only).clone();
+            } else if fits.is_empty() {
+                // The script's spelling of a recorded line: `"$USER"` where
+                // the sandbox recorded `kyle`. Same command, same length,
+                // one word different, and only one such line.
+                let close: Vec<&String> = sent
+                    .iter()
+                    .filter(|l| {
+                        let theirs: Vec<&str> = l.split_whitespace().collect();
+                        theirs.len() == words.len()
+                            && theirs.first() == words.first()
+                            && theirs.get(1) == words.get(1)
+                            && theirs.iter().zip(&words).filter(|(a, b)| a != b).count() <= 1
+                    })
+                    .collect();
+                if let [only] = close.as_slice() {
+                    e.line = (*only).clone();
+                }
             }
         }
         let parts: Vec<&str> = e
@@ -444,7 +474,7 @@ pub const SYSTEM_PROMPT: &str = "You help Gimbal OS, a desktop Linux built on Ni
 - library: a nixpkgs package provides the shared libraries it installs, for prebuilt programs (value: the nixpkgs attribute). They are made available through nix-ld.\n\
 - not_needed: Gimbal OS doesn't need this line (for example apt repository or key setup, apt-get update, or tools every Gimbal OS has).\n\
 - unsupported: none of the above fits, or you are not sure.\n\
-Rules: installing a package never starts a service or changes groups, so systemctl, service, usermod and similar lines are unsupported unless a recipe covers them; pick package and library attributes from the candidates Gimbal looked up whenever one fits; when the Debian name carries a version (postgresql-16, python3.12), pick the nixpkgs package of that version (postgresql_16, python312) if one is listed, and say so in why; Gimbal checks every attribute against its own nixpkgs and drops any that doesn't exist, isn't free software, or is marked broken. Never invent recipe ids. Prefer unsupported over guessing. An apt-get install line may list several packages: give one entry per package, repeating the line. Keep each why to one short plain sentence. Answer only with the JSON object.";
+Rules: a candidate that only shares a first word with the Debian name (acme-sh for acme-vendor-agent) is not the same software unless its description says so; installing a package never starts a service or changes groups, so systemctl, service, usermod and similar lines are unsupported unless a recipe covers them; pick package and library attributes from the candidates Gimbal looked up whenever one fits; when the Debian name carries a version (postgresql-16, python3.12), pick the nixpkgs package of that version (postgresql_16, python312) if one is listed, and say so in why; Gimbal checks every attribute against its own nixpkgs and drops any that doesn't exist, isn't free software, or is marked broken. Never invent recipe ids. Prefer unsupported over guessing. An apt-get install line may list several packages: give one entry per package, repeating the line. Keep each why to one short plain sentence. Answer only with the JSON object.";
 
 /// The request's user message: the lines, the recipes, what Gimbal looked
 /// up, what the script checked and the script itself (cut to 40 KB).
@@ -661,7 +691,11 @@ mod tests {
         assert!(search_terms("python3-requests").contains(&"requests".to_string()));
         assert!(search_terms("libssl3t64").contains(&"ssl".to_string()));
         assert_eq!(search_terms("postgresql-16")[1], "postgresql_16");
-        assert!(search_terms("python3.12").contains(&"python3_12".to_string()));
+        assert!(search_terms("python3.12").contains(&"python312".to_string()));
+        assert!(search_terms("postgresql-client-16").contains(&"postgresql_16".to_string()));
+        assert_eq!(search_terms("libpq5")[1], "libpq");
+        assert!(search_terms("tesseract-ocr").contains(&"tesseract".to_string()));
+        assert!(search_terms("redis-server").contains(&"redis".to_string()));
         assert_eq!(
             apt_packages(
                 "sudo -E sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y nginx libfoo1=2.0 >/dev/null'"
@@ -763,6 +797,21 @@ mod tests {
             &sent,
         );
         assert_eq!(back.entries[0].line, sent[0], "a shortened line goes back");
+        let sent2 = vec!["sudo usermod -aG docker kyle".to_string()];
+        let back = settle(
+            Answer {
+                entries: vec![s(
+                    "sudo usermod -aG docker \"$USER\"",
+                    Action::Recipe,
+                    "docker",
+                )],
+            },
+            &sent2,
+        );
+        assert_eq!(
+            back.entries[0].line, sent2[0],
+            "the script's spelling goes back"
+        );
         let settled = settle(
             Answer {
                 entries: vec![

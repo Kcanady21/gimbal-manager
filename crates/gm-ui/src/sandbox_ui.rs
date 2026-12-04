@@ -775,7 +775,7 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
 /// `assistant-fake/search.json` (word -> candidates).
 async fn lookup_search(source: &Source, term: &str) -> Vec<Candidate> {
     match source {
-        Source::System => gm_system::assistant::search("nix", term, 5)
+        Source::System => gm_system::assistant::search("nix", term, 3)
             .await
             .unwrap_or_default(),
         Source::Fake(dir) => {
@@ -840,9 +840,9 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
     let mut lookups = Vec::new();
     for term in terms.iter().take(12) {
         let mut candidates: Vec<Candidate> = Vec::new();
-        for word in asst::search_terms(term).iter().take(3) {
+        for word in asst::search_terms(term).iter().take(6) {
             for c in lookup_search(&source, word).await {
-                if candidates.len() < 6 && !candidates.iter().any(|x| x.attr == c.attr) {
+                if candidates.len() < 10 && !candidates.iter().any(|x| x.attr == c.attr) {
                     candidates.push(c);
                 }
             }
