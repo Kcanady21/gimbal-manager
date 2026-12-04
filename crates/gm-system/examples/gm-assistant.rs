@@ -77,9 +77,15 @@ async fn main_async(args: Vec<String>) -> Result<(), String> {
                             .collect::<Vec<_>>()
                             .join(", ")
                     );
+                    let looks_like = if assistant::looks_like_library(&deb) {
+                        "library".to_string()
+                    } else {
+                        String::new()
+                    };
                     lookups.push(assistant::Lookup {
                         term: deb,
                         candidates,
+                        looks_like,
                     });
                 }
             }
@@ -94,7 +100,10 @@ async fn main_async(args: Vec<String>) -> Result<(), String> {
             let key = Keyring::SecretService.load(settings.provider).await;
             let scratch = std::env::temp_dir().join("gm-assistant");
             let asked = std::time::Instant::now();
-            let answer = asst::ask(&settings, key.as_deref(), &message, &scratch).await?;
+            let answer = assistant::settle(
+                asst::ask(&settings, key.as_deref(), &message, &scratch).await?,
+                &lines,
+            );
             println!("answer took {:.1} s", asked.elapsed().as_secs_f64());
             for e in answer.entries {
                 let verdict = match e.action {
@@ -105,13 +114,13 @@ async fn main_async(args: Vec<String>) -> Result<(), String> {
                             None => "REFUSED (no such package)".into(),
                         }
                     }
-                    assistant::Action::Recipe => {
-                        if index.recipes.contains_key(&e.value) {
+                    assistant::Action::Recipe => match index.recipes.get(&e.value) {
+                        Some(r) if assistant::recipe_mentioned(&e.line, &e.value, r) => {
                             "recipe ok".into()
-                        } else {
-                            "REFUSED (no such recipe)".into()
                         }
-                    }
+                        Some(_) => "recipe UNTICKED (line doesn't mention it)".into(),
+                        None => "REFUSED (no such recipe)".into(),
+                    },
                     _ => String::new(),
                 };
                 println!(

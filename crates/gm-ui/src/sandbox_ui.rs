@@ -850,6 +850,11 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
         lookups.push(Lookup {
             term: term.clone(),
             candidates,
+            looks_like: if asst::looks_like_library(term) {
+                "library".into()
+            } else {
+                String::new()
+            },
         });
     }
     let settings = gm_system::assistant::load_settings(&source.assistant_settings());
@@ -907,7 +912,7 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
     };
     ticker.remove();
     let answer = match answer {
-        Ok(a) => a,
+        Ok(a) => asst::settle(a, &unknown),
         Err(e) => {
             status(&e, "error");
             if let Some(b) = &form.ask {
@@ -921,7 +926,16 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
     for s in answer.entries {
         let (ok, note) = match s.action {
             Action::Recipe => match index.recipes.get(&s.value) {
-                Some(r) => (true, format!("Gimbal recipe: {}", r.name)),
+                Some(r) if asst::recipe_mentioned(&s.line, &s.value, r) => {
+                    (true, format!("Gimbal recipe: {}", r.name))
+                }
+                Some(r) => (
+                    true,
+                    format!(
+                        "Gimbal recipe: {}. This line doesn't mention {}, so it starts unticked: tick it only if you're sure.",
+                        r.name, r.name
+                    ),
+                ),
                 None => (false, "Gimbal has no such recipe, so it's left out.".into()),
             },
             Action::Package | Action::Library => match lookup_check(&source, &s.value).await {
@@ -956,7 +970,12 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
         let r = row(&title, &format!("{}\n{}\n{note}", s.line, s.why));
         let check = if ok {
             let c = gtk::CheckButton::new();
-            c.set_active(true);
+            let unsure = s.action == Action::Recipe
+                && index
+                    .recipes
+                    .get(&s.value)
+                    .is_some_and(|r| !asst::recipe_mentioned(&s.line, &s.value, r));
+            c.set_active(!unsure);
             r.add_prefix(&c);
             r.set_activatable_widget(Some(&c));
             let f = Rc::downgrade(form);

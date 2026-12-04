@@ -214,6 +214,29 @@ pub struct Candidate {
 pub struct Lookup {
     pub term: String,
     pub candidates: Vec<Candidate>,
+    /// "library" when the Debian name looks like a runtime library
+    /// (`libvips42`): a hint, since small models often call it a program.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub looks_like: String,
+}
+
+/// A Debian runtime library's name: `lib…` with a version or ABI tail
+/// (`libvips42`, `libheif1`, `libssl3t64`, `libgtk-4-1`), and not a
+/// `-dev`, `-bin`, `-tools`, `-utils`, `-common` or `-data` package.
+pub fn looks_like_library(deb: &str) -> bool {
+    let Some(rest) = deb.strip_prefix("lib") else {
+        return false;
+    };
+    if [
+        "-dev", "-bin", "-tools", "-utils", "-common", "-data", "-doc",
+    ]
+    .iter()
+    .any(|s| deb.ends_with(s))
+    {
+        return false;
+    }
+    let tail = rest.trim_end_matches("t64");
+    tail.chars().last().is_some_and(|c| c.is_ascii_digit())
 }
 
 /// Search words for a Debian package name: the name itself, then without
@@ -316,6 +339,75 @@ pub struct Suggestion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
     pub entries: Vec<Suggestion>,
+}
+
+/// Gimbal's own tidying of an answer, for what small models get wrong
+/// (Gemma 4 E4B and Qwen 3.5 9B, Dec 3): a line quoted differently goes
+/// back to the line Gimbal sent (when exactly one sent line has all its
+/// words), several attributes in one value become one entry each, and a
+/// "package" for a line whose every apt package looks like a runtime library
+/// becomes a "library".
+pub fn settle(answer: Answer, sent: &[String]) -> Answer {
+    let mut entries = Vec::new();
+    for mut e in answer.entries {
+        if !sent.contains(&e.line) {
+            let words: Vec<&str> = e.line.split_whitespace().collect();
+            let fits: Vec<&String> = sent
+                .iter()
+                .filter(|l| {
+                    let theirs: Vec<&str> = l.split_whitespace().collect();
+                    !words.is_empty() && words.iter().all(|w| theirs.contains(w))
+                })
+                .collect();
+            if let [only] = fits.as_slice() {
+                e.line = (*only).clone();
+            }
+        }
+        let parts: Vec<&str> = e
+            .value
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|p| !p.is_empty())
+            .collect();
+        let several = matches!(e.action, Action::Package | Action::Library)
+            && parts.len() > 1
+            && parts.iter().all(|p| plain_attr(p));
+        let values: Vec<String> = if several {
+            parts.iter().map(|p| p.to_string()).collect()
+        } else {
+            vec![e.value.clone()]
+        };
+        let debs = apt_packages(&e.line);
+        let all_libraries = !debs.is_empty() && debs.iter().all(|d| looks_like_library(d));
+        for value in values {
+            let action = if e.action == Action::Package && all_libraries {
+                Action::Library
+            } else {
+                e.action
+            };
+            entries.push(Suggestion {
+                line: e.line.clone(),
+                action,
+                value,
+                why: e.why.clone(),
+            });
+        }
+    }
+    Answer { entries }
+}
+
+/// Whether a line the assistant gave a recipe for mentions that recipe: its
+/// id, its name, or one of its packages. Gimbal's own matcher already took
+/// every line a recipe covers, so the assistant's recipe picks are guesses;
+/// one for a line that doesn't even mention the app (Qwen 3.5 9B gave
+/// Docker for `mv demo /usr/local/bin/demo`) starts unticked.
+pub fn recipe_mentioned(line: &str, id: &str, recipe: &crate::nixindex::Recipe) -> bool {
+    let l = line.to_lowercase();
+    l.contains(&id.to_lowercase())
+        || l.contains(&recipe.name.to_lowercase())
+        || recipe
+            .packages
+            .iter()
+            .any(|p| l.contains(&p.to_lowercase()))
 }
 
 /// The answer's required shape (structured output / JSON schema).
@@ -645,6 +737,97 @@ mod tests {
     }
 
     #[test]
+    fn small_models_answers_are_tidied() {
+        assert!(looks_like_library("libvips42"));
+        assert!(looks_like_library("libssl3t64"));
+        assert!(looks_like_library("libgtk-4-1"));
+        assert!(!looks_like_library("libgtk-4-dev"));
+        assert!(!looks_like_library("libnotify-bin"));
+        assert!(!looks_like_library("nginx"));
+        let s = |line: &str, action, value: &str| Suggestion {
+            line: line.into(),
+            action,
+            value: value.into(),
+            why: String::new(),
+        };
+        let sent: Vec<String> = [
+            "sudo apt-get install -y nginx postgresql-16",
+            "sudo apt-get install -y libvips42 libheif1",
+        ]
+        .map(String::from)
+        .to_vec();
+        let back = settle(
+            Answer {
+                entries: vec![s("sudo apt-get install -y nginx", Action::Package, "nginx")],
+            },
+            &sent,
+        );
+        assert_eq!(back.entries[0].line, sent[0], "a shortened line goes back");
+        let settled = settle(
+            Answer {
+                entries: vec![
+                    s(
+                        "sudo apt-get install -y nginx postgresql-16",
+                        Action::Package,
+                        "nginx postgresql_16",
+                    ),
+                    s(
+                        "sudo apt-get install -y libvips42 libheif1",
+                        Action::Package,
+                        "vips",
+                    ),
+                    s(
+                        "sudo apt-get install -y nginx libfoo1",
+                        Action::Package,
+                        "libfoo",
+                    ),
+                    s("sudo mv a b", Action::Unsupported, "unsupported"),
+                ],
+            },
+            &sent,
+        );
+        let got: Vec<(Action, &str)> = settled
+            .entries
+            .iter()
+            .map(|e| (e.action, e.value.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Action::Package, "nginx"),
+                (Action::Package, "postgresql_16"),
+                (Action::Library, "vips"),
+                (Action::Package, "libfoo"),
+                (Action::Unsupported, "unsupported"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recipe_pick_counts_only_when_the_line_mentions_it() {
+        let docker = crate::nixindex::Recipe {
+            name: "Docker".into(),
+            packages: vec!["docker-ce".into()],
+            ..Default::default()
+        };
+        assert!(recipe_mentioned(
+            "sudo usermod -aG docker kyle",
+            "docker",
+            &docker
+        ));
+        assert!(recipe_mentioned(
+            "sudo apt install docker-ce",
+            "docker",
+            &docker
+        ));
+        assert!(!recipe_mentioned(
+            "sudo mv demo /usr/local/bin/demo",
+            "docker",
+            &docker
+        ));
+    }
+
+    #[test]
     fn only_plain_attributes_are_looked_at() {
         assert!(plain_attr("nginx"));
         assert!(plain_attr("python3Packages.requests"));
@@ -667,6 +850,7 @@ mod tests {
                     version: "1.29".into(),
                     description: "web server".into(),
                 }],
+                looks_like: String::new(),
             }],
             &[],
             &["apt-get".into()],

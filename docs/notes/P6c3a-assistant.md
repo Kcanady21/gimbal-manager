@@ -131,6 +131,31 @@ Maya started Hy4-Flash (Maya-L, both cards) in 5½ minutes, serving the OpenAI-c
 - **The model most people run locally is enough** for this job: matching names against a looked-up list.
 - **The AI card was left with only ~0.37 GB free** while Qwen 3.6 was loaded, because Strata's engine for it ignores the memory reserve. It was unloaded right after.
 
+## Worst case: small models through Lemonade (Dec 3, Kyle's choice)
+
+- **Files:** Gemma 4 E4B and Qwen 3.5 9B from Unsloth on Hugging Face, each as Q4_K_M and UD-Q8_K_XL. They're on the SN530 (`/mnt/nvme-storage/models/`), served by Lemonade (`extra_models_dir`), API on 127.0.0.1:13305/api/v1.
+- **The test:** the same six lines, run from the build VM.
+
+**[observed] First round:**
+
+| Model | No thinking | Low thinking |
+|---|---|---|
+| Gemma 4 E4B Q4 / UD-Q8 | 7–16 s. Every package right, but in 4 of 6 runs the libraries were called programs. It never used the Docker recipe, and twice called `usermod` and `systemctl` "not needed". Once it quoted a line from the script (`"$USER"`) rather than the one sent. | 19–21 s. Right, but no Docker recipe. |
+| Qwen 3.5 9B Q4 / UD-Q8 | 7–19 s. Mostly right, with libraries called programs. Once it invented a `demo` package, which the check refused. Once it put "nginx postgresql_16" in one value, which was refused, so both were lost. **Twice it gave the Docker recipe for `sudo mv demo /usr/local/bin/demo`.** That passes the existence check, and would have turned Docker on for an unrelated line. | 149–164 s. All right. |
+
+**Fixed (`assistant::settle`, `recipe_mentioned`, `looks_like_library`):**
+- **Library hint:** lookups mark Debian names that look like runtime libraries (`libvips42`, `libheif1`), and a "package" answer for a line whose every apt package is such a library becomes a "library".
+- **Several names in one value** become one entry each.
+- **A line quoted differently** goes back to the line Gimbal sent, when exactly one sent line holds all its words.
+- **Recipe picks:** the assistant's recipe starts **unticked** unless the line mentions it (the recipe's id, name or one of its packages), with a note to tick it only if you're sure. Gimbal's own matcher already took every line a recipe covers, so the assistant's recipe picks are guesses.
+
+**[observed] Second round, all four models, no thinking, twice each (7–16 s):**
+- The libraries came out as libraries in all 8 runs.
+- The Docker recipe appeared only on the `usermod … docker` line.
+- Qwen 3.5 9B still sometimes rewrote lines (now mapped back), and once left most lines out. Those stay "can't set up yet", which is harmless.
+
+**What this says:** with Gimbal's checks and tidying, even a 4B-class model gives a usable, safe list in seconds. The checks matter more as the model gets smaller.
+
 ## Not done
 
 - **Claude or ChatGPT** haven't been tried for real (each needs a billed key). Hy4-Flash on Maya and Qwen 3.6 on Strata have.
