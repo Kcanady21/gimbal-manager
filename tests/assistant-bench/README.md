@@ -50,6 +50,12 @@ minutes). Gimbal can't turn that off from its own agent config (OpenCode 2.2.6 i
 OpenCode config, then `strata/qwen3.6-35b-a3b-ud-q4_k_xl#nothink` as the model in Gimbal. Output in
 `results-2026-12-03/out-agents/`.
 
+**Lookup fix, Dec 3:** Debian names libraries after the file (`libzmq5`, `libasound2`, `libx11-6`) and nixpkgs often
+after the project (`zeromq`, `alsa-lib`, `libx11`), so no search word found them. `gm_core::assistant::lib_alias`
+now adds the nixpkgs name from a checked table of 51 such libraries (the ones Electron apps and prebuilt programs
+usually need) as the second search word. With it, one more run each: Claude Code Haiku **22**, Sonnet **21**
+(only the Docker recipe missed), both offered `zeromq` and picked it (`out-agents/alias-claude-*`).
+
 **Scorer change, Dec 3:** the `python3.12 python3.12-venv` case now also accepts a "not needed" entry (the venv
 module comes with `python312`; Claude says so). All saved runs were rescored; only the Claude runs changed
 (Haiku 20, 21, 20 → 21, 21, 21; Sonnet 19, 20, 19 → 20, 21, 20). An "unsupported" for the venv part still counts

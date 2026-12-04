@@ -321,6 +321,88 @@ pub fn looks_like_library(deb: &str) -> bool {
     tail.chars().last().is_some_and(|c| c.is_ascii_digit())
 }
 
+/// Debian library packages are named after the library file (`libzmq5`,
+/// `libasound2`); nixpkgs often names the package after the project
+/// (`zeromq`, `alsa-lib`), which no search word finds. Keys are the Debian
+/// name without `lib` and the ABI number. Every value was checked against
+/// Gimbal's nixpkgs (Dec 3, 2026).
+const LIB_ALIASES: &[(&str, &str)] = &[
+    ("zmq", "zeromq"),
+    ("ssl", "openssl"),
+    ("crypto", "openssl"),
+    ("asound", "alsa-lib"),
+    ("pulse", "libpulseaudio"),
+    ("gl", "libGL"),
+    ("egl", "libGL"),
+    ("glx", "libGL"),
+    ("opengl", "libGL"),
+    ("gbm", "libgbm"),
+    ("atk-bridge", "at-spi2-atk"),
+    ("atspi", "at-spi2-core"),
+    ("uuid", "libuuid"),
+    ("secret", "libsecret"),
+    ("notify", "libnotify"),
+    ("drm", "libdrm"),
+    ("xkbcommon", "libxkbcommon"),
+    ("x11", "libx11"),
+    ("x11-xcb", "libx11"),
+    ("xext", "libxext"),
+    ("xrender", "libxrender"),
+    ("xtst", "libxtst"),
+    ("xss", "libxscrnsaver"),
+    ("xcomposite", "libxcomposite"),
+    ("xdamage", "libxdamage"),
+    ("xfixes", "libxfixes"),
+    ("xrandr", "libxrandr"),
+    ("xcb", "libxcb"),
+    ("xshmfence", "libxshmfence"),
+    ("ncursesw", "ncurses"),
+    ("tinfo", "ncurses"),
+    ("gcrypt", "libgcrypt"),
+    ("gpg-error", "libgpg-error"),
+    ("png", "libpng"),
+    ("jpeg-turbo", "libjpeg"),
+    ("ffi", "libffi"),
+    ("sqlite", "sqlite"),
+    ("xml", "libxml2"),
+    ("usb", "libusb1"),
+    ("udev", "systemdLibs"),
+    ("systemd", "systemdLibs"),
+    ("cap", "libcap"),
+    ("event", "libevent"),
+    ("uv", "libuv"),
+    ("vulkan", "vulkan-loader"),
+    ("wayland-client", "wayland"),
+    ("va", "libva"),
+    ("krb", "krb5"),
+    ("gssapi-krb", "krb5"),
+    ("appindicator", "libappindicator-gtk3"),
+    ("ayatana-appindicator", "libayatana-appindicator"),
+];
+
+/// The nixpkgs name for a Debian library whose names differ
+/// (`LIB_ALIASES`): `libzmq5` -> `zeromq`, `libx11-6` -> `libx11`,
+/// `libatk-bridge2.0-0t64` -> `at-spi2-atk`. The ABI part is cut at each
+/// place it could start, longest name first, so `x11-6` tries `x11` before
+/// `x`.
+pub fn lib_alias(deb: &str) -> Option<&'static str> {
+    let rest = deb.strip_prefix("lib")?;
+    let rest = rest.strip_suffix("t64").unwrap_or(rest);
+    let abi = |c: char| c.is_ascii_digit() || c == '.' || c == '-';
+    (1..rest.len())
+        .rev()
+        .filter(|&i| rest.is_char_boundary(i))
+        .filter(|&i| rest[i..].chars().all(abi) && rest[i..].chars().any(|c| c.is_ascii_digit()))
+        .map(|i| &rest[..i])
+        .filter(|name| !name.ends_with(['-', '.']))
+        .find_map(|name| {
+            LIB_ALIASES
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| *v)
+        })
+}
+
 /// Search words for a Debian package name: the name itself, then without
 /// `lib`, `-dev`, `-bin`, `python3-` and a trailing version (`libgtk-4-dev`
 /// -> `gtk-4`, `gtk4`).
@@ -342,6 +424,8 @@ pub fn search_terms(deb: &str) -> Vec<String> {
             .to_string()
     };
     let mut words = vec![deb.to_string()];
+    // A library nixpkgs names after its project goes first after the name.
+    words.extend(lib_alias(deb).map(str::to_string));
     // A version: nixpkgs writes `postgresql-16` as `postgresql_16`,
     // `python3.12` as `python312`, and `postgresql-client-16`'s package is
     // `postgresql_16`.
@@ -1115,6 +1199,24 @@ mod tests {
         assert_eq!(search_terms("libpq5")[1], "libpq");
         assert!(search_terms("tesseract-ocr").contains(&"tesseract".to_string()));
         assert!(search_terms("redis-server").contains(&"redis".to_string()));
+        assert_eq!(search_terms("libzmq5")[1], "zeromq");
+        assert_eq!(lib_alias("libssl3t64"), Some("openssl"));
+        assert_eq!(lib_alias("libx11-6"), Some("libx11"));
+        assert_eq!(lib_alias("libx11-xcb1"), Some("libx11"));
+        assert_eq!(lib_alias("libxcb1"), Some("libxcb"));
+        assert_eq!(lib_alias("libasound2t64"), Some("alsa-lib"));
+        assert_eq!(lib_alias("libatk-bridge2.0-0t64"), Some("at-spi2-atk"));
+        assert_eq!(lib_alias("libpng16-16t64"), Some("libpng"));
+        assert_eq!(lib_alias("libgl1"), Some("libGL"));
+        assert_eq!(lib_alias("libnss3"), None, "found by name already");
+        assert_eq!(lib_alias("libglib2.0-0"), None);
+        assert_eq!(lib_alias("zmq5"), None, "only lib names");
+        assert_eq!(
+            lib_alias("libzmq-dev"),
+            None,
+            "no ABI number, not a runtime library"
+        );
+        assert_eq!(lib_alias("libéa1"), None);
         assert_eq!(
             apt_packages(
                 "sudo -E sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y nginx libfoo1=2.0 >/dev/null'"
