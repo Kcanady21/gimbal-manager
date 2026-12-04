@@ -18,6 +18,11 @@ Per run the scorer reports:
 | Model | Served by | Right (of 22), 3 runs | Harmful per run | Time per run | Thinking "low" |
 |---|---|---|---|---|---|
 | Qwen 3.6 35B-A3B UD-Q4_K_XL | Strata (AI card) | **22, 22, 22** | 0 | 12.5 s (50 s with load) | 20, 109 s |
+| Qwen4-35B-A3B UD-Q3_K_XL (31 GB, released Dec 3) | llama.cpp b12973, both cards, 1M context | 21, 21, 20 | 0 | 46–58 s | — |
+| Gemma 4 26B A4B UD-Q4_K_M (17 GB) | llama.cpp, AI card | 21, 20, 19, 20 | 0–1 | 16–18 s | — |
+| Gemma 4 26B A4B UD-Q4_K_M, **CPU only** | llama.cpp, 12 threads | 20 (one run) | 0 | 167 s | — |
+| Granite 4.0 H-Tiny Q4_K_M (4.3 GB) | llama.cpp, AI card | 2, 4, 9 | 0–1 | 5–7 s | — |
+| Granite 4.0 H-Tiny Q4_K_M, **CPU only** | llama.cpp, 12 threads | 15 (one run) | 0 | 40 s | — |
 | Qwen 3.6 35B-A3B UD-Q4_K_XL, **CPU only** | llama.cpp, 12 threads, no GPU | 21 (one run) | 0 | 152 s |  — |
 | Qwen 3.6 35B-A3B UD-IQ1_M (10 GB) | Lemonade, AI card only | 22, 19, 21 | 0 | 11–14 s | — |
 | Qwen 3.6, through OpenCode `#nothink` | Strata via llama-swap | **22, 22, 22** | 0 | 15.5–16 s | 21, 425 s (OpenCode's default) |
@@ -51,6 +56,26 @@ minutes). Gimbal can't turn that off from its own agent config (OpenCode 2.2.6 i
 `request.body`), but a model variant can: `"variants": {"nothink": {"reasoningEffort": "none"}}` in the user's
 OpenCode config, then `strata/qwen3.6-35b-a3b-ud-q4_k_xl#nothink` as the model in Gimbal. Output in
 `results-2026-12-03/out-agents/`.
+
+**Candidates for machines without a GPU, Dec 3** (Kyle's picks after a search; `out-cpu-candidates/`). Served by
+Lemonade's llama.cpp binary run directly. **Gemma 4 26B A4B** is close to Qwen 3.6: 19–21 on the GPU, 20 on the CPU
+in 167 s (150 tok/s reading, 12.6 tok/s writing), about as slow as Qwen 3.6's 152 s on the CPU but in 17 GB instead
+of 23. Its one harmful pick (run 3) was `poppler_gi` (GLib bindings) for `poppler-utils`. It never uses the Docker
+recipe. **Granite 4.0 H-Tiny** (1B active) is fast but not usable: it labels most lines "recipe" (Gimbal refuses
+them all), and the Docker and Tailscale recipes it offered for unrelated lines stayed unticked by
+`recipe_mentioned`. The safety checks held; the answers didn't.
+
+**Qwen4-35B-A3B, Dec 3** (Kyle's request, for his own general use; `out-qwen4/`). Released today; 56B parameters
+in total despite the name, GGUF architecture `qwen4exp`, tokenizer `qwen4`. Lemonade's llama.cpp (build 12233)
+knows the architecture but not the tokenizer, so it ran on the official llama.cpp b12973 Vulkan build. Its card
+says `reasoning_effort: "off"` turns thinking off; through llama.cpp, Gimbal's `"none"` works too. At 1M context
+the cache is 25 GiB at f16 (20 GiB K/V for 10 attention layers + 5 GiB for the sparse-attention indexer; llama.cpp
+stores it uncompressed). Three ways tried, both cards, `--fit` keeping 1 GB free on the AI card and 3.5 GB on the
+display card:
+- cache in RAM (`-nkvo`): 0.6 tok/s, unusable (the CPU works over all 1M slots every step);
+- cache on the cards at f16: 19.5 tok/s (`--fit` moved about a third of the layers to RAM);
+- **cache on the cards at q8_0 (13.3 GiB): 28.9 tok/s**, a few layers' experts in RAM. A 67,451-token prompt read
+  in 162 s (417 tok/s) and still wrote at 26.5 tok/s. The 22-line test ran on this one.
 
 **Qwen 3.6 Q4 on the CPU alone, Dec 3** (Kyle's request, one run): Lemonade's llama.cpp server run directly with
 `--device none -ngl 0 -t 12 -c 16384` on the Ryzen 9 9900X (Strata's Q4 file, nothing changed in Lemonade's

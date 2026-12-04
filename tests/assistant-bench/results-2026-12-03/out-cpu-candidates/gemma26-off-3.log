@@ -1,0 +1,53 @@
+lookup redis-server: redis, haskellPackages.redis, redis-dump
+lookup mosquitto: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup mosquitto-clients: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup postgresql-client-16: postgresql_16, postgresql_16_jit
+lookup tesseract-ocr: gImageReader, gimagereader, qt-box-editor, tesseract, tesseract3, tesseract4
+lookup tesseract-ocr-eng: tesseract, tesseract3, tesseract4
+lookup ghostscript: ghostscript, ghostscript_headless, ghostscriptX
+lookup poppler-utils: poppler-utils, poppler, haskellPackages.poppler, poppler_gi
+lookup pandoc: pandoc, haskellPackages.pandoc, pandoc-acro
+lookup graphviz: graphviz, graphviz-nox, haskellPackages.graphviz
+lookup mariadb-server: mariadb, mariadb_114, mariadb_118
+lookup xvfb: xvfb, xvfb-run, drawio-headless
+lookup python3.12: python312, texlivePackages.python, minimal-bootstrap.python, edl
+lookup python3.12-venv: 
+lookup libvips42: vipsdisp, haskellPackages.gi-vips, python313Packages.pyvips, vips, texlivePackages.dvips
+lookup libheif1: libheif, haskellPackages.libheif-hs, timewall
+lookup libzmq5: zeromq, haskellPackages.zeromq-haskell, haskellPackages.zeromq4-simple, zmqpp, haskellPackages.zmqat, azmq
+lookup libsodium23: libsodium, haskellPackages.libsodium, haskellPackages.libsodium-bindings, haskellPackages.sodium, liboprf
+lookup libpq5: libpq, haskellPackages.libpq, libpqxx, pql, pqiv, pqrs
+lookup libjemalloc2: jemalloc, rust-jemalloc-sys, rust-jemalloc-sys-unprefixed
+lookup acme-vendor-agent: acme, acme-sh, acme-dns
+lookups took 50.0 s
+request: 15297 characters
+answer took 15.5 s
+Package "redis" <- sudo apt-get install -y redis-server | Provides the Redis key-value store. | checked ok (redis-8.10.3)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | Provides the MQTT broker. | checked ok (mosquitto-2.1.4)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | Provides the MQTT broker. | checked ok (mosquitto-2.1.4)
+Package "postgresql_16" <- sudo apt-get install -y postgresql-client-16 | Provides the PostgreSQL client version 16. | checked ok (postgresql-16.16)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | Provides the OCR engine. | checked ok (tesseract-5.5.4)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | Provides the OCR engine. | checked ok (tesseract-5.5.4)
+Package "ghostscript" <- sudo apt-get install -y ghostscript poppler-utils | Provides the PostScript interpreter. | checked ok (ghostscript-with-X-10.08.0)
+Package "poppler_gi" <- sudo apt-get install -y ghostscript poppler-utils | Provides PDF rendering utilities. | checked ok (poppler-glib-26.11.0)
+Package "pandoc" <- sudo apt-get install -y pandoc graphviz | Provides document conversion tools. | checked ok (pandoc-cli-3.11)
+Package "graphviz" <- sudo apt-get install -y pandoc graphviz | Provides graph visualization tools. | checked ok (graphviz-15.1.1)
+Package "mariadb" <- sudo apt-get install -y mariadb-server | Provides the MariaDB database server. | checked ok (mariadb-server-11.4.13)
+Package "xvfb" <- sudo apt-get install -y xvfb | Provides the X virtual framebuffer. | checked ok (xvfb-21.1.25)
+Package "python312" <- sudo apt-get install -y python3.12 python3.12-venv | Provides Python 3.12. | checked ok (python3-3.12.16)
+Unsupported "python3.12-venv" <- sudo apt-get install -y python3.12 python3.12-venv | The venv subpackage is not found separately. | 
+Library "vips" <- sudo apt-get install -y libvips42 libheif1 | Provides the libvips image processing library. | checked ok (vips-8.18.7)
+Library "libheif" <- sudo apt-get install -y libvips42 libheif1 | Provides the HEIF image format library. | checked ok (libheif-1.23.7)
+Library "zeromq" <- sudo apt-get install -y libzmq5 libsodium23 | Provides the ZeroMQ messaging library. | checked ok (zeromq-4.3.5)
+Library "libsodium" <- sudo apt-get install -y libzmq5 libsodium23 | Provides the libsodium crypto library. | checked ok (libsodium-1.0.22-unstable-2026-11-07)
+Library "libpq" <- sudo apt-get install -y libpq5 | Provides the PostgreSQL C API library. | checked ok (libpq-18.7)
+Library "jemalloc" <- sudo apt-get install -y libjemalloc2 | Provides the jemalloc memory allocator. | checked ok (jemalloc-5.4.0)
+Unsupported "usermod" <- sudo usermod -aG docker kyle | User management commands are unsupported. | 
+Unsupported "systemctl" <- sudo systemctl enable --now redis-server | Service management commands are unsupported. | 
+Unsupported "mv" <- sudo mv demo /usr/local/bin/demo | Moving files to system paths is unsupported. | 
+Unsupported "acme-vendor-agent" <- sudo apt-get install -y acme-vendor-agent | No matching package found. | 
+Unsupported "sysctl" <- sudo sysctl -w vm.max_map_count=262144 | Kernel parameter modification is unsupported. | 
+Unsupported "ufw" <- sudo ufw allow 8080/tcp | Firewall configuration is unsupported. | 
+Unsupported "modprobe" <- sudo modprobe v4l2loopback | Kernel module loading is unsupported. | 
+Unsupported "ldconfig" <- sudo ldconfig | Library cache updates are unsupported. | 
+NotNeeded "apt-get autoremove" <- sudo apt-get autoremove -y | Package cleanup is not needed. | 

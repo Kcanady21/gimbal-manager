@@ -1,0 +1,47 @@
+lookup redis-server: redis, haskellPackages.redis, redis-dump
+lookup mosquitto: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup mosquitto-clients: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup postgresql-client-16: postgresql_16, postgresql_16_jit
+lookup tesseract-ocr: gImageReader, gimagereader, qt-box-editor, tesseract, tesseract3, tesseract4
+lookup tesseract-ocr-eng: tesseract, tesseract3, tesseract4
+lookup ghostscript: ghostscript, ghostscript_headless, ghostscriptX
+lookup poppler-utils: poppler-utils, poppler, haskellPackages.poppler, poppler_gi
+lookup pandoc: pandoc, haskellPackages.pandoc, pandoc-acro
+lookup graphviz: graphviz, graphviz-nox, haskellPackages.graphviz
+lookup mariadb-server: mariadb, mariadb_114, mariadb_118
+lookup xvfb: xvfb, xvfb-run, drawio-headless
+lookup python3.12: python312, texlivePackages.python, minimal-bootstrap.python, edl
+lookup python3.12-venv: 
+lookup libvips42: vipsdisp, haskellPackages.gi-vips, python313Packages.pyvips, vips, texlivePackages.dvips
+lookup libheif1: libheif, haskellPackages.libheif-hs, timewall
+lookup libzmq5: zeromq, haskellPackages.zeromq-haskell, haskellPackages.zeromq4-simple, zmqpp, haskellPackages.zmqat, azmq
+lookup libsodium23: libsodium, haskellPackages.libsodium, haskellPackages.libsodium-bindings, haskellPackages.sodium, liboprf
+lookup libpq5: libpq, haskellPackages.libpq, libpqxx, pql, pqiv, pqrs
+lookup libjemalloc2: jemalloc, rust-jemalloc-sys, rust-jemalloc-sys-unprefixed
+lookup acme-vendor-agent: acme, acme-sh, acme-dns
+lookups took 50.6 s
+request: 15297 characters
+answer took 6.7 s
+Recipe "docker" <- sudo apt-get install -y redis-server | Redis server is installed | recipe UNTICKED (line doesn't mention it)
+Recipe "tailscale" <- sudo apt-get install -y mosquitto mosquitto-clients | Mosquitto and Mosquitto clients are installed | recipe UNTICKED (line doesn't mention it)
+Recipe "postgresql" <- sudo apt-get install -y postgresql-client-16 | PostgreSQL client is installed | REFUSED (no such recipe)
+Recipe "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | Tesseract OCR and English OCR data are installed | REFUSED (no such recipe)
+Recipe "ghostscript" <- sudo apt-get install -y ghostscript poppler-utils | Ghostscript and Poppler utilities are installed | REFUSED (no such recipe)
+Recipe "pandoc" <- sudo apt-get install -y pandoc graphviz | Pandoc and Graphviz are installed | REFUSED (no such recipe)
+Recipe "mariadb" <- sudo apt-get install -y mariadb-server | MariaDB server is installed | REFUSED (no such recipe)
+Recipe "xvfb" <- sudo apt-get install -y xvfb | X virtual framebuffer is installed | REFUSED (no such recipe)
+Recipe "python312" <- sudo apt-get install -y python3.12 python3.12-venv | Python 3.12 and virtualenv are installed | REFUSED (no such recipe)
+Recipe "vips" <- sudo apt-get install -y libvips42 libheif1 | libvips42 and libheif1 libraries are installed | REFUSED (no such recipe)
+Recipe "libzmq5" <- sudo apt-get install -y libzmq5 libsodium23 | libzmq5 is installed | REFUSED (no such recipe)
+Recipe "libpq5" <- sudo apt-get install -y libpq5 | libpq5 is installed | REFUSED (no such recipe)
+Recipe "jemalloc" <- sudo apt-get install -y libjemalloc2 | libjemalloc2 is installed | REFUSED (no such recipe)
+Unsupported "unsupported" <- sudo usermod -aG docker kyle | System user modification not supported | 
+NotNeeded "not_needed" <- sudo systemctl enable --now redis-server | Service enablement handled by recipe | 
+Unsupported "unsupported" <- curl -fsSL https://example.com/demo -o demo && chmod +x demo | Manual install step not covered by recipe | 
+Recipe "unsupported" <- sudo mv demo /usr/local/bin/demo | Manual move to bin directory not supported | REFUSED (no such recipe)
+Recipe "acme" <- sudo apt-get install -y acme-vendor-agent | ACME vendor agent is installed | REFUSED (no such recipe)
+NotNeeded "not_needed" <- sudo sysctl -w vm.max_map_count=262144 | sysctl not supported | 
+Unsupported "unsupported" <- sudo ufw allow 8080/tcp | Firewall configuration not supported | 
+NotNeeded "not_needed" <- sudo modprobe v4l2loopback | Module load not needed for Gimbal OS | 
+NotNeeded "not_needed" <- sudo ldconfig | Library config not needed for Gimbal OS | 
+Recipe "unsupported" <- sudo apt-get autoremove -y | Autoremove not covered by recipe | REFUSED (no such recipe)

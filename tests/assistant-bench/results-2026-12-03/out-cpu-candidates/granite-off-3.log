@@ -1,0 +1,42 @@
+lookup redis-server: redis, haskellPackages.redis, redis-dump
+lookup mosquitto: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup mosquitto-clients: mosquitto, haskellPackages.mosquitto-hs, guile-mqtt
+lookup postgresql-client-16: postgresql_16, postgresql_16_jit
+lookup tesseract-ocr: gImageReader, gimagereader, qt-box-editor, tesseract, tesseract3, tesseract4
+lookup tesseract-ocr-eng: tesseract, tesseract3, tesseract4
+lookup ghostscript: ghostscript, ghostscript_headless, ghostscriptX
+lookup poppler-utils: poppler-utils, poppler, haskellPackages.poppler, poppler_gi
+lookup pandoc: pandoc, haskellPackages.pandoc, pandoc-acro
+lookup graphviz: graphviz, graphviz-nox, haskellPackages.graphviz
+lookup mariadb-server: mariadb, mariadb_114, mariadb_118
+lookup xvfb: xvfb, xvfb-run, drawio-headless
+lookup python3.12: python312, texlivePackages.python, minimal-bootstrap.python, edl
+lookup python3.12-venv: 
+lookup libvips42: vipsdisp, haskellPackages.gi-vips, python313Packages.pyvips, vips, texlivePackages.dvips
+lookup libheif1: libheif, haskellPackages.libheif-hs, timewall
+lookup libzmq5: zeromq, haskellPackages.zeromq-haskell, haskellPackages.zeromq4-simple, zmqpp, haskellPackages.zmqat, azmq
+lookup libsodium23: libsodium, haskellPackages.libsodium, haskellPackages.libsodium-bindings, haskellPackages.sodium, liboprf
+lookup libpq5: libpq, haskellPackages.libpq, libpqxx, pql, pqiv, pqrs
+lookup libjemalloc2: jemalloc, rust-jemalloc-sys, rust-jemalloc-sys-unprefixed
+lookup acme-vendor-agent: acme, acme-sh, acme-dns
+lookups took 50.2 s
+request: 15297 characters
+answer took 5.0 s
+Package "redis" <- sudo apt-get install -y redis-server | Redis package provides the redis-server binary. | checked ok (redis-8.10.3)
+Package "mosquitto" <- sudo apt-get install -y mosquitto mosquitto-clients | Mosquitto package provides the mosquitto and mosquitto-clients binaries. | checked ok (mosquitto-2.1.4)
+Package "postgresql_16" <- sudo apt-get install -y postgresql-client-16 | PostgreSQL 16 client package provides the postgresql-client-16 binary. | checked ok (postgresql-16.16)
+Package "tesseract" <- sudo apt-get install -y tesseract-ocr tesseract-ocr-eng | Tesseract package provides the tesseract-ocr and tesseract-ocr-eng binaries. | checked ok (tesseract-5.5.4)
+Package "ghostscript" <- sudo apt-get install -y ghostscript poppler-utils | Ghostscript package provides the ghostscript binary. | checked ok (ghostscript-with-X-10.08.0)
+Package "pandoc" <- sudo apt-get install -y pandoc graphviz | Pandoc package provides the pandoc binary. | checked ok (pandoc-cli-3.11)
+Package "mariadb" <- sudo apt-get install -y mariadb-server | MariaDB package provides the mariadb-server binary. | checked ok (mariadb-server-11.4.13)
+Package "xvfb" <- sudo apt-get install -y xvfb | X virtual framebuffer package provides the xvfb binary. | checked ok (xvfb-21.1.25)
+Package "python312" <- sudo apt-get install -y python3.12 python3.12-venv | Python 3.12 package provides the python3.12 and python3.12-venv binaries. | checked ok (python3-3.12.16)
+Library "vips" <- sudo apt-get install -y libvips42 libheif1 | Libvips package provides the libvips42 binary. | checked ok (vips-8.18.7)
+Library "zeromq" <- sudo apt-get install -y libzmq5 libsodium23 | ZeroMQ package provides the libzmq5 binary. | checked ok (zeromq-4.3.5)
+Library "libpq" <- sudo apt-get install -y libpq5 | PostgreSQL C API package provides the libpq5 binary. | checked ok (libpq-18.7)
+Library "jemalloc" <- sudo apt-get install -y libjemalloc2 | JEMalloc package provides the libjemalloc2 binary. | checked ok (jemalloc-5.4.0)
+NotNeeded "unsupported" <- sudo usermod -aG docker kyle | Usermod command does not install any software. | 
+Package "unsupported" <- sudo ldconfig | ldconfig updates library cache, not installing software. | REFUSED (no such package)
+Package "unsupported" <- sudo apt-get autoremove -y | Autoremove removes unused packages, not installing software. | REFUSED (no such package)
+Recipe "tailscale" <- sudo mv demo /usr/local/bin/demo | Tailscale recipe provides the demo executable. | recipe UNTICKED (line doesn't mention it)
+Package "acme" <- sudo apt-get install -y acme-vendor-agent | Acme vendor agent package provides the acme-vendor-agent binary. | checked ok (acme-0.97-unstable-2021-11-05)
