@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod appimage;
+pub mod appimage_update;
 pub mod apps;
 pub mod assistant;
 pub mod command;

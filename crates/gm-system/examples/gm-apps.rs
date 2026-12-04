@@ -5,6 +5,8 @@
 //! gm-apps install FILE [URL]
 //! gm-apps inspect-appimage FILE          (the preview's reading, no gimbald)
 //! gm-apps install-appimage FILE [URL]
+//! gm-apps check-updates                  (the installed AppImages, no cache)
+//! gm-apps download-update ID DIR         (download and check only)
 //! gm-apps install-nixpkgs ATTR [DEB-NAME]
 //! gm-apps install-recipe ID [INSTEAD-OF]
 //! gm-apps install-translated ID NAME DEB...
@@ -50,6 +52,40 @@ async fn run(args: Vec<String>) -> Result<bool, String> {
         }
         for a in apps.appimages {
             println!("{} {} (AppImage) {}", a.id, a.version, a.name);
+        }
+        return Ok(true);
+    }
+    if let ["check-updates"] | ["download-update", _, _] = a.as_slice() {
+        use gm_system::appimage_update as u;
+        let dir = std::env::var("GM_APPS_CONFIG_DIR").unwrap_or_else(|_| "/etc/nixos".into());
+        let apps = gm_system::installed(Path::new(&dir))?.appimages;
+        let checks = u::check_all(
+            &apps,
+            &Default::default(),
+            true,
+            Path::new("/nix/var/nix/gcroots/gimbal"),
+        );
+        if let ["download-update", id, out] = a.as_slice() {
+            let available = checks
+                .get(*id)
+                .and_then(|c| c.available.clone())
+                .ok_or("no update available for that id")?;
+            let mut last = 0;
+            let file = u::download(&available, Path::new(out), |f| {
+                let pct = (f * 100.0) as u32;
+                if pct >= last + 10 {
+                    last = pct;
+                    println!("[{pct:3}%] downloading");
+                }
+            })
+            .await?;
+            println!("downloaded and checked: {}", file.display());
+            let p = gm_system::inspect_appimage(&file, "unsquashfs")?;
+            println!("{} {} ({})", p.meta.name, p.meta.version, p.meta.id);
+            return Ok(p.meta.id == *id);
+        }
+        for (id, c) in &checks {
+            println!("{id} {}: {:?}", c.installed, c);
         }
         return Ok(true);
     }

@@ -2,7 +2,7 @@
 
 Built by Claude, Dec 4, 2026 (Kyle: "Start with the AppImage brief"). Brief:
 `../gimbal-manager-prompts/P5a-appimages.md`. Part 1 (install, run once,
-remove) is here; part 2 (update checks) follows in its own section once built.
+remove) and part 2 (update checks) are both here.
 gimbal-nix holds the builder (`lib/appimage-app.nix`). Evidence is in
 `../gimbal-nix-prompts/p5a-logs/`.
 
@@ -153,4 +153,75 @@ root goes after a good rebuild.
 - **Seeing the installed app in the real launcher and opening it from
   there.** That needs a desktop login on the VM or Kyle's machine after the
   next release.
-- **Part 2,** the update checks.
+- **zsync update information against a real server.** None of the three
+  real AppImages carries it (Kdenlive's has no update information at all).
+  It's covered by unit tests on a real-shaped header.
+- **AppImage signatures** (`.sha256_sig`) aren't checked; the brief leaves
+  that for later.
+
+## Part 2: update checks
+
+- **Where an update comes from** (`gm_core::appimage_update`):
+  - `gh-releases-zsync|OWNER|REPO|TAG|PATTERN`: GitHub's releases API
+    (`/releases/latest` or `/releases/tags/TAG`), the `.zsync` asset
+    matching PATTERN, and the AppImage beside it;
+  - `zsync|URL`: only the `.zsync` file's header is read (`curl -r
+    0-65535`). Its `SHA-1:` is compared with the installed file's SHA-1
+    (`sha1sum` of the store copy, through the GC root);
+  - **no update information, but a GitHub release link** the app came
+    from: the latest release's asset named like the old file with a
+    version in place of the old one. The part standing in for the version
+    must be digits and dots: the real check first took
+    `Obsidian-1.15.1-arm64.AppImage` for `Obsidian-*.AppImage`. Fixed, with
+    a regression test.
+  - Anything else: Gimbal can't check that app, and says nothing.
+- **Checking** (`gm_system::appimage_update`):
+  - as the user, with `curl`, https only, for redirects too;
+  - a 20 s timeout and a 4 MB cap;
+  - GitHub's 403/429 become "Couldn't check right now";
+  - results are cached in `~/.cache/gimbal-manager/appimage-updates.json`.
+    The Apps tab checks when it opens and after each change, at most once a
+    day per app (an app's check is redone once it's updated), and "Check
+    for updates" checks now. A check never writes `apps.json`.
+- **Updating.**
+  - The row says "Update available: version X" and gets an Update button.
+  - The download goes to `~/.cache/gimbal-manager/downloads/` with curl
+    (https only), and its progress is the first half of the progress
+    dialog.
+  - It's checked against GitHub's SHA-256 digest, or the `.zsync`
+    header's SHA-1, when the source has one. A mismatch stops the update:
+    "The download doesn't match what the publisher lists".
+  - The download is read like a new file and must have the same id ("The
+    download is a different app").
+  - It's installed through `InstallAppImage`, like a new file, and is
+    deleted afterwards whatever happened.
+- **Checks:**
+  - **[observed] unit tests:**
+    - GitHub's real answer for LocalSend: the asset beside its `.zsync`,
+      the digest, the size;
+    - the link-only case, and the ARM regression;
+    - a missing asset and an http link refused;
+    - a `.zsync` header with a relative URL and its SHA-1;
+    - newer/older/same;
+    - globs;
+    - the checker with a stand-in fetch (the source used, errors,
+      unsupported apps, SHA-1 compared only for zsync);
+    - the cache kept for a day and redone after an update;
+    - http never fetched.
+  - **[observed] UI:**
+    - "Check for updates" with nothing new says "Your AppImages are up to
+      date";
+    - with an update, "An update is available.", the row's text and its
+      Update button;
+    - Update installs it: the row shows the new version, and the toast
+      says "Example Tool is updated to version 2.5.0."
+  - **[observed] Against GitHub, in the build VM** (`update-check.txt`,
+    `update-check-2.txt`), with an `apps.json` claiming LocalSend 1.18.0
+    (its real `gh-releases-zsync` information), Obsidian 1.14.0 (a GitHub
+    link only) and Kdenlive (nothing to check):
+    - LocalSend 1.19.0 and Obsidian 1.15.1 (the x86-64 file) were offered;
+      Kdenlive was marked as not checkable;
+    - all three took 0.55 s;
+    - `gm-apps download-update` downloaded LocalSend 1.19.0 with progress,
+      matched GitHub's SHA-256 `e72ce883…`, and read back as the same app.
+  - `scripts/check.sh` passes: 126 tests.

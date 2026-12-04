@@ -108,6 +108,12 @@ pub struct AppsPage {
     pub empty: gtk::Label,
     pub install: gtk::Button,
     pub install_appimage: gtk::Button,
+    /// "Check for updates" (P5a part 2), shown when AppImages are installed.
+    pub check_updates: gtk::Button,
+    /// The AppImages' last update checks, by id.
+    pub updates:
+        RefCell<std::collections::BTreeMap<String, gm_system::appimage_update::UpdateCheck>>,
+    pub checking: std::cell::Cell<bool>,
     pub from_command: gtk::Button,
     pub command: RefCell<Option<Rc<CommandForm>>>,
     pub command_choice: RefCell<Option<Rc<CommandChoice>>>,
@@ -144,6 +150,11 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .label("Install an AppImage…")
         .valign(gtk::Align::Center)
         .build();
+    let check_updates = gtk::Button::builder()
+        .label("Check for updates")
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .build();
     let from_command = gtk::Button::builder()
         .label("Install from a command…")
         .valign(gtk::Align::Center)
@@ -156,6 +167,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .halign(gtk::Align::End)
         .margin_bottom(6)
         .build();
+    buttons.append(&check_updates);
     buttons.append(&from_command);
     buttons.append(&install_appimage);
     buttons.append(&install);
@@ -217,6 +229,9 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         empty,
         install,
         install_appimage,
+        check_updates,
+        updates: RefCell::default(),
+        checking: std::cell::Cell::new(false),
         from_command,
         command: RefCell::default(),
         command_choice: RefCell::default(),
@@ -245,6 +260,9 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .connect_clicked(move |b| choose_file(&p, b, Kind::AppImage));
     let p = page.clone();
     page.from_command.connect_clicked(move |_| open_command(&p));
+    let p = page.clone();
+    page.check_updates
+        .connect_clicked(move |_| self::check_updates(&p, true));
     refresh(&page);
     page
 }
@@ -259,13 +277,94 @@ pub(crate) fn set_note(page: &AppsPage, text: &str, error: bool) {
     }
 }
 
-/// Reads apps.json again and redraws the list.
+/// Reads apps.json again and redraws the list, then checks the AppImages
+/// for updates when their last check is older than a day.
 pub fn refresh(page: &Rc<AppsPage>) {
     let dir = page.source.config_dir();
     match gm_system::installed(&dir) {
         Ok(apps) => *page.apps.borrow_mut() = apps,
         Err(e) => set_note(page, &e, true),
     }
+    draw(page);
+    check_updates(page, false);
+}
+
+/// Checks the installed AppImages for updates, off the main thread, then
+/// redraws their rows. `force` ("Check for updates") ignores the day-old
+/// cache. The tests' stand-in reads `updates.json` (id -> available) in its
+/// folder instead of asking anyone.
+pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
+    use gm_system::appimage_update as u;
+    let apps = page.apps.borrow().appimages.clone();
+    page.check_updates.set_visible(!apps.is_empty());
+    if apps.is_empty() || page.checking.get() {
+        return;
+    }
+    page.checking.set(true);
+    page.check_updates.set_sensitive(false);
+    let source = page.source.clone();
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || match source {
+            Source::Fake(dir) => fake_checks(&dir, &apps),
+            Source::System => {
+                let path = u::cache_path();
+                let checks = u::check_all(
+                    &apps,
+                    &u::read_cache(&path),
+                    force,
+                    Path::new("/nix/var/nix/gcroots/gimbal"),
+                );
+                u::write_cache(&path, &checks);
+                checks
+            }
+        })
+        .await
+        .unwrap_or_default();
+        p.checking.set(false);
+        p.check_updates.set_sensitive(true);
+        if force {
+            let n = result.values().filter(|c| c.available.is_some()).count();
+            let text = match n {
+                0 => "Your AppImages are up to date.".to_string(),
+                1 => "An update is available.".to_string(),
+                n => format!("{n} updates are available."),
+            };
+            set_note(&p, &text, false);
+        }
+        p.updates.replace(result);
+        draw(&p);
+    });
+}
+
+type Checks = std::collections::BTreeMap<String, gm_system::appimage_update::UpdateCheck>;
+
+/// The tests' stand-in: `updates.json` maps an id to what's available.
+fn fake_checks(dir: &Path, apps: &[AppImageApp]) -> Checks {
+    let found: std::collections::BTreeMap<String, gm_core::appimage_update::Available> =
+        std::fs::read_to_string(dir.join("updates.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+    apps.iter()
+        .map(|a| {
+            let available = found.get(&a.id).filter(|f| f.version != a.version).cloned();
+            (
+                a.id.clone(),
+                gm_system::appimage_update::UpdateCheck {
+                    checked: 0,
+                    installed: a.version.clone(),
+                    available,
+                    error: None,
+                    unsupported: false,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Redraws the list from what was read last.
+fn draw(page: &Rc<AppsPage>) {
     while let Some(child) = page.list.first_child() {
         page.list.remove(&child);
     }
@@ -387,17 +486,44 @@ fn translated_row(page: &Rc<AppsPage>, t: &TranslatedApp) -> adw::ActionRow {
 }
 
 fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
+    let available = page
+        .updates
+        .borrow()
+        .get(&a.id)
+        .and_then(|c| c.available.clone());
+    let mut subtitle = format!("AppImage · version {} · from {}", a.version, a.publisher);
+    if let Some(new) = &available {
+        subtitle.push_str(&format!(" · Update available: version {}", new.version));
+    }
     let row = adw::ActionRow::builder()
         .title(&a.name)
-        .subtitle(format!(
-            "AppImage · version {} · from {}",
-            a.version, a.publisher
-        ))
+        .subtitle(subtitle)
         .use_markup(false)
         .build();
     row.add_prefix(&gtk::Image::from_icon_name(
         "application-x-executable-symbolic",
     ));
+    if let Some(new) = available {
+        let button = gtk::Button::builder()
+            .label("Update")
+            .valign(gtk::Align::Center)
+            .build();
+        button.add_css_class("suggested-action");
+        button.set_widget_name(&format!("update-{}", a.id));
+        let p = page.clone();
+        let (id, name) = (a.id.clone(), a.name.clone());
+        button.connect_clicked(move |_| {
+            run(
+                &p,
+                Job::UpdateAppImage {
+                    id: id.clone(),
+                    name: name.clone(),
+                    available: new.clone(),
+                },
+            )
+        });
+        row.add_suffix(&button);
+    }
     row.add_suffix(&remove_button(page, &a.id, &a.name));
     row
 }
@@ -913,6 +1039,13 @@ pub enum Job {
     Deb(PathBuf, Preview),
     /// An AppImage (P5a), with where the browser saved it from.
     AppImage(PathBuf, AppImagePreview),
+    /// A newer version of an installed AppImage (P5a part 2): downloaded
+    /// as the user, then installed like a new file.
+    UpdateAppImage {
+        id: String,
+        name: String,
+        available: gm_core::appimage_update::Available,
+    },
     Nix {
         attr: String,
         name: String,
@@ -939,6 +1072,9 @@ impl Job {
             }
             Job::Deb(_, p) => format!("Installing {}", p.control.package),
             Job::AppImage(_, p) => format!("Installing {}", p.meta.name),
+            Job::UpdateAppImage {
+                name, available, ..
+            } => format!("Updating {name} to version {}", available.version),
             Job::Nix { name, .. } => format!("Installing {name}"),
             Job::Recipe { name, .. } => format!("Setting up {name}"),
             Job::Translated(t) => format!("Installing the packages {} needs", t.name),
@@ -958,6 +1094,12 @@ impl Job {
             Job::AppImage(_, p) => Some(format!(
                 "{} is installed. Find it in your apps.",
                 p.meta.name
+            )),
+            Job::UpdateAppImage {
+                name, available, ..
+            } => Some(format!(
+                "{name} is updated to version {}.",
+                available.version
             )),
             Job::Nix { name, .. } => Some(format!("{name} is installed.")),
             Job::Recipe { name, .. } => Some(format!("{name} is set up.")),
@@ -1146,6 +1288,11 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
                 .install_appimage(path, p.url.as_deref().unwrap_or(""), on)
                 .await
         }
+        Job::UpdateAppImage {
+            id,
+            name,
+            available,
+        } => update_appimage(&client, id, name, available, on).await,
         Job::Nix {
             attr, instead_of, ..
         } => client.install_nixpkgs(attr, instead_of, on).await,
@@ -1153,6 +1300,49 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::Translated(t) => client.install_translated(t, on).await,
         Job::Remove(id) => client.remove(id, on).await,
     }
+}
+
+/// Downloads an update (as the user, into the cache), checks it's the same
+/// app, and installs it through gimbald. The download is deleted after,
+/// whether it worked or not.
+async fn update_appimage(
+    client: &gm_system::Client,
+    id: &str,
+    name: &str,
+    available: &gm_core::appimage_update::Available,
+    mut on: impl FnMut(Event),
+) -> Result<Outcome, String> {
+    let dir = glib::user_cache_dir()
+        .join("gimbal-manager")
+        .join("downloads");
+    let stage = format!("Downloading {name} {}", available.version);
+    on(Event::Progress(0.0, stage.clone()));
+    on(Event::Log(format!("Downloading {}", available.url)));
+    let file = gm_system::appimage_update::download(available, &dir, |f| {
+        on(Event::Progress(f * 0.5, stage.clone()))
+    })
+    .await?;
+    let checked = {
+        let path = file.clone();
+        gio::spawn_blocking(move || gm_system::inspect_appimage(&path, "unsquashfs"))
+            .await
+            .unwrap_or_else(|_| Err("Reading the download failed.".into()))
+    };
+    let result = match checked {
+        Err(e) => Err(e),
+        Ok(p) if p.meta.id != id => {
+            Err("The download is a different app, so it wasn't installed.".to_string())
+        }
+        Ok(p) => {
+            on(Event::Log(format!(
+                "Downloaded {} {} (checked)",
+                p.meta.name, p.meta.version
+            )));
+            client.install_appimage(&file, &available.url, on).await
+        }
+    };
+    let _ = std::fs::remove_file(&file);
+    result
 }
 
 /// The tests' gimbald: changes apps.json directly, with a few events.
@@ -1219,6 +1409,21 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: format!("Installed {}, version {}.", m.name, m.version),
             }
         }
+        Job::UpdateAppImage { id, available, .. } => match apps.appimage(id).cloned() {
+            Some(mut a) => {
+                a.version = available.version.clone();
+                a.url = Some(available.url.clone());
+                apps.upsert_appimage(a);
+                Outcome {
+                    ok: true,
+                    message: format!("Installed {id}, version {}.", available.version),
+                }
+            }
+            None => Outcome {
+                ok: false,
+                message: format!("“{id}” isn't installed."),
+            },
+        },
         Job::Nix {
             attr,
             name,

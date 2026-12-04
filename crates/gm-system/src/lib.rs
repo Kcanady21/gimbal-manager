@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod appimage;
+pub mod appimage_update;
 pub mod assistant;
 pub mod sandbox;
 

@@ -1388,3 +1388,47 @@ fn an_appimage_gimbal_cant_install_can_still_run_once() {
     form.dialog.emit_by_name::<()>("response", &[&"run"]);
     assert_eq!(read(dir.join("ran.log")).trim(), file.to_string_lossy());
 }
+
+#[gtk::test]
+fn an_appimage_update_is_offered_and_installed() {
+    let (ui, _, dir) = window_with_apps("appimage-update", "no-device\n");
+    let file = appimage(&dir, "org.example.Tool", "Example Tool", "2.4.1", 2);
+    appimage_preview(&ui, &file)
+        .dialog
+        .emit_by_name::<()>("response", &[&"add"]);
+    assert!(finish(&ui).ok);
+    settle("the first check", || !ui.apps.checking.get());
+    assert!(ui.apps.check_updates.is_visible());
+
+    // Nothing newer yet.
+    ui.apps.check_updates.emit_clicked();
+    settle("the check", || {
+        ui.apps.note.label() == "Your AppImages are up to date."
+    });
+    assert!(find_button(ui.apps.list.upcast_ref(), "update-org.example.Tool").is_none());
+
+    std::fs::write(
+        dir.join("updates.json"),
+        r#"{"org.example.Tool":{"version":"2.5.0","url":"https://example.com/Tool-2.5.0-x86_64.AppImage","file_name":"Tool-2.5.0-x86_64.AppImage"}}"#,
+    )
+    .unwrap();
+    ui.apps.check_updates.emit_clicked();
+    settle("the check", || {
+        ui.apps.note.label() == "An update is available."
+    });
+    assert_eq!(
+        rows(&ui.apps.list)[0].subtitle().unwrap(),
+        "AppImage · version 2.4.1 · from Example Inc · Update available: version 2.5.0"
+    );
+    let update = find_button(ui.apps.list.upcast_ref(), "update-org.example.Tool").unwrap();
+    update.emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    settle("the redraw", || {
+        rows(&ui.apps.list)[0].subtitle().unwrap() == "AppImage · version 2.5.0 · from Example Inc"
+    });
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "Example Tool is updated to version 2.5.0."
+    );
+}
