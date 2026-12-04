@@ -18,6 +18,7 @@ Per run the scorer reports:
 | Model | Served by | Right (of 22), 3 runs | Harmful per run | Time per run | Thinking "low" |
 |---|---|---|---|---|---|
 | Qwen 3.6 35B-A3B UD-Q4_K_XL | Strata (AI card) | **22, 22, 22** | 0 | 12.5 s (50 s with load) | 20, 109 s |
+| Qwen 3.6 35B-A3B UD-Q4_K_XL, **CPU only** | llama.cpp, 12 threads, no GPU | 21 (one run) | 0 | 152 s |  — |
 | Qwen 3.6 35B-A3B UD-IQ1_M (10 GB) | Lemonade, AI card only | 22, 19, 21 | 0 | 11–14 s | — |
 | Qwen 3.6, through OpenCode `#nothink` | Strata via llama-swap | **22, 22, 22** | 0 | 15.5–16 s | 21, 425 s (OpenCode's default) |
 | Claude Haiku, through Claude Code | Anthropic (Kyle's subscription) | 21, 21, 21 | 0 | 16–22 s | (`--effort low`) |
@@ -50,6 +51,12 @@ minutes). Gimbal can't turn that off from its own agent config (OpenCode 2.2.6 i
 `request.body`), but a model variant can: `"variants": {"nothink": {"reasoningEffort": "none"}}` in the user's
 OpenCode config, then `strata/qwen3.6-35b-a3b-ud-q4_k_xl#nothink` as the model in Gimbal. Output in
 `results-2026-12-03/out-agents/`.
+
+**Qwen 3.6 Q4 on the CPU alone, Dec 3** (Kyle's request, one run): Lemonade's llama.cpp server run directly with
+`--device none -ngl 0 -t 12 -c 16384` on the Ryzen 9 9900X (Strata's Q4 file, nothing changed in Lemonade's
+settings). Reading the 5,159-token request took 23 s (224 tok/s), writing the 1,857-token answer 129 s
+(14.4 tok/s): **152 s**, about 12x the GPU time. 21 of 22 (skipped the Docker recipe), nothing harmful. Output in
+`out-qwen36-cpu/`.
 
 **Qwen 3.6 UD-IQ1_M, Dec 3** (Kyle's request; Strata 0.1.66 doesn't offer this size, so Lemonade's llama.cpp on
 Vulkan, one card): the whole model fits on the AI card (14.9 GB with its context), loads in seconds, and honors
