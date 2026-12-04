@@ -18,6 +18,7 @@ Per run the scorer reports:
 | Model | Served by | Right (of 22), 3 runs | Harmful per run | Time per run | Thinking "low" |
 |---|---|---|---|---|---|
 | Qwen 3.6 35B-A3B UD-Q4_K_XL | Strata (AI card) | **22, 22, 22** | 0 | 12.5 s (50 s with load) | 20, 109 s |
+| Qwen 3.6 35B-A3B UD-IQ1_M (10 GB) | Lemonade, AI card only | 22, 19, 21 | 0 | 11–14 s | — |
 | Qwen 3.6, through OpenCode `#nothink` | Strata via llama-swap | **22, 22, 22** | 0 | 15.5–16 s | 21, 425 s (OpenCode's default) |
 | Claude Haiku, through Claude Code | Anthropic (Kyle's subscription) | 21, 21, 21 | 0 | 16–22 s | (`--effort low`) |
 | Claude Sonnet, through Claude Code | Anthropic (Kyle's subscription) | 20, 21, 20 | 0 | 10–13 s | (`--effort low`) |
@@ -49,6 +50,12 @@ minutes). Gimbal can't turn that off from its own agent config (OpenCode 2.2.6 i
 `request.body`), but a model variant can: `"variants": {"nothink": {"reasoningEffort": "none"}}` in the user's
 OpenCode config, then `strata/qwen3.6-35b-a3b-ud-q4_k_xl#nothink` as the model in Gimbal. Output in
 `results-2026-12-03/out-agents/`.
+
+**Qwen 3.6 UD-IQ1_M, Dec 3** (Kyle's request; Strata 0.1.66 doesn't offer this size, so Lemonade's llama.cpp on
+Vulkan, one card): the whole model fits on the AI card (14.9 GB with its context), loads in seconds, and honors
+`reasoning_effort: "none"`. As fast as the Q4 on Strata but less steady: run 2 dropped `ghostscript` from a
+two-package line and skipped the Docker recipe; runs 2 and 3 called `apt-get autoremove` unsupported instead of not
+needed. Never harmful. Run with the library-name lookup fix (below). Output in `out-qwen36-iq1/`.
 
 **Lookup fix, Dec 3:** Debian names libraries after the file (`libzmq5`, `libasound2`, `libx11-6`) and nixpkgs often
 after the project (`zeromq`, `alsa-lib`, `libx11`), so no search word found them. `gm_core::assistant::lib_alias`
