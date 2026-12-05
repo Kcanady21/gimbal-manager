@@ -51,7 +51,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 2.148550134,
+  "seconds": 2.67258701,
   "shell": []
  },
  "error": "",
@@ -62,5 +62,5 @@
    "first": "1.19.6"
   }
  ],
- "seconds": 2.2
+ "seconds": 2.7
 }

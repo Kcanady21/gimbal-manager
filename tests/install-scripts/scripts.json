@@ -67,14 +67,19 @@
    "command": "curl -fsSL https://bun.sh/install | bash",
    "distro": "this-system",
    "install": true,
-   "note": "Stops: needs unzip, which Gimbal OS doesn't have.",
    "expect": {
-    "ending": "failed",
+    "ending": "finished",
     "knownAs": "bun.sh/install",
     "recipeFor": null,
-    "commands": [],
-    "installs": false,
-    "versions": [],
+    "commands": [
+     "bun",
+     "bunx"
+    ],
+    "installs": true,
+    "versions": [
+     "bun",
+     "bunx"
+    ],
     "lines": []
    }
   },
@@ -123,14 +128,17 @@
    "command": "curl -fsSL https://deno.land/install.sh | sh",
    "distro": "this-system",
    "install": true,
-   "note": "Stops: needs unzip or 7z, which Gimbal OS doesn't have.",
    "expect": {
-    "ending": "failed",
+    "ending": "finished",
     "knownAs": "deno.land/install.sh",
     "recipeFor": null,
-    "commands": [],
-    "installs": false,
-    "versions": [],
+    "commands": [
+     "deno"
+    ],
+    "installs": true,
+    "versions": [
+     "deno"
+    ],
     "lines": []
    }
   },
@@ -139,14 +147,17 @@
    "command": "curl -fsSL https://deno.land/x/install/install.sh | sh",
    "distro": "this-system",
    "install": true,
-   "note": "Stops: needs unzip or 7z, which Gimbal OS doesn't have.",
    "expect": {
-    "ending": "failed",
+    "ending": "finished",
     "knownAs": "deno.land/x/install",
     "recipeFor": null,
-    "commands": [],
-    "installs": false,
-    "versions": [],
+    "commands": [
+     "deno"
+    ],
+    "installs": true,
+    "versions": [
+     "deno"
+    ],
     "lines": []
    }
   },
@@ -270,16 +281,16 @@
    "command": "curl -fsSL https://fnm.vercel.app/install | bash",
    "distro": "this-system",
    "install": true,
-   "note": "Stops: needs unzip, which Gimbal OS doesn't have.",
    "expect": {
-    "ending": "failed",
+    "ending": "finished",
     "knownAs": "fnm.vercel.app/install",
     "recipeFor": null,
     "commands": [],
-    "installs": false,
+    "installs": true,
     "versions": [],
     "lines": []
-   }
+   },
+   "note": "Its program goes in ~/.local/share/fnm (not a bin folder), so the review shows the .bashrc lines, not a command."
   },
   {
    "id": "chezmoi",
@@ -406,14 +417,17 @@
    "command": "curl -s https://ohmyposh.dev/install.sh | bash -s",
    "distro": "this-system",
    "install": true,
-   "note": "Stops: needs unzip, which Gimbal OS doesn't have.",
    "expect": {
-    "ending": "failed",
+    "ending": "finished",
     "knownAs": "ohmyposh.dev/install.sh",
     "recipeFor": null,
-    "commands": [],
-    "installs": false,
-    "versions": [],
+    "commands": [
+     "oh-my-posh"
+    ],
+    "installs": true,
+    "versions": [
+     "oh-my-posh"
+    ],
     "lines": []
    }
   },

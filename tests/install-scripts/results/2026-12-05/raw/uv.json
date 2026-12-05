@@ -19,7 +19,7 @@
     "url": "https://astral.sh/uv/install.sh"
    },
    {
-    "to": "/tmp/tmp.5Un17Pg3IN/input.tar.gz",
+    "to": "/tmp/tmp.qnVxYwOdR1/input.tar.gz",
     "url": "https://releases.astral.sh/github/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz"
    }
   ],
@@ -50,7 +50,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.927417097,
+  "seconds": 0.981374729,
   "shell": [
    {
     "file": ".config/fish/conf.d/uv.env.fish",
@@ -85,5 +85,5 @@
    "first": "uvx 0.13.13 (x86_64-unknown-linux-gnu)"
   }
  ],
- "seconds": 0.9
+ "seconds": 1.0
 }

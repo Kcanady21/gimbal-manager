@@ -1,33 +1,59 @@
 {
  "id": "oh-my-posh",
  "result": {
-  "code": 1,
-  "commands": [],
+  "code": 0,
+  "commands": [
+   {
+    "name": "oh-my-posh",
+    "path": ".local/bin/oh-my-posh"
+   }
+  ],
   "distro": "this-system",
   "downloads": [
    {
     "to": "passed on",
     "url": "https://ohmyposh.dev/install.sh"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/oh-my-posh/home/.local/bin/oh-my-posh",
+    "url": "https://cdn.ohmyposh.dev/releases/latest/posh-linux-amd64"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/oh-my-posh/home/.cache/oh-my-posh/themes.zip",
+    "url": "https://cdn.ohmyposh.dev/releases/latest/themes.zip"
    }
   ],
-  "ending": "failed",
+  "ending": "finished",
   "installed": {
-   "files": 0,
-   "id": "ohmyposh-dev"
+   "files": 1,
+   "id": "oh-my-posh"
   },
   "knownAs": "ohmyposh.dev/install.sh",
   "lines": [],
   "lookedFor": [
-   "Whether curl is installed"
+   "Whether curl is installed",
+   "Whether oh-my-posh is installed",
+   "Whether ~/bin exists",
+   "Whether ~/.local/bin exists",
+   "The processor and kernel (uname)",
+   "Whether ~/.local/bin/oh-my-posh exists",
+   "Whether ~/.cache/oh-my-posh/themes.zip exists",
+   "Whether ~/.cache/oh-my-posh/themes exists"
   ],
   "menuEntries": [],
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.254063021,
+  "seconds": 3.985731232,
   "shell": []
  },
  "error": "",
- "versions": [],
- "seconds": 0.3
+ "versions": [
+  {
+   "name": "oh-my-posh",
+   "exit": 0,
+   "first": "33.4.2"
+  }
+ ],
+ "seconds": 4.0
 }

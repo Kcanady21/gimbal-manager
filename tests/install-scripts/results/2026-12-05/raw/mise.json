@@ -19,7 +19,7 @@
     "url": "https://mise.jdx.dev/releases.tsv"
    },
    {
-    "to": "/tmp/tmp.VRnH46ykDG/mise-v2026.12.3-linux-x64.tar.zst",
+    "to": "/tmp/tmp.8m0n0SsIxq/mise-v2026.12.3-linux-x64.tar.zst",
     "url": "https://mise.jdx.dev/v2026.12.3/mise-v2026.12.3-linux-x64.tar.zst"
    }
   ],
@@ -44,7 +44,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.31483605,
+  "seconds": 1.366183107,
   "shell": []
  },
  "error": "",

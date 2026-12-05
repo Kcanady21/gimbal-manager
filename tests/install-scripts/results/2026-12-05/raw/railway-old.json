@@ -19,7 +19,7 @@
     "url": "https://github.com/railwayapp/cli/releases/latest"
    },
    {
-    "to": "/tmp/tmp.xsO3HRtnpm-railway.2303402192.tar.gz",
+    "to": "/tmp/tmp.AaSuBJjZfg-railway.3491611890.tar.gz",
     "url": "https://github.com/railwayapp/cli/releases/download/v5.77.2/railway-v5.77.2-x86_64-unknown-linux-musl.tar.gz"
    }
   ],
@@ -44,7 +44,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.041710244,
+  "seconds": 1.053819484,
   "shell": [
    {
     "file": ".bashrc",

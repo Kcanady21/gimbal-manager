@@ -1,2 +1,15 @@
-  | [31munzip is required to install Oh My Posh. Please install unzip and try again.
-  | [0m
+  | ⚠️  [33mInstallation directory /home/kyle/p6c4-runs/oh-my-posh/home/.local/bin is not in your $PATH, add it using
+  | export PATH=$PATH:/home/kyle/p6c4-runs/oh-my-posh/home/.local/bin[0m
+  | 
+  | ℹ️  Installing oh-my-posh for linux-amd64 in /home/kyle/p6c4-runs/oh-my-posh/home/.local/bin
+  | ⬇️  Downloading oh-my-posh from https://cdn.ohmyposh.dev/releases/latest/posh-linux-amd64
+  | 🎨 Installing oh-my-posh themes in /home/kyle/p6c4-runs/oh-my-posh/home/.cache/oh-my-posh/themes
+  | 
+  | 🚀 Installation complete.
+  | 
+  | You can follow the instructions at https://ohmyposh.dev/docs/installation/shell
+  | to setup your shell to use oh-my-posh.
+  | 
+  | If you want to use a built-in theme, you can find them in the /home/kyle/p6c4-runs/oh-my-posh/home/.cache/oh-my-posh/themes directory:
+  |   oh-my-posh init {shell} --config /home/kyle/p6c4-runs/oh-my-posh/home/.cache/oh-my-posh/themes/{theme}.omp.json
+  | 

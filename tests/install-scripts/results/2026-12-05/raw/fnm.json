@@ -1,18 +1,22 @@
 {
  "id": "fnm",
  "result": {
-  "code": 1,
+  "code": 0,
   "commands": [],
   "distro": "this-system",
   "downloads": [
    {
     "to": "passed on",
     "url": "https://fnm.vercel.app/install"
+   },
+   {
+    "to": "/tmp/tmp.1otyDSX9D3/fnm-linux.zip",
+    "url": "https://github.com/Schniz/fnm/releases/latest/download/fnm-linux.zip"
    }
   ],
-  "ending": "failed",
+  "ending": "finished",
   "installed": {
-   "files": 0,
+   "files": 1,
    "id": "fnm-vercel-app"
   },
   "knownAs": "fnm.vercel.app/install",
@@ -20,16 +24,29 @@
   "lookedFor": [
    "The processor and kernel (uname)",
    "Whether ~/.fnm exists",
-   "Whether curl is installed"
+   "Whether curl is installed",
+   "Whether /home/kyle/p6c4-runs/fnm/home exists"
   ],
   "menuEntries": [],
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.238054302,
-  "shell": []
+  "seconds": 0.765651721,
+  "shell": [
+   {
+    "file": ".bashrc",
+    "lines": [
+     "# fnm",
+     "FNM_PATH=\"/home/kyle/p6c4-runs/fnm/home/.local/share/fnm\"",
+     "if [ -d \"$FNM_PATH\" ]; then",
+     "  export PATH=\"$FNM_PATH:$PATH\"",
+     "  eval \"$(fnm env --shell bash)\"",
+     "fi"
+    ]
+   }
+  ]
  },
  "error": "",
  "versions": [],
- "seconds": 0.2
+ "seconds": 0.8
 }

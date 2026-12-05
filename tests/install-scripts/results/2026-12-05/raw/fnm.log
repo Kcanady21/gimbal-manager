@@ -1,4 +1,22 @@
   | Checking dependencies for the installation script...
   | Checking availability of curl... OK!
-  | Checking availability of unzip... Missing!
-  | Not installing fnm due to missing dependencies.
+  | Checking availability of unzip... OK!
+  | Downloading https://github.com/Schniz/fnm/releases/latest/download/fnm-linux.zip...
+  | 
+#=#=#                                                                          
+##O#-#                                                                         
+                                                                           0.9%
+#############################################################             85.2%
+######################################################################## 100.0%
+  | Installing for Bash. Appending the following to /home/kyle/p6c4-runs/fnm/home/.bashrc:
+  | 
+  | # fnm
+  | FNM_PATH="/home/kyle/p6c4-runs/fnm/home/.local/share/fnm"
+  | if [ -d "$FNM_PATH" ]; then
+  |   export PATH="$FNM_PATH:$PATH"
+  |   eval "$(fnm env --shell bash)"
+  | fi
+  | 
+  | In order to apply the changes, open a new terminal or run the following command:
+  | 
+  |   source /home/kyle/p6c4-runs/fnm/home/.bashrc

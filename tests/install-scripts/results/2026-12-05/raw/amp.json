@@ -19,15 +19,15 @@
     "url": "https://ampcode.com/install.sh"
    },
    {
-    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.7O3Zz5",
+    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.n64o0d",
     "url": "https://static.ampcode.com/cli/cli-version.txt"
    },
    {
-    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.M02I15",
+    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.mftm9L",
     "url": "https://static.ampcode.com/cli/0.0.1796500835-g20916d/linux-x64-amp.sha256"
    },
    {
-    "to": "/home/kyle/p6c4-runs/amp/home/.amp/bin/tmp.TJqgLL.gz",
+    "to": "/home/kyle/p6c4-runs/amp/home/.amp/bin/tmp.Lde5av.gz",
     "url": "https://static.ampcode.com/cli/0.0.1796500835-g20916d/amp-linux-x64.gz"
    }
   ],
@@ -42,7 +42,7 @@
    "The processor and kernel (uname)",
    "Whether curl is installed",
    "Whether ~/.amp/amp-install-version.txt exists",
-   "Whether ~/.amp/bin/tmp.TJqgLL.gz exists",
+   "Whether ~/.amp/bin/tmp.Lde5av.gz exists",
    "Whether ~/.amp/amp-install-checksum.txt exists",
    "Whether ~/.local/bin exists",
    "Whether ~/bin exists",
@@ -55,7 +55,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 2.792799432,
+  "seconds": 2.813924295,
   "shell": [
    {
     "file": ".bashrc",
@@ -79,5 +79,5 @@
    "first": "0.0.1796500835-g20916d (released 2026-12-05T20:00:35.000Z, 2h ago)"
   }
  ],
- "seconds": 2.8
+ "seconds": 2.9
 }

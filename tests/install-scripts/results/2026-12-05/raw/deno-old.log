@@ -1,1 +1,19 @@
-  | Error: either unzip or 7z is required to install Deno (see: https://github.com/denoland/deno_install#either-unzip-or-7z-is-required ).
+  | 
+                                                                           0.4%
+#                                                                          1.8%
+###                                                                        5.1%
+#######################                                                   32.2%
+############################################                              61.8%
+########################################################                  78.5%
+#################################################################         90.4%
+#####################################################################     96.1%
+#######################################################################  100.0%
+######################################################################## 100.0%
+  | Archive:  /home/kyle/p6c4-runs/deno-old/home/.deno/bin/deno.zip
+  |   inflating: /home/kyle/p6c4-runs/deno-old/home/.deno/bin/deno
+  | No local commands found
+  | Installed dx alias, if this conflicts with an existing command, you can remove it with `rm $(which dx)` and choose a new name with `dx --install-alias <new-name>`
+  | Deno was installed successfully to /home/kyle/p6c4-runs/deno-old/home/.deno/bin/deno
+  | Run '/home/kyle/p6c4-runs/deno-old/home/.deno/bin/deno --help' to get started
+  | 
+  | Stuck? Join our Discord https://discord.gg/deno

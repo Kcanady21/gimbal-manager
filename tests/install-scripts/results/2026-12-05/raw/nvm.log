@@ -2,9 +2,9 @@
   |                                  Dload  Upload  Total   Spent   Left   Speed
   | 
   0      0   0      0   0      0      0      0                              0
-100  22000 100  22000   0      0 256.2k      0                              0
-100  22000 100  22000   0      0 256.1k      0                              0
-100  22000 100  22000   0      0 256.1k      0                              0
+100  22000 100  22000   0      0 150.9k      0                              0
+100  22000 100  22000   0      0 150.9k      0                              0
+100  22000 100  22000   0      0 150.9k      0                              0
   | => Downloading nvm from git to '/home/kyle/p6c4-runs/nvm/home/.nvm'
   | 
 => Cloning into '/home/kyle/p6c4-runs/nvm/home/.nvm'...

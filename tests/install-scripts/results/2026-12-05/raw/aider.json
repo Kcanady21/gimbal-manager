@@ -207,7 +207,7 @@
     "url": "https://aider.chat/install.sh"
    },
    {
-    "to": "/tmp/tmp.TVHxtoYo3B/input.tar.gz",
+    "to": "/tmp/tmp.PqU0Db41sN/input.tar.gz",
     "url": "https://github.com/astral-sh/uv/releases/download/0.5.9/uv-x86_64-unknown-linux-gnu.tar.gz"
    }
   ],
@@ -236,7 +236,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 6.11566276,
+  "seconds": 5.881839896,
   "shell": [
    {
     "file": ".config/fish/conf.d/uv.env.fish",
@@ -506,5 +506,5 @@
    "first": "watchfiles v1.1.1"
   }
  ],
- "seconds": 6.7
+ "seconds": 6.4
 }

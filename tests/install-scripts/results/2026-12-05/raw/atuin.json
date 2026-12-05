@@ -19,7 +19,7 @@
     "url": "https://github.com/atuinsh/atuin/releases/latest/download/atuin-installer.sh"
    },
    {
-    "to": "/tmp/tmp.G37qgRPXfm/input.tar.gz",
+    "to": "/tmp/tmp.9HnvugYyQR/input.tar.gz",
     "url": "https://github.com/atuinsh/atuin/releases/download/v18.26.0/atuin-x86_64-unknown-linux-gnu.tar.gz"
    }
   ],
@@ -60,7 +60,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.974058152,
+  "seconds": 1.96334809,
   "shell": [
    {
     "file": ".bashrc",

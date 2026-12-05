@@ -71,9 +71,15 @@ writes `results/<date>/REPORT.md`. It exits non-zero on any fail.
 
 ### For Kyle to decide (in the baseline as expected results)
 
-- **Gimbal OS has no `unzip`:** the bun, Deno (both links), fnm and Oh My
-  Posh installers stop at once ("unzip is required"). Adding `unzip` to
-  Gimbal OS would let them run.
+- **Gimbal OS had no `unzip`** (Gimbal Files reads zips with its own
+  code, so nothing brought the command): the bun, Deno (both links), fnm
+  and Oh My Posh installers stopped at once ("unzip is required"). **Kyle:
+  "Yes, add unzip"** → gimbal-nix `ae8965c` (`base.nix`, local). **[observed]**
+  deployed to the build VM (`p6c4-logs/unzip-deploy.log`) and the set run
+  again: all five now finish, and bun 1.4.5, Deno 2.9.8 and Oh My Posh
+  33.4.2 answer `--version`. fnm puts its program in `~/.local/share/fnm`
+  and adds it to PATH in `.bashrc`, so the review shows the shell lines,
+  not a command. The baseline was updated: 38 pass.
 - **Gimbal OS doesn't put `~/.local/bin` on PATH:** direnv's installer
   stops (no writable folder on PATH). More widely, a command an installer
   drops in `~/.local/bin` (Claude Code, uv, …) isn't found in a new

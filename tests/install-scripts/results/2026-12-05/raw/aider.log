@@ -7,9 +7,9 @@
   | 
   | Installing aider...
   | 
-  | Resolved 109 packages in 764ms
-  | Prepared 109 packages in 1.48s
-  | Installed 109 packages in 140ms
+  | Resolved 109 packages in 819ms
+  | Prepared 109 packages in 1.44s
+  | Installed 109 packages in 171ms
   |  + aider-chat==0.86.2
   |  + aiohappyeyeballs==2.6.1
   |  + aiohttp==3.13.3

@@ -1,33 +1,62 @@
 {
  "id": "bun",
  "result": {
-  "code": 1,
-  "commands": [],
+  "code": 0,
+  "commands": [
+   {
+    "name": "bun",
+    "path": ".bun/bin/bun"
+   },
+   {
+    "name": "bunx",
+    "path": ".bun/bin/bunx"
+   }
+  ],
   "distro": "this-system",
   "downloads": [
    {
     "to": "passed on",
     "url": "https://bun.sh/install"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/bun/home/.bun/bin/bun.zip",
+    "url": "https://github.com/oven-sh/bun/releases/latest/download/bun-linux-x64.zip"
    }
   ],
-  "ending": "failed",
+  "ending": "finished",
   "installed": {
-   "files": 0,
-   "id": "bun-sh"
+   "files": 2,
+   "id": "bun"
   },
   "knownAs": "bun.sh/install",
   "lines": [],
   "lookedFor": [
-   "The processor and kernel (uname)"
+   "The processor and kernel (uname)",
+   "Which Linux this is (/etc/alpine-release)",
+   "The processor (/proc/cpuinfo)",
+   "Whether ~/.bun/bin exists",
+   "Whether ~/.bun/bin/bun-linux-x64 exists",
+   "Whether bun is installed"
   ],
   "menuEntries": [],
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.266603588,
+  "seconds": 1.6592056039999998,
   "shell": []
  },
  "error": "",
- "versions": [],
- "seconds": 0.3
+ "versions": [
+  {
+   "name": "bun",
+   "exit": 0,
+   "first": "1.4.5"
+  },
+  {
+   "name": "bunx",
+   "exit": 0,
+   "first": "1.4.5"
+  }
+ ],
+ "seconds": 1.7
 }

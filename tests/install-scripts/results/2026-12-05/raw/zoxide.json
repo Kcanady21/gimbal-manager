@@ -39,7 +39,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.950503117,
+  "seconds": 0.910281707,
   "shell": []
  },
  "error": "",
@@ -50,5 +50,5 @@
    "first": "zoxide 0.11.0"
   }
  ],
- "seconds": 1.0
+ "seconds": 0.9
 }

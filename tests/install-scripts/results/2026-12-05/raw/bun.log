@@ -1,1 +1,18 @@
-  | error: unzip is required to install bun
+  | 
+#=#=#                                                                          
+                                                                           1.0%
+#######                                                                    9.7%
+############                                                              16.7%
+#########################                                                 35.6%
+#############################################                             63.4%
+###############################################################           87.8%
+######################################################################## 100.0%
+  | bun was installed successfully to ~/.bun/bin/bun
+  | 
+  | Manually add the directory to ~/.bashrc (or similar):
+  |   export BUN_INSTALL="$HOME/.bun"
+  |   export PATH="$BUN_INSTALL/bin:$PATH"
+  | 
+  | To get started, run:
+  | 
+  |   bun --help

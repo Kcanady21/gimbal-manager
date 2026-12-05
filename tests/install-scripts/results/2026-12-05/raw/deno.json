@@ -1,33 +1,54 @@
 {
  "id": "deno",
  "result": {
-  "code": 1,
-  "commands": [],
+  "code": 0,
+  "commands": [
+   {
+    "name": "deno",
+    "path": ".deno/bin/deno"
+   }
+  ],
   "distro": "this-system",
   "downloads": [
    {
     "to": "passed on",
     "url": "https://deno.land/install.sh"
+   },
+   {
+    "to": "passed on",
+    "url": "https://dl.deno.land/release-latest.txt"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/deno/home/.deno/bin/deno.zip",
+    "url": "https://dl.deno.land/release/v2.9.8/deno-x86_64-unknown-linux-gnu.zip"
    }
   ],
-  "ending": "failed",
+  "ending": "finished",
   "installed": {
-   "files": 0,
-   "id": "deno-land"
+   "files": 1,
+   "id": "deno"
   },
   "knownAs": "deno.land/install.sh",
   "lines": [],
   "lookedFor": [
-   "Whether 7z is installed"
+   "The processor and kernel (uname)",
+   "Whether ~/.deno/bin exists",
+   "Whether deno is installed"
   ],
   "menuEntries": [],
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.240411893,
+  "seconds": 1.541277815,
   "shell": []
  },
  "error": "",
- "versions": [],
- "seconds": 0.2
+ "versions": [
+  {
+   "name": "deno",
+   "exit": 0,
+   "first": "deno 2.9.8 (stable, release, x86_64-unknown-linux-gnu)"
+  }
+ ],
+ "seconds": 1.6
 }
