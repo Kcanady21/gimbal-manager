@@ -501,24 +501,24 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
                 "warning",
             ));
             content.append(&mono(&unknown.join("\n"), "dim-label"));
-            let settings = gm_system::assistant::load_settings(&page.source.assistant_settings());
-            if settings.enabled {
+            // D16: only when allowed; off, the review says nothing about AI.
+            if let Some(settings) = page.source.agent_allowed(gm_core::agents::INSTALL_SCRIPTS) {
                 let b = gtk::Button::builder()
                     .label("Ask the assistant")
                     .halign(gtk::Align::Start)
                     .margin_top(4)
                     .build();
+                b.set_widget_name("agent-ask-install-scripts");
                 content.append(&b);
-                content.append(&small(&settings.privacy_line(), "dim-label"));
+                let privacy = small(&settings.assistant.privacy_line(), "dim-label");
+                privacy.set_widget_name("agent-privacy");
+                content.append(&privacy);
+                ask_status.set_widget_name("agent-status");
+                content.append(&ask_status);
+                suggestion_list.set_widget_name("agent-suggestions");
+                content.append(&suggestion_list);
                 ask = Some(b);
-            } else {
-                content.append(&small(
-                    "An AI assistant can suggest what to do with these lines. Turn it on in Settings → Assistant.",
-                    "dim-label",
-                ));
             }
-            content.append(&ask_status);
-            content.append(&suggestion_list);
         }
         if !report.missing.is_empty() {
             content.append(&small(
@@ -857,7 +857,7 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
             },
         });
     }
-    let settings = gm_system::assistant::load_settings(&source.assistant_settings());
+    let settings = source.agents().assistant;
     status(
         &format!("Asking the assistant ({})…", settings.who()),
         "dim-label",

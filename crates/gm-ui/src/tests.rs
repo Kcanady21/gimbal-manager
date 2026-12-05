@@ -1064,15 +1064,24 @@ fn apt_packages_install_after_the_recipe_and_before_the_files() {
 }
 
 #[gtk::test]
-fn the_assistant_page_saves_settings_and_keeps_the_key_out_of_files() {
+fn the_agents_page_saves_settings_and_keeps_the_key_out_of_files() {
     let (ui, _, dir) = window_with_apps("assistant-page", "no-device\n");
-    let page = ui.assistant.clone();
+    let page = ui.agents.clone();
     assert!(!page.enabled.is_active(), "off until turned on");
-    assert!(!page.model.is_sensitive());
+    // Off: only the switch and its line, the rest hidden (AG1).
+    assert!(page.off_line.is_visible());
+    assert!(!page.assistant_group.is_visible() && !page.functions_group.is_visible());
+    assert!(!page.web_group.is_visible());
+    assert!(
+        !dir.join("agents.json").exists(),
+        "nothing saved until changed"
+    );
     page.enabled.set_active(true);
+    assert!(!page.off_line.is_visible());
+    assert!(page.assistant_group.is_visible() && page.functions_group.is_visible());
     assert_eq!(page.model.text(), "claude-opus-5-5");
     assert!(page.privacy.label().contains("sent to api.anthropic.com"));
-    let saved = gm_system::assistant::load_settings(&dir.join("assistant.json"));
+    let saved = saved_agents(&dir);
     assert!(saved.enabled);
 
     // The key goes to the keyring and the field is emptied.
@@ -1085,7 +1094,7 @@ fn the_assistant_page_saves_settings_and_keeps_the_key_out_of_files() {
         std::fs::read_to_string(dir.join("keys/anthropic")).unwrap(),
         "sk-test-123"
     );
-    let settings_text = std::fs::read_to_string(dir.join("assistant.json")).unwrap();
+    let settings_text = std::fs::read_to_string(dir.join("agents.json")).unwrap();
     assert!(
         !settings_text.contains("sk-test"),
         "never in the settings file"
@@ -1097,7 +1106,7 @@ fn the_assistant_page_saves_settings_and_keeps_the_key_out_of_files() {
     page.provider.set_selected(2);
     assert_eq!(page.model.text(), "");
     assert_eq!(
-        page.settings().thinking,
+        page.settings().assistant.thinking,
         gm_core::assistant::Thinking::Off,
         "a local server starts with no thinking"
     );
@@ -1105,7 +1114,7 @@ fn the_assistant_page_saves_settings_and_keeps_the_key_out_of_files() {
     page.model.set_text("qwen3");
     page.endpoint.set_text("http://127.0.0.1:11434/v1");
     assert!(page.privacy.label().contains("stays on this computer"));
-    let saved = gm_system::assistant::load_settings(&dir.join("assistant.json"));
+    let saved = saved_agents(&dir).assistant;
     assert_eq!(saved.provider, gm_core::assistant::Provider::Compatible);
     assert_eq!(saved.model, "qwen3");
 }
@@ -1114,7 +1123,7 @@ fn the_assistant_page_saves_settings_and_keeps_the_key_out_of_files() {
 fn agent_programs_on_the_assistant_page_have_no_key_or_address() {
     use gm_core::assistant::Provider;
     let (ui, _, dir) = window_with_apps("assistant-agents", "no-device\n");
-    let page = ui.assistant.clone();
+    let page = ui.agents.clone();
     page.enabled.set_active(true);
     let at = |p: Provider| Provider::ALL.iter().position(|x| *x == p).unwrap() as u32;
 
@@ -1124,7 +1133,7 @@ fn agent_programs_on_the_assistant_page_have_no_key_or_address() {
     assert!(!page.key.is_visible() && !page.key_state.is_visible());
     assert!(page.thinking.is_visible());
     assert!(page.privacy.label().contains("through Claude Code"));
-    let saved = gm_system::assistant::load_settings(&dir.join("assistant.json"));
+    let saved = saved_agents(&dir).assistant;
     assert_eq!(saved.provider, Provider::ClaudeCode);
 
     page.provider.set_selected(at(Provider::Opencode));
@@ -1134,9 +1143,14 @@ fn agent_programs_on_the_assistant_page_have_no_key_or_address() {
     assert!(page.privacy.label().contains("provider/model"));
     page.model.set_text("strata/qwen36");
     assert!(page.privacy.label().contains("through OpenCode"));
-    let saved = gm_system::assistant::load_settings(&dir.join("assistant.json"));
+    let saved = saved_agents(&dir).assistant;
     assert_eq!(saved.provider, Provider::Opencode);
     assert_eq!(saved.model, "strata/qwen36");
+}
+
+/// The saved agent settings (`agents.json`, D16).
+fn saved_agents(dir: &std::path::Path) -> gm_core::agents::AgentSettings {
+    gm_system::assistant::load_agents(&dir.join("agents.json"), &dir.join("assistant.json"))
 }
 
 fn assistant_fixture(dir: &std::path::Path, enabled: bool) {
@@ -1237,7 +1251,7 @@ fn the_assistants_checked_suggestions_install_with_the_rest() {
 }
 
 #[gtk::test]
-fn with_the_assistant_off_the_review_says_where_to_turn_it_on() {
+fn with_ai_off_the_review_says_nothing_about_it() {
     let (ui, _, dir) = window_with_apps("assistant-off", "no-device\n");
     assistant_fixture(&dir, false);
     crate::sandbox_ui::start(
@@ -1247,7 +1261,202 @@ fn with_the_assistant_off_the_review_says_where_to_turn_it_on() {
     );
     let form = review(&ui);
     assert!(form.ask.is_none());
+    // D16: no button, no "turn it on" line, no mention at all.
+    assert_vanilla(&ui, "the review");
     form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+// ---- Agent settings (D16) --------------------------------------------------
+
+/// Every widget under `w`, depth first.
+fn all_widgets(w: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+    out.push(w.clone());
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        all_widgets(&c, out);
+        child = c.next_sibling();
+    }
+}
+
+/// D16 (AG5): with AI off, no agentic widget exists anywhere in the window
+/// (every tab, page and open dialog) outside Settings → AI & Agents, and no
+/// shown text mentions the assistant or AI.
+fn assert_vanilla(ui: &Ui, place: &str) {
+    let mut widgets = Vec::new();
+    all_widgets(ui.window.upcast_ref(), &mut widgets);
+    let settings_page: &gtk::Widget = ui.agents.root.upcast_ref();
+    let shown = |w: &gtk::Widget| {
+        let mut cur = Some(w.clone());
+        while let Some(c) = cur {
+            if !c.is_visible() {
+                return false;
+            }
+            cur = c.parent();
+        }
+        true
+    };
+    let mut checked = 0;
+    for w in widgets {
+        if w == *settings_page || w.is_ancestor(settings_page) {
+            continue;
+        }
+        checked += 1;
+        assert!(
+            !w.widget_name().starts_with("agent-"),
+            "{place}: agentic widget {} exists with AI off",
+            w.widget_name()
+        );
+        if let Some(label) = w.downcast_ref::<gtk::Label>()
+            && shown(&w)
+        {
+            let text = label.label().to_string();
+            let lower = text.to_lowercase();
+            let ai_word = text
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word == "AI");
+            // The Settings sidebar row to the page itself stays: it's how
+            // AI is turned on.
+            if text == "AI & Agents" {
+                continue;
+            }
+            assert!(
+                !lower.contains("assistant") && !ai_word,
+                "{place}: \"{text}\" is shown with AI off"
+            );
+        }
+    }
+    assert!(checked > 50, "{place}: the walk found the window's widgets");
+}
+
+#[gtk::test]
+fn with_ai_off_nothing_agentic_exists_anywhere() {
+    let (ui, _, _) = window_with_apps_then("vanilla", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+    });
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    for tab in ["settings", "store", "library"] {
+        ui.tabs.set_visible_child_name(tab);
+        assert_vanilla(&ui, tab);
+    }
+    // An imported .deb Gimbal doesn't know: no "Ask the assistant".
+    ui.tabs.set_visible_child_name("library");
+    let ap = open_installed(&ui, "Mystery");
+    assert_eq!(
+        ap.model
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .row(gm_core::page::Kind::Deb)
+            .unwrap()
+            .deb_check,
+        gm_core::page::DebCheck::Unknown
+    );
+    assert_vanilla(&ui, "the app page");
+    find_button(ap.kinds.upcast_ref(), "set-deb-source")
+        .unwrap()
+        .emit_clicked();
+    let form = source_form(&ui);
+    assert_vanilla(&ui, "the source dialog");
+    form.dialog.force_close();
+}
+
+#[gtk::test]
+fn a_function_turned_off_loses_only_its_button() {
+    let (ui, _, dir) = window_with_apps_then("agents-one-off", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+        std::fs::write(
+            dir.join("agents.json"),
+            r#"{"enabled":true,"functions":{"update-sources":false},"provider":"compatible","endpoint":"http://127.0.0.1:11434/v1"}"#,
+        )
+        .unwrap();
+    });
+    let row = |id: &str| {
+        ui.agents
+            .functions
+            .iter()
+            .find(|(f, _)| *f == id)
+            .map(|(_, r)| r.clone())
+            .unwrap()
+    };
+    assert!(!row("update-sources").is_active());
+    assert!(row("install-scripts").is_active());
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    let ap = open_installed(&ui, "Mystery");
+    assert!(find_button(ap.kinds.upcast_ref(), "agent-ask-deb-source").is_none());
+    assert!(find_button(ap.kinds.upcast_ref(), "set-deb-source").is_some());
+    assert!(ui.apps.source.agent_allowed("install-scripts").is_some());
+
+    // On again: the button is back on the page.
+    row("update-sources").set_active(true);
+    assert!(saved_agents(&dir).function_on("update-sources"));
+    crate::app_page::redraw(&ui.apps);
+    assert!(find_button(ap.kinds.upcast_ref(), "agent-ask-deb-source").is_some());
+}
+
+#[gtk::test]
+fn turning_ai_on_turns_every_function_on() {
+    let (ui, _, dir) = window_with_apps_then("agents-on", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("agents.json"),
+            r#"{"enabled":false,"functions":{"install-scripts":false},"web":"never"}"#,
+        )
+        .unwrap();
+    });
+    let page = ui.agents.clone();
+    assert!(!page.functions[0].1.is_active(), "kept while off");
+    page.enabled.set_active(true);
+    assert!(page.functions.iter().all(|(_, r)| r.is_active()));
+    let saved = saved_agents(&dir);
+    assert!(saved.enabled && saved.functions.is_empty());
+    assert_eq!(saved.web, gm_core::agents::Web::Never, "web kept");
+    // Off keeps every choice (AG8).
+    page.functions[1].1.set_active(false);
+    page.enabled.set_active(false);
+    let saved = saved_agents(&dir);
+    assert!(!saved.enabled && !saved.function_on("update-sources"));
+}
+
+#[gtk::test]
+fn the_older_assistant_file_moves_to_agents_json() {
+    let (ui, _, dir) = window_with_apps_then("agents-move", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("assistant.json"),
+            r#"{"enabled":true,"provider":"claude-code","model":"","web":true}"#,
+        )
+        .unwrap();
+    });
+    assert!(ui.agents.enabled.is_active());
+    assert!(ui.agents.functions.iter().all(|(_, r)| r.is_active()));
+    assert_eq!(ui.agents.web.selected(), 2, "Always");
+    assert!(dir.join("agents.json").is_file());
+    assert!(dir.join("assistant.json.old").is_file() && !dir.join("assistant.json").exists());
+}
+
+#[gtk::test]
+fn web_search_never_asks_nothing() {
+    let (ui, _, _) = window_with_apps_then("agents-web-never", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("agents.json"),
+            r#"{"enabled":true,"provider":"claude-code","web":"never"}"#,
+        )
+        .unwrap();
+    });
+    assert!(ui.agents.web.is_sensitive(), "Claude Code can search");
+    let got: Rc<std::cell::Cell<Option<bool>>> = Rc::default();
+    let g = got.clone();
+    crate::app_page::web_question(&ui.apps, "Mystery", move |web| g.set(Some(web)));
+    assert!(ui.apps.web_dialog.borrow().is_none(), "never asked");
+    assert_eq!(got.get(), Some(false));
+    // A provider that can't search: the row says so and can't be changed.
+    ui.agents.provider.set_selected(0);
+    assert!(!ui.agents.web.is_sensitive());
+    assert!(
+        ui.agents
+            .web
+            .subtitle()
+            .unwrap()
+            .contains("can't search the web")
+    );
 }
 
 // ---- AppImages (P5a) -----------------------------------------------------
@@ -2871,7 +3080,7 @@ fn a_source_the_user_sets_is_checked_saved_and_forgotten() {
     };
     assert_eq!(deb_row().deb_check, DebCheck::Unknown);
     assert!(
-        find_button(ap.kinds.upcast_ref(), "ask-deb-source").is_none(),
+        find_button(ap.kinds.upcast_ref(), "agent-ask-deb-source").is_none(),
         "assistant off"
     );
     find_button(ap.kinds.upcast_ref(), "set-deb-source")
@@ -2927,7 +3136,7 @@ fn the_assistant_suggests_a_source_from_its_training_and_gimbal_checks_it() {
     });
     settle("the index", || ui.apps.search.index.borrow().is_some());
     let ap = open_installed(&ui, "Mystery");
-    find_button(ap.kinds.upcast_ref(), "ask-deb-source")
+    find_button(ap.kinds.upcast_ref(), "agent-ask-deb-source")
         .expect("Ask the assistant")
         .emit_clicked();
     // This provider can't search the web: no question, the training note.
@@ -2976,14 +3185,14 @@ fn the_web_question_asks_once_or_always() {
     assert!(dialog.body().contains("may be out of date"));
     dialog.emit_by_name::<()>("response", &[&"decline"]);
     assert_eq!(got.get(), Some(false));
-    assert!(!read(dir.join("assistant.json")).contains("\"web\": true"));
+    assert!(!read(dir.join("agents.json")).contains("\"web\": \"always\""));
 
     let g = got.clone();
     crate::app_page::web_question(&ui.apps, "Mystery", move |web| g.set(Some(web)));
     let dialog = ui.apps.web_dialog.borrow().clone().unwrap();
     dialog.emit_by_name::<()>("response", &[&"always"]);
     assert_eq!(got.get(), Some(true));
-    assert!(read(dir.join("assistant.json")).contains("\"web\": true"));
+    assert!(read(dir.join("agents.json")).contains("\"web\": \"always\""));
     // Saved: not asked again.
     got.set(None);
     let g = got.clone();

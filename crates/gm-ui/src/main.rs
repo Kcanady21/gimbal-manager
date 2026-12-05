@@ -2,9 +2,9 @@
 //! Gimbal Manager: Gimbal OS's settings and app manager (gimbal-manager-
 //! prompts/SCOPE.md): the Settings, Store and Library tabs.
 
+mod agents_page;
 mod app_page;
 mod apps_page;
-mod assistant_page;
 mod flatpak_ui;
 mod library_page;
 mod sandbox_ui;

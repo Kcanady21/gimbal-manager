@@ -148,12 +148,11 @@ impl Thinking {
     }
 }
 
-/// `~/.config/gimbal-manager/assistant.json`. The API key isn't here: it's
-/// in the desktop keyring.
+/// The assistant's part of the agent settings (`agents::AgentSettings`,
+/// D16): which model answers. The main switch and the web permission are
+/// there. The API key isn't here: it's in the desktop keyring.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Settings {
-    #[serde(default)]
-    pub enabled: bool,
     #[serde(default)]
     pub provider: Provider,
     #[serde(default)]
@@ -164,10 +163,6 @@ pub struct Settings {
     pub endpoint: String,
     #[serde(default)]
     pub thinking: Thinking,
-    /// "Always allow": the assistant may search the web without asking each
-    /// time, where its provider can (P5d, U10).
-    #[serde(default)]
-    pub web: bool,
 }
 
 impl Settings {
@@ -1214,7 +1209,6 @@ mod tests {
     #[test]
     fn the_source_question_and_web_search_only_when_allowed() {
         let settings = Settings {
-            enabled: true,
             provider: Provider::ClaudeCode,
             ..Settings::default()
         };
@@ -1284,18 +1278,15 @@ mod tests {
     #[test]
     fn settings_round_trip_and_say_where_things_go() {
         let s = Settings::parse(None);
-        assert!(!s.enabled);
         assert_eq!(s.model(), "claude-opus-5-5");
         assert_eq!(s.host(), "api.anthropic.com");
         assert!(!s.is_local());
         assert!(s.privacy_line().contains("sent to api.anthropic.com"));
         let local = Settings {
-            enabled: true,
             provider: Provider::Compatible,
             model: "qwen3".into(),
             endpoint: "http://127.0.0.1:11434/v1/".into(),
             thinking: Thinking::Off,
-            web: false,
         };
         assert_eq!(local.url(), "http://127.0.0.1:11434/v1/chat/completions");
         assert!(local.is_local());
@@ -1327,7 +1318,6 @@ mod tests {
     #[test]
     fn agent_programs_need_no_key_or_address() {
         let cc = Settings {
-            enabled: true,
             provider: Provider::ClaudeCode,
             ..Settings::default()
         };

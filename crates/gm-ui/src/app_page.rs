@@ -769,9 +769,13 @@ fn deb_buttons(
             }
         }
         DebCheck::Unknown => {
-            let settings = gm_system::assistant::load_settings(&page.source.assistant_settings());
-            if settings.enabled {
-                let b = button("Ask the assistant", "ask-deb-source".into(), false);
+            // D16: only when allowed.
+            if page
+                .source
+                .agent_allowed(gm_core::agents::UPDATE_SOURCES)
+                .is_some()
+            {
+                let b = button("Ask the assistant", "agent-ask-deb-source".into(), false);
                 let (p, a, d, name) = (page.clone(), ap.clone(), deb.clone(), m.name.clone());
                 b.connect_clicked(move |_| ask_assistant(&p, &a, &d, &name));
                 row.add_suffix(&b);
@@ -969,17 +973,12 @@ fn verify(
     });
 }
 
-/// U10: may the assistant search the web for this? `then` gets whether it
-/// may. "Always allow" is saved; providers that can't search never ask.
+/// U10 and D16's AG4: may the assistant search the web for this? `then`
+/// gets whether it may. Never and Always don't ask; "Always allow" sets
+/// Always; providers that can't search never ask.
 pub fn web_question(page: &Rc<AppsPage>, name: &str, then: impl Fn(bool) + 'static) {
-    let path = page.source.assistant_settings();
-    let settings = gm_system::assistant::load_settings(&path);
-    if !gm_core::assistant::can_search_web(settings.provider) {
-        then(false);
-        return;
-    }
-    if settings.web {
-        then(true);
+    if let Some(web) = page.source.agents().web_now() {
+        then(web);
         return;
     }
     let dialog = adw::AlertDialog::builder()
@@ -996,9 +995,9 @@ pub fn web_question(page: &Rc<AppsPage>, name: &str, then: impl Fn(bool) + 'stat
     dialog.connect_response(None, move |_, response| {
         p.web_dialog.replace(None);
         if response == "always" {
-            let mut s = gm_system::assistant::load_settings(&path);
-            s.web = true;
-            let _ = gm_system::assistant::save_settings(&path, &s);
+            let mut s = p.source.agents();
+            s.web = gm_core::agents::Web::Always;
+            let _ = gm_system::assistant::save_agents(&p.source.agent_settings().0, &s);
         }
         then(response == "once" || response == "always");
     });
@@ -1017,7 +1016,7 @@ fn ask_assistant(page: &Rc<AppsPage>, _ap: &Rc<AppPage>, deb: &gm_core::apps::De
         form.check.set_sensitive(false);
         let (p, d, n) = (p.clone(), d.clone(), n.clone());
         glib::spawn_future_local(async move {
-            let settings = gm_system::assistant::load_settings(&p.source.assistant_settings());
+            let settings = p.source.agents().assistant;
             let message = gm_core::assistant::source_message(&d, &n);
             let answer = match &p.source {
                 Source::System => {

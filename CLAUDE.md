@@ -11,7 +11,8 @@ Kyle owns it and approves every change.
 crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, failure messages,
                     apps.json (schema 1), .deb control parsing, install commands (command,
                     sandbox reports, homeapps = commands.json, translate = recorded lines
-                    -> recipes, assistant = the AI request and answer; deb_update + debver = .deb
+                    -> recipes, assistant = the AI request and answer; agents = D16's
+                    registry and settings; deb_update + debver = .deb
                     update checks, P5d; sysupdate = flake.lock, the kernel guard, the prepare's
                     record and the weekly notification's rules, P5e). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
@@ -29,7 +30,7 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     Settings sidebar), wifi_page.rs, apps_page.rs (the Store's and the Library's
                     lists, jobs, progress), library_page.rs (the Library's Gimbal OS group, P5e),
                     sandbox_ui.rs (the sandbox run, review and home-folder lists),
-                    assistant_page.rs (Settings → Assistant), app_page.rs (one page per app
+                    agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
                     P5e's Saturday notification; no window). `--library` opens the Library tab.
@@ -90,10 +91,16 @@ keyboard focus.
   exception** (P5d, U10, Kyle Dec 5): asking where an imported `.deb`
   publishes its updates may give Claude Code its `WebSearch` and `WebFetch`
   tools and nothing else (`--restricted`, `dontAsk`, no MCP), and only after
-  the user answered "Allow this time" or "Always allow" (`Settings.web`).
+  the user answered "Allow this time" or "Always allow" (web search Always, or Ask each time and answered;
+  `AgentSettings.web`).
 - **Agent settings (D16):** every agentic function must be switchable from
-  Settings and leave no button or prompt behind when off. Off is a
-  first-class choice. Tests use stand-in
+  Settings → AI & Agents and leave no button or prompt behind when off. Off
+  is a first-class choice. A new agentic function adds itself to
+  `gm_core::agents::FUNCTIONS`, is built only when
+  `Source::agent_allowed(id)` says so, and names its widgets `agent-…`; the
+  UI test `with_ai_off_nothing_agentic_exists_anywhere` walks the window
+  with AI off and fails on any `agent-` widget or shown text mentioning the
+  assistant or AI. Settings live in `~/.config/gimbal/agents.json`. Tests use stand-in
   programs; a real Claude Code run uses Kyle's subscription and needs his
   yes. Check any new flag against the installed version before using it.
 - **Certificates go to NetworkManager as data, not paths**: NixOS runs

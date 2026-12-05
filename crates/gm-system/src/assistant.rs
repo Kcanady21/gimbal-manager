@@ -14,26 +14,53 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use gm_core::agents::AgentSettings;
 use gm_core::assistant::{self, Answer, Candidate, Provider, Settings};
 use serde_json::Value;
 
 const NIX_FLAGS: [&str; 2] = ["--extra-experimental-features", "nix-command flakes"];
 
+/// The agent settings, Gimbal-wide (D16, AG6): `~/.config/gimbal/agents.json`.
 pub fn settings_path() -> PathBuf {
+    glib::user_config_dir().join("gimbal").join("agents.json")
+}
+
+/// Gimbal Manager's own file before D16 (0.6.0 and earlier).
+pub fn old_settings_path() -> PathBuf {
     glib::user_config_dir()
         .join("gimbal-manager")
         .join("assistant.json")
 }
 
-pub fn load_settings(path: &Path) -> Settings {
-    Settings::parse(std::fs::read_to_string(path).ok().as_deref())
+/// The agent settings at `path`. When there's none yet and `old` exists,
+/// it's read, saved at `path`, and kept as `assistant.json.old` (once).
+pub fn load_agents(path: &Path, old: &Path) -> AgentSettings {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        return AgentSettings::parse(Some(&text));
+    }
+    let Ok(text) = std::fs::read_to_string(old) else {
+        return AgentSettings::default();
+    };
+    let settings = AgentSettings::parse(Some(&text));
+    if save_agents(path, &settings).is_ok() {
+        let mut kept = old.as_os_str().to_owned();
+        kept.push(".old");
+        let _ = std::fs::rename(old, PathBuf::from(kept));
+    }
+    settings
 }
 
-pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
+pub fn save_agents(path: &Path, settings: &AgentSettings) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't save the settings: {e}"))?;
     }
     std::fs::write(path, settings.to_json()).map_err(|e| format!("Couldn't save the settings: {e}"))
+}
+
+/// The assistant's part of a settings file (either format), for the
+/// `gm-assistant` example.
+pub fn load_settings(path: &Path) -> Settings {
+    AgentSettings::parse(std::fs::read_to_string(path).ok().as_deref()).assistant
 }
 
 /// Where API keys are kept.
@@ -482,6 +509,35 @@ async fn agent_raw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_older_file_moves_once_and_is_kept() {
+        let dir = std::env::temp_dir().join(format!("gm-agents-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("gimbal-manager")).unwrap();
+        let old = dir.join("gimbal-manager/assistant.json");
+        let new = dir.join("gimbal/agents.json");
+        std::fs::write(&old, r#"{"enabled":true,"provider":"openai","web":true}"#).unwrap();
+        let s = load_agents(&new, &old);
+        assert!(s.enabled);
+        assert_eq!(s.web, gm_core::agents::Web::Always);
+        assert!(new.is_file() && !old.exists());
+        assert!(dir.join("gimbal-manager/assistant.json.old").is_file());
+        // Changes go to the new file; the old one isn't read again.
+        let mut changed = s.clone();
+        changed.set_enabled(false);
+        save_agents(&new, &changed).unwrap();
+        std::fs::write(&old, r#"{"enabled":true}"#).unwrap();
+        assert!(!load_agents(&new, &old).enabled);
+        // Nothing at all: the vanilla default, and no file is written.
+        let none = dir.join("nothing/agents.json");
+        assert_eq!(
+            load_agents(&none, &dir.join("missing.json")),
+            AgentSettings::default()
+        );
+        assert!(!none.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::io::{BufRead, BufReader, Read, Write};
 
     /// One HTTP request on a local port: returns its headers and body, and
@@ -530,12 +586,10 @@ mod tests {
         let reply = serde_json::json!({"choices": [{"message": {"content": list}}]}).to_string();
         let (port, server) = serve_once(reply);
         let settings = Settings {
-            enabled: true,
             provider: Provider::Compatible,
             model: "test-model".into(),
             endpoint: format!("http://127.0.0.1:{port}/v1"),
             thinking: Default::default(),
-            web: false,
         };
         let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/assistant-request");
@@ -608,7 +662,6 @@ mod tests {
         let (program, rec) = fake_agent(&agent_scratch("fake-claude"), &reply.to_string(), 0);
         let scratch = agent_scratch("agent-claude");
         let settings = Settings {
-            enabled: true,
             provider: Provider::ClaudeCode,
             ..Settings::default()
         };
@@ -662,7 +715,6 @@ mod tests {
         let (program, rec) = fake_agent(&agent_scratch("fake-opencode"), &reply, 0);
         let scratch = agent_scratch("agent-opencode");
         let settings = Settings {
-            enabled: true,
             provider: Provider::Opencode,
             model: "strata/qwen36".into(),
             ..Settings::default()
@@ -698,7 +750,6 @@ mod tests {
         }
         let (program, _) = fake_agent(&agent_scratch("fake-failing"), "", 1);
         let settings = Settings {
-            enabled: true,
             provider: Provider::ClaudeCode,
             ..Settings::default()
         };
@@ -718,12 +769,10 @@ mod tests {
         let reply = serde_json::json!({"error": {"message": "model not found"}}).to_string();
         let (port, server) = serve_once(reply);
         let settings = Settings {
-            enabled: true,
             provider: Provider::Compatible,
             model: "nope".into(),
             endpoint: format!("http://127.0.0.1:{port}/v1"),
             thinking: Default::default(),
-            web: false,
         };
         let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/assistant-error");

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a tab switcher in the header (Settings, Store and
-//! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, and the
-//! Assistant from P6c3).
+//! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, and AI &
+//! Agents, D16).
 
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gm_network::Source;
 
+use crate::agents_page::{self, AgentsPage};
 use crate::apps_page::{self, AppsPage};
-use crate::assistant_page::{self, AssistantPage};
 use crate::wifi_page::{self, WifiPage};
 
 /// The see-through window that Mango blurs, as in Gimbal Files, Gimbal Text
@@ -29,7 +29,7 @@ pub struct Ui {
     pub tabs: adw::ViewStack,
     pub wifi: Rc<WifiPage>,
     pub apps: Rc<AppsPage>,
-    pub assistant: Rc<AssistantPage>,
+    pub agents: Rc<AgentsPage>,
 }
 
 fn add_style() {
@@ -59,15 +59,16 @@ fn sidebar_row(icon: &str, title: &str) -> gtk::ListBoxRow {
 pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Source) -> Rc<Ui> {
     add_style();
     let wifi = wifi_page::build(source);
-    let assistant = assistant_page::build(apps_source.clone());
+    let agents = agents_page::build(apps_source.clone());
     let apps = apps_page::build(apps_source);
 
     let pages = gtk::ListBox::new();
     pages.add_css_class("navigation-sidebar");
     let wifi_row = sidebar_row("network-wireless-symbolic", "Wi-Fi");
     pages.append(&wifi_row);
-    let assistant_row = sidebar_row("dialog-information-symbolic", "Assistant");
-    pages.append(&assistant_row);
+    // D16: everything agentic, in one place.
+    let agents_row = sidebar_row("dialog-information-symbolic", "AI & Agents");
+    pages.append(&agents_row);
     pages.select_row(Some(&wifi_row));
 
     let sidebar = adw::NavigationPage::builder()
@@ -90,10 +91,10 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .min_sidebar_width(200.0)
         .max_sidebar_width(260.0)
         .build();
-    let assistant_content = adw::NavigationPage::builder()
-        .title("Assistant")
-        .tag("assistant")
-        .child(&assistant.root)
+    let agents_content = adw::NavigationPage::builder()
+        .title("AI & Agents")
+        .tag("agents")
+        .child(&agents.root)
         .build();
     {
         let split = split.clone();
@@ -102,7 +103,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
             let page = if row == Some(&wifi_row) {
                 &content
             } else {
-                &assistant_content
+                &agents_content
             };
             split.set_content(Some(page));
             split.set_show_content(true);
@@ -158,6 +159,6 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         tabs,
         wifi,
         apps,
-        assistant,
+        agents,
     })
 }
