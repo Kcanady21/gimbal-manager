@@ -3,7 +3,7 @@
 Built by Claude, Dec 5, 2026 (Kyle: "Build as written"). Brief:
 `../gimbal-manager-prompts/P6c3c-saved-choices.md` (C1–C9, Claude's
 defaults). Evidence is in `../gimbal-nix-prompts/p6c3c-logs/`. Version
-0.9.0, local, not tagged; gimbal-manager only (C9).
+0.9.0 = `2275187`, local, not tagged; gimbal-manager only (C9).
 
 ## What changed for the user
 
