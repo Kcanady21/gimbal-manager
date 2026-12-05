@@ -3,7 +3,9 @@
 Built by Claude, Dec 5, 2026 (Kyle: "Build as written"). Brief:
 `../gimbal-manager-prompts/D16-agent-settings.md` (AG1–AG9, Claude's
 defaults, built as written). Screenshots and the check log are in
-`../gimbal-nix-prompts/d16-logs/`. Version 0.7.0 (AG9), local, not tagged.
+`../gimbal-nix-prompts/d16-logs/`. Released as v0.7.0 (`700bb6c`, Kyle: "Release 0.7.0") with gimbal-nix
+main = stable = `a93e702`; the package cache was refreshed
+(`publish-cache-a93e702.log`).
 
 ## What changed for the user
 
