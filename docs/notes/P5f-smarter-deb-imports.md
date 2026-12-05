@@ -3,8 +3,10 @@
 Built by Claude, Dec 5, 2026. Kyle's answer to the brief: "I'd rather have
 the NixOS version first then use the recipe. Otherwise everything else
 sounds good". Brief: `../gimbal-manager-prompts/P5f-smarter-deb-imports.md`
-(F1–F6). Evidence is in `../gimbal-nix-prompts/p5f-logs/`. Version 0.8.0,
-local, not tagged; ships with gimbal-nix's recipes (F6).
+(F1–F6). Evidence is in `../gimbal-nix-prompts/p5f-logs/`. Released as
+v0.8.0 (`3d17ac5`, Kyle: "Release 0.8.0") with gimbal-nix's recipes (F6):
+gimbal-nix main = stable = `357bc5a`; the package cache was refreshed
+(`publish-cache-357bc5a.log`).
 
 ## What changed for the user
 
