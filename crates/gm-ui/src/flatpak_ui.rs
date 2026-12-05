@@ -144,78 +144,70 @@ pub fn icon(page: &AppsPage, app: Option<&CatalogApp>) -> gtk::Image {
     gtk::Image::from_icon_name("application-x-executable-symbolic")
 }
 
-/// The Flatpak rows for "Installed by you" (F4-F6).
-pub fn rows(page: &Rc<AppsPage>) -> Vec<adw::ActionRow> {
-    let apps = page.flatpaks.borrow().clone();
+/// A Flatpak's row for "Installed by you" (F4-F6).
+pub fn row(page: &Rc<AppsPage>, a: &Installed) -> adw::ActionRow {
     let updates = pending_updates(page);
-    apps.iter()
-        .map(|a| {
-            let entry = catalog_entry(page, &a.id);
-            let from = entry
-                .as_ref()
-                .map(CatalogApp::from_developer)
-                .unwrap_or_else(|| "from an unknown developer".into());
-            let mut subtitle = if a.version.is_empty() {
-                format!("Flatpak · {from}")
-            } else {
-                format!("Flatpak · version {} · {from}", a.version)
-            };
-            if a.installation == Installation::User {
-                subtitle.push_str(" · just for you");
-            }
-            let update = updates
-                .iter()
-                .find(|u| u.id == a.id && u.version != a.version);
-            if let Some(u) = update {
-                if u.version.is_empty() {
-                    subtitle.push_str(" · Update available");
-                } else {
-                    subtitle.push_str(&format!(" · Update available: version {}", u.version));
-                }
-            }
-            if let Some(twin) = crate::search_ui::installed_twin_of_flatpak(page, &a.id) {
-                subtitle.push_str(&format!(" · Also installed as {twin}"));
-            }
-            let name = a.display_name().to_string();
-            let row = adw::ActionRow::builder()
-                .title(&name)
-                .subtitle(subtitle)
-                .use_markup(false)
-                .build();
-            row.add_prefix(&icon(page, entry.as_ref()));
-            if let Some(u) = update {
-                let button = gtk::Button::builder()
-                    .label("Update")
-                    .valign(gtk::Align::Center)
-                    .build();
-                button.add_css_class("suggested-action");
-                button.set_widget_name(&format!("update-flatpak-{}", a.id));
-                let p = page.clone();
-                let (app, name, version) = (a.clone(), name.clone(), u.version.clone());
-                button.connect_clicked(move |_| {
-                    apps_page::run(
-                        &p,
-                        Job::UpdateFlatpak {
-                            app: Some(app.clone()),
-                            name: name.clone(),
-                            version: version.clone(),
-                        },
-                    )
-                });
-                row.add_suffix(&button);
-            }
-            let remove = gtk::Button::builder()
-                .label("Remove")
-                .valign(gtk::Align::Center)
-                .build();
-            remove.set_widget_name(&format!("remove-flatpak-{}", a.id));
-            let p = page.clone();
-            let app = a.clone();
-            remove.connect_clicked(move |_| confirm_remove(&p, &app));
-            row.add_suffix(&remove);
-            row
-        })
-        .collect()
+    let entry = catalog_entry(page, &a.id);
+    let from = entry
+        .as_ref()
+        .map(CatalogApp::from_developer)
+        .unwrap_or_else(|| "from an unknown developer".into());
+    let mut subtitle = if a.version.is_empty() {
+        format!("Flatpak · {from}")
+    } else {
+        format!("Flatpak · version {} · {from}", a.version)
+    };
+    if a.installation == Installation::User {
+        subtitle.push_str(" · just for you");
+    }
+    let update = updates
+        .iter()
+        .find(|u| u.id == a.id && u.version != a.version);
+    if let Some(u) = update {
+        if u.version.is_empty() {
+            subtitle.push_str(" · Update available");
+        } else {
+            subtitle.push_str(&format!(" · Update available: version {}", u.version));
+        }
+    }
+    let name = a.display_name().to_string();
+    let row = adw::ActionRow::builder()
+        .title(&name)
+        .subtitle(subtitle)
+        .use_markup(false)
+        .build();
+    row.add_prefix(&icon(page, entry.as_ref()));
+    if let Some(u) = update {
+        let button = gtk::Button::builder()
+            .label("Update")
+            .valign(gtk::Align::Center)
+            .build();
+        button.add_css_class("suggested-action");
+        button.set_widget_name(&format!("update-flatpak-{}", a.id));
+        let p = page.clone();
+        let (app, name, version) = (a.clone(), name.clone(), u.version.clone());
+        button.connect_clicked(move |_| {
+            apps_page::run(
+                &p,
+                Job::UpdateFlatpak {
+                    app: Some(app.clone()),
+                    name: name.clone(),
+                    version: version.clone(),
+                },
+            )
+        });
+        row.add_suffix(&button);
+    }
+    let remove = gtk::Button::builder()
+        .label("Remove")
+        .valign(gtk::Align::Center)
+        .build();
+    remove.set_widget_name(&format!("remove-flatpak-{}", a.id));
+    let p = page.clone();
+    let app = a.clone();
+    remove.connect_clicked(move |_| confirm_remove(&p, &app));
+    row.add_suffix(&remove);
+    row
 }
 
 /// "Remove?" with the switch to delete the app's own files too (F5).
@@ -381,6 +373,8 @@ struct Details {
 }
 
 /// Shows the preview for a Flathub app (F8), or says Flathub isn't set up.
+/// Reached from a `.flatpakref` file; search opens the app's page instead
+/// (P5c, G1).
 pub fn open_flatpak(page: &Rc<AppsPage>, id: &str, branch: &str) {
     apps_page::set_note(page, "", false);
     if !gm_core::flatpak::valid_id(id) {

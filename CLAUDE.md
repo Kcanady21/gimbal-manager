@@ -21,7 +21,8 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     tests/ run it on a private dbus-daemon with fake nix-store and nixos-rebuild
 crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs, Settings sidebar), wifi_page.rs,
                     apps_page.rs, sandbox_ui.rs (the sandbox run, review and home-folder lists),
-                    assistant_page.rs (Settings → Assistant)
+                    assistant_page.rs (Settings → Assistant), app_page.rs (one page per app
+                    and browsing, P5c; its rules are gm-core's page.rs)
 nix/                gimbald's NixOS module and its NixOS VM test (checks.gimbald)
 packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions
 scripts/            check.sh, headless.sh

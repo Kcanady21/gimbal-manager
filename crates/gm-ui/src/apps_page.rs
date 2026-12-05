@@ -156,6 +156,15 @@ pub struct AppsPage {
     /// groups it swaps in for the lists, and the index it searches.
     pub search: crate::search_ui::SearchUi,
     pub installed_group: adw::PreferencesGroup,
+    /// P5c: the tab's pages (G2), browsing (G13), and the open app or
+    /// category page.
+    pub nav: adw::NavigationView,
+    pub browse_group: adw::PreferencesGroup,
+    pub browse_list: gtk::ListBox,
+    pub app_page: RefCell<Option<Rc<crate::app_page::AppPage>>>,
+    pub category_page: RefCell<Option<Rc<crate::app_page::CategoryPage>>>,
+    /// The open "Switch to …?" (G8), for the tests.
+    pub switch_dialog: RefCell<Option<adw::AlertDialog>>,
 }
 
 pub fn build(source: Source) -> Rc<AppsPage> {
@@ -223,9 +232,18 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     group.add(&list);
     let root = adw::PreferencesPage::new();
     let search = crate::search_ui::SearchUi::new();
+    let browse_list = gtk::ListBox::new();
+    browse_list.add_css_class("boxed-list");
+    browse_list.set_selection_mode(gtk::SelectionMode::None);
+    let browse_group = adw::PreferencesGroup::builder()
+        .title("Browse")
+        .visible(false)
+        .build();
+    browse_group.add(&browse_list);
     root.add(&search.entry_group);
     root.add(&search.results_group);
     root.add(&search.more_group);
+    root.add(&browse_group);
     root.add(&group);
     let home_list = gtk::ListBox::new();
     home_list.add_css_class("boxed-list");
@@ -248,8 +266,18 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     found_group.add(&found_list);
     root.add(&found_group);
 
+    // The tab's own pages (G2): the list here, app and category pages
+    // pushed on top. The toasts cover them all.
+    let nav = adw::NavigationView::new();
+    nav.add(
+        &adw::NavigationPage::builder()
+            .title("Apps")
+            .tag("apps")
+            .child(&root)
+            .build(),
+    );
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&root));
+    toasts.set_child(Some(&nav));
     let flatpak = crate::flatpak_ui::flatpak_for(&source);
     let page = Rc::new(AppsPage {
         root,
@@ -293,7 +321,20 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         flatpak_remove: RefCell::default(),
         search,
         installed_group: group,
+        nav,
+        browse_group,
+        browse_list,
+        app_page: RefCell::default(),
+        category_page: RefCell::default(),
+        switch_dialog: RefCell::default(),
     });
+    let weak = Rc::downgrade(&page);
+    page.nav.connect_popped(move |_, popped| {
+        if let Some(p) = weak.upgrade() {
+            crate::app_page::popped(&p, popped);
+        }
+    });
+    crate::app_page::fill_browse(&page);
     let p = page.clone();
     page.install
         .connect_clicked(move |b| choose_file(&p, b, Kind::Deb));
@@ -437,29 +478,46 @@ fn fake_checks(dir: &Path, apps: &[AppImageApp]) -> Checks {
         .collect()
 }
 
-/// Redraws the list from what was read last.
+/// Redraws the list from what was read last: one row per app once the
+/// search index is ready (G12), one per installed thing until then.
 pub(crate) fn draw(page: &Rc<AppsPage>) {
     while let Some(child) = page.list.first_child() {
         page.list.remove(&child);
     }
     let apps = page.apps.borrow().clone();
-    for d in &apps.debs {
-        page.list.append(&deb_row(page, d));
-    }
-    for n in &apps.nixpkgs {
-        page.list.append(&nix_row(page, n));
-    }
-    for r in &apps.recipes {
-        page.list.append(&recipe_row(page, r));
-    }
-    for t in &apps.translated {
-        page.list.append(&translated_row(page, t));
-    }
-    for a in &apps.appimages {
-        page.list.append(&appimage_row(page, a));
-    }
-    for row in crate::flatpak_ui::rows(page) {
-        page.list.append(&row);
+    let index = page.search.index.borrow().clone();
+    match &index {
+        Some(index) => {
+            let flatpaks = page.flatpaks.borrow().clone();
+            let items = index.installed_apps(&gm_core::search::Have {
+                apps: &apps,
+                flatpaks: &flatpaks,
+            });
+            for item in items {
+                page.list
+                    .append(&installed_row(page, &apps, &flatpaks, &item));
+            }
+        }
+        None => {
+            for d in &apps.debs {
+                page.list.append(&deb_row(page, d));
+            }
+            for n in &apps.nixpkgs {
+                page.list.append(&nix_row(page, n));
+            }
+            for r in &apps.recipes {
+                page.list.append(&recipe_row(page, r));
+            }
+            for t in &apps.translated {
+                page.list.append(&translated_row(page, t));
+            }
+            for a in &apps.appimages {
+                page.list.append(&appimage_row(page, a));
+            }
+            for f in page.flatpaks.borrow().clone().iter() {
+                page.list.append(&crate::flatpak_ui::row(page, f));
+            }
+        }
     }
     let flatpak_updates = crate::flatpak_ui::pending_updates(page).len();
     page.update_all.set_visible(flatpak_updates >= 2);
@@ -476,17 +534,78 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
     // result stayed without "Installed" after its install).
     if !page.search.entry.text().trim().is_empty() {
         crate::search_ui::show(page);
+    } else {
+        crate::search_ui::show_browse(page);
     }
+    crate::app_page::redraw(page);
+}
+
+/// "NixOS and Flatpak", in D13's order.
+fn kinds_line(things: &[gm_core::search::Thing]) -> String {
+    use gm_core::search::Thing;
+    let mut names: Vec<(u8, &str)> = Vec::new();
+    for t in things {
+        let name = match t {
+            Thing::Nix(_) | Thing::Recipe(_) => (0, "NixOS"),
+            Thing::Deb(_) => (1, ".deb"),
+            Thing::AppImage(_) => (2, "AppImage"),
+            Thing::Flatpak(_) => (3, "Flatpak"),
+            Thing::Translated(_) => (4, "install command"),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    let names: Vec<&str> = names.into_iter().map(|(_, n)| n).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// One installed app (G12): its kind's own row when it's installed one way,
+/// else one row naming the kinds. Either opens the app's page.
+fn installed_row(
+    page: &Rc<AppsPage>,
+    apps: &Apps,
+    flatpaks: &[gm_core::flatpak::Installed],
+    item: &gm_core::search::InstalledApp,
+) -> adw::ActionRow {
+    use gm_core::search::Thing;
+    let row = match item.things.as_slice() {
+        [Thing::Deb(id)] => apps.deb(id).map(|d| deb_row(page, d)),
+        [Thing::Nix(attr)] => apps.nix(attr).map(|n| nix_row(page, n)),
+        [Thing::Recipe(id)] => apps.recipe(id).map(|r| recipe_row(page, r)),
+        [Thing::Translated(id)] => apps.translated(id).map(|t| translated_row(page, t)),
+        [Thing::AppImage(id)] => apps.appimage(id).map(|a| appimage_row(page, a)),
+        [Thing::Flatpak(id)] => flatpaks
+            .iter()
+            .find(|f| f.id == *id)
+            .map(|f| crate::flatpak_ui::row(page, f)),
+        _ => None,
+    };
+    let row = row.unwrap_or_else(|| {
+        let row = adw::ActionRow::builder()
+            .title(&item.app.name)
+            .subtitle(kinds_line(&item.things))
+            .use_markup(false)
+            .build();
+        row.add_prefix(&crate::flatpak_ui::icon(page, item.app.flatpak.as_ref()));
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        row
+    });
+    row.set_activatable(true);
+    let p = page.clone();
+    let app = item.app.clone();
+    row.connect_activated(move |_| crate::app_page::open(&p, app.clone()));
+    row
 }
 
 /// "Anthropic PBC <support@anthropic.com>" -> "Anthropic PBC".
 pub fn publisher(maintainer: &str) -> String {
-    let name = maintainer.split('<').next().unwrap_or(maintainer).trim();
-    if name.is_empty() {
-        "an unknown publisher".into()
-    } else {
-        name.to_string()
-    }
+    gm_core::apps::publisher(maintainer)
 }
 
 fn remove_button(page: &Rc<AppsPage>, id: &str, label: &str) -> gtk::Button {
@@ -527,10 +646,7 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
 }
 
 fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
-    let mut subtitle = String::from("NixOS version · updates with Gimbal OS");
-    if crate::search_ui::flatpak_twin_installed(page, &n.attr) {
-        subtitle.push_str(" · Also installed as a Flatpak");
-    }
+    let subtitle = String::from("NixOS version · updates with Gimbal OS");
     let row = adw::ActionRow::builder()
         .title(&n.name)
         .subtitle(subtitle)
@@ -544,13 +660,10 @@ fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
 }
 
 fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
-    let mut subtitle = format!(
+    let subtitle = format!(
         "Gimbal recipe · set up for {} · updates with Gimbal OS",
         r.users.join(", ")
     );
-    if crate::search_ui::flatpak_twin_of_recipe_installed(page, &r.id) {
-        subtitle.push_str(" · Also installed as a Flatpak");
-    }
     let row = adw::ActionRow::builder()
         .title(&r.name)
         .subtitle(subtitle)
@@ -1057,7 +1170,7 @@ fn add_appimage_and_run(page: &Rc<AppsPage>, path: &Path, preview: AppImagePrevi
 
 /// Starts an installed AppImage by its desktop file (the Nix package keeps
 /// the AppImage's own name, `<id>.desktop`), else its program.
-fn launch_installed(page: &AppsPage, id: &str) -> Result<(), String> {
+pub(crate) fn launch_installed(page: &AppsPage, id: &str) -> Result<(), String> {
     match &page.source {
         Source::Fake(dir) => append_line(&dir.join("launched.log"), id),
         Source::System => {
@@ -1112,7 +1225,7 @@ pub(crate) fn present(page: &AppsPage, dialog: &adw::AlertDialog) {
     handler.replace(Some(id));
 }
 
-fn confirm_remove(page: &Rc<AppsPage>, id: &str, label: &str) {
+pub(crate) fn confirm_remove(page: &Rc<AppsPage>, id: &str, label: &str) {
     let dialog = adw::AlertDialog::builder()
         .heading(format!("Remove “{label}”?"))
         .body("It's taken out of the system at the next rebuild, which starts now. Your own files and settings for it stay.")
@@ -1371,10 +1484,7 @@ pub type Then = Box<dyn FnOnce(&Rc<AppsPage>, bool)>;
 
 /// `run`, then `then` with whether the change worked.
 pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
-    let form = progress_dialog(page, &job);
-    page.progress.replace(Some(form.clone()));
-    page.last_outcome.replace(None);
-    page.install.set_sensitive(false);
+    let form = start_progress(page, &job);
     // A .deb's launcher name, read while the job runs.
     let app_name = match &job {
         Job::Deb(path, _) => {
@@ -1387,50 +1497,116 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
     };
     let p = page.clone();
     glib::spawn_future_local(async move {
-        let f = form.clone();
-        let on = move |e: Event| show_event(&f, e);
-        let result = match &p.source {
-            _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, &job, on).await,
-            Source::System => run_system(&job, on).await,
-            Source::Fake(dir) => run_fake(dir, &job, on).await,
-        };
-        let outcome = result.unwrap_or_else(|message| Outcome { ok: false, message });
-        form.stage.set_label(&outcome.message);
-        form.dialog.set_response_enabled("close", true);
-        form.outcome.replace(Some(outcome.clone()));
-        p.last_outcome.replace(Some(outcome.clone()));
-        if outcome.ok {
-            // A change that worked needs nothing more from the dialog: it
-            // closes, and the page says so. A chain (`then`) carries on with
-            // its next step, which says so at its end.
-            form.bar.set_fraction(1.0);
-            form.dialog.force_close();
+        let outcome = perform(&p, &job, &form).await;
+        let text = if outcome.ok {
             let name = match app_name {
                 Some(task) => task.await.ok().flatten(),
                 None => None,
             };
-            let text = job
-                .done(name.as_deref())
-                .unwrap_or_else(|| outcome.message.clone());
-            set_note(&p, &text, false);
+            job.done(name.as_deref())
+                .unwrap_or_else(|| outcome.message.clone())
+        } else {
+            outcome.message.clone()
+        };
+        finish_progress(&p, &form, &outcome, &text);
+        if outcome.ok {
             if let Job::InstallFlatpak { id, .. } = &job {
                 crate::flatpak_ui::confirm_with_open(&p, &text, id);
             } else if then.is_none() {
                 confirm(&p, &text);
             }
-        } else {
-            // A failure keeps the dialog open with the log.
-            form.stage.remove_css_class("dim-label");
-            form.stage.add_css_class("error");
-            form.details.set_expanded(true);
-            set_note(&p, &outcome.message, true);
         }
-        p.install.set_sensitive(true);
         refresh(&p);
         if let Some(then) = then {
             then(&p, outcome.ok);
         }
     });
+}
+
+/// Switching kinds (P5c, G8): installs, then removes the other kinds, in
+/// one progress dialog. Nothing is removed unless the install worked.
+/// `done` is the toast; `kept` is said when the install fails.
+pub fn run_switch(
+    page: &Rc<AppsPage>,
+    install: Job,
+    removes: Vec<Job>,
+    done: String,
+    kept: String,
+) {
+    let form = start_progress(page, &install);
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let mut outcome = perform(&p, &install, &form).await;
+        if !outcome.ok {
+            outcome.message = format!("{} {kept}", outcome.message);
+        } else {
+            for job in &removes {
+                form.dialog.set_heading(Some(&job.title()));
+                form.bar.set_fraction(0.0);
+                let removed = perform(&p, job, &form).await;
+                if !removed.ok {
+                    outcome = Outcome {
+                        ok: false,
+                        message: format!(
+                            "The new version is installed, but removing the old one didn't work: {}",
+                            removed.message
+                        ),
+                    };
+                    break;
+                }
+            }
+        }
+        let text = if outcome.ok {
+            done.clone()
+        } else {
+            outcome.message.clone()
+        };
+        finish_progress(&p, &form, &outcome, &text);
+        if outcome.ok {
+            confirm(&p, &text);
+        }
+        refresh(&p);
+    });
+}
+
+fn start_progress(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
+    let form = progress_dialog(page, job);
+    page.progress.replace(Some(form.clone()));
+    page.last_outcome.replace(None);
+    page.install.set_sensitive(false);
+    form
+}
+
+/// Runs one job, its events going to the dialog.
+async fn perform(p: &Rc<AppsPage>, job: &Job, form: &Rc<ProgressForm>) -> Outcome {
+    let f = form.clone();
+    let on = move |e: Event| show_event(&f, e);
+    let result = match &p.source {
+        _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, job, on).await,
+        Source::System => run_system(job, on).await,
+        Source::Fake(dir) => run_fake(dir, job, on).await,
+    };
+    result.unwrap_or_else(|message| Outcome { ok: false, message })
+}
+
+/// A change that worked needs nothing more from the dialog: it closes, and
+/// the page says so. A failure keeps it open with the log.
+fn finish_progress(p: &Rc<AppsPage>, form: &Rc<ProgressForm>, outcome: &Outcome, text: &str) {
+    form.stage.set_label(&outcome.message);
+    form.dialog.set_response_enabled("close", true);
+    form.outcome.replace(Some(outcome.clone()));
+    p.last_outcome.replace(Some(outcome.clone()));
+    if outcome.ok {
+        form.bar.set_fraction(1.0);
+        form.dialog.force_close();
+        set_note(p, text, false);
+    } else {
+        form.stage.remove_css_class("dim-label");
+        form.stage.add_css_class("error");
+        form.details.set_expanded(true);
+        set_note(p, &outcome.message, true);
+    }
+    p.install.set_sensitive(true);
 }
 
 async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String> {

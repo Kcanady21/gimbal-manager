@@ -329,6 +329,7 @@ impl Flatpak {
             return Vec::new();
         };
         let key = CacheKey {
+            format: CACHE_FORMAT,
             size: meta.len(),
             modified: meta
                 .modified()
@@ -360,8 +361,16 @@ impl Flatpak {
     }
 }
 
+/// The cache's layout. A newer Gimbal Manager reading more of the catalog
+/// (P5c added descriptions and screenshots) must not reuse an older cache:
+/// the catalog file itself hasn't changed, so its size and time still match.
+const CACHE_FORMAT: u32 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct CacheKey {
+    /// Missing in caches from before P5c (read as 0).
+    #[serde(default)]
+    format: u32,
     size: u64,
     modified: u64,
 }
@@ -634,6 +643,15 @@ mod tests {
         .unwrap();
         let ids: Vec<String> = f.catalog().into_iter().map(|a| a.id).collect();
         assert_eq!(ids, ["org.a.A", "org.b.B"]);
+        // A cache from before P5c (no format) is read again even though the
+        // catalog file is the same (found in the build VM: pages without
+        // descriptions or screenshots).
+        let text = std::fs::read_to_string(&cache).unwrap();
+        let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        old["key"].as_object_mut().unwrap().remove("format");
+        old["apps"][0]["id"] = "org.stale.Stale".into();
+        std::fs::write(&cache, old.to_string()).unwrap();
+        assert_eq!(f.catalog()[0].id, "org.a.A");
         // Icons: only a plain file name in the catalog's own folders.
         let icons = file.parent().unwrap().join("icons/64x64");
         std::fs::create_dir_all(&icons).unwrap();

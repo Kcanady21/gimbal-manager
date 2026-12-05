@@ -2,6 +2,7 @@
 //! Gimbal Manager: Gimbal OS's settings and app manager (gimbal-manager-
 //! prompts/SCOPE.md). M1 has the Settings tab with the Wi-Fi page.
 
+mod app_page;
 mod apps_page;
 mod assistant_page;
 mod flatpak_ui;

@@ -462,6 +462,12 @@ fn a_deb_previews_with_the_trust_note_and_installs() {
 fn the_nixos_version_is_offered_first_with_the_comparison() {
     let (ui, _, dir) = window_with_apps("apps-nix", "no-device\n");
     std::fs::write(dir.join("nixpkgs-apps.json"), INDEX).unwrap();
+    // The list's one-row-per-app grouping (P5c, G12) reads the index too.
+    ui.apps.search.index.replace(None);
+    crate::search_ui::rebuild(&ui.apps);
+    settle("the search index", || {
+        ui.apps.search.index.borrow().is_some()
+    });
     let file = deb(&dir, "code", "1.96.0-1700000", "amd64", false);
     let form = preview(&ui, &file);
     assert_eq!(
@@ -493,7 +499,9 @@ fn the_nixos_version_is_offered_first_with_the_comparison() {
     form.use_deb.as_ref().unwrap().set_active(true);
     form.dialog.emit_by_name::<()>("response", &[&"install"]);
     assert!(finish(&ui).ok);
-    assert_eq!(app_titles(&ui), ["code for tests", "Visual Studio Code"]);
+    // The same app both ways: one row naming both (P5c, G12).
+    assert_eq!(app_titles(&ui), ["Visual Studio Code"]);
+    assert_eq!(rows(&ui.apps.list)[0].subtitle().unwrap(), "NixOS and .deb");
 }
 
 #[gtk::test]
@@ -1455,11 +1463,26 @@ fn flatpak_fixture(dir: &std::path::Path, apps: &str) -> PathBuf {
     std::fs::write(f.join("apps.tsv"), apps).unwrap();
     let catalog = f.join("system/appstream/flathub/x86_64/active");
     std::fs::create_dir_all(&catalog).unwrap();
+    // P5c: categories, a description, links and a screenshot each; only
+    // Moonlight's screenshot is in the stand-in folder (`shots/`).
     let one = |id: &str, name: &str, dev: &str, verified: bool, licence: &str| {
+        let category = match name {
+            "Moonlight" | "Steam" => "Game",
+            "Spotify" => "AudioVideo",
+            _ => "Network",
+        };
+        let shot = name.to_lowercase();
         format!(
-            "<component type=\"desktop-application\"><id>{id}</id><name>{name}</name><summary>About {name}</summary><project_license>{licence}</project_license><developer><name>{dev}</name></developer><custom><value key=\"flathub::verification::verified\">{verified}</value></custom><releases><release version=\"9.9\"/></releases><bundle type=\"flatpak\">app/{id}/x86_64/stable</bundle></component>"
+            "<component type=\"desktop-application\"><id>{id}</id><name>{name}</name><summary>About {name}</summary><project_license>{licence}</project_license><description><p>{name} is <em>great</em>.</p><ul><li>One</li><li>Two</li></ul></description><developer><name>{dev}</name></developer><url type=\"homepage\">https://{shot}.example</url><url type=\"bugtracker\">https://{shot}.example/issues</url><categories><category>{category}</category></categories><screenshots><screenshot type=\"default\"><image type=\"source\">https://dl.flathub.org/media/x/{shot}-1_orig.png</image><image type=\"thumbnail\" width=\"752\" height=\"500\">https://dl.flathub.org/media/x/{shot}-1_752x500@1.png</image></screenshot></screenshots><custom><value key=\"flathub::verification::verified\">{verified}</value></custom><releases><release version=\"9.9\" timestamp=\"1796438429\"/></releases><bundle type=\"flatpak\">app/{id}/x86_64/stable</bundle></component>"
         )
     };
+    let shots = dir.join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let pixels = glib::Bytes::from_owned(vec![200u8; 4 * 4 * 4]);
+    let texture = gtk::gdk::MemoryTexture::new(4, 4, gtk::gdk::MemoryFormat::R8g8b8a8, &pixels, 16);
+    for name in ["moonlight-1_752x500@1.png", "moonlight-1_orig.png"] {
+        texture.save_to_png(shots.join(name)).unwrap();
+    }
     std::fs::write(
         catalog.join("appstream.xml"),
         format!(
@@ -1922,9 +1945,53 @@ fn result_rows(ui: &Ui) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Opens the first result's page and waits for Flathub's details.
+fn open_first(ui: &Ui) -> Rc<crate::app_page::AppPage> {
+    rows(&ui.apps.search.results)[0].emit_activate();
+    page_open(ui)
+}
+
+fn page_open(ui: &Ui) -> Rc<crate::app_page::AppPage> {
+    settle("the app page", || ui.apps.app_page.borrow().is_some());
+    let ap = ui.apps.app_page.borrow().clone().unwrap();
+    settle("Flathub's details", || {
+        *ap.remote.borrow() != crate::app_page::Remote::Checking
+    });
+    assert_eq!(
+        ui.apps.nav.visible_page().and_then(|p| p.tag()).as_deref(),
+        Some("app")
+    );
+    ap
+}
+
+fn kinds(ap: &crate::app_page::AppPage) -> Vec<(gm_core::page::Kind, bool, gm_core::page::Button)> {
+    ap.model
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .kinds
+        .iter()
+        .map(|k| (k.kind, k.recommended, k.button))
+        .collect()
+}
+
+fn click(ap: &crate::app_page::AppPage, name: &str) {
+    find_button(ap.kinds.upcast_ref(), name)
+        .unwrap_or_else(|| panic!("no button {name}"))
+        .emit_clicked();
+}
+
+fn back(ui: &Ui) {
+    ui.apps.nav.pop();
+    settle("the page to close", || {
+        ui.apps.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("apps")
+    });
+}
+
 #[gtk::test]
-fn search_shows_each_app_once_and_installs_the_nixos_version_first() {
-    let (ui, _, dir) = window_with_apps_then("search-nix", "no-device\n", |dir| {
+fn a_result_opens_its_page_and_installs_the_recommended_kind() {
+    use gm_core::page::{Button, Kind};
+    let (ui, _, dir) = window_with_apps_then("page-nix", "no-device\n", |dir| {
         search_fixture(dir);
     });
     settle("the catalog", || !ui.apps.catalog.borrow().is_empty());
@@ -1936,44 +2003,111 @@ fn search_shows_each_app_once_and_installs_the_nixos_version_first() {
             "NixOS · Flatpak · About Moonlight".to_string()
         )]
     );
+    assert!(!ui.apps.installed_group.is_visible());
     assert!(
-        !ui.apps.installed_group.is_visible(),
-        "results take the list's place"
+        !ui.apps.browse_group.is_visible(),
+        "no browsing while searching"
     );
-    assert!(ui.apps.search.results_group.is_visible());
     let more: Vec<&str> = r.more_from_nixos.iter().map(|p| p.attr.as_str()).collect();
     assert_eq!(more, ["moonlight-embedded"]);
-    assert!(ui.apps.search.more_group.is_visible());
 
-    rows(&ui.apps.search.results)[0].emit_activate();
-    let form = ui.apps.search.choice.borrow().clone().expect("the choice");
-    assert!(form.use_nix.is_active(), "NixOS first (D13)");
+    let ap = open_first(&ui);
     assert_eq!(
-        form.comparison.label(),
-        "The Flatpak is newer. Choose it if you need what's new."
+        kinds(&ap),
+        [
+            (Kind::Nix, true, Button::Install),
+            (Kind::Flatpak, false, Button::Install)
+        ]
     );
-    form.dialog.emit_by_name::<()>("response", &[&"next"]);
+    assert_eq!(ap.developer.label(), "from Moonlight Game Streaming Team");
+    let flatpak_lines: Vec<String> = rows_in(ap.kinds.upcast_ref())
+        .iter()
+        .map(|r| r.title().to_string())
+        .collect();
+    assert!(
+        flatpak_lines.contains(&"The Flatpak is newer. Choose it if you need what's new.".into()),
+        "{flatpak_lines:?}"
+    );
+    assert!(flatpak_lines.contains(&"Verified by Flathub".into()));
+    // The screenshot arrived from the stand-in folder.
+    settle("the screenshot", || ap.shots_group.is_visible());
+    assert_eq!(ap.carousel.n_pages(), 1);
+    // About: the description's markup and the links.
+    assert!(find_label(
+        ap.about_group.upcast_ref(),
+        "Moonlight is <i>great</i>."
+    ));
+    assert!(find_label(ap.about_group.upcast_ref(), "•  One"));
+    let about: Vec<(String, String)> = rows_in(ap.about_group.upcast_ref())
+        .iter()
+        .map(|r| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        about,
+        [
+            (
+                "Website".to_string(),
+                "https://moonlight.example".to_string()
+            ),
+            (
+                "Report a problem".to_string(),
+                "https://moonlight.example/issues".to_string()
+            ),
+            ("Licence".to_string(), "Open source (GPL-3.0+)".to_string()),
+            ("Last updated Dec 5, 2026".to_string(), String::new()),
+        ]
+    );
+    rows_in(ap.about_group.upcast_ref())[0].emit_activate();
+    assert_eq!(read(dir.join("opened.log")), "https://moonlight.example\n");
+
+    // Install from the page: no other question (G6).
+    click(&ap, "install-nix");
     let outcome = finish(&ui);
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(*ui.apps.last_toast.borrow(), "Moonlight is installed.");
     let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
-    let n = apps.nix("moonlight-qt").unwrap();
-    assert_eq!(n.instead_of, "com.moonlight_stream.Moonlight");
+    assert_eq!(
+        apps.nix("moonlight-qt").unwrap().instead_of,
+        "com.moonlight_stream.Moonlight"
+    );
+    settle("the page to follow", || {
+        kinds(&ap)
+            == [
+                (Kind::Nix, true, Button::None),
+                (Kind::Flatpak, false, Button::SwitchTo),
+            ]
+    });
+    // Open: its desktop file, found by the package's program.
+    assert!(find_button(ap.kinds.upcast_ref(), "open-nix").is_none());
+    std::fs::create_dir_all(dir.join("applications")).unwrap();
+    std::fs::write(
+        dir.join("applications/com.moonlight_stream.Moonlight.desktop"),
+        "[Desktop Entry]\nName=Moonlight\nExec=moonlight\n",
+    )
+    .unwrap();
+    crate::app_page::redraw(&ui.apps);
+    click(&ap, "open-nix");
+    assert_eq!(
+        read(dir.join("launched.log")),
+        "com.moonlight_stream.Moonlight.desktop\n"
+    );
 
-    // Installed now: the open results say so without searching again.
-    settle("the open result to follow", || {
+    // Back: the same search and results, which now say "Installed".
+    back(&ui);
+    assert!(ui.apps.app_page.borrow().is_none());
+    assert_eq!(ui.apps.search.entry.text(), "moon");
+    settle("the result to say so", || {
         rows(&ui.apps.search.results)
             .first()
             .is_some_and(|r| find_label(r.upcast_ref(), "Installed"))
     });
-    search(&ui, "moonlight");
-    settle("the redraw", || {
-        rows(&ui.apps.search.results)
-            .first()
-            .is_some_and(|r| find_label(r.upcast_ref(), "Installed"))
-    });
 
-    // Nothing found, then the list is back.
+    // Nothing found, then the list and Browse are back.
     search(&ui, "zzzz nothing");
     assert_eq!(
         ui.apps.search.status.label(),
@@ -1981,9 +2115,9 @@ fn search_shows_each_app_once_and_installs_the_nixos_version_first() {
     );
     ui.apps.search.entry.set_text("");
     settle("the list", || ui.apps.installed_group.is_visible());
+    assert!(ui.apps.browse_group.is_visible());
     assert!(!ui.apps.search.results_group.is_visible());
-    assert!(!ui.apps.search.more_group.is_visible());
-    assert!(app_titles(&ui).contains(&"Moonlight".to_string()));
+    assert_eq!(app_titles(&ui), ["Moonlight"]);
 }
 
 fn find_label(w: &gtk::Widget, text: &str) -> bool {
@@ -2003,9 +2137,11 @@ fn find_label(w: &gtk::Widget, text: &str) -> bool {
 }
 
 #[gtk::test]
-fn choosing_the_flatpak_goes_through_its_preview_and_duplicates_are_noted() {
+fn switching_kinds_installs_first_then_removes_and_lists_one_row() {
+    use gm_core::page::{Button, Kind};
+    use gm_system::flatpak::testing::row;
     let mut f = PathBuf::new();
-    let (ui, _, dir) = window_with_apps_then("search-flatpak", "no-device\n", |dir| {
+    let (ui, _, dir) = window_with_apps_then("page-switch", "no-device\n", |dir| {
         f = search_fixture(dir);
     });
     settle("the catalog", || !ui.apps.catalog.borrow().is_empty());
@@ -2016,75 +2152,175 @@ fn choosing_the_flatpak_goes_through_its_preview_and_duplicates_are_noted() {
         "[Context]\nshared=network;\n",
     );
     search(&ui, "spotify");
-    assert_eq!(result_rows(&ui)[0].1, "NixOS · Flatpak · About Spotify");
-    rows(&ui.apps.search.results)[0].emit_activate();
-    let form = ui.apps.search.choice.borrow().clone().unwrap();
-    form.use_flatpak.set_active(true);
-    form.dialog.emit_by_name::<()>("response", &[&"next"]);
-    let preview = flatpak_preview(&ui);
-    assert_eq!(
-        preview.access,
-        ["Can only see files you give it", "Can use the internet"]
+    let ap = open_first(&ui);
+    assert!(
+        !ap.shots_group.is_visible(),
+        "its screenshot isn't there: no section"
     );
-    preview.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(
+        rows_in(ap.kinds.upcast_ref())
+            .iter()
+            .any(|r| r.widget_name() == "access"
+                && r.title() == "What it can reach:\n• Can only see files you give it\n• Can use the internet")
+    );
+    let subtitle = |kind: Kind| -> String {
+        ap.model
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .row(kind)
+            .unwrap()
+            .subtitle
+            .clone()
+    };
+    assert_eq!(
+        subtitle(Kind::Nix),
+        "Version 1.2.95 · Updates with Gimbal OS · Not open source"
+    );
+    click(&ap, "install-flatpak");
     let outcome = finish(&ui);
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(*ui.apps.last_toast.borrow(), "Spotify is installed.");
+    settle("the page to follow", || {
+        kinds(&ap)
+            == [
+                (Kind::Nix, true, Button::SwitchTo),
+                (Kind::Flatpak, false, Button::None),
+            ]
+    });
 
-    // Steam's package needs setup: Flatpak only, never "More from NixOS".
-    let r = search(&ui, "steam");
-    assert!(r.more_from_nixos.is_empty());
+    // Switch to the NixOS version: installed first, then the Flatpak goes.
+    click(&ap, "switch-nix");
+    let dialog = ui
+        .apps
+        .switch_dialog
+        .borrow()
+        .clone()
+        .expect("the question");
+    assert_eq!(
+        dialog.heading().unwrap(),
+        "Switch Spotify to the NixOS version?"
+    );
+    assert_eq!(
+        dialog.body(),
+        "Gimbal installs the NixOS version, then removes the Flatpak. The Flatpak's settings and files stay in your home folder (~/.var/app/com.spotify.Client), but the NixOS version keeps its own and may not use them."
+    );
+    dialog.emit_by_name::<()>("response", &[&"switch"]);
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "Spotify is now the NixOS version."
+    );
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    assert_eq!(
+        apps.nix("spotify").unwrap().instead_of,
+        "com.spotify.Client"
+    );
+    let log = calls(&f);
+    assert!(
+        log.contains("uninstall --system --noninteractive -y app/com.spotify.Client/x86_64/stable"),
+        "{log}"
+    );
+    assert!(!log.contains("--delete-data"), "its files stay");
+    settle("one row for Spotify", || app_titles(&ui) == ["Spotify"]);
 
-    // The NixOS version too (installed elsewhere): both rows say so (F15).
-    std::fs::write(
-        dir.join("apps.json"),
-        r#"{"version":1,"nixpkgs":[{"attr":"spotify","name":"Spotify","version":"1.2.95","insteadOf":""}]}"#,
-    )
-    .unwrap();
+    // A switch whose install fails removes nothing.
+    std::fs::write(f.join("fail"), "").unwrap();
+    settle("the page to follow", || {
+        kinds(&ap)
+            == [
+                (Kind::Nix, true, Button::None),
+                (Kind::Flatpak, false, Button::SwitchTo),
+            ]
+    });
+    click(&ap, "switch-flatpak");
+    let dialog = ui.apps.switch_dialog.borrow().clone().unwrap();
+    assert!(dialog.body().ends_with(
+        "Your settings stay in your home folder, but the Flatpak keeps its own (~/.var/app/com.spotify.Client) and may not use them."
+    ));
+    dialog.emit_by_name::<()>("response", &[&"switch"]);
+    let outcome = finish(&ui);
+    assert!(!outcome.ok);
+    assert!(
+        outcome
+            .message
+            .ends_with("The NixOS version is still installed."),
+        "{}",
+        outcome.message
+    );
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    assert!(apps.nix("spotify").is_some());
+    let form = ui.apps.progress.borrow().clone();
+    if let Some(form) = form {
+        form.dialog.force_close();
+    }
+    std::fs::remove_file(f.join("fail")).unwrap();
+
+    // Both installed (one from elsewhere): one row naming both, whose page
+    // shows both installed and nothing to install.
+    let mut text = std::fs::read_to_string(f.join("apps.tsv")).unwrap();
+    text.push_str(&row("com.spotify.Client", "Spotify", "6.2.0", "system"));
+    std::fs::write(f.join("apps.tsv"), text).unwrap();
+    std::fs::write(f.join("system/.changed"), "").unwrap();
+    back(&ui);
     ui.apps.search.entry.set_text("");
-    crate::apps_page::refresh(&ui.apps);
-    settle("both notes", || {
-        let rows = rows(&ui.apps.list);
-        rows.iter().any(|r| {
-            r.subtitle().unwrap_or_default()
-                == "NixOS version · updates with Gimbal OS · Also installed as a Flatpak"
-        }) && rows.iter().any(|r| {
-            r.subtitle()
-                .unwrap_or_default()
-                .ends_with("· Also installed as the NixOS version")
+    settle("one row naming both", || {
+        rows(&ui.apps.list).iter().any(|r| {
+            r.title() == "Spotify" && r.subtitle().unwrap_or_default() == "NixOS and Flatpak"
         })
     });
+    assert_eq!(app_titles(&ui), ["Spotify"]);
+    rows(&ui.apps.list)[0].emit_activate();
+    let ap = page_open(&ui);
+    assert_eq!(
+        kinds(&ap),
+        [
+            (Kind::Nix, true, Button::None),
+            (Kind::Flatpak, false, Button::None)
+        ]
+    );
+    assert_eq!(ap.model.borrow().as_ref().unwrap().installed().len(), 2);
+    assert!(find_button(ap.kinds.upcast_ref(), "remove-nix").is_some());
+    assert!(find_button(ap.kinds.upcast_ref(), "remove-flatpak").is_some());
 }
 
 #[gtk::test]
-fn other_nixos_packages_install_from_more_from_nixos() {
-    let (ui, _, dir) = window_with_apps_then("search-more", "no-device\n", |dir| {
+fn other_nixos_packages_open_a_page_of_their_own() {
+    use gm_core::page::{Button, Kind};
+    let (ui, _, dir) = window_with_apps_then("page-more", "no-device\n", |dir| {
         search_fixture(dir);
     });
     search(&ui, "moonlight");
-    let button = find_button(
-        ui.apps.search.more.upcast_ref(),
-        "install-nix-moonlight-embedded",
-    )
-    .expect("an Install button");
-    button.emit_clicked();
-    let dialog = ui
-        .apps
-        .search
-        .nix_confirm
-        .borrow()
-        .clone()
-        .expect("the confirmation");
-    assert_eq!(dialog.heading().unwrap(), "Install “moonlight-embedded”?");
-    dialog.emit_by_name::<()>("response", &[&"install"]);
+    rows_in(ui.apps.search.more_group.upcast_ref())
+        .into_iter()
+        .find(|r| r.widget_name() == "more-moonlight-embedded")
+        .expect("the package's row")
+        .emit_activate();
+    let ap = page_open(&ui);
+    assert_eq!(kinds(&ap), [(Kind::Nix, true, Button::Install)]);
+    let about: Vec<String> = rows_in(ap.about_group.upcast_ref())
+        .iter()
+        .map(|r| r.title().to_string())
+        .collect();
+    assert_eq!(about, ["Website", "Licence"]);
+    click(&ap, "install-nix");
     assert!(finish(&ui).ok);
     let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
     assert_eq!(apps.nix("moonlight-embedded").unwrap().version, "2.7.1");
+    // In the list, its row opens the same page.
+    back(&ui);
+    ui.apps.search.entry.set_text("");
+    settle("the list", || app_titles(&ui) == ["moonlight-embedded"]);
+    rows(&ui.apps.list)[0].emit_activate();
+    let ap = page_open(&ui);
+    assert_eq!(kinds(&ap), [(Kind::Nix, true, Button::None)]);
 }
 
 #[gtk::test]
 fn apps_that_need_setup_are_offered_through_their_recipe() {
-    let (ui, _, dir) = window_with_apps_then("search-recipe", "no-device\n", |dir| {
+    use gm_core::page::{Button, Kind};
+    let (ui, _, dir) = window_with_apps_then("page-recipe", "no-device\n", |dir| {
         search_fixture(dir);
     });
     settle("the catalog", || !ui.apps.catalog.borrow().is_empty());
@@ -2097,11 +2333,23 @@ fn apps_that_need_setup_are_offered_through_their_recipe() {
         )
     );
     assert!(r.more_from_nixos.is_empty(), "never the plain package");
-    rows(&ui.apps.search.results)[0].emit_activate();
-    let form = ui.apps.search.choice.borrow().clone().expect("the choice");
-    assert!(form.use_nix.is_active());
-    assert_eq!(form.comparison.label(), "", "no versions to compare");
-    form.dialog.emit_by_name::<()>("response", &[&"next"]);
+    let ap = open_first(&ui);
+    assert_eq!(
+        kinds(&ap),
+        [
+            (Kind::Recipe, true, Button::Install),
+            (Kind::Flatpak, false, Button::Install)
+        ]
+    );
+    let lines: Vec<String> = rows_in(ap.kinds.upcast_ref())
+        .iter()
+        .map(|r| r.title().to_string())
+        .collect();
+    assert!(
+        lines.contains(&"Let controllers work".to_string()),
+        "{lines:?}"
+    );
+    click(&ap, "install-recipe");
     let outcome = finish(&ui);
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(*ui.apps.last_toast.borrow(), "Steam is set up.");
@@ -2112,37 +2360,80 @@ fn apps_that_need_setup_are_offered_through_their_recipe() {
         steam.users,
         [std::env::var("USER").unwrap_or_else(|_| "tester".into())]
     );
-    settle("the result to say so", || {
-        rows(&ui.apps.search.results)
-            .first()
-            .is_some_and(|r| find_label(r.upcast_ref(), "Installed"))
-    });
 
-    // A recipe with no Flatpak: its own "Set up?" with what it changes.
+    // A recipe with no Flatpak: one kind, what it changes, and Set up.
+    back(&ui);
     search(&ui, "docker");
     assert_eq!(
         result_rows(&ui)[0].1,
         "NixOS (set up by Gimbal) · Runs containers."
     );
-    rows(&ui.apps.search.results)[0].emit_activate();
-    let dialog = ui
-        .apps
-        .search
-        .recipe_dialog
-        .borrow()
-        .clone()
-        .expect("the dialog");
-    assert_eq!(dialog.heading().unwrap(), "Set up “Docker”?");
-    let changes: Vec<String> = rows_in(dialog.upcast_ref())
+    let ap = open_first(&ui);
+    assert_eq!(kinds(&ap), [(Kind::Recipe, true, Button::Install)]);
+    let changes: Vec<String> = rows_in(ap.kinds.upcast_ref())
         .iter()
         .map(|r| r.title().to_string())
         .collect();
-    assert_eq!(
-        changes,
-        ["Turn on the Docker service", "Add you to the docker group"]
+    let at = |text: &str| changes.iter().position(|c| c == text);
+    assert!(
+        at("Turn on the Docker service") < at("Add you to the docker group")
+            && at("Turn on the Docker service").is_some(),
+        "{changes:?}"
     );
-    dialog.emit_by_name::<()>("response", &[&"setup"]);
+    click(&ap, "install-recipe");
     assert!(finish(&ui).ok);
     let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
     assert!(apps.recipes.iter().any(|r| r.id == "docker"));
+}
+
+#[gtk::test]
+fn browsing_a_category_lists_each_app_once() {
+    let (ui, _, _) = window_with_apps_then("page-browse", "no-device\n", |dir| {
+        search_fixture(dir);
+    });
+    settle("Browse", || ui.apps.browse_group.is_visible());
+    let row = rows(&ui.apps.browse_list)
+        .into_iter()
+        .find(|r| r.widget_name() == "category-Game")
+        .expect("Games");
+    assert_eq!(row.title(), "Games");
+    row.emit_activate();
+    settle("the category page", || {
+        ui.apps
+            .category_page
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.pending.get() == 0)
+    });
+    let cp = ui.apps.category_page.borrow().clone().unwrap();
+    assert_eq!(
+        rows(&cp.list)
+            .iter()
+            .map(|r| (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "Moonlight".to_string(),
+                "NixOS · Flatpak · About Moonlight".to_string()
+            ),
+            (
+                "Steam".to_string(),
+                "NixOS (set up by Gimbal) · Flatpak · About Steam".to_string()
+            ),
+        ]
+    );
+    // An app's page from here, then back to the category, then the list.
+    rows(&cp.list)[1].emit_activate();
+    let ap = page_open(&ui);
+    assert_eq!(ap.app.borrow().name, "Steam");
+    ui.apps.nav.pop();
+    settle("the category again", || {
+        ui.apps.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("category")
+    });
+    assert!(ui.apps.app_page.borrow().is_none());
+    back(&ui);
+    assert!(ui.apps.category_page.borrow().is_none());
 }

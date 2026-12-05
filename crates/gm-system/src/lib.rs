@@ -7,8 +7,10 @@
 pub mod appimage;
 pub mod appimage_update;
 pub mod assistant;
+pub mod desktop;
 pub mod flatpak;
 pub mod sandbox;
+pub mod screenshots;
 
 pub use appimage::{AppImagePreview, inspect_appimage, is_appimage};
 

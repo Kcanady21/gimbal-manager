@@ -95,7 +95,7 @@ pub fn parse_list(text: &str) -> Vec<Installed> {
 }
 
 /// An available update, from `flatpak remote-ls --updates`.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Update {
     pub id: String,
     pub version: String,

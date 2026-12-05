@@ -5,10 +5,16 @@
 //! gimbal-nix's hand list says so, or when its homepage *and* its name agree
 //! with exactly one NixOS package (F12). Never on the name alone. An app
 //! that needs system setup (Steam, Docker) is offered through its Gimbal
-//! recipe as its NixOS kind, when Gimbal has one. No I/O.
+//! recipe as its NixOS kind, when Gimbal has one.
+//!
+//! P5c (gimbal-manager-prompts/P5c-one-page-per-app.md) adds the installed
+//! side: imported `.deb`s and AppImages join the app their hand-list
+//! attribute names (G3), installed things are grouped one row per app
+//! (G12), and apps are browsed by category (G13). No I/O.
 
 use std::collections::HashMap;
 
+use crate::apps::Apps;
 use crate::catalog::CatalogApp;
 use crate::nixindex::Index;
 use crate::packages::{Package, PackageList};
@@ -21,6 +27,10 @@ pub struct NixKind {
     pub version: String,
     pub description: String,
     pub unfree: bool,
+    /// From the NixOS package list, when it has the attribute.
+    pub homepage: String,
+    pub pname: String,
+    pub main_program: String,
 }
 
 /// An app's NixOS kind when it's a Gimbal recipe (system setup, not just a
@@ -43,7 +53,7 @@ pub enum Matched {
 }
 
 /// One app in the search, with the kinds it comes in.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct App {
     pub name: String,
     pub summary: String,
@@ -52,6 +62,11 @@ pub struct App {
     /// The recipe, in place of `nix`, for an app that needs system setup.
     pub recipe: Option<RecipeKind>,
     pub matched: Option<Matched>,
+    /// Installed only (G3, G4): the imported `.deb`'s and AppImage's ids in
+    /// `apps.json`, and an install command's translated packages.
+    pub deb: Option<String>,
+    pub appimage: Option<String>,
+    pub translated: Option<String>,
 }
 
 impl App {
@@ -68,6 +83,134 @@ impl App {
             kinds.push("Flatpak");
         }
         kinds.join(" · ")
+    }
+}
+
+/// One thing installed, by kind and its id in `apps.json` or Flatpak.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Thing {
+    Deb(String),
+    Nix(String),
+    Recipe(String),
+    Translated(String),
+    AppImage(String),
+    Flatpak(String),
+}
+
+/// Everything installed: `apps.json` and Flatpak's list.
+#[derive(Debug, Clone, Copy)]
+pub struct Have<'a> {
+    pub apps: &'a Apps,
+    pub flatpaks: &'a [crate::flatpak::Installed],
+}
+
+impl Have<'_> {
+    /// Every installed thing, in the list's order: `.deb`s, NixOS apps,
+    /// recipes, install commands' packages, AppImages, Flatpaks.
+    pub fn things(&self) -> Vec<Thing> {
+        let a = self.apps;
+        a.debs
+            .iter()
+            .map(|d| Thing::Deb(d.id.clone()))
+            .chain(a.nixpkgs.iter().map(|n| Thing::Nix(n.attr.clone())))
+            .chain(a.recipes.iter().map(|r| Thing::Recipe(r.id.clone())))
+            .chain(a.translated.iter().map(|t| Thing::Translated(t.id.clone())))
+            .chain(a.appimages.iter().map(|i| Thing::AppImage(i.id.clone())))
+            .chain(self.flatpaks.iter().map(|f| Thing::Flatpak(f.id.clone())))
+            .collect()
+    }
+
+    pub fn flatpak(&self, id: &str) -> Option<&crate::flatpak::Installed> {
+        self.flatpaks.iter().find(|f| f.id == id)
+    }
+
+    /// Whether this app's thing of each kind is installed.
+    pub fn has(&self, thing: &Thing) -> bool {
+        let a = self.apps;
+        match thing {
+            Thing::Deb(id) => a.deb(id).is_some(),
+            Thing::Nix(attr) => a.nix(attr).is_some(),
+            Thing::Recipe(id) => a.recipe(id).is_some(),
+            Thing::Translated(id) => a.translated(id).is_some(),
+            Thing::AppImage(id) => a.appimage(id).is_some(),
+            Thing::Flatpak(id) => self.flatpak(id).is_some(),
+        }
+    }
+}
+
+/// An installed app: the app, and its things that are installed (G12).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstalledApp {
+    pub app: App,
+    pub things: Vec<Thing>,
+}
+
+/// Browsing (G13): Flathub's main categories, in plain words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
+    AudioVideo,
+    Development,
+    Education,
+    Game,
+    Graphics,
+    Network,
+    Office,
+    Science,
+    System,
+    Utility,
+}
+
+impl Category {
+    pub const ALL: [Category; 10] = [
+        Category::AudioVideo,
+        Category::Development,
+        Category::Education,
+        Category::Game,
+        Category::Graphics,
+        Category::Network,
+        Category::Office,
+        Category::Science,
+        Category::System,
+        Category::Utility,
+    ];
+
+    /// The freedesktop main category.
+    pub fn key(self) -> &'static str {
+        match self {
+            Category::AudioVideo => "AudioVideo",
+            Category::Development => "Development",
+            Category::Education => "Education",
+            Category::Game => "Game",
+            Category::Graphics => "Graphics",
+            Category::Network => "Network",
+            Category::Office => "Office",
+            Category::Science => "Science",
+            Category::System => "System",
+            Category::Utility => "Utility",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Category::AudioVideo => "Audio & Video",
+            Category::Development => "Development",
+            Category::Education => "Education",
+            Category::Game => "Games",
+            Category::Graphics => "Graphics & Photos",
+            Category::Network => "Internet & Chat",
+            Category::Office => "Office",
+            Category::Science => "Science",
+            Category::System => "System",
+            Category::Utility => "Utilities",
+        }
+    }
+
+    /// Whether an app with these categories belongs here. `Audio` and
+    /// `Video` alone count as Audio & Video.
+    pub fn has(self, categories: &[String]) -> bool {
+        categories.iter().any(|c| {
+            c == self.key() || (self == Category::AudioVideo && (c == "Audio" || c == "Video"))
+        })
     }
 }
 
@@ -121,7 +264,25 @@ pub struct SearchIndex {
     package_keys: Vec<(String, String)>,
     by_flatpak: HashMap<String, usize>,
     by_attr: HashMap<String, usize>,
+    by_recipe: HashMap<String, usize>,
+    /// Hand lists (G3): `.deb` package name and AppImage key -> attribute.
+    deb_attr: HashMap<String, String>,
+    appimage_attr: HashMap<String, String>,
     needs_setup: Vec<String>,
+}
+
+/// A NixOS kind from the package list.
+pub fn nix_kind(p: &Package) -> NixKind {
+    NixKind {
+        attr: p.attr.clone(),
+        name: p.pname.clone(),
+        version: p.version.clone(),
+        description: p.description.clone(),
+        unfree: p.unfree,
+        homepage: p.homepage.clone(),
+        pname: p.pname.clone(),
+        main_program: p.main_program.clone(),
+    }
 }
 
 /// Lowercase, with common accents taken off: "Café" and "cafe" match.
@@ -187,19 +348,19 @@ impl SearchIndex {
     pub fn build(catalog: &[CatalogApp], index: &Index, packages: &PackageList) -> SearchIndex {
         let needs_setup = index.needs_setup.clone();
         let setup = |attr: &str| needs_setup.iter().any(|a| a == attr);
-        let nix_of_package = |p: &Package| NixKind {
-            attr: p.attr.clone(),
-            name: p.pname.clone(),
-            version: p.version.clone(),
-            description: p.description.clone(),
-            unfree: p.unfree,
-        };
-        let nix_of_entry = |e: &crate::nixindex::Entry| NixKind {
-            attr: e.attr.clone(),
-            name: e.name.clone(),
-            version: e.version.clone(),
-            description: e.description.clone(),
-            unfree: e.unfree,
+        let nix_of_package = |p: &Package| nix_kind(p);
+        let nix_of_entry = |e: &crate::nixindex::Entry| {
+            let p = packages.get(&e.attr);
+            NixKind {
+                attr: e.attr.clone(),
+                name: e.name.clone(),
+                version: e.version.clone(),
+                description: e.description.clone(),
+                unfree: e.unfree,
+                homepage: p.map(|p| p.homepage.clone()).unwrap_or_default(),
+                pname: p.map(|p| p.pname.clone()).unwrap_or_default(),
+                main_program: p.map(|p| p.main_program.clone()).unwrap_or_default(),
+            }
         };
         // Homepage -> packages, for the automatic rule.
         let mut by_homepage: HashMap<String, Vec<&Package>> = HashMap::new();
@@ -229,9 +390,9 @@ impl SearchIndex {
                     name: app.name.clone(),
                     summary: app.summary.clone(),
                     flatpak: Some(app.clone()),
-                    nix: None,
                     recipe: Some(recipe_kind(id, r)),
                     matched: Some(Matched::HandList),
+                    ..App::default()
                 });
                 continue;
             }
@@ -263,8 +424,8 @@ impl SearchIndex {
                 summary: app.summary.clone(),
                 flatpak: Some(app.clone()),
                 nix,
-                recipe: None,
                 matched,
+                ..App::default()
             });
         }
         // Recipes without a Flatpak in the catalog: their own entries.
@@ -279,10 +440,8 @@ impl SearchIndex {
             .map(|(id, r)| App {
                 name: r.name.clone(),
                 summary: r.summary.clone(),
-                flatpak: None,
-                nix: None,
                 recipe: Some(recipe_kind(id, r)),
-                matched: None,
+                ..App::default()
             })
             .collect();
         apps.extend(standalone);
@@ -303,10 +462,8 @@ impl SearchIndex {
             apps.push(App {
                 name: e.name.clone(),
                 summary: e.description.clone(),
-                flatpak: None,
                 nix: Some(nix_of_entry(e)),
-                recipe: None,
-                matched: None,
+                ..App::default()
             });
         }
 
@@ -344,6 +501,21 @@ impl SearchIndex {
             .enumerate()
             .filter_map(|(i, a)| a.nix.as_ref().map(|n| (n.attr.clone(), i)))
             .collect();
+        let by_recipe = apps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| a.recipe.as_ref().map(|r| (r.id.clone(), i)))
+            .collect();
+        let deb_attr = index
+            .apps
+            .iter()
+            .map(|(k, e)| (k.clone(), e.attr.clone()))
+            .collect();
+        let appimage_attr = index
+            .appimages
+            .iter()
+            .map(|(k, e)| (k.clone(), e.attr.clone()))
+            .collect();
         let packages: Vec<Package> = packages
             .packages
             .iter()
@@ -366,6 +538,9 @@ impl SearchIndex {
             package_keys,
             by_flatpak,
             by_attr,
+            by_recipe,
+            deb_attr,
+            appimage_attr,
             needs_setup,
         }
     }
@@ -391,9 +566,252 @@ impl SearchIndex {
 
     /// The app a recipe stands for.
     pub fn for_recipe(&self, id: &str) -> Option<&App> {
-        self.apps
+        self.by_recipe.get(id).map(|i| &self.apps[*i])
+    }
+
+    /// A NixOS package from the list, by attribute (not just the apps).
+    pub fn package(&self, attr: &str) -> Option<&Package> {
+        self.packages
+            .binary_search_by(|p| p.attr.as_str().cmp(attr))
+            .ok()
+            .map(|i| &self.packages[i])
+    }
+
+    /// The app a NixOS package belongs to: its index app, else one made from
+    /// the package ("More from NixOS").
+    pub fn app_for_package(&self, p: &Package) -> App {
+        self.for_attr(&p.attr).cloned().unwrap_or_else(|| App {
+            name: p.pname.clone(),
+            summary: p.description.clone(),
+            nix: Some(nix_kind(p)),
+            ..App::default()
+        })
+    }
+
+    /// The index app an installed thing belongs to (G3): by its id, or for
+    /// an import, by the attribute its hand-list entry names.
+    fn index_of(&self, thing: &Thing, have: &Have<'_>) -> Option<usize> {
+        match thing {
+            Thing::Nix(attr) => self.by_attr.get(attr).copied(),
+            Thing::Recipe(id) => self.by_recipe.get(id).copied(),
+            Thing::Flatpak(id) => self.by_flatpak.get(id).copied(),
+            Thing::Deb(id) => self
+                .deb_attr
+                .get(id)
+                .and_then(|attr| self.by_attr.get(attr).copied()),
+            Thing::AppImage(id) => {
+                let name = have
+                    .apps
+                    .appimage(id)
+                    .map(|a| a.name.to_lowercase())
+                    .unwrap_or_default();
+                self.appimage_attr
+                    .get(id)
+                    .or_else(|| self.appimage_attr.get(&name))
+                    .and_then(|attr| self.by_attr.get(attr).copied())
+            }
+            Thing::Translated(_) => None,
+        }
+    }
+
+    /// An app for an installed thing no index app covers, from its record.
+    fn app_from_record(&self, thing: &Thing, have: &Have<'_>) -> App {
+        let a = have.apps;
+        match thing {
+            Thing::Nix(attr) => {
+                let record = a.nix(attr);
+                let name = record.map(|n| n.name.clone()).unwrap_or(attr.clone());
+                let mut nix = match self.package(attr) {
+                    Some(p) => nix_kind(p),
+                    None => NixKind {
+                        attr: attr.clone(),
+                        name: name.clone(),
+                        version: record.map(|n| n.version.clone()).unwrap_or_default(),
+                        description: String::new(),
+                        unfree: record.is_some_and(|n| n.unfree),
+                        homepage: String::new(),
+                        pname: record.map(|n| n.pname.clone()).unwrap_or_default(),
+                        main_program: String::new(),
+                    },
+                };
+                nix.name = name.clone();
+                App {
+                    name,
+                    summary: nix.description.clone(),
+                    nix: Some(nix),
+                    ..App::default()
+                }
+            }
+            Thing::Recipe(id) => {
+                let name = a.recipe(id).map(|r| r.name.clone()).unwrap_or(id.clone());
+                App {
+                    name: name.clone(),
+                    recipe: Some(RecipeKind {
+                        id: id.clone(),
+                        name,
+                        summary: String::new(),
+                        changes: Vec::new(),
+                    }),
+                    ..App::default()
+                }
+            }
+            Thing::Deb(id) => {
+                let d = a.deb(id);
+                App {
+                    name: d
+                        .map(|d| d.summary.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(id.clone()),
+                    ..App::default()
+                }
+            }
+            Thing::AppImage(id) => {
+                let i = a.appimage(id);
+                App {
+                    name: i.map(|i| i.name.clone()).unwrap_or(id.clone()),
+                    summary: i.map(|i| i.summary.clone()).unwrap_or_default(),
+                    ..App::default()
+                }
+            }
+            Thing::Translated(id) => App {
+                name: a
+                    .translated(id)
+                    .map(|t| format!("Packages for {}", t.name))
+                    .unwrap_or(id.clone()),
+                ..App::default()
+            },
+            Thing::Flatpak(id) => {
+                let f = have.flatpak(id);
+                App {
+                    name: f
+                        .map(|f| f.display_name().to_string())
+                        .unwrap_or(id.clone()),
+                    flatpak: Some(CatalogApp {
+                        id: id.clone(),
+                        name: f.map(|f| f.name.clone()).unwrap_or_default(),
+                        version: f.map(|f| f.version.clone()).unwrap_or_default(),
+                        branch: f.map(|f| f.branch.clone()).unwrap_or("stable".into()),
+                        ..CatalogApp::default()
+                    }),
+                    ..App::default()
+                }
+            }
+        }
+    }
+
+    /// Adds an app's installed imports (G3): a `.deb` or AppImage whose
+    /// hand-list attribute is this app's NixOS one.
+    pub fn with_imports(&self, mut app: App, have: &Have<'_>) -> App {
+        let Some(attr) = app.nix.as_ref().map(|n| n.attr.clone()) else {
+            return app;
+        };
+        if app.deb.is_none() {
+            app.deb = have
+                .apps
+                .debs
+                .iter()
+                .find(|d| self.deb_attr.get(&d.id) == Some(&attr))
+                .map(|d| d.id.clone());
+        }
+        if app.appimage.is_none() {
+            app.appimage = have
+                .apps
+                .appimages
+                .iter()
+                .find(|i| {
+                    self.appimage_attr
+                        .get(&i.id)
+                        .or_else(|| self.appimage_attr.get(&i.name.to_lowercase()))
+                        == Some(&attr)
+                })
+                .map(|i| i.id.clone());
+        }
+        app
+    }
+
+    /// The installed apps, one per app (G12): things that are the same app
+    /// (F12, G3) together, A-Z by name.
+    pub fn installed_apps(&self, have: &Have<'_>) -> Vec<InstalledApp> {
+        let mut by_index: HashMap<usize, usize> = HashMap::new();
+        let mut out: Vec<InstalledApp> = Vec::new();
+        for thing in have.things() {
+            match self.index_of(&thing, have) {
+                Some(i) => match by_index.get(&i) {
+                    Some(&at) => out[at].things.push(thing),
+                    None => {
+                        by_index.insert(i, out.len());
+                        out.push(InstalledApp {
+                            app: self.apps[i].clone(),
+                            things: vec![thing],
+                        });
+                    }
+                },
+                None => out.push(InstalledApp {
+                    app: self.app_from_record(&thing, have),
+                    things: vec![thing],
+                }),
+            }
+        }
+        for item in &mut out {
+            for thing in &item.things {
+                match thing {
+                    Thing::Deb(id) => item.app.deb = Some(id.clone()),
+                    Thing::AppImage(id) => item.app.appimage = Some(id.clone()),
+                    Thing::Translated(id) => item.app.translated = Some(id.clone()),
+                    _ => {}
+                }
+            }
+        }
+        out.sort_by_cached_key(|i| fold(&i.app.name));
+        out
+    }
+
+    /// The installed app an installed thing belongs to.
+    pub fn installed_app(&self, thing: &Thing, have: &Have<'_>) -> Option<InstalledApp> {
+        self.installed_apps(have)
+            .into_iter()
+            .find(|i| i.things.contains(thing))
+    }
+
+    /// One category's apps (G13): one row per app, apps whose developer
+    /// Flathub verified first, then A-Z. NixOS-only apps have no
+    /// categories, so they come only through a Flatpak twin.
+    pub fn for_category(&self, category: Category, installed: Installed<'_>) -> Vec<Hit> {
+        let mut found: Vec<(bool, &str, usize)> = self
+            .apps
             .iter()
-            .find(|a| a.recipe.as_ref().is_some_and(|r| r.id == id))
+            .enumerate()
+            .filter_map(|(i, a)| {
+                let f = a.flatpak.as_ref()?;
+                category
+                    .has(&f.categories)
+                    .then_some((!f.verified, self.keys[i].name.as_str(), i))
+            })
+            .collect();
+        found.sort();
+        found
+            .into_iter()
+            .map(|(_, _, i)| self.hit(i, installed))
+            .collect()
+    }
+
+    fn hit(&self, i: usize, installed: Installed<'_>) -> Hit {
+        let app = self.apps[i].clone();
+        Hit {
+            nix_installed: app
+                .nix
+                .as_ref()
+                .is_some_and(|n| installed.nix.contains(&n.attr))
+                || app
+                    .recipe
+                    .as_ref()
+                    .is_some_and(|r| installed.recipes.contains(&r.id)),
+            flatpak_installed: app
+                .flatpak
+                .as_ref()
+                .is_some_and(|f| installed.flatpak.contains(&f.id)),
+            app,
+        }
     }
 
     /// Whether search keeps this attribute out (it needs system setup).
@@ -441,24 +859,7 @@ impl SearchIndex {
         let apps: Vec<Hit> = ranked
             .iter()
             .take(MAX_APPS)
-            .map(|&(_, _, i)| {
-                let app = self.apps[i].clone();
-                Hit {
-                    nix_installed: app
-                        .nix
-                        .as_ref()
-                        .is_some_and(|n| installed.nix.contains(&n.attr))
-                        || app
-                            .recipe
-                            .as_ref()
-                            .is_some_and(|r| installed.recipes.contains(&r.id)),
-                    flatpak_installed: app
-                        .flatpak
-                        .as_ref()
-                        .is_some_and(|f| installed.flatpak.contains(&f.id)),
-                    app,
-                }
-            })
+            .map(|&(_, _, i)| self.hit(i, installed))
             .collect();
 
         // Other NixOS packages: not an app above, nor any app in the index
@@ -697,6 +1098,169 @@ mod tests {
         // Exact names first among packages.
         let r = s.query("krita", Installed::default());
         assert_eq!(r.more_from_nixos[0].attr, "krita");
+    }
+
+    #[test]
+    fn installed_things_are_one_row_per_app() {
+        use crate::apps::{AppImageApp, Apps, DebApp, NixApp, TranslatedApp};
+        use crate::flatpak::{Installation, Installed as Flatpak};
+        let catalog = vec![CatalogApp {
+            id: "us.zoom.Zoom".into(),
+            name: "Zoom".into(),
+            homepage: "https://zoom.us".into(),
+            branch: "stable".into(),
+            categories: vec!["Network".into()],
+            ..CatalogApp::default()
+        }];
+        let index: Index = serde_json::from_str(
+            r#"{"apps":{"zoom":{"attr":"zoom-us","name":"Zoom","version":"6.4"},
+                        "fake-zoom":{"attr":"not-zoom","name":"Zoom","version":"1"}},
+                "appimages":{"zoom":{"attr":"zoom-us","name":"Zoom","version":"6.4"}},
+                "flathub":{"us.zoom.Zoom":{"attr":"zoom-us","name":"Zoom","version":"6.4"}}}"#,
+        )
+        .unwrap();
+        let s = SearchIndex::build(&catalog, &index, &PackageList::parse(None));
+        let deb = |id: &str, summary: &str| DebApp {
+            id: id.into(),
+            summary: summary.into(),
+            version: "1".into(),
+            ..DebApp::default()
+        };
+        let apps = Apps {
+            debs: vec![deb("zoom", "Zoom"), deb("zoom-copy", "Zoom")],
+            nixpkgs: vec![NixApp {
+                attr: "hello".into(),
+                name: "hello".into(),
+                version: "2.12".into(),
+                ..NixApp::default()
+            }],
+            translated: vec![TranslatedApp {
+                id: "command-ollama".into(),
+                name: "Ollama".into(),
+                instead_of: String::new(),
+                debs: vec!["curl".into()],
+                packages: vec![],
+                libraries: vec![],
+            }],
+            appimages: vec![AppImageApp {
+                id: "zoom.appimage.id".into(),
+                name: "ZOOM".into(),
+                version: "6.3".into(),
+                publisher: String::new(),
+                summary: String::new(),
+                file: String::new(),
+                sha256: String::new(),
+                size: 0,
+                url: None,
+                update_info: None,
+            }],
+            ..Apps::default()
+        };
+        let flatpaks = [Flatpak {
+            id: "us.zoom.Zoom".into(),
+            name: "Zoom".into(),
+            version: "6.4".into(),
+            branch: "stable".into(),
+            arch: "x86_64".into(),
+            origin: "flathub".into(),
+            installation: Installation::System,
+        }];
+        let have = Have {
+            apps: &apps,
+            flatpaks: &flatpaks,
+        };
+        let rows: Vec<(String, Vec<Thing>)> = s
+            .installed_apps(&have)
+            .into_iter()
+            .map(|i| (i.app.name, i.things))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("hello".to_string(), vec![Thing::Nix("hello".into())]),
+                (
+                    "Packages for Ollama".to_string(),
+                    vec![Thing::Translated("command-ollama".into())]
+                ),
+                (
+                    "Zoom".to_string(),
+                    vec![
+                        Thing::Deb("zoom".into()),
+                        Thing::AppImage("zoom.appimage.id".into()),
+                        Thing::Flatpak("us.zoom.Zoom".into())
+                    ]
+                ),
+                // The same name, but its package isn't on the hand list: its
+                // own row (never merged on the name alone).
+                ("Zoom".to_string(), vec![Thing::Deb("zoom-copy".into())]),
+            ]
+        );
+        let zoom = s
+            .installed_app(&Thing::Flatpak("us.zoom.Zoom".into()), &have)
+            .unwrap()
+            .app;
+        assert_eq!(zoom.deb.as_deref(), Some("zoom"));
+        assert_eq!(
+            zoom.appimage.as_deref(),
+            Some("zoom.appimage.id"),
+            "by its lowercased name"
+        );
+        // A search result gets its imports the same way.
+        let found = s.with_imports(s.for_attr("zoom-us").unwrap().clone(), &have);
+        assert_eq!(found.deb.as_deref(), Some("zoom"));
+        // Nothing installed: nothing joins.
+        let empty = Apps::default();
+        let none = Have {
+            apps: &empty,
+            flatpaks: &[],
+        };
+        assert!(s.installed_apps(&none).is_empty());
+        assert_eq!(
+            s.with_imports(s.for_attr("zoom-us").unwrap().clone(), &none)
+                .deb,
+            None
+        );
+    }
+
+    #[test]
+    fn categories_list_verified_developers_first_then_a_to_z() {
+        let app = |id: &str, name: &str, verified: bool, cats: &[&str]| CatalogApp {
+            id: id.into(),
+            name: name.into(),
+            verified,
+            branch: "stable".into(),
+            categories: cats.iter().map(|c| c.to_string()).collect(),
+            ..CatalogApp::default()
+        };
+        let catalog = vec![
+            app("org.a.Zed", "Zed Player", true, &["AudioVideo", "Player"]),
+            app("org.a.Amp", "amp", false, &["Audio"]),
+            app("org.a.Bee", "Bee", true, &["Video"]),
+            app("org.a.Calc", "Calc", true, &["Office"]),
+            app("org.kde.okular", "Okular", false, &["Graphics", "Office"]),
+        ];
+        let index: Index = serde_json::from_str(
+            r#"{"flathub":{"org.kde.okular":{"attr":"kdePackages.okular","name":"Okular","version":"1"}}}"#,
+        )
+        .unwrap();
+        let s = SearchIndex::build(&catalog, &index, &PackageList::parse(None));
+        let names = |c: Category| -> Vec<String> {
+            s.for_category(c, Installed::default())
+                .into_iter()
+                .map(|h| h.app.name)
+                .collect()
+        };
+        assert_eq!(names(Category::AudioVideo), ["Bee", "Zed Player", "amp"]);
+        assert_eq!(names(Category::Office), ["Calc", "Okular"]);
+        let office = s.for_category(Category::Office, Installed::default());
+        assert_eq!(
+            office[1].app.kinds(),
+            "NixOS · Flatpak",
+            "one row, both kinds"
+        );
+        assert!(names(Category::Game).is_empty());
+        assert_eq!(Category::Network.title(), "Internet & Chat");
+        assert_eq!(Category::ALL.len(), 10);
     }
 
     #[test]

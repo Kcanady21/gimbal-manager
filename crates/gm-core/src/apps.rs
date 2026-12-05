@@ -25,7 +25,7 @@ pub enum Mode {
 }
 
 /// One app imported from a `.deb`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebApp {
     /// The `.deb`'s `Package:` name; also the app's id here.
@@ -353,6 +353,16 @@ impl Apps {
             self.recipes.remove(i);
         }
         Some(before)
+    }
+}
+
+/// "Anthropic PBC <support@anthropic.com>" -> "Anthropic PBC".
+pub fn publisher(maintainer: &str) -> String {
+    let name = maintainer.split('<').next().unwrap_or(maintainer).trim();
+    if name.is_empty() {
+        "an unknown publisher".into()
+    } else {
+        name.to_string()
     }
 }
 

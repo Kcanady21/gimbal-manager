@@ -14,6 +14,7 @@ pub mod flatpak;
 pub mod homeapps;
 pub mod nixindex;
 pub mod packages;
+pub mod page;
 pub mod sandbox;
 pub mod search;
 pub mod settings;
