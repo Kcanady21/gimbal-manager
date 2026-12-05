@@ -1950,7 +1950,12 @@ fn search_shows_each_app_once_and_installs_the_nixos_version_first() {
     let n = apps.nix("moonlight-qt").unwrap();
     assert_eq!(n.instead_of, "com.moonlight_stream.Moonlight");
 
-    // Installed now: the result says so, and opening it doesn't install again.
+    // Installed now: the open results say so without searching again.
+    settle("the open result to follow", || {
+        rows(&ui.apps.search.results)
+            .first()
+            .is_some_and(|r| find_label(r.upcast_ref(), "Installed"))
+    });
     search(&ui, "moonlight");
     settle("the redraw", || {
         rows(&ui.apps.search.results)

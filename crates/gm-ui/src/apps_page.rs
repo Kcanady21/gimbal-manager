@@ -472,6 +472,11 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
     page.list.set_visible(any);
     page.empty.set_visible(!any);
     crate::sandbox_ui::refresh_home(page);
+    // Open results follow what's installed (found in the build VM: a
+    // result stayed without "Installed" after its install).
+    if !page.search.entry.text().trim().is_empty() {
+        crate::search_ui::show(page);
+    }
 }
 
 /// "Anthropic PBC <support@anthropic.com>" -> "Anthropic PBC".
