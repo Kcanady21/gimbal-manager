@@ -11,6 +11,7 @@
 //! gm-apps install-recipe ID [INSTEAD-OF]
 //! gm-apps install-translated ID NAME DEB...
 //! gm-apps install-attrs ID NAME ATTR...   (nixpkgs attributes, checked)
+//! gm-apps install-libraries ID NAME ATTR... (their libraries for nix-ld)
 //! gm-apps remove ID
 //! gm-apps set-deb-mode ID fhs|patch      (compatibility or normal mode, P5f)
 //! gm-apps apply
@@ -117,6 +118,11 @@ async fn run(args: Vec<String>) -> Result<bool, String> {
             client
                 .install_translated(&app(id, name, vec![], attrs), show)
                 .await?
+        }
+        ["install-libraries", id, name, attrs @ ..] => {
+            let mut a = app(id, name, vec![], vec![]);
+            a.libraries = attrs.iter().map(|d| d.to_string()).collect();
+            client.install_translated(&a, show).await?
         }
         ["install-translated", id, name, debs @ ..] => {
             let debs: Vec<String> = debs.iter().map(|d| d.to_string()).collect();

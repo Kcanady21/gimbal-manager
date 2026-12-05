@@ -8,6 +8,7 @@ pub mod appimage_update;
 pub mod apps;
 pub mod assistant;
 pub mod catalog;
+pub mod choices;
 pub mod command;
 pub mod deb;
 pub mod deb_update;

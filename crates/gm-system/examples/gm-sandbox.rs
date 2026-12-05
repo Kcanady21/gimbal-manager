@@ -5,9 +5,13 @@
 //! gm-sandbox [--distro ubuntu] [--install] COMMAND
 //! gm-sandbox list
 //! gm-sandbox remove ID
+//! gm-sandbox choose LINE KIND=VALUE...   (save a choice, P6c3c; KIND is
+//!                                         package, library or recipe)
+//! gm-sandbox choices
+//! gm-sandbox forget LINE
 //!
 //! The recorded system lines are translated with gimbal-nix's index
-//! (GM_SANDBOX_INDEX, default the system's own).
+//! (GM_SANDBOX_INDEX, default the system's own) and the saved choices.
 //!
 //! GM_SANDBOX_ROOT=DIR puts the home folder, the record and the runs under
 //! DIR (DIR/home must exist); without it they're the user's own.
@@ -53,6 +57,67 @@ fn main() -> ExitCode {
                 println!("found: {name} ({file})");
             }
             return ExitCode::SUCCESS;
+        }
+        Some("choose") if args.len() > 2 => {
+            use gm_core::choices::{Choice, Kind, Pick};
+            let mut picks = Vec::new();
+            for a in &args[2..] {
+                let (kind, value) = a.split_once('=').unwrap_or(("", a));
+                let kind = match kind {
+                    "package" => Kind::Package,
+                    "library" => Kind::Library,
+                    "recipe" => Kind::Recipe,
+                    _ => {
+                        eprintln!("KIND=VALUE, with KIND package, library or recipe");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                picks.push(Pick::new(kind, value));
+            }
+            let result = sb::read_choices(&places).and_then(|mut all| {
+                all.upsert(Choice {
+                    line: args[1].clone(),
+                    picks,
+                    from: String::new(),
+                    saved: sb::today(),
+                });
+                sb::write_choices(&places, &all)
+            });
+            return match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("choices") => {
+            for c in sb::read_choices(&places).unwrap_or_default().choices {
+                println!(
+                    "{} <- {} (key: {}; {})",
+                    gm_core::choices::describe(&c.picks),
+                    c.line,
+                    c.key(),
+                    c.saved
+                );
+            }
+            return ExitCode::SUCCESS;
+        }
+        Some("forget") if args.len() == 2 => {
+            let result = sb::read_choices(&places).and_then(|mut all| {
+                let gone = all.forget(&args[1]).is_some();
+                sb::write_choices(&places, &all).map(|()| gone)
+            });
+            return match result {
+                Ok(gone) => {
+                    println!("{}", if gone { "forgotten" } else { "no such choice" });
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some("remove") if args.len() == 2 => {
             return match sb::remove(&places, &args[1]) {
@@ -162,7 +227,10 @@ fn main() -> ExitCode {
         std::env::var("GM_SANDBOX_INDEX").unwrap_or_else(|_| gm_core::nixindex::PATH.to_string());
     let index =
         gm_core::nixindex::Index::parse(std::fs::read_to_string(index_path).ok().as_deref());
-    for (line, verdict) in gm_core::translate::translate(&r.system_lines, &index).lines {
+    let choices = sb::read_choices(&places).unwrap_or_default();
+    for (line, verdict) in
+        gm_core::translate::translate_with(&r.system_lines, &index, &choices).lines
+    {
         println!("translated: {verdict:?} <- {line}");
     }
     let mut ok = true;

@@ -162,6 +162,10 @@ pub struct AppsPage {
     pub found_group: adw::PreferencesGroup,
     pub found_list: gtk::ListBox,
     pub remove_home: RefCell<Option<adw::AlertDialog>>,
+    /// Saved choices (P6c3c): the Choose… dialog of an open review, and
+    /// the Library's list of saved choices.
+    pub choose: RefCell<Option<Rc<crate::sandbox_ui::ChooseForm>>>,
+    pub choices_dialog: RefCell<Option<adw::AlertDialog>>,
     /// Flatpak (P5b): the command, what it says is installed, the updates
     /// waiting, Flathub's catalog, and the monitors that keep the list current.
     pub flatpak: gm_system::flatpak::Flatpak,
@@ -379,6 +383,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         found_group,
         found_list,
         remove_home: RefCell::default(),
+        choose: RefCell::default(),
+        choices_dialog: RefCell::default(),
         flatpak,
         flatpaks: RefCell::default(),
         flatpak_updates: RefCell::default(),
@@ -2544,6 +2550,14 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: format!("Set up {name}."),
             }
         }
+        // A package that doesn't build: the tests' way to fail it.
+        Job::Translated(t) if t.packages.iter().any(|p| p == "failsbuild") => Outcome {
+            ok: false,
+            message: format!(
+                "Couldn't install the packages {} needs. Nothing was changed.",
+                t.name
+            ),
+        },
         Job::Translated(t) => {
             apps.upsert_translated(t.clone());
             Outcome {

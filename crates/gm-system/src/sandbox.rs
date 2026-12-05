@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gio::prelude::*;
+use gm_core::choices::Choices;
 use gm_core::homeapps::{self, HomeApp, HomeApps, ShellLines};
 use gm_core::sandbox::{self, Distro, Ending, Entry, EntryKind, Report};
 
@@ -57,6 +58,11 @@ impl Places {
 
     pub fn record_path(&self) -> PathBuf {
         self.data.join(homeapps::FILE_NAME)
+    }
+
+    /// The saved choices (`choices.json`, P6c3c).
+    pub fn choices_path(&self) -> PathBuf {
+        self.data.join(gm_core::choices::FILE_NAME)
     }
 }
 
@@ -670,6 +676,29 @@ fn write_record(places: &Places, apps: &HomeApps) -> Result<(), String> {
     fs::rename(&tmp, places.record_path()).map_err(|e| err("couldn't save Gimbal's list", e))
 }
 
+/// The saved choices (P6c3c). A missing file is an empty list.
+pub fn read_choices(places: &Places) -> Result<Choices, String> {
+    Choices::parse(fs::read_to_string(places.choices_path()).ok().as_deref())
+}
+
+/// Saves the choices: a temporary file, then a rename.
+pub fn write_choices(places: &Places, choices: &Choices) -> Result<(), String> {
+    let what = "couldn't save your choices";
+    fs::create_dir_all(&places.data).map_err(|e| err(what, e))?;
+    let tmp = places.data.join(".choices.json.new");
+    fs::write(&tmp, choices.to_json()).map_err(|e| err(what, e))?;
+    fs::rename(&tmp, places.choices_path()).map_err(|e| err(what, e))
+}
+
+/// Today, `YYYY-MM-DD`, as the records write it.
+pub fn today() -> String {
+    glib::DateTime::now_local()
+        .ok()
+        .and_then(|d| d.format("%F").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
 /// Copies the reviewed results into the real home and records them.
 /// `shell` says which of `report.shell` to add. A failure part-way takes
 /// back what was copied.
@@ -796,11 +825,7 @@ pub fn install(
         id,
         name: name.to_string(),
         command: work.command.clone(),
-        installed: glib::DateTime::now_local()
-            .ok()
-            .and_then(|d| d.format("%F").ok())
-            .map(|s| s.to_string())
-            .unwrap_or_default(),
+        installed: today(),
         files,
         dirs: made_dirs,
         shell: shell_lines,
@@ -947,6 +972,28 @@ mod tests {
         };
         fs::create_dir_all(&p.home).unwrap();
         p
+    }
+
+    #[test]
+    fn saved_choices_are_written_whole_and_read_back() {
+        use gm_core::choices::{Choice, Kind, Pick};
+        let root = scratch("choices");
+        let p = places(&root);
+        assert!(read_choices(&p).unwrap().is_empty(), "no file yet");
+        let mut c = Choices::default();
+        c.upsert(Choice {
+            line: "sudo apt-get install -y libvips42".into(),
+            picks: vec![Pick::new(Kind::Library, "vips")],
+            from: "demo.example/install.sh".into(),
+            saved: today(),
+        });
+        write_choices(&p, &c).unwrap();
+        assert_eq!(read_choices(&p).unwrap(), c);
+        assert!(!p.data.join(".choices.json.new").exists());
+        assert_eq!(today().len(), 10);
+        fs::write(p.choices_path(), "{").unwrap();
+        assert!(read_choices(&p).unwrap_err().contains("can't be read"));
+        let _ = discard_dir(&root);
     }
 
     /// The real thing, when this computer allows bubblewrap sandboxes.

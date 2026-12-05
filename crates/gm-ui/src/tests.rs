@@ -1266,6 +1266,272 @@ fn with_ai_off_the_review_says_nothing_about_it() {
     form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
 
+// ---- Saved choices (P6c3c) ------------------------------------------------
+
+const DEMO_COMMAND: &str = "curl -fsSL https://demo.example/install.sh | bash";
+const NGINX_LINE: &str = "sudo apt-get install -y nginx libfoo1";
+
+fn saved_choices(dir: &std::path::Path) -> gm_core::choices::Choices {
+    gm_system::sandbox::read_choices(&crate::apps_page::Source::Fake(dir.to_path_buf()).places())
+        .unwrap()
+}
+
+fn write_choices(dir: &std::path::Path, choices: &[(&str, Vec<gm_core::choices::Pick>)]) {
+    let mut c = gm_core::choices::Choices::default();
+    for (line, picks) in choices {
+        c.upsert(gm_core::choices::Choice {
+            line: line.to_string(),
+            picks: picks.clone(),
+            from: "demo.example/install.sh".into(),
+            saved: "2026-12-01".into(),
+        });
+    }
+    gm_system::sandbox::write_choices(
+        &crate::apps_page::Source::Fake(dir.to_path_buf()).places(),
+        &c,
+    )
+    .unwrap();
+}
+
+fn pick(kind: gm_core::choices::Kind, value: &str) -> gm_core::choices::Pick {
+    gm_core::choices::Pick::new(kind, value)
+}
+
+#[gtk::test]
+fn an_assistant_pick_is_saved_and_used_again_without_asking() {
+    use gm_core::choices::Kind;
+    let (ui, _, dir) = window_with_apps("choices-saved", "no-device\n");
+    assistant_fixture(&dir, true);
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::Ubuntu);
+    let form = review(&ui);
+    assert!(form.saved.is_empty());
+    form.ask.clone().unwrap().emit_clicked();
+    settle("the suggestions", || !form.suggestions.borrow().is_empty());
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok, "the recipe");
+    settle("the choice to be saved", || !saved_choices(&dir).is_empty());
+    let c = saved_choices(&dir);
+    // Only the recorded line; the assistant's Docker line wasn't recorded.
+    assert_eq!(c.len(), 1);
+    assert_eq!(c.choices[0].line, NGINX_LINE);
+    assert_eq!(
+        c.choices[0].picks,
+        [pick(Kind::Package, "nginx"), pick(Kind::Library, "libfoo")]
+    );
+    assert_eq!(c.choices[0].from, "demo.example/install.sh");
+    settle("the copy", || {
+        ui.apps.note.label().starts_with("Installed demo")
+    });
+
+    // Remove the packages, then run the same command again.
+    crate::apps_page::run(
+        &ui.apps,
+        crate::apps_page::Job::Remove("command-demo".into()),
+    );
+    assert!(finish(&ui).ok);
+    std::fs::remove_file(dir.join("assistant-fake/last-request.txt")).unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::Ubuntu);
+    settle("the second review", || {
+        ui.apps
+            .review
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| !Rc::ptr_eq(f, &form))
+    });
+    let again = review(&ui);
+    assert_eq!(again.saved.len(), 1, "Your choice");
+    assert!(again.saved[0].1.is_active());
+    assert_eq!(
+        again.translation.unknown(),
+        ["sudo mv demo /usr/local/bin/demo"]
+    );
+    assert_eq!(again.unsettled.len(), 1);
+    again.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let apps = gm_system::installed(&dir).unwrap();
+    let t = apps.translated("command-demo").unwrap();
+    assert_eq!(t.packages, ["nginx"]);
+    assert_eq!(t.libraries, ["libfoo"]);
+    assert!(
+        !dir.join("assistant-fake/last-request.txt").exists(),
+        "the assistant wasn't asked"
+    );
+    // Used again: still one choice, with the day it was first chosen.
+    let c2 = saved_choices(&dir);
+    assert_eq!(c2.len(), 1);
+    assert_eq!(c2.choices[0].saved, c.choices[0].saved);
+}
+
+#[gtk::test]
+fn with_ai_off_saved_choices_apply_and_choose_works() {
+    use gm_core::choices::Kind;
+    let (ui, _, dir) = window_with_apps("choices-ai-off", "no-device\n");
+    assistant_fixture(&dir, false);
+    write_choices(
+        &dir,
+        &[(
+            "apt-get install libfoo1 nginx",
+            vec![pick(Kind::Package, "nginx")],
+        )],
+    );
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::Ubuntu);
+    let form = review(&ui);
+    assert!(form.ask.is_none());
+    assert_eq!(form.saved.len(), 1, "matched despite order and sudo");
+    assert_eq!(form.saved[0].0.saved, "2026-12-01");
+    assert_eq!(form.unsettled.len(), 1);
+    assert_vanilla(&ui, "the review with a saved choice");
+
+    // Choose… for the line nothing settles.
+    let u = &form.unsettled[0];
+    assert_eq!(u.line, "sudo mv demo /usr/local/bin/demo");
+    assert!(!u.check.is_visible());
+    u.button.emit_clicked();
+    settle("the Choose dialog", || ui.apps.choose.borrow().is_some());
+    let choose = ui.apps.choose.borrow().clone().unwrap();
+    assert_eq!(choose.entry.text(), "", "no apt packages on this line");
+    assert!(
+        choose.recipes.iter().any(|(id, _)| id == "docker"),
+        "Gimbal's recipes are listed"
+    );
+    choose.entry.set_text("foo");
+    choose.entry.emit_by_name::<()>("activate", &[]);
+    settle("the search", || !choose.found.borrow().is_empty());
+    assert_vanilla(&ui, "the Choose dialog");
+    {
+        let found = choose.found.borrow();
+        assert_eq!(found[0].0, "libfoo");
+        found[0].1.set_active(true);
+        found[0].2.set_selected(1);
+    }
+    choose.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the choice", || !u.picks.borrow().is_empty());
+    assert!(u.check.is_visible() && u.check.is_active());
+    assert_eq!(
+        u.row.subtitle().unwrap(),
+        "Your choice: libfoo (libraries for prebuilt programs)"
+    );
+    assert_eq!(u.button.label().unwrap(), "Change…");
+
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let apps = gm_system::installed(&dir).unwrap();
+    let t = apps.translated("command-demo").unwrap();
+    assert_eq!(t.packages, ["nginx"]);
+    assert_eq!(t.libraries, ["libfoo"]);
+    settle("the choices to be saved", || saved_choices(&dir).len() == 2);
+    let c = saved_choices(&dir);
+    let mv = c.find("sudo mv demo /usr/local/bin/demo").unwrap();
+    assert_eq!(mv.picks, [pick(Kind::Library, "libfoo")]);
+    assert_eq!(c.find(NGINX_LINE).unwrap().saved, "2026-12-01");
+}
+
+#[gtk::test]
+fn a_saved_choice_that_no_longer_checks_goes_back_to_cant_do() {
+    use gm_core::choices::Kind;
+    let (ui, _, dir) = window_with_apps("choices-refused", "no-device\n");
+    assistant_fixture(&dir, false);
+    write_choices(
+        &dir,
+        &[(NGINX_LINE, vec![pick(Kind::Package, "unfreeapp")])],
+    );
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::Ubuntu);
+    let form = review(&ui);
+    assert!(form.saved.is_empty());
+    assert_eq!(form.unsettled.len(), 2);
+    let nginx = form
+        .unsettled
+        .iter()
+        .find(|u| u.line == NGINX_LINE)
+        .unwrap();
+    assert_eq!(
+        nginx.row.subtitle().unwrap(),
+        "Your earlier choice can't be used: unfreeapp-1 isn't free software."
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    assert_eq!(saved_choices(&dir).len(), 1, "kept, not forgotten");
+}
+
+#[gtk::test]
+fn a_failed_install_saves_no_choice() {
+    use gm_core::choices::Kind;
+    let (ui, _, dir) = window_with_apps("choices-failed", "no-device\n");
+    assistant_fixture(&dir, false);
+    let known = dir.join("assistant-fake/known.json");
+    let text = std::fs::read_to_string(&known).unwrap().replacen(
+        '{',
+        r#"{"failsbuild":{"name":"failsbuild-1","free":true,"broken":false},"#,
+        1,
+    );
+    std::fs::write(&known, text).unwrap();
+    std::fs::write(
+        dir.join("assistant-fake/search.json"),
+        r#"{"nginx":[{"attr":"failsbuild","version":"1","description":"Doesn't build"}]}"#,
+    )
+    .unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::Ubuntu);
+    let form = review(&ui);
+    let u = form
+        .unsettled
+        .iter()
+        .find(|u| u.line == NGINX_LINE)
+        .unwrap();
+    u.button.emit_clicked();
+    settle("the Choose dialog", || ui.apps.choose.borrow().is_some());
+    let choose = ui.apps.choose.borrow().clone().unwrap();
+    assert_eq!(choose.entry.text(), "nginx libfoo1", "the line's packages");
+    settle("the search", || !choose.found.borrow().is_empty());
+    choose.found.borrow()[0].1.set_active(true);
+    choose.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the choice", || !u.picks.borrow().is_empty());
+    assert_eq!(u.picks.borrow()[0], pick(Kind::Package, "failsbuild"));
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(!finish(&ui).ok);
+    for _ in 0..20 {
+        glib::MainContext::default().iteration(false);
+    }
+    assert!(saved_choices(&dir).is_empty());
+}
+
+#[gtk::test]
+fn saved_choices_are_listed_in_the_library_and_forgotten() {
+    use gm_core::choices::Kind;
+    let (ui, _, dir) = window_with_apps("choices-forget", "no-device\n");
+    crate::sandbox_ui::refresh_home(&ui.apps);
+    assert!(!ui.apps.home_group.is_visible(), "nothing yet");
+    write_choices(
+        &dir,
+        &[
+            (NGINX_LINE, vec![pick(Kind::Package, "nginx")]),
+            (
+                "sudo apt-get install -y libvips42",
+                vec![pick(Kind::Library, "vips")],
+            ),
+        ],
+    );
+    crate::sandbox_ui::refresh_home(&ui.apps);
+    assert!(ui.apps.home_group.is_visible(), "shown for saved choices");
+    assert_eq!(home_titles(&ui), ["Saved choices (2)"]);
+    rows(&ui.apps.home_list)[0].emit_by_name::<()>("activated", &[]);
+    settle("the list", || ui.apps.choices_dialog.borrow().is_some());
+    let dialog = ui.apps.choices_dialog.borrow().clone().unwrap();
+    assert_vanilla(&ui, "the saved choices");
+    find_button(dialog.upcast_ref(), "forget-choice-1")
+        .unwrap()
+        .emit_clicked();
+    let c = saved_choices(&dir);
+    assert_eq!(c.len(), 1);
+    assert!(c.find("apt-get install libvips42").is_none());
+    assert_eq!(home_titles(&ui), ["Saved choices (1)"]);
+    find_button(dialog.upcast_ref(), "forget-choice-0")
+        .unwrap()
+        .emit_clicked();
+    assert!(saved_choices(&dir).is_empty());
+    assert!(!ui.apps.home_group.is_visible());
+    dialog.emit_by_name::<()>("response", &[&"close"]);
+    assert!(ui.apps.choices_dialog.borrow().is_none());
+}
+
 // ---- Smarter .deb imports (P5f) -------------------------------------------
 
 /// A `.deb` like Proton VPN's: only an apt source and its keyring.

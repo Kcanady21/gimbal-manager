@@ -11,7 +11,7 @@ Kyle owns it and approves every change.
 crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, failure messages,
                     apps.json (schema 1), .deb control parsing, install commands (command,
                     sandbox reports, homeapps = commands.json, translate = recorded lines
-                    -> recipes, assistant = the AI request and answer; agents = D16's
+                    -> recipes, choices = the user's saved choices for lines, P6c3c, assistant = the AI request and answer; agents = D16's
                     registry and settings; deb_update + debver = .deb
                     update checks, P5d; sysupdate = flake.lock, the kernel guard, the prepare's
                     record and the weekly notification's rules, P5e). No GTK, no D-Bus.

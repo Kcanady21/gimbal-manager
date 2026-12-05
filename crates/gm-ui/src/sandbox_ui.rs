@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gm_core::assistant::{self as asst, Action, Candidate, Lookup, Suggestion};
+use gm_core::choices::{self as ch, Choice, Choices, Kind, Pick};
 use gm_core::homeapps::HomeApp;
 use gm_core::sandbox::{Distro, Ending, Report};
 use gm_core::translate::{self, Translation};
@@ -52,6 +53,28 @@ pub struct ReviewForm {
     pub ask_status: gtk::Label,
     pub suggestion_list: gtk::ListBox,
     pub suggestions: RefCell<Vec<Picked>>,
+    /// The lines the user's saved choices settle (P6c3c), each with
+    /// whether to use it this time.
+    pub saved: Vec<(Choice, gtk::CheckButton)>,
+    /// The lines nothing settles yet, each with Choose… (P6c3c, C5).
+    pub unsettled: Vec<Unsettled>,
+}
+
+/// A line under "What Gimbal can't do yet", and what the user chose for it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Unsettled {
+    pub line: String,
+    pub row: adw::ActionRow,
+    pub button: gtk::Button,
+    /// Shown once something is chosen: whether to use it.
+    pub check: gtk::CheckButton,
+    pub picks: RefCell<Vec<Pick>>,
+}
+
+impl Unsettled {
+    fn chosen(&self) -> bool {
+        self.check.is_active() && !self.picks.borrow().is_empty()
+    }
 }
 
 /// One of the assistant's suggestions, after Gimbal checked it.
@@ -75,11 +98,69 @@ impl ReviewForm {
             .collect()
     }
 
+    /// The lines settled with something ticked, as choices to save: saved
+    /// ones used again, ones chosen now, and the assistant's ticked
+    /// recipes, packages and libraries (C1).
+    fn choices(&self, link: &str) -> Vec<Choice> {
+        let today = sb::today();
+        let mut out: Vec<Choice> = Vec::new();
+        let mut add = |line: &str, picks: Vec<Pick>, saved: &str| {
+            if picks.is_empty() {
+                return;
+            }
+            match out.iter_mut().find(|c| c.line == line) {
+                Some(c) => {
+                    for p in picks {
+                        if !c.picks.contains(&p) {
+                            c.picks.push(p);
+                        }
+                    }
+                }
+                None => out.push(Choice {
+                    line: line.to_string(),
+                    picks,
+                    from: link.to_string(),
+                    saved: saved.to_string(),
+                }),
+            }
+        };
+        for (c, check) in &self.saved {
+            if check.is_active() {
+                add(&c.line, c.picks.clone(), &c.saved);
+            }
+        }
+        for u in self.unsettled.iter().filter(|u| u.chosen()) {
+            add(&u.line, u.picks.borrow().clone(), &today);
+        }
+        for p in self.suggestions.borrow().iter() {
+            // Only lines this run recorded and nothing settles.
+            if !p.check.as_ref().is_some_and(|c| c.is_active())
+                || !self.unsettled.iter().any(|u| u.line == p.suggestion.line)
+            {
+                continue;
+            }
+            let kind = match p.suggestion.action {
+                Action::Package => Kind::Package,
+                Action::Library => Kind::Library,
+                Action::Recipe => Kind::Recipe,
+                Action::NotNeeded | Action::Unsupported => continue,
+            };
+            add(
+                &p.suggestion.line,
+                vec![Pick::new(kind, &p.suggestion.value)],
+                &today,
+            );
+        }
+        out
+    }
+
     /// Whether Install has something to do.
     fn any(&self) -> bool {
         self.report.installs_anything()
             || self.recipes.iter().any(|(_, _, c)| c.is_active())
             || self.packages.as_ref().is_some_and(|c| c.is_active())
+            || self.saved.iter().any(|(_, c)| c.is_active())
+            || self.unsettled.iter().any(Unsettled::chosen)
             || self
                 .suggestions
                 .borrow()
@@ -165,7 +246,10 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
                 })
                 .await;
                 match report {
-                    Ok(report) => show_review(&p, work, report),
+                    Ok(report) => {
+                        let saved = check_saved(&p, &report.system_lines).await;
+                        show_review(&p, work, report, saved)
+                    }
                     Err(_) => {
                         sb::discard(&places, &work);
                         set_note(&p, "Reading what the installer did failed.", true);
@@ -295,7 +379,7 @@ fn wants_other_linux(report: &Report) -> bool {
 
 /// The review: what the run did, what Install copies, and what Gimbal
 /// can't do yet.
-pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
+pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: SavedCheck) {
     let link = gm_core::command::parse(&work.command)
         .urls
         .first()
@@ -304,22 +388,38 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
     let name = gm_core::sandbox::app_name(&report, &link);
     let places = page.source.places();
     let index = page.source.index();
-    let translation = translate::translate(&report.system_lines, &index);
+    let translation = translate::translate_with(&report.system_lines, &index, &saved.usable);
+    let saved_lines: Vec<Choice> = translation
+        .saved()
+        .iter()
+        .map(|(_, c)| (*c).clone())
+        .collect();
     let recipe_ids = translation.recipes();
     let recipe_names: Vec<String> = recipe_ids
         .iter()
         .map(|id| index.recipes.get(id).map_or(id.clone(), |r| r.name.clone()))
         .collect();
     let debs = translation.debs();
-    let installs = report.installs_anything() || !recipe_ids.is_empty() || !debs.is_empty();
+    let installs = report.installs_anything()
+        || !recipe_ids.is_empty()
+        || !debs.is_empty()
+        || !saved_lines.is_empty();
+    let saved_packages = saved_lines
+        .iter()
+        .flat_map(|c| &c.picks)
+        .any(|p| p.action != Kind::Recipe);
     let dialog = adw::AlertDialog::builder()
-        .heading(if report.installs_anything() || !debs.is_empty() {
-            format!("Install “{name}”?")
-        } else if !recipe_ids.is_empty() {
-            format!("Set up {}?", recipe_names.join(" and "))
-        } else {
-            "The installer didn't install anything here".to_string()
-        })
+        .heading(
+            if report.installs_anything() || !debs.is_empty() || saved_packages {
+                format!("Install “{name}”?")
+            } else if !recipe_ids.is_empty() {
+                format!("Set up {}?", recipe_names.join(" and "))
+            } else if !saved_lines.is_empty() {
+                format!("Set up “{name}”?")
+            } else {
+                "The installer didn't install anything here".to_string()
+            },
+        )
         .body(ending_sentence(&report))
         .default_response(if installs { "install" } else { "cancel" })
         .close_response("cancel")
@@ -414,7 +514,8 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
     // packages Gimbal translates.
     let mut recipes = Vec::new();
     let mut packages = None;
-    if !recipe_ids.is_empty() || !debs.is_empty() {
+    let mut saved_rows = Vec::new();
+    if !recipe_ids.is_empty() || !debs.is_empty() || !saved_lines.is_empty() {
         content.append(&heading("Changes to the system"));
         let list = boxed();
         for (id, rname) in recipe_ids.iter().zip(&recipe_names) {
@@ -440,6 +541,25 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
             list.append(&r);
             packages = Some(check);
         }
+        // The user's own choices (P6c3c, C3), after Gimbal's.
+        for c in &saved_lines {
+            let check = gtk::CheckButton::new();
+            check.set_active(true);
+            let when = if c.saved.is_empty() {
+                String::new()
+            } else {
+                format!("\nChosen {}", c.saved)
+            };
+            let r = row(
+                &format!("Your choice: {}", ch::describe(&c.picks)),
+                &format!("{}{when}", c.line),
+            );
+            r.set_widget_name("saved-choice");
+            r.add_prefix(&check);
+            r.set_activatable_widget(Some(&check));
+            list.append(&r);
+            saved_rows.push((c.clone(), check));
+        }
         content.append(&list);
         content.append(&small(
             "Gimbal sets these up with Gimbal OS settings instead of the lines below, which the script wrote for Debian or Ubuntu. Your password is asked for, and Remove undoes them.",
@@ -449,7 +569,11 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
             .iter()
             .flat_map(|id| translation.covered_by(id))
             .collect();
-        for l in translation.package_lines() {
+        for l in translation
+            .package_lines()
+            .into_iter()
+            .chain(translation.saved().into_iter().map(|(l, _)| l))
+        {
             if !replaced.contains(&l) {
                 replaced.push(l);
             }
@@ -493,6 +617,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
     ask_status.set_visible(false);
     let suggestion_list = boxed();
     suggestion_list.set_visible(false);
+    let mut unsettled = Vec::new();
     if cant {
         content.append(&heading("What Gimbal can't do yet"));
         if !unknown.is_empty() {
@@ -500,7 +625,37 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
                 "These lines need the system changed, and Gimbal doesn't know how to do that for them yet. They were written down, not run: Gimbal never runs install scripts as root.",
                 "warning",
             ));
-            content.append(&mono(&unknown.join("\n"), "dim-label"));
+            // Each line with Choose… (C5), AI on or off.
+            let list = boxed();
+            for (i, line) in unknown.iter().enumerate() {
+                let refused = saved
+                    .refused
+                    .iter()
+                    .find(|(l, _)| l == line)
+                    .map(|(_, why)| format!("Your earlier choice can't be used: {why}"))
+                    .unwrap_or_default();
+                let r = row(line, &refused);
+                r.add_css_class("monospace");
+                let check = gtk::CheckButton::new();
+                check.set_visible(false);
+                r.add_prefix(&check);
+                let button = gtk::Button::builder()
+                    .label("Choose…")
+                    .valign(gtk::Align::Center)
+                    .tooltip_text("Choose a package from Gimbal OS's software for this line")
+                    .build();
+                button.set_widget_name(&format!("choose-{i}"));
+                r.add_suffix(&button);
+                list.append(&r);
+                unsettled.push(Unsettled {
+                    line: line.to_string(),
+                    row: r,
+                    button,
+                    check,
+                    picks: RefCell::default(),
+                });
+            }
+            content.append(&list);
             // D16: only when allowed; off, the review says nothing about AI.
             if let Some(settings) = page.source.agent_allowed(gm_core::agents::INSTALL_SCRIPTS) {
                 let b = gtk::Button::builder()
@@ -632,7 +787,24 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         ask_status,
         suggestion_list,
         suggestions: RefCell::default(),
+        saved: saved_rows,
+        unsettled,
     });
+    for (i, u) in form.unsettled.iter().enumerate() {
+        let f = Rc::downgrade(&form);
+        let p = page.clone();
+        u.button.connect_clicked(move |_| {
+            if let Some(f) = f.upgrade() {
+                choose(&p, &f, i);
+            }
+        });
+        let f = Rc::downgrade(&form);
+        u.check.connect_toggled(move |_| {
+            if let Some(f) = f.upgrade() {
+                f.dialog.set_response_enabled("install", f.any());
+            }
+        });
+    }
     if let Some(b) = &form.ask {
         let f = Rc::downgrade(&form);
         let p = page.clone();
@@ -648,7 +820,8 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report) {
         .recipes
         .iter()
         .map(|(_, _, c)| c)
-        .chain(form.packages.as_ref());
+        .chain(form.packages.as_ref())
+        .chain(form.saved.iter().map(|(_, c)| c));
     for check in checks {
         let f = Rc::downgrade(&form);
         check.connect_toggled(move |_| {
@@ -746,8 +919,34 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
     if !form.packages.as_ref().is_some_and(|c| c.is_active()) {
         debs.clear();
     }
-    let packages = form.picked(Action::Package);
-    let libraries = form.picked(Action::Library);
+    let mut packages = form.picked(Action::Package);
+    let mut libraries = form.picked(Action::Library);
+    // The user's own (P6c3c): saved choices ticked, and lines chosen now.
+    // Each line settled with something ticked is saved once the system
+    // part worked (C1).
+    let save = form.choices(&link);
+    for pick in save.iter().flat_map(|c| &c.picks) {
+        let list = match pick.action {
+            Kind::Package => &mut packages,
+            Kind::Library => &mut libraries,
+            Kind::Recipe => {
+                let have = jobs.iter().any(
+                    |j| matches!(j, crate::apps_page::Job::Recipe { id: r, .. } if *r == pick.value),
+                );
+                if !have && let Some(r) = index.recipes.get(&pick.value) {
+                    jobs.push(crate::apps_page::Job::Recipe {
+                        id: pick.value.clone(),
+                        name: r.name.clone(),
+                        instead_of: link.clone(),
+                    });
+                }
+                continue;
+            }
+        };
+        if !list.contains(&pick.value) {
+            list.push(pick.value.clone());
+        }
+    }
     if !debs.is_empty() || !packages.is_empty() || !libraries.is_empty() {
         jobs.push(crate::apps_page::Job::Translated(
             gm_core::apps::TranslatedApp {
@@ -765,6 +964,7 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
         report: form.report.clone(),
         name: form.name.clone(),
         shell: form.shell.iter().map(|c| c.is_active()).collect(),
+        save,
     };
     next_job(page, jobs, copy);
 }
@@ -828,11 +1028,12 @@ async fn ask_assistant(page: &Rc<AppsPage>, form: &Rc<ReviewForm>) {
         "Looking up packages in Gimbal OS's software. The first time can take a minute or two.",
         "dim-label",
     );
+    // Lines the user already chose something for aren't asked about.
     let unknown: Vec<String> = form
-        .translation
-        .unknown()
+        .unsettled
         .iter()
-        .map(|s| s.to_string())
+        .filter(|u| u.picks.borrow().is_empty())
+        .map(|u| u.line.clone())
         .collect();
     let mut terms: Vec<String> = unknown.iter().flat_map(|l| asst::apt_packages(l)).collect();
     terms.extend(form.report.missing.iter().cloned());
@@ -1012,6 +1213,8 @@ struct CopyStep {
     report: Report,
     name: String,
     shell: Vec<bool>,
+    /// The choices to save once the system part worked (P6c3c).
+    save: Vec<Choice>,
 }
 
 fn next_job(page: &Rc<AppsPage>, mut jobs: Vec<crate::apps_page::Job>, copy: CopyStep) {
@@ -1024,6 +1227,9 @@ fn next_job(page: &Rc<AppsPage>, mut jobs: Vec<crate::apps_page::Job>, copy: Cop
         page,
         job,
         Some(Box::new(move |p, ok| {
+            if ok && jobs.is_empty() {
+                save_choices(p, &copy.save);
+            }
             if ok && jobs.is_empty() && !copy.report.installs_anything() {
                 // The system part was all there was: say it's done here.
                 if let Some(text) = done {
@@ -1057,6 +1263,7 @@ fn copy_home(page: &Rc<AppsPage>, copy: CopyStep) {
             report,
             name,
             shell,
+            ..
         } = copy;
         let w = work.clone();
         let result = gio::spawn_blocking(move || sb::install(&pl, &w, &report, &name, &shell))
@@ -1099,7 +1306,27 @@ pub fn refresh_home(page: &Rc<AppsPage>) {
     for app in &record.apps {
         page.home_list.append(&home_row(page, app));
     }
-    page.home_group.set_visible(!record.apps.is_empty());
+    // Saved choices (P6c3c, C7): the group shows for them too.
+    let choices = sb::read_choices(&places).unwrap_or_default();
+    if !choices.is_empty() {
+        let n = choices.len();
+        let r = adw::ActionRow::builder()
+            .title(format!("Saved choices ({n})"))
+            .subtitle(format!(
+                "{n} {} from install scripts that Gimbal sets up the way you chose",
+                if n == 1 { "line" } else { "lines" }
+            ))
+            .activatable(true)
+            .build();
+        r.set_widget_name("saved-choices");
+        r.add_prefix(&gtk::Image::from_icon_name("emblem-ok-symbolic"));
+        r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        let p = page.clone();
+        r.connect_activated(move |_| show_choices(&p));
+        page.home_list.append(&r);
+    }
+    page.home_group
+        .set_visible(!record.apps.is_empty() || !choices.is_empty());
     let found = sb::found_in_home(&places, &record);
     for (name, file) in &found {
         let r = row(
@@ -1181,5 +1408,373 @@ fn confirm_remove(page: &Rc<AppsPage>, app: &HomeApp) {
         refresh_home(&p);
     });
     page.remove_home.replace(Some(dialog.clone()));
+    present(page, &dialog);
+}
+
+// ---- Saved choices (P6c3c) ------------------------------------------------
+
+/// The saved choices for a run's lines, checked again before the review
+/// (C3): a package that's gone, unfree or broken after a Gimbal update, or
+/// a recipe Gimbal no longer has, isn't offered.
+#[derive(Default)]
+pub struct SavedCheck {
+    /// The ones that passed: what the translator may use.
+    pub usable: Choices,
+    /// The ones that didn't: the line and why.
+    pub refused: Vec<(String, String)>,
+}
+
+/// Why a pick can't be used, or `None` when it can.
+async fn pick_problem(
+    source: &Source,
+    index: &gm_core::nixindex::Index,
+    pick: &Pick,
+) -> Option<String> {
+    match pick.action {
+        Kind::Recipe => (!index.recipes.contains_key(&pick.value))
+            .then(|| format!("Gimbal has no recipe called {} any more.", pick.value)),
+        Kind::Package | Kind::Library => match lookup_check(source, &pick.value).await {
+            Some(c) if c.free && !c.broken => None,
+            Some(c) if !c.free => Some(format!("{} isn't free software.", c.name)),
+            Some(c) => Some(format!("{} is marked broken.", c.name)),
+            None => Some(format!(
+                "Gimbal OS's software has no package called {}.",
+                pick.value
+            )),
+        },
+    }
+}
+
+async fn check_saved(page: &Rc<AppsPage>, lines: &[String]) -> SavedCheck {
+    let all = match sb::read_choices(&page.source.places()) {
+        Ok(c) => c,
+        Err(e) => {
+            set_note(page, &e, true);
+            return SavedCheck::default();
+        }
+    };
+    let mut out = SavedCheck::default();
+    if all.is_empty() {
+        return out;
+    }
+    let index = page.source.index();
+    // Only lines nothing of Gimbal's covers.
+    let plain = translate::translate(lines, &index);
+    for line in plain.unknown() {
+        let Some(choice) = all.find(line) else {
+            continue;
+        };
+        let mut problem = None;
+        for pick in &choice.picks {
+            if let Some(why) = pick_problem(&page.source, &index, pick).await {
+                problem = Some(why);
+                break;
+            }
+        }
+        match problem {
+            None => out.usable.upsert(choice.clone()),
+            Some(why) => out.refused.push((line.to_string(), why)),
+        }
+    }
+    out
+}
+
+/// Saves the choices of an install whose system part worked (C1).
+fn save_choices(page: &Rc<AppsPage>, save: &[Choice]) {
+    if save.is_empty() {
+        return;
+    }
+    let places = page.source.places();
+    let result = sb::read_choices(&places).and_then(|mut all| {
+        for c in save {
+            all.upsert(c.clone());
+        }
+        sb::write_choices(&places, &all)
+    });
+    if let Err(e) = result {
+        set_note(page, &e, true);
+    }
+    refresh_home(page);
+}
+
+/// The Choose… dialog: search Gimbal OS's software (and Gimbal's recipes)
+/// for one line.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct ChooseForm {
+    pub dialog: adw::AlertDialog,
+    pub entry: gtk::SearchEntry,
+    pub status: gtk::Label,
+    pub list: gtk::ListBox,
+    /// Each package found: its attribute, whether it's ticked, and program
+    /// (0) or libraries (1).
+    pub found: RefCell<Vec<(String, gtk::CheckButton, gtk::DropDown)>>,
+    /// Gimbal's recipes: id and whether it's ticked.
+    pub recipes: Vec<(String, gtk::CheckButton)>,
+}
+
+impl ChooseForm {
+    fn picks(&self) -> Vec<Pick> {
+        let mut out: Vec<Pick> = self
+            .recipes
+            .iter()
+            .filter(|(_, c)| c.is_active())
+            .map(|(id, _)| Pick::new(Kind::Recipe, id))
+            .collect();
+        for (attr, check, kind) in self.found.borrow().iter() {
+            if check.is_active() {
+                let k = if kind.selected() == 1 {
+                    Kind::Library
+                } else {
+                    Kind::Package
+                };
+                out.push(Pick::new(k, attr));
+            }
+        }
+        out
+    }
+}
+
+/// What to search for first: the line's apt packages, or the command it
+/// runs.
+fn first_search(line: &str) -> String {
+    let apt = asst::apt_packages(line);
+    if !apt.is_empty() {
+        return apt.join(" ");
+    }
+    String::new()
+}
+
+async fn search_into(source: &Source, form: &Rc<ChooseForm>, text: &str) {
+    let terms: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+    if terms.is_empty() {
+        return;
+    }
+    form.status.set_label("Searching Gimbal OS's software…");
+    form.status.set_visible(true);
+    let mut added = 0;
+    for term in terms.iter().take(6) {
+        let library = asst::looks_like_library(term);
+        for word in asst::search_terms(term).iter().take(6) {
+            for c in lookup_search(source, word).await {
+                if form.found.borrow().iter().any(|(a, _, _)| *a == c.attr) {
+                    continue;
+                }
+                let check = gtk::CheckButton::new();
+                let kind = gtk::DropDown::from_strings(&["Program", "Libraries"]);
+                kind.set_valign(gtk::Align::Center);
+                kind.set_selected(u32::from(library));
+                kind.set_tooltip_text(Some(
+                    "Program: installed for everyone. Libraries: for prebuilt programs that need them.",
+                ));
+                let r = row(&format!("{} {}", c.attr, c.version), &c.description);
+                r.add_prefix(&check);
+                r.add_suffix(&kind);
+                r.set_activatable_widget(Some(&check));
+                form.list.append(&r);
+                form.found.borrow_mut().push((c.attr.clone(), check, kind));
+                added += 1;
+            }
+        }
+    }
+    form.list.set_visible(!form.found.borrow().is_empty());
+    form.status.set_label(if added == 0 && form.found.borrow().is_empty() {
+        "Nothing found. Try another word, like the program's name."
+    } else {
+        "Tick what this line needs. Programs are installed for everyone; libraries are for prebuilt programs."
+    });
+}
+
+/// Choose… for the review's `i`th unsettled line (C5).
+fn choose(page: &Rc<AppsPage>, review: &Rc<ReviewForm>, i: usize) {
+    let Some(u) = review.unsettled.get(i) else {
+        return;
+    };
+    let index = page.source.index();
+    let dialog = adw::AlertDialog::builder()
+        .heading("Choose what this line needs")
+        .body(&u.line)
+        .default_response("use")
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let entry = gtk::SearchEntry::builder()
+        .placeholder_text("Search Gimbal OS's software")
+        .text(first_search(&u.line))
+        .build();
+    content.append(&entry);
+    let status = small("", "dim-label");
+    status.set_visible(false);
+    content.append(&status);
+    let list = boxed();
+    list.set_visible(false);
+    content.append(&list);
+    let mut recipes = Vec::new();
+    if !index.recipes.is_empty() {
+        let rlist = boxed();
+        let chosen: Vec<String> = u
+            .picks
+            .borrow()
+            .iter()
+            .filter(|p| p.action == Kind::Recipe)
+            .map(|p| p.value.clone())
+            .collect();
+        for (id, r) in &index.recipes {
+            let check = gtk::CheckButton::new();
+            check.set_active(chosen.contains(id));
+            let row = row(&r.name, &r.changes.join(" · "));
+            row.add_prefix(&check);
+            row.set_activatable_widget(Some(&check));
+            rlist.append(&row);
+            recipes.push((id.clone(), check));
+        }
+        content.append(
+            &gtk::Expander::builder()
+                .label("Gimbal's recipes")
+                .child(&rlist)
+                .build(),
+        );
+    }
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&content)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(420)
+        .build();
+    dialog.set_extra_child(Some(&scroller));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("use", "Use");
+    dialog.set_response_appearance("use", adw::ResponseAppearance::Suggested);
+    let form = Rc::new(ChooseForm {
+        dialog: dialog.clone(),
+        entry: entry.clone(),
+        status,
+        list,
+        found: RefCell::default(),
+        recipes,
+    });
+    let source = page.source.clone();
+    let f = Rc::downgrade(&form);
+    entry.connect_activate(move |e| {
+        let (Some(f), text) = (f.upgrade(), e.text().to_string()) else {
+            return;
+        };
+        let source = source.clone();
+        glib::spawn_future_local(async move { search_into(&source, &f, &text).await });
+    });
+    let p = page.clone();
+    let r = review.clone();
+    let f = form.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.choose.replace(None);
+        if response != "use" {
+            return;
+        }
+        let picks = f.picks();
+        let p = p.clone();
+        let r = r.clone();
+        glib::spawn_future_local(async move { use_picks(&p, &r, i, picks).await });
+    });
+    page.choose.replace(Some(form.clone()));
+    present(page, &dialog);
+    let text = entry.text().to_string();
+    let source = page.source.clone();
+    glib::spawn_future_local(async move { search_into(&source, &form, &text).await });
+}
+
+/// Checks what was chosen for a line and shows it on the line's row.
+async fn use_picks(page: &Rc<AppsPage>, review: &Rc<ReviewForm>, i: usize, picks: Vec<Pick>) {
+    let Some(u) = review.unsettled.get(i) else {
+        return;
+    };
+    let refresh = |r: &ReviewForm| r.dialog.set_response_enabled("install", r.any());
+    if picks.is_empty() {
+        u.picks.replace(Vec::new());
+        u.check.set_visible(false);
+        u.check.set_active(false);
+        u.row.set_subtitle("");
+        u.button.set_label("Choose…");
+        refresh(review);
+        return;
+    }
+    u.row.set_subtitle("Checking…");
+    let index = page.source.index();
+    for pick in &picks {
+        if let Some(why) = pick_problem(&page.source, &index, pick).await {
+            u.row
+                .set_subtitle(&format!("Can't use {}: {why}", pick.value));
+            refresh(review);
+            return;
+        }
+    }
+    u.row
+        .set_subtitle(&format!("Your choice: {}", ch::describe(&picks)));
+    u.picks.replace(picks);
+    u.check.set_visible(true);
+    u.check.set_active(true);
+    u.button.set_label("Change…");
+    refresh(review);
+    if !review.report.installs_anything() {
+        review.dialog.set_response_label("install", "Set up");
+    }
+}
+
+/// The Library's list of saved choices, with Forget (C7).
+pub fn show_choices(page: &Rc<AppsPage>) {
+    let places = page.source.places();
+    let all = sb::read_choices(&places).unwrap_or_default();
+    let dialog = adw::AlertDialog::builder()
+        .heading("Saved choices")
+        .body("When an install script has one of these lines, Gimbal sets it up the way you chose. Forget a choice and Gimbal no longer knows the line.")
+        .close_response("close")
+        .prefer_wide_layout(true)
+        .build();
+    let list = boxed();
+    for (i, c) in all.choices.iter().enumerate() {
+        let mut sub = c.line.clone();
+        if !c.saved.is_empty() {
+            sub.push_str(&format!("\nChosen {}", c.saved));
+        }
+        if !c.from.is_empty() {
+            sub.push_str(&format!(" · for {}", c.from));
+        }
+        let r = row(&ch::describe(&c.picks), &sub);
+        let forget = gtk::Button::builder()
+            .label("Forget")
+            .valign(gtk::Align::Center)
+            .build();
+        forget.set_widget_name(&format!("forget-choice-{i}"));
+        let p = page.clone();
+        let line = c.line.clone();
+        let rr = r.clone();
+        let l = list.clone();
+        forget.connect_clicked(move |_| {
+            let places = p.source.places();
+            let result = sb::read_choices(&places).and_then(|mut all| {
+                all.forget(&line);
+                sb::write_choices(&places, &all)
+            });
+            match result {
+                Ok(()) => l.remove(&rr),
+                Err(e) => set_note(&p, &e, true),
+            }
+            refresh_home(&p);
+        });
+        r.add_suffix(&forget);
+        list.append(&r);
+    }
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(420)
+        .build();
+    dialog.set_extra_child(Some(&scroller));
+    dialog.add_response("close", "Close");
+    let p = page.clone();
+    dialog.connect_response(None, move |_, _| {
+        p.choices_dialog.replace(None);
+    });
+    page.choices_dialog.replace(Some(dialog.clone()));
     present(page, &dialog);
 }

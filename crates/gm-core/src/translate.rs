@@ -7,6 +7,7 @@
 //! all, or is left for later ("Gimbal can't set this up yet"). Nothing is
 //! guessed. Only Debian paths are translated (A13).
 
+use crate::choices::{Choice, Choices};
 use crate::nixindex::{Index, Recipe};
 
 /// What becomes of one recorded line.
@@ -22,6 +23,9 @@ pub enum Verdict {
     },
     /// Gimbal OS doesn't need it; the reason, in plain words.
     NotNeeded(&'static str),
+    /// Nothing of Gimbal's covers it, but the user settled the same line
+    /// before (P6c3c): their saved choice.
+    Saved(Choice),
     /// Nothing covers it yet.
     Unknown,
 }
@@ -92,6 +96,17 @@ impl Translation {
             .iter()
             .filter_map(|(l, v)| match v {
                 Verdict::NotNeeded(why) => Some((l.as_str(), *why)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The lines a saved choice settles, with it.
+    pub fn saved(&self) -> Vec<(&str, &Choice)> {
+        self.lines
+            .iter()
+            .filter_map(|(l, v)| match v {
+                Verdict::Saved(c) => Some((l.as_str(), c)),
                 _ => None,
             })
             .collect()
@@ -259,9 +274,57 @@ fn judge(line: &str, index: &Index) -> Verdict {
 }
 
 pub fn translate(lines: &[String], index: &Index) -> Translation {
+    translate_with(lines, index, &Choices::default())
+}
+
+/// Like `translate`, with the user's saved choices (P6c3c) for lines
+/// nothing of Gimbal's covers. Gimbal's own recipes and packages always
+/// win (C3).
+pub fn translate_with(lines: &[String], index: &Index, choices: &Choices) -> Translation {
     Translation {
-        lines: lines.iter().map(|l| (l.clone(), judge(l, index))).collect(),
+        lines: lines
+            .iter()
+            .map(|l| {
+                let v = match judge(l, index) {
+                    Verdict::Unknown => choices
+                        .find(l)
+                        .map_or(Verdict::Unknown, |c| Verdict::Saved(c.clone())),
+                    v => v,
+                };
+                (l.clone(), v)
+            })
+            .collect(),
     }
+}
+
+/// A line's words for matching a saved choice (P6c3c, C2): quotes,
+/// redirections, `VAR=value`, `sudo` (with its options) and `sh -c`
+/// wrappers dropped. A package install becomes `install` and its packages,
+/// sorted, so its tool (`apt` or `apt-get`), options and package order
+/// don't matter; any other line keeps the rest of its words as they are.
+pub fn line_key(line: &str) -> String {
+    let w = words(line);
+    if let Some(mut packages) = installed_packages(&w) {
+        packages.sort();
+        packages.dedup();
+        return format!("install {}", packages.join(" "));
+    }
+    let mut rest: &[String] = &w;
+    loop {
+        match rest.first().map(|x| base(x)) {
+            Some("sudo" | "doas" | "pkexec") => {
+                rest = &rest[1..];
+                while rest.first().is_some_and(|x| x.starts_with('-')) {
+                    rest = &rest[1..];
+                }
+            }
+            Some("sh" | "bash" | "dash") if rest.get(1).is_some_and(|x| x == "-c") => {
+                rest = &rest[2..];
+            }
+            _ => break,
+        }
+    }
+    rest.join(" ")
 }
 
 #[cfg(test)]
@@ -410,6 +473,47 @@ mod tests {
             translate(&line("sudo dnf install -y git"), &i).lines[0].1,
             Verdict::Unknown
         );
+    }
+
+    #[test]
+    fn a_saved_choice_settles_only_what_gimbal_doesnt() {
+        use crate::choices::{Choice, Choices, Kind, Pick};
+        let i = index();
+        let mut c = Choices::default();
+        for (line, pick) in [
+            (
+                "apt-get install some-vendor-thing",
+                Pick::new(Kind::Package, "vendor"),
+            ),
+            // Gimbal's own recipe covers this line; the saved one never wins.
+            (
+                "apt-get install tailscale",
+                Pick::new(Kind::Package, "other"),
+            ),
+        ] {
+            c.upsert(Choice {
+                line: line.into(),
+                picks: vec![pick],
+                from: String::new(),
+                saved: "2026-12-05".into(),
+            });
+        }
+        let lines: Vec<String> = [
+            "sudo apt-get install -y some-vendor-thing",
+            "sudo apt install -y tailscale",
+            "sudo apt-get install -y another-thing",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let t = translate_with(&lines, &i, &c);
+        assert!(matches!(&t.lines[0].1, Verdict::Saved(ch) if ch.picks[0].value == "vendor"));
+        assert_eq!(t.lines[1].1, Verdict::Recipe("tailscale".into()));
+        assert_eq!(t.lines[2].1, Verdict::Unknown);
+        assert_eq!(t.saved().len(), 1);
+        assert_eq!(t.unknown(), ["sudo apt-get install -y another-thing"]);
+        // Without choices, as before.
+        assert_eq!(translate(&lines, &i).unknown().len(), 2);
     }
 
     #[test]
