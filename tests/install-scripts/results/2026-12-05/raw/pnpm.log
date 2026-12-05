@@ -1,0 +1,30 @@
+  | ==> Downloading pnpm 12.26.0
+  | ==> openssl was not found — checking the download against its checksum only, not the npm signature
+  | ==> openssl was not found — checking the download against its checksum only, not the npm signature
+  | Installing pnpm CLI globally from /tmp/tmp.NvbK70d7ck
+  | .../global/v11/c8-18ee7acee171567b-0     | Progress: resolved 1, reused 0, downloaded 0, added 0
+  | Packages are copied from the content-addressable store to the virtual store.
+  |   Content-addressable store is at: /home/kyle/p6c4-runs/pnpm/home/.local/share/pnpm/store/v11
+  |   Virtual store is at:             .local/share/pnpm/store/v11/links
+  | .../global/v11/c8-18ee7acee171567b-0     | Progress: resolved 1, reused 0, downloaded 0, added 1, done
+  | Packages: +1
+  | +
+  | 
+  | dependencies:
+  | + pnpm file:../../../../../../../../../../../tmp/tmp.NvbK70d7ck
+  | 
+  | Done in 146ms using pnpm v12.26.0
+  | Created /home/kyle/p6c4-runs/pnpm/home/.bashrc
+  | 
+  | The following configuration changes were made:
+  | export PNPM_HOME='/home/kyle/p6c4-runs/pnpm/home/.local/share/pnpm'
+  | case ":$PATH:" in
+  |   ":$PNPM_HOME/bin:"*) ;;
+  |   *) export PATH="$PNPM_HOME/bin:$PATH" ;;
+  | esac
+  | 
+  | To start using pnpm, run:
+  | source /home/kyle/p6c4-runs/pnpm/home/.bashrc
+  | 
+  | To uninstall, delete /home/kyle/p6c4-runs/pnpm/home/.local/share/pnpm and the lines pnpm setup added to the shell config file named above.
+  | See https://pnpm.io/uninstall

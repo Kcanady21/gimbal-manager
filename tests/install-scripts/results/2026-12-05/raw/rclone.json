@@ -1,0 +1,47 @@
+{
+ "id": "rclone",
+ "result": {
+  "code": 0,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://rclone.org/install.sh"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 0,
+   "id": "rclone-org"
+  },
+  "knownAs": "rclone.org/install.sh",
+  "lines": [
+   {
+    "key": "",
+    "line": "sudo -v",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "a check that sudo works"
+    }
+   },
+   {
+    "key": "bash",
+    "line": "sudo bash",
+    "verdict": {
+     "kind": "unknown"
+    }
+   }
+  ],
+  "lookedFor": [],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.47538092,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.5
+}

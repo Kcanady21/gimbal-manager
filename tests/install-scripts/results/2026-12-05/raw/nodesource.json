@@ -1,0 +1,35 @@
+{
+ "id": "nodesource",
+ "result": {
+  "code": 0,
+  "commands": [],
+  "distro": "ubuntu",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://deb.nodesource.com/setup_22.x"
+   }
+  ],
+  "ending": "finished",
+  "knownAs": null,
+  "lines": [
+   {
+    "key": "bash -",
+    "line": "sudo -E bash -",
+    "verdict": {
+     "kind": "unknown"
+    }
+   }
+  ],
+  "lookedFor": [],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.128734477,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.1
+}

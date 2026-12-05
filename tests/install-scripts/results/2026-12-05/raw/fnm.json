@@ -1,0 +1,35 @@
+{
+ "id": "fnm",
+ "result": {
+  "code": 1,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://fnm.vercel.app/install"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 0,
+   "id": "fnm-vercel-app"
+  },
+  "knownAs": "fnm.vercel.app/install",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "Whether ~/.fnm exists",
+   "Whether curl is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.238054302,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.2
+}

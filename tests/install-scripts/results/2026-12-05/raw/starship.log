@@ -1,0 +1,9 @@
+  | 
+  |   Configuration
+  | > Bin directory: /usr/local/bin
+  | > Platform:      unknown-linux-musl
+  | > Arch:          x86_64
+  | 
+  | > Tarball URL: https://github.com/starship/starship/releases/latest/download/starship-x86_64-unknown-linux-musl.tar.gz
+  | ? Install Starship latest to /usr/local/bin? [y/N] sh: line 275: /dev/tty: No such device or address
+  | x Error reading from prompt (please re-run with the '--yes' option)

@@ -1,0 +1,4 @@
+  | Checking dependencies for the installation script...
+  | Checking availability of curl... OK!
+  | Checking availability of unzip... Missing!
+  | Not installing fnm due to missing dependencies.

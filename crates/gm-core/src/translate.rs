@@ -297,6 +297,52 @@ pub fn translate_with(lines: &[String], index: &Index, choices: &Choices) -> Tra
     }
 }
 
+/// A run's report and its lines' verdicts as data, for `gm-sandbox --json`
+/// and the install-script test set (P6c4, T8). Each line carries its
+/// `line_key`, so a comparison doesn't trip on `sudo -E` or `-qq`.
+pub fn report_json(report: &crate::sandbox::Report, t: &Translation) -> serde_json::Value {
+    use crate::sandbox::{Distro, Ending};
+    use serde_json::json;
+    let (ending, code) = match report.ending {
+        Ending::Finished => ("finished", 0),
+        Ending::Failed(c) => ("failed", c),
+        Ending::TimedOut => ("timed-out", -1),
+        Ending::Stopped => ("stopped", -1),
+    };
+    let lines: Vec<serde_json::Value> = t
+        .lines
+        .iter()
+        .map(|(line, v)| {
+            let verdict = match v {
+                Verdict::Recipe(id) => json!({ "kind": "recipe", "recipes": [id] }),
+                Verdict::Packages { recipes, debs } => {
+                    json!({ "kind": "packages", "recipes": recipes, "debs": debs })
+                }
+                Verdict::NotNeeded(why) => json!({ "kind": "not-needed", "why": why }),
+                Verdict::Saved(c) => json!({ "kind": "saved", "picks": c.picks }),
+                Verdict::Unknown => json!({ "kind": "unknown" }),
+            };
+            json!({ "line": line, "key": line_key(line), "verdict": verdict })
+        })
+        .collect();
+    json!({
+        "ending": ending,
+        "code": code,
+        "distro": match report.distro {
+            Distro::ThisSystem => "this-system",
+            Distro::Ubuntu => "ubuntu",
+        },
+        "downloads": report.downloads.iter().map(|d| json!({ "url": d.url, "to": d.to })).collect::<Vec<_>>(),
+        "commands": report.commands.iter().map(|c| json!({ "name": c.name, "path": c.path })).collect::<Vec<_>>(),
+        "menuEntries": report.menu_entries,
+        "shell": report.shell.iter().map(|s| json!({ "file": s.file, "lines": s.lines })).collect::<Vec<_>>(),
+        "lookedFor": report.looked_for,
+        "missing": report.missing,
+        "outside": report.outside,
+        "lines": lines,
+    })
+}
+
 /// A line's words for matching a saved choice (P6c3c, C2): quotes,
 /// redirections, `VAR=value`, `sudo` (with its options) and `sh -c`
 /// wrappers dropped. A package install becomes `install` and its packages,
@@ -514,6 +560,50 @@ mod tests {
         assert_eq!(t.unknown(), ["sudo apt-get install -y another-thing"]);
         // Without choices, as before.
         assert_eq!(translate(&lines, &i).unknown().len(), 2);
+    }
+
+    #[test]
+    fn a_run_reads_as_data_with_each_lines_key() {
+        use crate::sandbox::{Distro, Ending, NewCommand, Report};
+        let report = Report {
+            ending: Ending::Failed(1),
+            distro: Distro::Ubuntu,
+            downloads: vec![],
+            commands: vec![NewCommand {
+                name: "demo".into(),
+                path: ".local/bin/demo".into(),
+            }],
+            menu_entries: vec![],
+            groups: vec![],
+            shell: vec![],
+            temporary: 0,
+            copy: vec![],
+            replaces: vec![],
+            looked_for: vec!["/etc/os-release".into()],
+            system_lines: DOCKER[6..8].iter().map(|s| s.to_string()).collect(),
+            missing: vec![],
+            outside: vec![],
+        };
+        let t = translate(&report.system_lines, &index());
+        let v = report_json(&report, &t);
+        let text = serde_json::to_string(&v).unwrap();
+        let back: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(back["ending"], "failed");
+        assert_eq!(back["code"], 1);
+        assert_eq!(back["distro"], "ubuntu");
+        assert_eq!(back["commands"][0]["name"], "demo");
+        assert_eq!(back["lines"][0]["verdict"]["kind"], "recipe");
+        assert_eq!(back["lines"][0]["verdict"]["recipes"][0], "docker");
+        assert!(
+            back["lines"][0]["key"]
+                .as_str()
+                .unwrap()
+                .starts_with("install containerd.io docker-buildx-plugin")
+        );
+        assert_eq!(
+            back["lines"][1]["key"],
+            "systemctl enable --now docker.service"
+        );
     }
 
     #[test]

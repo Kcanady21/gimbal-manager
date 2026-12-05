@@ -1,0 +1,66 @@
+{
+ "id": "opencode",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "opencode",
+    "path": ".opencode/bin/opencode"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://opencode.ai/install"
+   },
+   {
+    "to": "passed on",
+    "url": "https://registry.npmjs.org/opencode-ai/latest"
+   },
+   {
+    "to": "/dev/null",
+    "url": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz"
+   },
+   {
+    "to": "/tmp/opencode_install_4/opencode-linux-x64.tar.gz",
+    "url": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 1,
+   "id": "opencode"
+  },
+  "knownAs": "opencode.ai/install",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "Which Linux this is (/etc/alpine-release)",
+   "Whether ldd is installed",
+   "The C library version (ldd)",
+   "The processor (/proc/cpuinfo)",
+   "Whether opencode is installed",
+   "Whether ~/.bashrc exists",
+   "Whether ~/.bash_profile exists",
+   "Whether ~/.profile exists",
+   "Whether ~/.config/bash/.bashrc exists",
+   "Whether ~/.config/bash/.bash_profile exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 2.148550134,
+  "shell": []
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "opencode",
+   "exit": 0,
+   "first": "1.19.6"
+  }
+ ],
+ "seconds": 2.2
+}

@@ -1,0 +1,111 @@
+{
+ "id": "docker",
+ "result": {
+  "code": 0,
+  "commands": [],
+  "distro": "ubuntu",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://get.docker.com"
+   }
+  ],
+  "ending": "finished",
+  "knownAs": null,
+  "lines": [
+   {
+    "key": "apt-get -qq update",
+    "line": "sudo -E sh -c 'apt-get -qq update >/dev/null'",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package-list refresh: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "install ca-certificates curl",
+    "line": "sudo -E sh -c 'DEBIAN_FRONTEND=noninteractive apt-get -y -qq install ca-certificates curl >/dev/null'",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "base tools Gimbal OS already has"
+    }
+   },
+   {
+    "key": "install -m 0755 -d /etc/apt/keyrings",
+    "line": "sudo -E sh -c 'install -m 0755 -d /etc/apt/keyrings'",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc",
+    "line": "sudo -E sh -c 'curl -fsSL \"https://download.docker.com/linux/ubuntu/gpg\" -o /etc/apt/keyrings/docker.asc'",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "docker"
+     ]
+    }
+   },
+   {
+    "key": "chmod a+r /etc/apt/keyrings/docker.asc",
+    "line": "sudo -E sh -c 'chmod a+r /etc/apt/keyrings/docker.asc'",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "docker"
+     ]
+    }
+   },
+   {
+    "key": "echo deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable /etc/apt/sources.list.d/docker.list",
+    "line": "sudo -E sh -c 'echo \"deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable\" > /etc/apt/sources.list.d/docker.list'",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "docker"
+     ]
+    }
+   },
+   {
+    "key": "install containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-ce-rootless-extras docker-compose-plugin docker-model-plugin",
+    "line": "sudo -E sh -c 'DEBIAN_FRONTEND=noninteractive apt-get -y -qq install docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-ce-rootless-extras docker-buildx-plugin docker-model-plugin >/dev/null'",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "docker"
+     ]
+    }
+   },
+   {
+    "key": "systemctl enable --now docker.service",
+    "line": "sudo -E sh -c 'systemctl enable --now docker.service 2>/dev/null'",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "docker"
+     ]
+    }
+   }
+  ],
+  "lookedFor": [
+   "Whether docker is installed",
+   "Whether sudo is installed",
+   "Which Linux this is (/etc/os-release)",
+   "The processor and kernel (uname)",
+   "Whether lsb_release is installed",
+   "Which Linux this is (lsb_release)",
+   "Whether /etc/apt/keyrings exists",
+   "Whether systemctl is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": "docker",
+  "seconds": 0.217732182,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.2
+}

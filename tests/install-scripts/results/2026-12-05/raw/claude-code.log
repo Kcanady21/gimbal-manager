@@ -1,0 +1,22 @@
+  | Setting up Claude Code...
+  | 
+  | Checking installation…
+  | Installing Claude Code native build latest…
+  | Setting up launcher and shell integration…
+  | ✔ Claude Code successfully installed!
+  | 
+  |   Version: 2.1.337
+  | 
+  |   Location: ~/.local/bin/claude
+  | 
+  | 
+  |   Next: Run claude to get started
+  | 
+  | ⚠ Setup notes:
+  |   ● Native installation exists but ~/.local/bin is not in your PATH. Run:
+  | 
+  |     echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+  | 
+  | 
+  | ✅ Installation complete!
+  | 

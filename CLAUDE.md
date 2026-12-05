@@ -38,6 +38,9 @@ nix/                gimbald's NixOS module and its NixOS VM test (checks.gimbald
 packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions
 scripts/            check.sh, headless.sh
 tests/fixtures/     the Mango config for headless.sh
+tests/assistant-bench/   the assistant providers' scored test (P6c3)
+tests/install-scripts/   real install scripts run in the build VM's sandbox, with expected
+                    results and the library file-name check (P6c4; run.sh, README.md)
 ```
 
 - `gm-core`, `gm-network`, `gm-system` and `gimbald` have

@@ -1,0 +1,115 @@
+{
+ "id": "tailscale",
+ "result": {
+  "code": 0,
+  "commands": [],
+  "distro": "ubuntu",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://tailscale.com/install.sh"
+   },
+   {
+    "to": "passed on",
+    "url": "https://pkgs.tailscale.com/"
+   },
+   {
+    "to": "passed on",
+    "url": "https://pkgs.tailscale.com/stable/ubuntu/noble/installer-supported"
+   },
+   {
+    "to": "into the next command",
+    "url": "https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg"
+   },
+   {
+    "to": "passed on",
+    "url": "https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list"
+   }
+  ],
+  "ending": "finished",
+  "knownAs": null,
+  "lines": [
+   {
+    "key": "mkdir -p --mode=0755 /usr/share/keyrings",
+    "line": "sudo mkdir -p --mode=0755 /usr/share/keyrings",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "tee /usr/share/keyrings/tailscale-archive-keyring.gpg",
+    "line": "sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "tailscale"
+     ]
+    }
+   },
+   {
+    "key": "chmod 0644 /usr/share/keyrings/tailscale-archive-keyring.gpg",
+    "line": "sudo chmod 0644 /usr/share/keyrings/tailscale-archive-keyring.gpg",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "tailscale"
+     ]
+    }
+   },
+   {
+    "key": "tee /etc/apt/sources.list.d/tailscale.list",
+    "line": "sudo tee /etc/apt/sources.list.d/tailscale.list",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "tailscale"
+     ]
+    }
+   },
+   {
+    "key": "chmod 0644 /etc/apt/sources.list.d/tailscale.list",
+    "line": "sudo chmod 0644 /etc/apt/sources.list.d/tailscale.list",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "tailscale"
+     ]
+    }
+   },
+   {
+    "key": "apt-get update",
+    "line": "sudo apt-get update",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package-list refresh: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "install tailscale tailscale-archive-keyring",
+    "line": "sudo apt-get install -y tailscale tailscale-archive-keyring",
+    "verdict": {
+     "kind": "recipe",
+     "recipes": [
+      "tailscale"
+     ]
+    }
+   }
+  ],
+  "lookedFor": [
+   "Which Linux this is (/etc/os-release)",
+   "Whether curl is installed",
+   "Whether it runs as root (id -u)",
+   "Whether sudo is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": "tailscale",
+  "seconds": 0.689874284,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.7
+}

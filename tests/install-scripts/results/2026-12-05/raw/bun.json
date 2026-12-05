@@ -1,0 +1,33 @@
+{
+ "id": "bun",
+ "result": {
+  "code": 1,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://bun.sh/install"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 0,
+   "id": "bun-sh"
+  },
+  "knownAs": "bun.sh/install",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.266603588,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.3
+}

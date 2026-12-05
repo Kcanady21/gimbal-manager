@@ -1,0 +1,25 @@
+  | 
+  | > Installing railway, please wait…
+  | ✓ railway was installed successfully to ~/.railway/bin/railway
+  | ! Railway was installed to ~/.railway/bin, but this shell does not resolve 'railway' from there yet.
+  | > Created Railway PATH setup in ~/.bashrc
+  | > New terminals will have railway available automatically.
+  | > To use railway in this terminal, run:
+  |   source "$HOME/.railway/env"
+  |                    .
+  |          /^\     .
+  |     /\   "V"
+  |    /__\   I      O  o
+  |   //..\\  I     .                             Poof!
+  |   \].`[/  I
+  |   /l\/j\  (]    .  O
+  |  /. ~~ ,\/I          .               Railway is now installed
+  |  \\L__j^\/I       o               Run `railway help` for commands
+  |   \/--v}  I     o   .
+  |   |    |  I   _________
+  |   |    |  I c(`       ')o
+  |   |    l  I   \.     ,/
+  | _/j  L l\_!  _//^---^\\_
+  | 
+  | > Railway collects anonymous CLI usage data to improve the developer experience.
+  | > You can opt out anytime: railway telemetry disable or RAILWAY_NO_TELEMETRY=1

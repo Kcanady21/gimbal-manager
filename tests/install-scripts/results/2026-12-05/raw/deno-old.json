@@ -1,0 +1,33 @@
+{
+ "id": "deno-old",
+ "result": {
+  "code": 1,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://deno.land/x/install/install.sh"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 0,
+   "id": "deno-land"
+  },
+  "knownAs": "deno.land/x/install",
+  "lines": [],
+  "lookedFor": [
+   "Whether 7z is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.241841875,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.2
+}

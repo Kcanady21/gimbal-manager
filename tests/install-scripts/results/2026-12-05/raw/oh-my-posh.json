@@ -1,0 +1,33 @@
+{
+ "id": "oh-my-posh",
+ "result": {
+  "code": 1,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://ohmyposh.dev/install.sh"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 0,
+   "id": "ohmyposh-dev"
+  },
+  "knownAs": "ohmyposh.dev/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "Whether curl is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.254063021,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.3
+}

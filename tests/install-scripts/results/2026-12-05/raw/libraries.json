@@ -1,0 +1,1829 @@
+[
+ {
+  "deb": "gstreamer1.0-libav",
+  "skip": "GStreamer plugins: no library file of their own to check"
+ },
+ {
+  "deb": "gstreamer1.0-pipewire",
+  "skip": "GStreamer plugins: no library file of their own to check"
+ },
+ {
+  "deb": "gstreamer1.0-plugins-bad",
+  "skip": "GStreamer plugins: no library file of their own to check"
+ },
+ {
+  "deb": "gstreamer1.0-plugins-base",
+  "skip": "GStreamer plugins: no library file of their own to check"
+ },
+ {
+  "deb": "gstreamer1.0-plugins-good",
+  "skip": "GStreamer plugins: no library file of their own to check"
+ },
+ {
+  "deb": "gstreamer1.0-plugins-ugly",
+  "skip": "GStreamer plugins: no library file of their own to check"
+ },
+ {
+  "deb": "gstreamer1.0-vaapi",
+  "skip": "GStreamer plugins: no library file of their own to check"
+ },
+ {
+  "deb": "libappindicator3-1",
+  "want": [
+   "libappindicator3.so.1",
+   "libappindicator-3.so.1"
+  ],
+  "packages": [
+   "khd86bv8zrgn0n282s2xc9mnbwz8q0nd-libappindicator-gtk3-12.10.1+20.10.20200706.1"
+  ],
+  "found": "khd86bv8zrgn0n282s2xc9mnbwz8q0nd-libappindicator-gtk3-12.10.1+20.10.20200706.1/lib/libappindicator3.so.1"
+ },
+ {
+  "deb": "libasound2",
+  "want": [
+   "libasound.so.2"
+  ],
+  "packages": [
+   "3w63mji8n67sca937innh488qjhawanh-alsa-lib-1.2.16.1"
+  ],
+  "found": "3w63mji8n67sca937innh488qjhawanh-alsa-lib-1.2.16.1/lib/libasound.so.2"
+ },
+ {
+  "deb": "libasound2t64",
+  "want": [
+   "libasound.so.2"
+  ],
+  "packages": [
+   "3w63mji8n67sca937innh488qjhawanh-alsa-lib-1.2.16.1"
+  ],
+  "found": "3w63mji8n67sca937innh488qjhawanh-alsa-lib-1.2.16.1/lib/libasound.so.2"
+ },
+ {
+  "deb": "libatk-bridge2.0-0",
+  "want": [
+   "libatk-bridge2.0.so.0",
+   "libatk-bridge-2.0.so.0"
+  ],
+  "packages": [
+   "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1"
+  ],
+  "found": "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1/lib/libatk-bridge-2.0.so.0"
+ },
+ {
+  "deb": "libatk-bridge2.0-0t64",
+  "want": [
+   "libatk-bridge2.0.so.0",
+   "libatk-bridge-2.0.so.0"
+  ],
+  "packages": [
+   "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1"
+  ],
+  "found": "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1/lib/libatk-bridge-2.0.so.0"
+ },
+ {
+  "deb": "libatk1.0-0",
+  "want": [
+   "libatk1.0.so.0",
+   "libatk-1.0.so.0"
+  ],
+  "packages": [
+   "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1"
+  ],
+  "found": "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1/lib/libatk-1.0.so.0"
+ },
+ {
+  "deb": "libatk1.0-0t64",
+  "want": [
+   "libatk1.0.so.0",
+   "libatk-1.0.so.0"
+  ],
+  "packages": [
+   "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1"
+  ],
+  "found": "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1/lib/libatk-1.0.so.0"
+ },
+ {
+  "deb": "libatomic1",
+  "want": [
+   "libatomic.so.1"
+  ],
+  "packages": [
+   "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib"
+  ],
+  "found": "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib/lib/libatomic.so.1"
+ },
+ {
+  "deb": "libatspi2.0-0",
+  "want": [
+   "libatspi.so.0"
+  ],
+  "packages": [
+   "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1"
+  ],
+  "found": "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1/lib/libatspi.so.0"
+ },
+ {
+  "deb": "libatspi2.0-0t64",
+  "want": [
+   "libatspi.so.0"
+  ],
+  "packages": [
+   "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1"
+  ],
+  "found": "jaymx8pwijfnms99ny7qaglbr3grjhnz-at-spi2-core-2.62.1/lib/libatspi.so.0"
+ },
+ {
+  "deb": "libavcodec58",
+  "want": [
+   "libavcodec.so.58"
+  ],
+  "packages": [
+   "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib"
+  ],
+  "found": "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib/lib/libavcodec.so.58"
+ },
+ {
+  "deb": "libavcodec60",
+  "want": [
+   "libavcodec.so.60"
+  ],
+  "packages": [
+   "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib"
+  ],
+  "found": "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib/lib/libavcodec.so.60"
+ },
+ {
+  "deb": "libavcodec61",
+  "want": [
+   "libavcodec.so.61"
+  ],
+  "packages": [
+   "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib"
+  ],
+  "found": "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib/lib/libavcodec.so.61"
+ },
+ {
+  "deb": "libavcodec62",
+  "want": [
+   "libavcodec.so.62"
+  ],
+  "packages": [
+   "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib"
+  ],
+  "found": "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib/lib/libavcodec.so.62"
+ },
+ {
+  "deb": "libavdevice58",
+  "want": [
+   "libavdevice.so.58"
+  ],
+  "packages": [
+   "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib"
+  ],
+  "found": "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib/lib/libavdevice.so.58"
+ },
+ {
+  "deb": "libavdevice60",
+  "want": [
+   "libavdevice.so.60"
+  ],
+  "packages": [
+   "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib"
+  ],
+  "found": "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib/lib/libavdevice.so.60"
+ },
+ {
+  "deb": "libavdevice61",
+  "want": [
+   "libavdevice.so.61"
+  ],
+  "packages": [
+   "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib"
+  ],
+  "found": "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib/lib/libavdevice.so.61"
+ },
+ {
+  "deb": "libavdevice62",
+  "want": [
+   "libavdevice.so.62"
+  ],
+  "packages": [
+   "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib"
+  ],
+  "found": "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib/lib/libavdevice.so.62"
+ },
+ {
+  "deb": "libavfilter10",
+  "want": [
+   "libavfilter.so.10"
+  ],
+  "packages": [
+   "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib"
+  ],
+  "found": "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib/lib/libavfilter.so.10"
+ },
+ {
+  "deb": "libavfilter11",
+  "want": [
+   "libavfilter.so.11"
+  ],
+  "packages": [
+   "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib"
+  ],
+  "found": "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib/lib/libavfilter.so.11"
+ },
+ {
+  "deb": "libavfilter7",
+  "want": [
+   "libavfilter.so.7"
+  ],
+  "packages": [
+   "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib"
+  ],
+  "found": "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib/lib/libavfilter.so.7"
+ },
+ {
+  "deb": "libavfilter9",
+  "want": [
+   "libavfilter.so.9"
+  ],
+  "packages": [
+   "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib"
+  ],
+  "found": "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib/lib/libavfilter.so.9"
+ },
+ {
+  "deb": "libavformat58",
+  "want": [
+   "libavformat.so.58"
+  ],
+  "packages": [
+   "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib"
+  ],
+  "found": "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib/lib/libavformat.so.58"
+ },
+ {
+  "deb": "libavformat60",
+  "want": [
+   "libavformat.so.60"
+  ],
+  "packages": [
+   "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib"
+  ],
+  "found": "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib/lib/libavformat.so.60"
+ },
+ {
+  "deb": "libavformat61",
+  "want": [
+   "libavformat.so.61"
+  ],
+  "packages": [
+   "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib"
+  ],
+  "found": "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib/lib/libavformat.so.61"
+ },
+ {
+  "deb": "libavformat62",
+  "want": [
+   "libavformat.so.62"
+  ],
+  "packages": [
+   "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib"
+  ],
+  "found": "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib/lib/libavformat.so.62"
+ },
+ {
+  "deb": "libavutil56",
+  "want": [
+   "libavutil.so.56"
+  ],
+  "packages": [
+   "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib"
+  ],
+  "found": "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib/lib/libavutil.so.56"
+ },
+ {
+  "deb": "libavutil58",
+  "want": [
+   "libavutil.so.58"
+  ],
+  "packages": [
+   "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib"
+  ],
+  "found": "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib/lib/libavutil.so.58"
+ },
+ {
+  "deb": "libavutil59",
+  "want": [
+   "libavutil.so.59"
+  ],
+  "packages": [
+   "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib"
+  ],
+  "found": "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib/lib/libavutil.so.59"
+ },
+ {
+  "deb": "libavutil60",
+  "want": [
+   "libavutil.so.60"
+  ],
+  "packages": [
+   "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib"
+  ],
+  "found": "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib/lib/libavutil.so.60"
+ },
+ {
+  "deb": "libayatana-appindicator3-1",
+  "want": [
+   "libayatana-appindicator3.so.1",
+   "libayatana-appindicator-3.so.1"
+  ],
+  "packages": [
+   "xnnmwlzfnjc9bdii2v0gs7rlab4xphrn-libayatana-appindicator-0.5.92"
+  ],
+  "found": "xnnmwlzfnjc9bdii2v0gs7rlab4xphrn-libayatana-appindicator-0.5.92/lib/libayatana-appindicator3.so.1"
+ },
+ {
+  "deb": "libbrotli1",
+  "want": [
+   "libbrotlidec.so.1"
+  ],
+  "packages": [
+   "f2ngpnv53r00jjwxbzx0ik9nkg7x32h1-brotli-1.2.1-lib"
+  ],
+  "found": "f2ngpnv53r00jjwxbzx0ik9nkg7x32h1-brotli-1.2.1-lib/lib/libbrotlidec.so.1"
+ },
+ {
+  "deb": "libbz2-1",
+  "want": [
+   "libbz2.so.1",
+   "libbz-2.so.1"
+  ],
+  "packages": [
+   "dxadizkrkw5wspxdvcdfw61n898vxpqr-bzip2-1.0.8"
+  ],
+  "found": "dxadizkrkw5wspxdvcdfw61n898vxpqr-bzip2-1.0.8/lib/libbz2.so.1"
+ },
+ {
+  "deb": "libbz2-1.0",
+  "want": [
+   "libbz2.so.1.0",
+   "libbz-2.so.1.0"
+  ],
+  "packages": [
+   "dxadizkrkw5wspxdvcdfw61n898vxpqr-bzip2-1.0.8"
+  ],
+  "found": "dxadizkrkw5wspxdvcdfw61n898vxpqr-bzip2-1.0.8/lib/libbz2.so.1.0"
+ },
+ {
+  "deb": "libc6",
+  "skip": "mapped to nothing: part of Gimbal OS itself"
+ },
+ {
+  "deb": "libcairo2",
+  "want": [
+   "libcairo.so.2"
+  ],
+  "packages": [
+   "xczxw5b4id054yzma9s89wk0pbc1l28s-cairo-1.18.6"
+  ],
+  "found": "xczxw5b4id054yzma9s89wk0pbc1l28s-cairo-1.18.6/lib/libcairo.so.2"
+ },
+ {
+  "deb": "libcap2",
+  "want": [
+   "libcap.so.2"
+  ],
+  "packages": [
+   "vrwwgigakjhvq50lcrq0rlrrdj91i58c-libcap-2.78-lib"
+  ],
+  "found": "vrwwgigakjhvq50lcrq0rlrrdj91i58c-libcap-2.78-lib/lib/libcap.so.2"
+ },
+ {
+  "deb": "libcups2",
+  "want": [
+   "libcups.so.2"
+  ],
+  "packages": [
+   "sb5jybgifn92l0r4i07hcj1pf9gar66d-cups-2.4.20-lib"
+  ],
+  "found": "sb5jybgifn92l0r4i07hcj1pf9gar66d-cups-2.4.20-lib/lib/libcups.so.2"
+ },
+ {
+  "deb": "libcups2t64",
+  "want": [
+   "libcups.so.2"
+  ],
+  "packages": [
+   "sb5jybgifn92l0r4i07hcj1pf9gar66d-cups-2.4.20-lib"
+  ],
+  "found": "sb5jybgifn92l0r4i07hcj1pf9gar66d-cups-2.4.20-lib/lib/libcups.so.2"
+ },
+ {
+  "deb": "libcurl3",
+  "want": [
+   "libcurl.so.4"
+  ],
+  "packages": [
+   "2lqi7mplj6pnns70jgc17wlx8smj20zn-curl-8.23.0"
+  ],
+  "found": "2lqi7mplj6pnns70jgc17wlx8smj20zn-curl-8.23.0/lib/libcurl.so.4"
+ },
+ {
+  "deb": "libcurl4",
+  "want": [
+   "libcurl.so.4"
+  ],
+  "packages": [
+   "2lqi7mplj6pnns70jgc17wlx8smj20zn-curl-8.23.0"
+  ],
+  "found": "2lqi7mplj6pnns70jgc17wlx8smj20zn-curl-8.23.0/lib/libcurl.so.4"
+ },
+ {
+  "deb": "libcurl4t64",
+  "want": [
+   "libcurl.so.4"
+  ],
+  "packages": [
+   "2lqi7mplj6pnns70jgc17wlx8smj20zn-curl-8.23.0"
+  ],
+  "found": "2lqi7mplj6pnns70jgc17wlx8smj20zn-curl-8.23.0/lib/libcurl.so.4"
+ },
+ {
+  "deb": "libdbus-1-3",
+  "want": [
+   "libdbus-1.so.3"
+  ],
+  "packages": [
+   "2val2kwc3rd08h4cjmgkiyij22vl288m-dbus-1.16.4-lib"
+  ],
+  "found": "2val2kwc3rd08h4cjmgkiyij22vl288m-dbus-1.16.4-lib/lib/libdbus-1.so.3"
+ },
+ {
+  "deb": "libdbusmenu-gtk3-4",
+  "want": [
+   "libdbusmenu-gtk3.so.4",
+   "libdbusmenu-gtk-3.so.4"
+  ],
+  "packages": [
+   "wd3r922cpz1mzy7d2qxzhm7w3zg57rx0-libdbusmenu-gtk3-16.04.0"
+  ],
+  "found": "wd3r922cpz1mzy7d2qxzhm7w3zg57rx0-libdbusmenu-gtk3-16.04.0/lib/libdbusmenu-gtk3.so.4"
+ },
+ {
+  "deb": "libdrm2",
+  "want": [
+   "libdrm.so.2"
+  ],
+  "packages": [
+   "a3ll6ys0alf50cznrfcjz7iymh0kqwxa-libdrm-2.4.134"
+  ],
+  "found": "a3ll6ys0alf50cznrfcjz7iymh0kqwxa-libdrm-2.4.134/lib/libdrm.so.2"
+ },
+ {
+  "deb": "libegl1",
+  "want": [
+   "libegl.so.1"
+  ],
+  "packages": [
+   "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0"
+  ],
+  "found": "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0/lib/libEGL.so.1"
+ },
+ {
+  "deb": "libexpat1",
+  "want": [
+   "libexpat.so.1"
+  ],
+  "packages": [
+   "p3sfbdzklgli8yigl061dgklj1ik4akl-expat-2.10.0"
+  ],
+  "found": "p3sfbdzklgli8yigl061dgklj1ik4akl-expat-2.10.0/lib/libexpat.so.1"
+ },
+ {
+  "deb": "libffi8",
+  "want": [
+   "libffi.so.8"
+  ],
+  "packages": [
+   "lb2n00r7q8wjx0xxrkmr4iv8xwpraa76-libffi-3.8.0"
+  ],
+  "found": "lb2n00r7q8wjx0xxrkmr4iv8xwpraa76-libffi-3.8.0/lib/libffi.so.8"
+ },
+ {
+  "deb": "libfontconfig1",
+  "want": [
+   "libfontconfig.so.1"
+  ],
+  "packages": [
+   "xx84afq7ib36s77xnhqx0vwzfhw0xgq8-fontconfig-2.18.3-lib"
+  ],
+  "found": "xx84afq7ib36s77xnhqx0vwzfhw0xgq8-fontconfig-2.18.3-lib/lib/libfontconfig.so.1"
+ },
+ {
+  "deb": "libfreetype6",
+  "want": [
+   "libfreetype.so.6"
+  ],
+  "packages": [
+   "w2zqgswg1yqc4lqqiqzazgbk58k1zlw6-freetype-2.14.3"
+  ],
+  "found": "w2zqgswg1yqc4lqqiqzazgbk58k1zlw6-freetype-2.14.3/lib/libfreetype.so.6"
+ },
+ {
+  "deb": "libfuse3-4",
+  "want": [
+   "libfuse3.so.4",
+   "libfuse-3.so.4"
+  ],
+  "packages": [
+   "pa5rjdz42f4qvrq6j1jzaw7p4yldl7jn-fuse-3.18.2"
+  ],
+  "found": "pa5rjdz42f4qvrq6j1jzaw7p4yldl7jn-fuse-3.18.2/lib/libfuse3.so.4"
+ },
+ {
+  "deb": "libgbm1",
+  "want": [
+   "libgbm.so.1"
+  ],
+  "packages": [
+   "8bsy6rcf1yybx73sx2fsxm0v6niscgw0-mesa-libgbm-26.1.3"
+  ],
+  "found": "8bsy6rcf1yybx73sx2fsxm0v6niscgw0-mesa-libgbm-26.1.3/lib/libgbm.so.1"
+ },
+ {
+  "deb": "libgcc-s1",
+  "want": [
+   "libgcc_s.so.1"
+  ],
+  "packages": [
+   "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib"
+  ],
+  "found": "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib/lib/libgcc_s.so.1"
+ },
+ {
+  "deb": "libgcc1",
+  "want": [
+   "libgcc_s.so.1"
+  ],
+  "packages": [
+   "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib"
+  ],
+  "found": "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib/lib/libgcc_s.so.1"
+ },
+ {
+  "deb": "libgdk-pixbuf-2.0-0",
+  "want": [
+   "libgdk_pixbuf-2.0.so.0"
+  ],
+  "packages": [
+   "6h49cc6j7g6ai94gcf2f8ag7hp1k7z38-gdk-pixbuf-2.44.8"
+  ],
+  "found": "6h49cc6j7g6ai94gcf2f8ag7hp1k7z38-gdk-pixbuf-2.44.8/lib/libgdk_pixbuf-2.0.so.0"
+ },
+ {
+  "deb": "libgdk-pixbuf2-0-0",
+  "want": [
+   "libgdk_pixbuf-2.0.so.0"
+  ],
+  "packages": [
+   "6h49cc6j7g6ai94gcf2f8ag7hp1k7z38-gdk-pixbuf-2.44.8"
+  ],
+  "found": "6h49cc6j7g6ai94gcf2f8ag7hp1k7z38-gdk-pixbuf-2.44.8/lib/libgdk_pixbuf-2.0.so.0"
+ },
+ {
+  "deb": "libgdk-pixbuf2.0-0",
+  "want": [
+   "libgdk_pixbuf-2.0.so.0"
+  ],
+  "packages": [
+   "6h49cc6j7g6ai94gcf2f8ag7hp1k7z38-gdk-pixbuf-2.44.8"
+  ],
+  "found": "6h49cc6j7g6ai94gcf2f8ag7hp1k7z38-gdk-pixbuf-2.44.8/lib/libgdk_pixbuf-2.0.so.0"
+ },
+ {
+  "deb": "libgl1",
+  "want": [
+   "libgl.so.1"
+  ],
+  "packages": [
+   "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0"
+  ],
+  "found": "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0/lib/libGL.so.1"
+ },
+ {
+  "deb": "libgles2",
+  "want": [
+   "libGLESv2.so.2"
+  ],
+  "packages": [
+   "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0"
+  ],
+  "found": "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0/lib/libGLESv2.so.2"
+ },
+ {
+  "deb": "libglib2-0-0",
+  "want": [
+   "libglib-2.0.so.0"
+  ],
+  "packages": [
+   "72hvf71q0vfmbyms50qgf59cnzabawm9-glib-2.90.1"
+  ],
+  "found": "72hvf71q0vfmbyms50qgf59cnzabawm9-glib-2.90.1/lib/libglib-2.0.so.0"
+ },
+ {
+  "deb": "libglib2.0-0",
+  "want": [
+   "libglib2.0.so.0",
+   "libglib-2.0.so.0"
+  ],
+  "packages": [
+   "72hvf71q0vfmbyms50qgf59cnzabawm9-glib-2.90.1"
+  ],
+  "found": "72hvf71q0vfmbyms50qgf59cnzabawm9-glib-2.90.1/lib/libglib-2.0.so.0"
+ },
+ {
+  "deb": "libglib2.0-0t64",
+  "want": [
+   "libglib2.0.so.0",
+   "libglib-2.0.so.0"
+  ],
+  "packages": [
+   "72hvf71q0vfmbyms50qgf59cnzabawm9-glib-2.90.1"
+  ],
+  "found": "72hvf71q0vfmbyms50qgf59cnzabawm9-glib-2.90.1/lib/libglib-2.0.so.0"
+ },
+ {
+  "deb": "libglu1-mesa",
+  "want": [
+   "libGLU.so.1"
+  ],
+  "packages": [
+   "0vvhxk05c9s50f5n7lclb7w7ksh4lrk0-glu-9.0.3"
+  ],
+  "found": "0vvhxk05c9s50f5n7lclb7w7ksh4lrk0-glu-9.0.3/lib/libGLU.so.1"
+ },
+ {
+  "deb": "libglx-mesa0",
+  "skip": "mapped to nothing: part of Gimbal OS itself"
+ },
+ {
+  "deb": "libglx0",
+  "want": [
+   "libglx.so.0"
+  ],
+  "packages": [
+   "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0"
+  ],
+  "found": "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0/lib/libGLX.so.0"
+ },
+ {
+  "deb": "libgssapi-krb5-2",
+  "want": [
+   "libgssapi_krb5.so.2"
+  ],
+  "packages": [
+   "ns4iwrx8zp27riwibblhr4ff0rscqcxb-krb5-1.22.3-lib"
+  ],
+  "found": "ns4iwrx8zp27riwibblhr4ff0rscqcxb-krb5-1.22.3-lib/lib/libgssapi_krb5.so.2"
+ },
+ {
+  "deb": "libgstreamer-gl1.0-0",
+  "want": [
+   "libgstgl-1.0.so.0"
+  ],
+  "packages": [
+   "75jk1h921q8yxr6ip4c9b3va33v00789-gst-plugins-base-1.28.9"
+  ],
+  "found": "75jk1h921q8yxr6ip4c9b3va33v00789-gst-plugins-base-1.28.9/lib/libgstgl-1.0.so.0"
+ },
+ {
+  "deb": "libgstreamer-plugins-bad1.0-0",
+  "want": [
+   "libgstcodecparsers-1.0.so.0"
+  ],
+  "packages": [
+   "hkl4a2vhlpmnkx3dralznmj7kx50iayy-gst-plugins-bad-1.28.9"
+  ],
+  "found": "hkl4a2vhlpmnkx3dralznmj7kx50iayy-gst-plugins-bad-1.28.9/lib/libgstcodecparsers-1.0.so.0"
+ },
+ {
+  "deb": "libgstreamer-plugins-base1.0-0",
+  "want": [
+   "libgstvideo-1.0.so.0"
+  ],
+  "packages": [
+   "75jk1h921q8yxr6ip4c9b3va33v00789-gst-plugins-base-1.28.9"
+  ],
+  "found": "75jk1h921q8yxr6ip4c9b3va33v00789-gst-plugins-base-1.28.9/lib/libgstvideo-1.0.so.0"
+ },
+ {
+  "deb": "libgstreamer1.0-0",
+  "want": [
+   "libgstreamer1.0.so.0",
+   "libgstreamer-1.0.so.0"
+  ],
+  "packages": [
+   "my2aksm1izlv1sgh9vl3bfh3q9nwg3q1-gstreamer-1.28.9"
+  ],
+  "found": "my2aksm1izlv1sgh9vl3bfh3q9nwg3q1-gstreamer-1.28.9/lib/libgstreamer-1.0.so.0"
+ },
+ {
+  "deb": "libgtk-3-0",
+  "want": [
+   "libgtk-3.so.0"
+  ],
+  "packages": [
+   "hrxfhna48l18gwqvfpq4g6njsdx2rrqx-gtk+3-3.24.52"
+  ],
+  "found": "hrxfhna48l18gwqvfpq4g6njsdx2rrqx-gtk+3-3.24.52/lib/libgtk-3.so.0"
+ },
+ {
+  "deb": "libgtk-3-0t64",
+  "want": [
+   "libgtk-3.so.0"
+  ],
+  "packages": [
+   "hrxfhna48l18gwqvfpq4g6njsdx2rrqx-gtk+3-3.24.52"
+  ],
+  "found": "hrxfhna48l18gwqvfpq4g6njsdx2rrqx-gtk+3-3.24.52/lib/libgtk-3.so.0"
+ },
+ {
+  "deb": "libgtk-4-1",
+  "want": [
+   "libgtk-4.so.1"
+  ],
+  "packages": [
+   "xvw5x4mnyx8mdbwcsclvfyq7ka04s2nz-gtk4-4.24.1"
+  ],
+  "found": "xvw5x4mnyx8mdbwcsclvfyq7ka04s2nz-gtk4-4.24.1/lib/libgtk-4.so.1"
+ },
+ {
+  "deb": "libharfbuzz0b",
+  "want": [
+   "libharfbuzz.so.0"
+  ],
+  "packages": [
+   "0llbv4nbq7pjvwpczincg5lijnqpmmyv-harfbuzz-14.5.1"
+  ],
+  "found": "0llbv4nbq7pjvwpczincg5lijnqpmmyv-harfbuzz-14.5.1/lib/libharfbuzz.so.0"
+ },
+ {
+  "deb": "libice6",
+  "want": [
+   "libice.so.6"
+  ],
+  "packages": [
+   "klm0cc6pa0q5f1n2i54h3w45l992bfja-libice-1.1.2"
+  ],
+  "found": "klm0cc6pa0q5f1n2i54h3w45l992bfja-libice-1.1.2/lib/libICE.so.6"
+ },
+ {
+  "deb": "libicu72",
+  "want": [
+   "libicuuc.so.72"
+  ],
+  "packages": [
+   "3287044g7l4bcxlacr78niis52i3j6rg-icu4c-72.1"
+  ],
+  "found": "3287044g7l4bcxlacr78niis52i3j6rg-icu4c-72.1/lib/libicuuc.so.72"
+ },
+ {
+  "deb": "libicu74",
+  "want": [
+   "libicuuc.so.74"
+  ],
+  "packages": [
+   "i3wjl6fja7wmamlnl2rzj18k3jh25l11-icu4c-74.2"
+  ],
+  "found": "i3wjl6fja7wmamlnl2rzj18k3jh25l11-icu4c-74.2/lib/libicuuc.so.74"
+ },
+ {
+  "deb": "libjpeg62-turbo",
+  "want": [
+   "libjpeg.so.62"
+  ],
+  "packages": [
+   "9pyn988n2w7nnk6f6rla0sncca8209n9-libjpeg-turbo-3.2.1"
+  ],
+  "found": "9pyn988n2w7nnk6f6rla0sncca8209n9-libjpeg-turbo-3.2.1/lib/libjpeg.so.62"
+ },
+ {
+  "deb": "libjpeg8",
+  "want": [
+   "libjpeg.so.8"
+  ],
+  "packages": [
+   "9p0k49041av3cy1b8mjj3sdwz04q50r0-libjpeg-turbo-3.2.1"
+  ],
+  "found": "9p0k49041av3cy1b8mjj3sdwz04q50r0-libjpeg-turbo-3.2.1/lib/libjpeg.so.8"
+ },
+ {
+  "deb": "libkrb5-3",
+  "want": [
+   "libkrb5.so.3",
+   "libkrb-5.so.3"
+  ],
+  "packages": [
+   "ns4iwrx8zp27riwibblhr4ff0rscqcxb-krb5-1.22.3-lib"
+  ],
+  "found": "ns4iwrx8zp27riwibblhr4ff0rscqcxb-krb5-1.22.3-lib/lib/libkrb5.so.3"
+ },
+ {
+  "deb": "liblzma5",
+  "want": [
+   "liblzma.so.5"
+  ],
+  "packages": [
+   "c8gzfzrcv7ydjj3lwhyai2v0r6rv7j76-xz-5.8.4"
+  ],
+  "found": "c8gzfzrcv7ydjj3lwhyai2v0r6rv7j76-xz-5.8.4/lib/liblzma.so.5"
+ },
+ {
+  "deb": "libnotify-bin",
+  "skip": "a program (notify-send), not a library"
+ },
+ {
+  "deb": "libnotify4",
+  "want": [
+   "libnotify.so.4"
+  ],
+  "packages": [
+   "a1aclwsp1h91yrha9m2m1y3iisb532si-libnotify-0.8.9"
+  ],
+  "found": "a1aclwsp1h91yrha9m2m1y3iisb532si-libnotify-0.8.9/lib/libnotify.so.4"
+ },
+ {
+  "deb": "libnspr4",
+  "want": [
+   "libnspr4.so"
+  ],
+  "packages": [
+   "inx6gwfv90ba541cz617sn10yixrc082-nspr-4.40"
+  ],
+  "found": "inx6gwfv90ba541cz617sn10yixrc082-nspr-4.40/lib/libnspr4.so"
+ },
+ {
+  "deb": "libnss3",
+  "want": [
+   "libnss3.so"
+  ],
+  "packages": [
+   "72wjcwasd09wgbm1lrbqk079fyz8mpd0-nss-3.125.1"
+  ],
+  "found": "72wjcwasd09wgbm1lrbqk079fyz8mpd0-nss-3.125.1/lib/libnss3.so"
+ },
+ {
+  "deb": "libopengl0",
+  "want": [
+   "libopengl.so.0"
+  ],
+  "packages": [
+   "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0"
+  ],
+  "found": "x7d1v0lbqayqnikicyfcx049p8b8c3sk-libglvnd-1.7.0/lib/libOpenGL.so.0"
+ },
+ {
+  "deb": "libpango-1-0-0",
+  "want": [
+   "libpango-1.0.so.0"
+  ],
+  "packages": [
+   "rp06wc3qjpvqc0jh5wxf8av9dxm86z4n-pango-1.58.2"
+  ],
+  "found": "rp06wc3qjpvqc0jh5wxf8av9dxm86z4n-pango-1.58.2/lib/libpango-1.0.so.0"
+ },
+ {
+  "deb": "libpango-1.0-0",
+  "want": [
+   "libpango-1.0.so.0"
+  ],
+  "packages": [
+   "rp06wc3qjpvqc0jh5wxf8av9dxm86z4n-pango-1.58.2"
+  ],
+  "found": "rp06wc3qjpvqc0jh5wxf8av9dxm86z4n-pango-1.58.2/lib/libpango-1.0.so.0"
+ },
+ {
+  "deb": "libpango1.0-0",
+  "want": [
+   "libpango1.0.so.0",
+   "libpango-1.0.so.0"
+  ],
+  "packages": [
+   "rp06wc3qjpvqc0jh5wxf8av9dxm86z4n-pango-1.58.2"
+  ],
+  "found": "rp06wc3qjpvqc0jh5wxf8av9dxm86z4n-pango-1.58.2/lib/libpango-1.0.so.0"
+ },
+ {
+  "deb": "libpangocairo-1.0-0",
+  "want": [
+   "libpangocairo-1.0.so.0"
+  ],
+  "packages": [
+   "rp06wc3qjpvqc0jh5wxf8av9dxm86z4n-pango-1.58.2"
+  ],
+  "found": "rp06wc3qjpvqc0jh5wxf8av9dxm86z4n-pango-1.58.2/lib/libpangocairo-1.0.so.0"
+ },
+ {
+  "deb": "libpci3",
+  "want": [
+   "libpci.so.3"
+  ],
+  "packages": [
+   "0gspkzbjd4izzkn3nc58zm41xyf187rl-pciutils-3.15.0"
+  ],
+  "found": "0gspkzbjd4izzkn3nc58zm41xyf187rl-pciutils-3.15.0/lib/libpci.so.3"
+ },
+ {
+  "deb": "libpcre2-16-0",
+  "want": [
+   "libpcre2-16.so.0"
+  ],
+  "packages": [
+   "0xv35fl53r5j8l99wcxqy417bx98ldn1-pcre2-10.49"
+  ],
+  "found": "0xv35fl53r5j8l99wcxqy417bx98ldn1-pcre2-10.49/lib/libpcre2-16.so.0"
+ },
+ {
+  "deb": "libpcre2-8-0",
+  "want": [
+   "libpcre2-8.so.0"
+  ],
+  "packages": [
+   "0xv35fl53r5j8l99wcxqy417bx98ldn1-pcre2-10.49"
+  ],
+  "found": "0xv35fl53r5j8l99wcxqy417bx98ldn1-pcre2-10.49/lib/libpcre2-8.so.0"
+ },
+ {
+  "deb": "libpipewire-0-3-0",
+  "want": [
+   "libpipewire-0.3.so.0"
+  ],
+  "packages": [
+   "qldfad58fzh5k560r4fql9x1iqcynzav-pipewire-1.6.11"
+  ],
+  "found": "qldfad58fzh5k560r4fql9x1iqcynzav-pipewire-1.6.11/lib/libpipewire-0.3.so.0"
+ },
+ {
+  "deb": "libpipewire-0.3-0",
+  "want": [
+   "libpipewire-0.3.so.0"
+  ],
+  "packages": [
+   "qldfad58fzh5k560r4fql9x1iqcynzav-pipewire-1.6.11"
+  ],
+  "found": "qldfad58fzh5k560r4fql9x1iqcynzav-pipewire-1.6.11/lib/libpipewire-0.3.so.0"
+ },
+ {
+  "deb": "libpipewire-0.3-0t64",
+  "want": [
+   "libpipewire-0.3.so.0"
+  ],
+  "packages": [
+   "qldfad58fzh5k560r4fql9x1iqcynzav-pipewire-1.6.11"
+  ],
+  "found": "qldfad58fzh5k560r4fql9x1iqcynzav-pipewire-1.6.11/lib/libpipewire-0.3.so.0"
+ },
+ {
+  "deb": "libpng16-16",
+  "want": [
+   "libpng16.so.16",
+   "libpng-16.so.16"
+  ],
+  "packages": [
+   "sf6mp9pmh10cf4kil8y4iy163wm178x3-libpng-apng-1.6.59"
+  ],
+  "found": "sf6mp9pmh10cf4kil8y4iy163wm178x3-libpng-apng-1.6.59/lib/libpng16.so.16"
+ },
+ {
+  "deb": "libpng16-16t64",
+  "want": [
+   "libpng16.so.16",
+   "libpng-16.so.16"
+  ],
+  "packages": [
+   "sf6mp9pmh10cf4kil8y4iy163wm178x3-libpng-apng-1.6.59"
+  ],
+  "found": "sf6mp9pmh10cf4kil8y4iy163wm178x3-libpng-apng-1.6.59/lib/libpng16.so.16"
+ },
+ {
+  "deb": "libpolkit-agent-1-0",
+  "want": [
+   "libpolkit-agent-1.so.0"
+  ],
+  "packages": [
+   "ylgd6gwn87ff2ixyi7ffsb5vkaciqsgs-polkit-128"
+  ],
+  "found": "ylgd6gwn87ff2ixyi7ffsb5vkaciqsgs-polkit-128/lib/libpolkit-agent-1.so.0"
+ },
+ {
+  "deb": "libpolkit-gobject-1-0",
+  "want": [
+   "libpolkit-gobject-1.so.0"
+  ],
+  "packages": [
+   "ylgd6gwn87ff2ixyi7ffsb5vkaciqsgs-polkit-128"
+  ],
+  "found": "ylgd6gwn87ff2ixyi7ffsb5vkaciqsgs-polkit-128/lib/libpolkit-gobject-1.so.0"
+ },
+ {
+  "deb": "libpostproc55",
+  "want": [
+   "libpostproc.so.55"
+  ],
+  "packages": [
+   "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib"
+  ],
+  "found": "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib/lib/libpostproc.so.55"
+ },
+ {
+  "deb": "libpostproc57",
+  "want": [
+   "libpostproc.so.57"
+  ],
+  "packages": [
+   "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib"
+  ],
+  "found": "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib/lib/libpostproc.so.57"
+ },
+ {
+  "deb": "libpostproc58",
+  "want": [
+   "libpostproc.so.58"
+  ],
+  "packages": [
+   "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib"
+  ],
+  "found": "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib/lib/libpostproc.so.58"
+ },
+ {
+  "deb": "libpulse0",
+  "want": [
+   "libpulse.so.0"
+  ],
+  "packages": [
+   "lihm41r1qh3yz8w6prgjsm62s8v4a9kk-libpulseaudio-17.0"
+  ],
+  "found": "lihm41r1qh3yz8w6prgjsm62s8v4a9kk-libpulseaudio-17.0/lib/libpulse.so.0"
+ },
+ {
+  "deb": "libseccomp2",
+  "want": [
+   "libseccomp.so.2"
+  ],
+  "packages": [
+   "7yykicz2bw6ykhnkq6mdb5nikvaasqdx-libseccomp-2.6.1-lib"
+  ],
+  "found": "7yykicz2bw6ykhnkq6mdb5nikvaasqdx-libseccomp-2.6.1-lib/lib/libseccomp.so.2"
+ },
+ {
+  "deb": "libsecret-1-0",
+  "want": [
+   "libsecret-1.so.0"
+  ],
+  "packages": [
+   "fd3vmv0y5rizw82kk97bamnszdxwxmld-libsecret-0.21.8.2"
+  ],
+  "found": "fd3vmv0y5rizw82kk97bamnszdxwxmld-libsecret-0.21.8.2/lib/libsecret-1.so.0"
+ },
+ {
+  "deb": "libsm6",
+  "want": [
+   "libsm.so.6"
+  ],
+  "packages": [
+   "48lhyjb1pb5zn2dks4hpmsfhkfxgryhg-libsm-1.2.6"
+  ],
+  "found": "48lhyjb1pb5zn2dks4hpmsfhkfxgryhg-libsm-1.2.6/lib/libSM.so.6"
+ },
+ {
+  "deb": "libsoup-3.0-0",
+  "want": [
+   "libsoup-3.0.so.0"
+  ],
+  "packages": [
+   "0ajxhnzhb1hw74m222pxkvrq1i2rdfq1-libsoup-3.8.1"
+  ],
+  "found": "0ajxhnzhb1hw74m222pxkvrq1i2rdfq1-libsoup-3.8.1/lib/libsoup-3.0.so.0"
+ },
+ {
+  "deb": "libsqlite3-0",
+  "want": [
+   "libsqlite3.so.0",
+   "libsqlite-3.so.0"
+  ],
+  "packages": [
+   "ylydwkhiq08ipqmw3xwdd6zivd9vbr7p-sqlite-3.54.0"
+  ],
+  "found": "ylydwkhiq08ipqmw3xwdd6zivd9vbr7p-sqlite-3.54.0/lib/libsqlite3.so.0"
+ },
+ {
+  "deb": "libssl3",
+  "want": [
+   "libssl.so.3"
+  ],
+  "packages": [
+   "riyapa7ii5bv910nr7gcdb5qz37371zw-openssl-3.5.9"
+  ],
+  "found": "riyapa7ii5bv910nr7gcdb5qz37371zw-openssl-3.5.9/lib/libssl.so.3"
+ },
+ {
+  "deb": "libssl3t64",
+  "want": [
+   "libssl.so.3"
+  ],
+  "packages": [
+   "riyapa7ii5bv910nr7gcdb5qz37371zw-openssl-3.5.9"
+  ],
+  "found": "riyapa7ii5bv910nr7gcdb5qz37371zw-openssl-3.5.9/lib/libssl.so.3"
+ },
+ {
+  "deb": "libstdc++6",
+  "want": [
+   "libstdc++.so.6"
+  ],
+  "packages": [
+   "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib"
+  ],
+  "found": "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib/lib/libstdc++.so.6"
+ },
+ {
+  "deb": "libstdcxx6",
+  "want": [
+   "libstdc++.so.6"
+  ],
+  "packages": [
+   "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib"
+  ],
+  "found": "4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib/lib/libstdc++.so.6"
+ },
+ {
+  "deb": "libswresample3",
+  "want": [
+   "libswresample.so.3"
+  ],
+  "packages": [
+   "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib"
+  ],
+  "found": "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib/lib/libswresample.so.3"
+ },
+ {
+  "deb": "libswresample4",
+  "want": [
+   "libswresample.so.4"
+  ],
+  "packages": [
+   "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib"
+  ],
+  "found": "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib/lib/libswresample.so.4"
+ },
+ {
+  "deb": "libswresample5",
+  "want": [
+   "libswresample.so.5"
+  ],
+  "packages": [
+   "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib"
+  ],
+  "found": "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib/lib/libswresample.so.5"
+ },
+ {
+  "deb": "libswresample6",
+  "want": [
+   "libswresample.so.6"
+  ],
+  "packages": [
+   "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib"
+  ],
+  "found": "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib/lib/libswresample.so.6"
+ },
+ {
+  "deb": "libswscale5",
+  "want": [
+   "libswscale.so.5"
+  ],
+  "packages": [
+   "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib"
+  ],
+  "found": "6a9zy6ygrsc9qszyfg18lx3xab09gj8d-ffmpeg-4.4.8-lib/lib/libswscale.so.5"
+ },
+ {
+  "deb": "libswscale7",
+  "want": [
+   "libswscale.so.7"
+  ],
+  "packages": [
+   "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib"
+  ],
+  "found": "4w2id2yix76djhkggd4jif133bglhwyn-ffmpeg-6.1.6-lib/lib/libswscale.so.7"
+ },
+ {
+  "deb": "libswscale8",
+  "want": [
+   "libswscale.so.8"
+  ],
+  "packages": [
+   "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib"
+  ],
+  "found": "k6nbd95f5rp2x2ixfp5r35ip59psmrb2-ffmpeg-7.1.5-lib/lib/libswscale.so.8"
+ },
+ {
+  "deb": "libswscale9",
+  "want": [
+   "libswscale.so.9"
+  ],
+  "packages": [
+   "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib"
+  ],
+  "found": "4sscayxrr51xa46pr20j73vk0d2dydg1-ffmpeg-8.1.3-lib/lib/libswscale.so.9"
+ },
+ {
+  "deb": "libsystemd0",
+  "want": [
+   "libsystemd.so.0"
+  ],
+  "packages": [
+   "zcaw1i3b7xqkg5pxl26q2pk50vkxsyc1-systemd-minimal-libs-262.2"
+  ],
+  "found": "zcaw1i3b7xqkg5pxl26q2pk50vkxsyc1-systemd-minimal-libs-262.2/lib/libsystemd.so.0"
+ },
+ {
+  "deb": "libtiff6",
+  "want": [
+   "libtiff.so.6"
+  ],
+  "packages": [
+   "fj10myjjyvkp22n2aha464vyh5fypx4d-libtiff-4.7.2"
+  ],
+  "found": "fj10myjjyvkp22n2aha464vyh5fypx4d-libtiff-4.7.2/lib/libtiff.so.6"
+ },
+ {
+  "deb": "libudev1",
+  "want": [
+   "libudev.so.1"
+  ],
+  "packages": [
+   "zcaw1i3b7xqkg5pxl26q2pk50vkxsyc1-systemd-minimal-libs-262.2"
+  ],
+  "found": "zcaw1i3b7xqkg5pxl26q2pk50vkxsyc1-systemd-minimal-libs-262.2/lib/libudev.so.1"
+ },
+ {
+  "deb": "libusb-1-0-0",
+  "want": [
+   "libusb-1.0.so.0"
+  ],
+  "packages": [
+   "gf14zsrxldhycr8248wznap8rjrl79xi-libusb-1.0.30"
+  ],
+  "found": "gf14zsrxldhycr8248wznap8rjrl79xi-libusb-1.0.30/lib/libusb-1.0.so.0"
+ },
+ {
+  "deb": "libuuid1",
+  "want": [
+   "libuuid.so.1"
+  ],
+  "packages": [
+   "hxk9l0wf1addldw8pg6xp6xwx3mxlcz0-util-linux-minimal-2.42.4-lib"
+  ],
+  "found": "hxk9l0wf1addldw8pg6xp6xwx3mxlcz0-util-linux-minimal-2.42.4-lib/lib/libuuid.so.1"
+ },
+ {
+  "deb": "libva-drm2",
+  "want": [
+   "libva-drm.so.2"
+  ],
+  "packages": [
+   "6nx857hrpw52wg3lmps9fagisv7jdkzb-libva-2.24.1"
+  ],
+  "found": "6nx857hrpw52wg3lmps9fagisv7jdkzb-libva-2.24.1/lib/libva-drm.so.2"
+ },
+ {
+  "deb": "libva-x11-2",
+  "want": [
+   "libva-x11.so.2",
+   "libva-x-11.so.2"
+  ],
+  "packages": [
+   "6nx857hrpw52wg3lmps9fagisv7jdkzb-libva-2.24.1"
+  ],
+  "found": "6nx857hrpw52wg3lmps9fagisv7jdkzb-libva-2.24.1/lib/libva-x11.so.2"
+ },
+ {
+  "deb": "libva2",
+  "want": [
+   "libva.so.2"
+  ],
+  "packages": [
+   "6nx857hrpw52wg3lmps9fagisv7jdkzb-libva-2.24.1"
+  ],
+  "found": "6nx857hrpw52wg3lmps9fagisv7jdkzb-libva-2.24.1/lib/libva.so.2"
+ },
+ {
+  "deb": "libvulkan1",
+  "want": [
+   "libvulkan.so.1"
+  ],
+  "packages": [
+   "2d3l709s1prpmqdl8dfr2nmrzrcjfw0w-vulkan-loader-1.4.363.0"
+  ],
+  "found": "2d3l709s1prpmqdl8dfr2nmrzrcjfw0w-vulkan-loader-1.4.363.0/lib/libvulkan.so.1"
+ },
+ {
+  "deb": "libwayland-client0",
+  "want": [
+   "libwayland-client.so.0"
+  ],
+  "packages": [
+   "skpm4x2gspvmzphjpkga9cj5fmcya83f-wayland-1.26.0"
+  ],
+  "found": "skpm4x2gspvmzphjpkga9cj5fmcya83f-wayland-1.26.0/lib/libwayland-client.so.0"
+ },
+ {
+  "deb": "libwayland-egl1",
+  "want": [
+   "libwayland-egl.so.1"
+  ],
+  "packages": [
+   "skpm4x2gspvmzphjpkga9cj5fmcya83f-wayland-1.26.0"
+  ],
+  "found": "skpm4x2gspvmzphjpkga9cj5fmcya83f-wayland-1.26.0/lib/libwayland-egl.so.1"
+ },
+ {
+  "deb": "libwebkit2gtk-4.1-0",
+  "want": [
+   "libwebkit2gtk-4.1.so.0"
+  ],
+  "packages": [
+   "k2pvqiv01d4n2wdygwjvmk7gb89gg5ip-webkitgtk-2.54.3+abi=4.1"
+  ],
+  "found": "k2pvqiv01d4n2wdygwjvmk7gb89gg5ip-webkitgtk-2.54.3+abi=4.1/lib/libwebkit2gtk-4.1.so.0"
+ },
+ {
+  "deb": "libwebp7",
+  "want": [
+   "libwebp.so.7"
+  ],
+  "packages": [
+   "5kj6g7ww8aarq3hw3k14g2vx2gfnw3cc-libwebp-1.6.0"
+  ],
+  "found": "5kj6g7ww8aarq3hw3k14g2vx2gfnw3cc-libwebp-1.6.0/lib/libwebp.so.7"
+ },
+ {
+  "deb": "libx11-6",
+  "want": [
+   "libx11.so.6",
+   "libx-11.so.6"
+  ],
+  "packages": [
+   "i38ws0wpymdl286mmc30fm0nrbqnri65-libx11-1.8.14"
+  ],
+  "found": "i38ws0wpymdl286mmc30fm0nrbqnri65-libx11-1.8.14/lib/libX11.so.6"
+ },
+ {
+  "deb": "libx11-xcb1",
+  "want": [
+   "libx11-xcb.so.1"
+  ],
+  "packages": [
+   "i38ws0wpymdl286mmc30fm0nrbqnri65-libx11-1.8.14"
+  ],
+  "found": "i38ws0wpymdl286mmc30fm0nrbqnri65-libx11-1.8.14/lib/libX11-xcb.so.1"
+ },
+ {
+  "deb": "libxcb-cursor0",
+  "want": [
+   "libxcb-cursor.so.0"
+  ],
+  "packages": [
+   "b3w6ck7wqsnmdkz8frf6sm9i4wrakjqd-libxcb-cursor-0.1.6"
+  ],
+  "found": "b3w6ck7wqsnmdkz8frf6sm9i4wrakjqd-libxcb-cursor-0.1.6/lib/libxcb-cursor.so.0"
+ },
+ {
+  "deb": "libxcb-dri2-0",
+  "want": [
+   "libxcb-dri2.so.0",
+   "libxcb-dri-2.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-dri2.so.0"
+ },
+ {
+  "deb": "libxcb-dri3-0",
+  "want": [
+   "libxcb-dri3.so.0",
+   "libxcb-dri-3.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-dri3.so.0"
+ },
+ {
+  "deb": "libxcb-ewmh2",
+  "want": [
+   "libxcb-ewmh.so.2"
+  ],
+  "packages": [
+   "66nspi67gn1ywc986akcvybi36j5qafq-libxcb-wm-0.4.2"
+  ],
+  "found": "66nspi67gn1ywc986akcvybi36j5qafq-libxcb-wm-0.4.2/lib/libxcb-ewmh.so.2"
+ },
+ {
+  "deb": "libxcb-glx0",
+  "want": [
+   "libxcb-glx.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-glx.so.0"
+ },
+ {
+  "deb": "libxcb-icccm4",
+  "want": [
+   "libxcb-icccm.so.4"
+  ],
+  "packages": [
+   "66nspi67gn1ywc986akcvybi36j5qafq-libxcb-wm-0.4.2"
+  ],
+  "found": "66nspi67gn1ywc986akcvybi36j5qafq-libxcb-wm-0.4.2/lib/libxcb-icccm.so.4"
+ },
+ {
+  "deb": "libxcb-image0",
+  "want": [
+   "libxcb-image.so.0"
+  ],
+  "packages": [
+   "6s7pf21ps1qnbyamfsgin0kr5hr2q9yg-libxcb-image-0.4.1"
+  ],
+  "found": "6s7pf21ps1qnbyamfsgin0kr5hr2q9yg-libxcb-image-0.4.1/lib/libxcb-image.so.0"
+ },
+ {
+  "deb": "libxcb-keysyms1",
+  "want": [
+   "libxcb-keysyms.so.1"
+  ],
+  "packages": [
+   "73bd10sdxnmhz1vkib3075zq5c4sp9ac-libxcb-keysyms-0.4.1"
+  ],
+  "found": "73bd10sdxnmhz1vkib3075zq5c4sp9ac-libxcb-keysyms-0.4.1/lib/libxcb-keysyms.so.1"
+ },
+ {
+  "deb": "libxcb-present0",
+  "want": [
+   "libxcb-present.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-present.so.0"
+ },
+ {
+  "deb": "libxcb-randr0",
+  "want": [
+   "libxcb-randr.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-randr.so.0"
+ },
+ {
+  "deb": "libxcb-render-util0",
+  "want": [
+   "libxcb-render-util.so.0"
+  ],
+  "packages": [
+   "bkapwyjvac2d3ydy14xkzn0glgsdff9j-libxcb-render-util-0.3.10"
+  ],
+  "found": "bkapwyjvac2d3ydy14xkzn0glgsdff9j-libxcb-render-util-0.3.10/lib/libxcb-render-util.so.0"
+ },
+ {
+  "deb": "libxcb-render0",
+  "want": [
+   "libxcb-render.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-render.so.0"
+ },
+ {
+  "deb": "libxcb-shape0",
+  "want": [
+   "libxcb-shape.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-shape.so.0"
+ },
+ {
+  "deb": "libxcb-shm0",
+  "want": [
+   "libxcb-shm.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-shm.so.0"
+ },
+ {
+  "deb": "libxcb-sync1",
+  "want": [
+   "libxcb-sync.so.1"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-sync.so.1"
+ },
+ {
+  "deb": "libxcb-util1",
+  "want": [
+   "libxcb-util.so.1"
+  ],
+  "packages": [
+   "9alq2cflv4a2xg4qxi9xw0qimj1yzmsd-libxcb-util-0.4.1"
+  ],
+  "found": "9alq2cflv4a2xg4qxi9xw0qimj1yzmsd-libxcb-util-0.4.1/lib/libxcb-util.so.1"
+ },
+ {
+  "deb": "libxcb-xfixes0",
+  "want": [
+   "libxcb-xfixes.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-xfixes.so.0"
+ },
+ {
+  "deb": "libxcb-xinerama0",
+  "want": [
+   "libxcb-xinerama.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-xinerama.so.0"
+ },
+ {
+  "deb": "libxcb-xinput0",
+  "want": [
+   "libxcb-xinput.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-xinput.so.0"
+ },
+ {
+  "deb": "libxcb-xkb1",
+  "want": [
+   "libxcb-xkb.so.1"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-xkb.so.1"
+ },
+ {
+  "deb": "libxcb-xtest0",
+  "want": [
+   "libxcb-xtest.so.0"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb-xtest.so.0"
+ },
+ {
+  "deb": "libxcb1",
+  "want": [
+   "libxcb.so.1"
+  ],
+  "packages": [
+   "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0"
+  ],
+  "found": "ki94jr21jvd1av42f3amibjmikwhz7z6-libxcb-1.17.0/lib/libxcb.so.1"
+ },
+ {
+  "deb": "libxcomposite1",
+  "want": [
+   "libxcomposite.so.1"
+  ],
+  "packages": [
+   "jiqb00cwxmd26i73vjmlns4sdlqk2mqq-libxcomposite-0.4.7"
+  ],
+  "found": "jiqb00cwxmd26i73vjmlns4sdlqk2mqq-libxcomposite-0.4.7/lib/libXcomposite.so.1"
+ },
+ {
+  "deb": "libxcursor1",
+  "want": [
+   "libxcursor.so.1"
+  ],
+  "packages": [
+   "63jawicwy9g7fskvzn0pcav9xv8m23py-libxcursor-1.2.3"
+  ],
+  "found": "63jawicwy9g7fskvzn0pcav9xv8m23py-libxcursor-1.2.3/lib/libXcursor.so.1"
+ },
+ {
+  "deb": "libxdamage1",
+  "want": [
+   "libxdamage.so.1"
+  ],
+  "packages": [
+   "6das0pl06pdssx0gx36kyjbchmwfsxc5-libxdamage-1.1.7"
+  ],
+  "found": "6das0pl06pdssx0gx36kyjbchmwfsxc5-libxdamage-1.1.7/lib/libXdamage.so.1"
+ },
+ {
+  "deb": "libxext6",
+  "want": [
+   "libxext.so.6"
+  ],
+  "packages": [
+   "2rrfccff4kqx4i8z71rk7jpqbaqbjr2w-libxext-1.3.7"
+  ],
+  "found": "2rrfccff4kqx4i8z71rk7jpqbaqbjr2w-libxext-1.3.7/lib/libXext.so.6"
+ },
+ {
+  "deb": "libxfixes3",
+  "want": [
+   "libxfixes.so.3"
+  ],
+  "packages": [
+   "86ys56vx5cm4dbbzzacp0c91gzp09312-libxfixes-6.0.2"
+  ],
+  "found": "86ys56vx5cm4dbbzzacp0c91gzp09312-libxfixes-6.0.2/lib/libXfixes.so.3"
+ },
+ {
+  "deb": "libxi6",
+  "want": [
+   "libxi.so.6"
+  ],
+  "packages": [
+   "rlbr89pngmhak5am0zm73ik3l27q9v6a-libxi-1.8.4"
+  ],
+  "found": "rlbr89pngmhak5am0zm73ik3l27q9v6a-libxi-1.8.4/lib/libXi.so.6"
+ },
+ {
+  "deb": "libxinerama1",
+  "want": [
+   "libxinerama.so.1"
+  ],
+  "packages": [
+   "frcjl4s512yw2wlvdf1k2mf0vf9p5g50-libxinerama-1.1.6"
+  ],
+  "found": "frcjl4s512yw2wlvdf1k2mf0vf9p5g50-libxinerama-1.1.6/lib/libXinerama.so.1"
+ },
+ {
+  "deb": "libxkbcommon-x11-0",
+  "want": [
+   "libxkbcommon-x11.so.0",
+   "libxkbcommon-x-11.so.0"
+  ],
+  "packages": [
+   "2crlnsk5l7xhmig18drssz3n1hfvk3x5-libxkbcommon-1.13.2"
+  ],
+  "found": "2crlnsk5l7xhmig18drssz3n1hfvk3x5-libxkbcommon-1.13.2/lib/libxkbcommon-x11.so.0"
+ },
+ {
+  "deb": "libxkbcommon0",
+  "want": [
+   "libxkbcommon.so.0"
+  ],
+  "packages": [
+   "2crlnsk5l7xhmig18drssz3n1hfvk3x5-libxkbcommon-1.13.2"
+  ],
+  "found": "2crlnsk5l7xhmig18drssz3n1hfvk3x5-libxkbcommon-1.13.2/lib/libxkbcommon.so.0"
+ },
+ {
+  "deb": "libxkbfile1",
+  "want": [
+   "libxkbfile.so.1"
+  ],
+  "packages": [
+   "3m5h130s6i70jiwi39p0va78gfnny6r4-libxkbfile-1.2.0"
+  ],
+  "found": "3m5h130s6i70jiwi39p0va78gfnny6r4-libxkbfile-1.2.0/lib/libxkbfile.so.1"
+ },
+ {
+  "deb": "libxml2",
+  "want": [
+   "libxml2.so.2"
+  ],
+  "packages": [
+   "61kcnj8vrilz01s2p4sqv6i7a6qj17s5-libxml2-2.13.9"
+  ],
+  "found": "61kcnj8vrilz01s2p4sqv6i7a6qj17s5-libxml2-2.13.9/lib/libxml2.so.2"
+ },
+ {
+  "deb": "libxrandr2",
+  "want": [
+   "libxrandr.so.2"
+  ],
+  "packages": [
+   "l5vml7jhi07l4lyq7aj2pf7lzwpz4rmf-libxrandr-1.5.5"
+  ],
+  "found": "l5vml7jhi07l4lyq7aj2pf7lzwpz4rmf-libxrandr-1.5.5/lib/libXrandr.so.2"
+ },
+ {
+  "deb": "libxrender1",
+  "want": [
+   "libxrender.so.1"
+  ],
+  "packages": [
+   "97qimgd80cwjgcsggnp4ga3avpmq239a-libxrender-0.9.13"
+  ],
+  "found": "97qimgd80cwjgcsggnp4ga3avpmq239a-libxrender-0.9.13/lib/libXrender.so.1"
+ },
+ {
+  "deb": "libxshmfence1",
+  "want": [
+   "libxshmfence.so.1"
+  ],
+  "packages": [
+   "3js83frkk8y8y31s8lkvlcwjci1qm0bd-libxshmfence-1.3.3"
+  ],
+  "found": "3js83frkk8y8y31s8lkvlcwjci1qm0bd-libxshmfence-1.3.3/lib/libxshmfence.so.1"
+ },
+ {
+  "deb": "libxslt1.1",
+  "want": [
+   "libxslt.so.1.1"
+  ],
+  "packages": [
+   "m1ysya3r6ciy5y8iw1q8k54y8ps6mrj6-libxslt-1.1.45"
+  ],
+  "found": "m1ysya3r6ciy5y8iw1q8k54y8ps6mrj6-libxslt-1.1.45/lib/libxslt.so.1.1.45"
+ },
+ {
+  "deb": "libxss1",
+  "want": [
+   "libxss.so.1"
+  ],
+  "packages": [
+   "db801qdpgf963hbxpc0db5cvbw83inci-libxscrnsaver-1.2.5"
+  ],
+  "found": "db801qdpgf963hbxpc0db5cvbw83inci-libxscrnsaver-1.2.5/lib/libXss.so.1"
+ },
+ {
+  "deb": "libxt6",
+  "want": [
+   "libxt.so.6"
+  ],
+  "packages": [
+   "sgk7lagw9s43z7phmh53zj8njs4lkhmb-libxt-1.3.1"
+  ],
+  "found": "sgk7lagw9s43z7phmh53zj8njs4lkhmb-libxt-1.3.1/lib/libXt.so.6"
+ },
+ {
+  "deb": "libxtst6",
+  "want": [
+   "libxtst.so.6"
+  ],
+  "packages": [
+   "dhcb30fkbfxh60b971x74g89gvpp3q9h-libxtst-1.2.6"
+  ],
+  "found": "dhcb30fkbfxh60b971x74g89gvpp3q9h-libxtst-1.2.6/lib/libXtst.so.6"
+ },
+ {
+  "deb": "libxxf86vm1",
+  "want": [
+   "libxxf86vm.so.1"
+  ],
+  "packages": [
+   "pn54s07j4kdwxdjsz922cqyxdlk2b04m-libxxf86vm-1.1.7"
+  ],
+  "found": "pn54s07j4kdwxdjsz922cqyxdlk2b04m-libxxf86vm-1.1.7/lib/libXxf86vm.so.1"
+ },
+ {
+  "deb": "libzstd1",
+  "want": [
+   "libzstd.so.1"
+  ],
+  "packages": [
+   "k9j95q6b9888dhfj4ymxxjh2m3ibdsyp-zstd-1.5.7"
+  ],
+  "found": "k9j95q6b9888dhfj4ymxxjh2m3ibdsyp-zstd-1.5.7/lib/libzstd.so.1"
+ },
+ {
+  "deb": "xdg-utils",
+  "skip": "programs (xdg-open), not a library"
+ },
+ {
+  "deb": "zlib1g",
+  "want": [
+   "libz.so.1"
+  ],
+  "packages": [
+   "chbc3fmijyvb0nb60llgvdd9x7m71lm3-zlib-1.4"
+  ],
+  "found": "chbc3fmijyvb0nb60llgvdd9x7m71lm3-zlib-1.4/lib/libz.so.1"
+ }
+]

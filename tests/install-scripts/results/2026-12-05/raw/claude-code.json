@@ -1,0 +1,70 @@
+{
+ "id": "claude-code",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "claude",
+    "path": ".local/bin/claude"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://claude.ai/install.sh"
+   },
+   {
+    "to": "passed on",
+    "url": "https://downloads.claude.ai/claude-code-releases/latest"
+   },
+   {
+    "to": "passed on",
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/manifest.json"
+   },
+   {
+    "to": "passed on",
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/manifest.zst.json"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/claude-code/home/.claude/downloads/claude-2.1.337-linux-x64.zst",
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/linux-x64/claude.zst"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 4,
+   "id": "claude"
+  },
+  "knownAs": "claude.ai/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "Whether it runs as root (id -u)",
+   "Whether curl is installed",
+   "Whether jq is installed",
+   "Whether zstd is installed",
+   "The processor and kernel (uname)",
+   "Whether /lib/libc.musl-x86_64.so.1 exists",
+   "Whether /lib/libc.musl-aarch64.so.1 exists",
+   "The C library version (ldd)",
+   "Whether /bin/ls exists",
+   "Whether ~/.claude/downloads/claude-2.1.337-linux-x64.zst exists",
+   "Whether ~/.claude/downloads/claude-2.1.337-linux-x64 exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 4.354063863,
+  "shell": []
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "claude",
+   "exit": 0,
+   "first": "2.1.337 (Claude Code)"
+  }
+ ],
+ "seconds": 4.4
+}

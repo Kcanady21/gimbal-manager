@@ -1,0 +1,53 @@
+{
+ "id": "goose",
+ "result": {
+  "code": 1,
+  "commands": [
+   {
+    "name": "goose",
+    "path": ".local/bin/goose"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://github.com/block/goose/releases/download/stable/download_cli.sh"
+   },
+   {
+    "to": "goose-x86_64-unknown-linux-gnu.tar.bz2",
+    "url": "https://github.com/aaif-goose/goose/releases/download/stable/goose-x86_64-unknown-linux-gnu.tar.bz2"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 1,
+   "id": "goose"
+  },
+  "knownAs": "github.com/block/goose/releases/download/stable/download_cli.sh",
+  "lines": [],
+  "lookedFor": [
+   "Whether curl is installed",
+   "The processor and kernel (uname)",
+   "Whether ldd is installed",
+   "The C library version (ldd)",
+   "Whether ~/.local/bin exists",
+   "Whether ~/.local/bin/goose exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 4.563575457,
+  "shell": []
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "goose",
+   "exit": 0,
+   "first": "1.61.1"
+  }
+ ],
+ "seconds": 4.6
+}

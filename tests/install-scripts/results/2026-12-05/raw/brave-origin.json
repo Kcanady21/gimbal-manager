@@ -1,0 +1,87 @@
+{
+ "id": "brave-origin",
+ "result": {
+  "code": 0,
+  "commands": [],
+  "distro": "ubuntu",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://dl.brave.com/install.sh"
+   },
+   {
+    "to": "into the next command",
+    "url": "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg"
+   },
+   {
+    "to": "passed on",
+    "url": "https://brave-browser-apt-release.s3.brave.com/brave-browser.sources"
+   }
+  ],
+  "ending": "finished",
+  "knownAs": "dl.brave.com/install.sh FLAVOR=origin",
+  "lines": [
+   {
+    "key": "install -DTm644 /dev/stdin /usr/share/keyrings/brave-browser-archive-keyring.gpg",
+    "line": "sudo install -DTm644 /dev/stdin /usr/share/keyrings/brave-browser-archive-keyring.gpg",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "install -DTm644 /dev/stdin /etc/apt/sources.list.d/brave-browser-release.sources",
+    "line": "sudo install -DTm644 /dev/stdin /etc/apt/sources.list.d/brave-browser-release.sources",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "rm -f /etc/apt/sources.list.d/brave-browser-*.list",
+    "line": "sudo rm -f '/etc/apt/sources.list.d/brave-browser-*.list'",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "apt-get update",
+    "line": "sudo apt-get update",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package-list refresh: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "install brave-origin",
+    "line": "sudo apt-get install -y brave-origin",
+    "verdict": {
+     "debs": [
+      "brave-origin"
+     ],
+     "kind": "packages",
+     "recipes": []
+    }
+   }
+  ],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "The C library version (ldd)",
+   "Whether sudo is installed",
+   "Whether curl is installed",
+   "Whether apt-get is installed",
+   "Whether /etc/apt/sources.list.d/brave-browser-*.list exists",
+   "Whether brave-origin is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.234969937,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.2
+}

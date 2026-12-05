@@ -1,0 +1,14 @@
+  | WINDIR: <not set>
+  | OSTYPE: linux-gnu
+  | uname -s: Linux
+  | uname -m: x86_64
+  | PWD: /home/kyle/p6c4-runs/goose/home
+  | Detected OS: linux with ARCH x86_64
+  | Downloading stable release: goose-x86_64-unknown-linux-gnu.tar.bz2...
+  | Extracting goose-x86_64-unknown-linux-gnu.tar.bz2 to temporary directory...
+  | Creating directory: /home/kyle/p6c4-runs/goose/home/.local/bin
+  | Moving goose to /home/kyle/p6c4-runs/goose/home/.local/bin/goose
+  | 
+  | Configuring goose
+  | 
+  | bash: line 362: /dev/tty: No such device or address

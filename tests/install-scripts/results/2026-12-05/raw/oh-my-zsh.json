@@ -1,0 +1,38 @@
+{
+ "id": "oh-my-zsh",
+ "result": {
+  "code": 1,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 0,
+   "id": "raw-githubusercontent-com"
+  },
+  "knownAs": null,
+  "lines": [],
+  "lookedFor": [
+   "Whether is is installed",
+   "Whether $@ is installed",
+   "Whether is\\n# is installed",
+   "Whether /etc/shells exists",
+   "Whether /usr/share/defaults/etc/shells exists",
+   "Whether zsh is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.106443702,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.1
+}

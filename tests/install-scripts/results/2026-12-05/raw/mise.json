@@ -1,0 +1,59 @@
+{
+ "id": "mise",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "mise",
+    "path": ".local/bin/mise"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://mise.run"
+   },
+   {
+    "to": "passed on",
+    "url": "https://mise.jdx.dev/releases.tsv"
+   },
+   {
+    "to": "/tmp/tmp.VRnH46ykDG/mise-v2026.12.3-linux-x64.tar.zst",
+    "url": "https://mise.jdx.dev/v2026.12.3/mise-v2026.12.3-linux-x64.tar.zst"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 1,
+   "id": "mise"
+  },
+  "knownAs": "mise.run",
+  "lines": [],
+  "lookedFor": [
+   "Whether curl is installed",
+   "The processor and kernel (uname)",
+   "Whether ldd is installed",
+   "The C library version (ldd)",
+   "Whether /bin/ls exists",
+   "Whether zstd is installed",
+   "Whether ~/.local/bin/mise exists",
+   "Whether it runs as root (id -u)"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 1.31483605,
+  "shell": []
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "mise",
+   "exit": 0,
+   "first": "2026.12.3 linux-x64 (2026-12-04)"
+  }
+ ],
+ "seconds": 1.4
+}

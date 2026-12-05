@@ -1,0 +1,22 @@
+  | Amp CLI installer
+  |       Install directory: /home/kyle/p6c4-runs/amp/home/.amp/bin
+  | -->  Checking prerequisites
+  | -->  Detected platform: linux-x64
+  | -->  Fetching latest version
+  | -->  Downloading latest version
+  | -->  Installing version: 0.0.1796500835-g20916d
+  | -->  Downloading checksum
+  | -->  Downloading Amp binary
+  | -->  Verifying checksum
+  | <--  Checksum verified
+  | <--  Amp CLI binary installed to /home/kyle/p6c4-runs/amp/home/.amp/bin/amp
+  | <--  Created symlink: /home/kyle/p6c4-runs/amp/home/.local/bin/amp -> /home/kyle/p6c4-runs/amp/home/.amp/bin/amp
+  | 
+  | -->  Adding ~/.local/bin to PATH in ~/.bashrc
+  | <--  Added ~/.local/bin to PATH in ~/.bashrc
+  | 
+  | -->  To use amp immediately, run:
+  |   export PATH="$HOME/.local/bin:$PATH"
+  | <--  Amp CLI installed
+  |       Run 'amp --help' to get started
+  |       Docs: https://ampcode.com/docs

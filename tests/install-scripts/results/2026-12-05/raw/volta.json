@@ -1,0 +1,134 @@
+{
+ "id": "volta",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "node",
+    "path": ".volta/bin/node"
+   },
+   {
+    "name": "npm",
+    "path": ".volta/bin/npm"
+   },
+   {
+    "name": "npx",
+    "path": ".volta/bin/npx"
+   },
+   {
+    "name": "pnpm",
+    "path": ".volta/bin/pnpm"
+   },
+   {
+    "name": "volta",
+    "path": ".volta/bin/volta"
+   },
+   {
+    "name": "volta-migrate",
+    "path": ".volta/bin/volta-migrate"
+   },
+   {
+    "name": "volta-shim",
+    "path": ".volta/bin/volta-shim"
+   },
+   {
+    "name": "yarn",
+    "path": ".volta/bin/yarn"
+   },
+   {
+    "name": "yarnpkg",
+    "path": ".volta/bin/yarnpkg"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://get.volta.sh"
+   },
+   {
+    "to": "passed on",
+    "url": "https://volta.sh/latest-version"
+   },
+   {
+    "to": "/tmp/tmp.aTLqlk3Eym/volta-2.0.2-linux.tar.gz",
+    "url": "https://github.com/volta-cli/volta/releases/download/v2.0.2/volta-2.0.2-linux.tar.gz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 11,
+   "id": "node"
+  },
+  "knownAs": "get.volta.sh",
+  "lines": [],
+  "lookedFor": [
+   "Whether ~/.volta/volta exists",
+   "Whether ~/.volta/bin/volta exists",
+   "The processor and kernel (uname)"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 1.049960898,
+  "shell": [
+   {
+    "file": ".profile",
+    "lines": [
+     "export VOLTA_HOME=\"$HOME/.volta\"",
+     "export PATH=\"$VOLTA_HOME/bin:$PATH\""
+    ]
+   }
+  ]
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "node",
+   "exit": 126,
+   "first": "Volta error: Node is not available."
+  },
+  {
+   "name": "npm",
+   "exit": 126,
+   "first": "Volta error: Node is not available."
+  },
+  {
+   "name": "npx",
+   "exit": 126,
+   "first": "Volta error: Node is not available."
+  },
+  {
+   "name": "pnpm",
+   "exit": 126,
+   "first": "Volta error: Could not find executable \"pnpm\""
+  },
+  {
+   "name": "volta",
+   "exit": 0,
+   "first": "2.0.2"
+  },
+  {
+   "name": "volta-migrate",
+   "exit": 0,
+   "first": ""
+  },
+  {
+   "name": "volta-shim",
+   "exit": 126,
+   "first": "Volta error: 'volta-shim' should not be called directly."
+  },
+  {
+   "name": "yarn",
+   "exit": 126,
+   "first": "Volta error: Node is not available."
+  },
+  {
+   "name": "yarnpkg",
+   "exit": 126,
+   "first": "Volta error: Node is not available."
+  }
+ ],
+ "seconds": 1.1
+}

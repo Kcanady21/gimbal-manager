@@ -1,0 +1,6 @@
+  | This script will automatically download and install Pixi (latest) for you.
+  | Getting it from this url: https://github.com/prefix-dev/pixi/releases/latest/download/pixi-x86_64-unknown-linux-musl.tar.gz
+  | The 'pixi' binary is installed into '/home/kyle/p6c4-runs/pixi/home/.pixi/bin'
+  | Sending an anonymous installation ping to prefix.dev (version, OS, arch). Set PIXI_NO_TELEMETRY=1 or DO_NOT_TRACK=1 to opt out. See https://pixi.sh/latest/reference/telemetry/
+  | Updating '/home/kyle/p6c4-runs/pixi/home/.bashrc'
+  | Please restart or source your shell.

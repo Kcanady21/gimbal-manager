@@ -1,0 +1,67 @@
+{
+ "id": "zed",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "zed",
+    "path": ".local/bin/zed"
+   },
+   {
+    "name": "zed",
+    "path": ".local/zed.app/bin/zed"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://zed.dev/install.sh"
+   },
+   {
+    "to": "into the next command",
+    "url": "https://cloud.zed.dev/releases/stable/latest/download?asset=zed&arch=x86_64&os=linux&source=install.sh"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 17,
+   "id": "zed"
+  },
+  "knownAs": "zed.dev/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "Whether curl is installed",
+   "Whether ~/.local/zed.app/libexec/zed-editor exists",
+   "Whether ldd is installed",
+   "The C library version (ldd)",
+   "Whether /nix/store/754mnxiiif3q5jm5qvczm0a0d50bp9zf-glibc-2.44-57/lib64/ld-linux-x86-64.so.2 exists",
+   "Whether ~/.local/zed.app/bin/zed exists",
+   "Whether ~/.local/zed.app/share/applications/dev.zed.Zed.desktop exists",
+   "Whether zed is installed"
+  ],
+  "menuEntries": [
+   ".local/share/applications/dev.zed.Zed.desktop"
+  ],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 2.334955984,
+  "shell": []
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "zed",
+   "exit": 0,
+   "first": "Zed 1.31.0 d62d34e7670e83f6972ce583a54530bab66e8d9e  \u2013 /home/kyle/p6c4-runs/zed/home/.local/zed.app/libexec/zed-editor"
+  },
+  {
+   "name": "zed",
+   "exit": 0,
+   "first": "Zed 1.31.0 d62d34e7670e83f6972ce583a54530bab66e8d9e  \u2013 /home/kyle/p6c4-runs/zed/home/.local/zed.app/libexec/zed-editor"
+  }
+ ],
+ "seconds": 2.4
+}

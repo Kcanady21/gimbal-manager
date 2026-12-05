@@ -119,9 +119,14 @@ fn tool_script(real: &[(&str, PathBuf)]) -> String {
         r#"#!{INSIDE}/real-bash
 # Gimbal Manager's sandbox: fake commands that record what they're asked.
 R={INSIDE}/record
+# One write per record: in `curl ... | sudo tee ...` both sides record at
+# once, and records written in pieces interleaved and were lost (found by
+# the install-script test set, P6c4).
 rec() {{
-  local a
-  {{ printf '%s' "$1"; shift; for a in "$@"; do printf '\037%s' "${{a//$'\n'/ }}"; done; printf '\n'; }} >> "$R/events"
+  local a line=$1
+  shift
+  for a in "$@"; do line+=$'\037'"${{a//$'\n'/ }}"; done
+  printf '%s\n' "$line" >> "$R/events"
 }}
 name=${{0##*/}}
 case $name in
@@ -195,6 +200,12 @@ case $name in
       -s|--status|-l|--list|-L|--listfiles|-S|--search|-W|--show|--get-selections) exit 1 ;;
     esac ;;
   apt-cache) exit 0 ;;
+  apt|apt-get)
+    # Ubuntu 24.04's apt, for scripts that check its version (Brave's;
+    # found by the install-script test set, P6c4). Not recorded.
+    case ${{1:-}} in
+      -v|--version) echo "apt 2.7.14 (amd64)"; exit 0 ;;
+    esac ;;
 esac
 rec tool "${{GIMBAL_SANDBOX_SUDO:-0}}" "$name" "$@"
 exit 0
@@ -1010,6 +1021,8 @@ set -e
 echo "id=$ID"
 uname -m >/dev/null
 command -v apt-get >/dev/null || echo "no apt-get"
+apt-get -v | head -1
+for i in 1 2 3 4 5 6 7 8; do curl -fsS file:///etc/hostname | sudo tee /etc/gimbal-race-$i >/dev/null & done; wait
 ls ~/secret.txt 2>/dev/null && echo LEAK || echo "home is empty"
 ls /home 2>/dev/null | grep -v "$(basename "$HOME")" | head -1
 sudo apt-get install -y fzf
@@ -1043,6 +1056,7 @@ curl -fsS file:///etc/hostname -o ~/.demo/host
             .unwrap();
         assert_eq!(ending, Ending::Finished, "{output}");
         assert!(output.contains("id=ubuntu"), "{output}");
+        assert!(output.contains("apt 2.7.14 (amd64)"), "{output}");
         assert!(output.contains("home is empty"), "{output}");
         assert!(!output.contains("LEAK"));
         let report = collect(&work, &places, ending, &output);
@@ -1055,8 +1069,14 @@ curl -fsS file:///etc/hostname -o ~/.demo/host
             report.looked_for
         );
         assert!(report.looked_for.iter().any(|l| l.contains("uname")));
+        // Eight `curl | sudo tee` at once: every record arrives whole.
+        let (race, rest): (Vec<&String>, Vec<&String>) = report
+            .system_lines
+            .iter()
+            .partition(|l| l.contains("gimbal-race"));
+        assert_eq!(race.len(), 8, "{:?}", report.system_lines);
         assert_eq!(
-            report.system_lines,
+            rest,
             [
                 "sudo apt-get install -y fzf",
                 "systemctl --user enable demo.service"

@@ -1,0 +1,249 @@
+{
+ "id": "poetry",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "poetry",
+    "path": ".local/bin/poetry"
+   },
+   {
+    "name": "cffi-gen-src",
+    "path": ".local/share/pypoetry/venv/bin/cffi-gen-src"
+   },
+   {
+    "name": "doesitcache",
+    "path": ".local/share/pypoetry/venv/bin/doesitcache"
+   },
+   {
+    "name": "dul-receive-pack",
+    "path": ".local/share/pypoetry/venv/bin/dul-receive-pack"
+   },
+   {
+    "name": "dul-upload-pack",
+    "path": ".local/share/pypoetry/venv/bin/dul-upload-pack"
+   },
+   {
+    "name": "dulwich",
+    "path": ".local/share/pypoetry/venv/bin/dulwich"
+   },
+   {
+    "name": "findpython",
+    "path": ".local/share/pypoetry/venv/bin/findpython"
+   },
+   {
+    "name": "httpx2",
+    "path": ".local/share/pypoetry/venv/bin/httpx2"
+   },
+   {
+    "name": "idna",
+    "path": ".local/share/pypoetry/venv/bin/idna"
+   },
+   {
+    "name": "keyring",
+    "path": ".local/share/pypoetry/venv/bin/keyring"
+   },
+   {
+    "name": "normalizer",
+    "path": ".local/share/pypoetry/venv/bin/normalizer"
+   },
+   {
+    "name": "pbs-install",
+    "path": ".local/share/pypoetry/venv/bin/pbs-install"
+   },
+   {
+    "name": "pip",
+    "path": ".local/share/pypoetry/venv/bin/pip"
+   },
+   {
+    "name": "pip3",
+    "path": ".local/share/pypoetry/venv/bin/pip3"
+   },
+   {
+    "name": "pip3.14",
+    "path": ".local/share/pypoetry/venv/bin/pip3.14"
+   },
+   {
+    "name": "pkginfo",
+    "path": ".local/share/pypoetry/venv/bin/pkginfo"
+   },
+   {
+    "name": "poetry",
+    "path": ".local/share/pypoetry/venv/bin/poetry"
+   },
+   {
+    "name": "pyproject-build",
+    "path": ".local/share/pypoetry/venv/bin/pyproject-build"
+   },
+   {
+    "name": "python",
+    "path": ".local/share/pypoetry/venv/bin/python"
+   },
+   {
+    "name": "python3",
+    "path": ".local/share/pypoetry/venv/bin/python3"
+   },
+   {
+    "name": "python3.14",
+    "path": ".local/share/pypoetry/venv/bin/python3.14"
+   },
+   {
+    "name": "trove-classifiers",
+    "path": ".local/share/pypoetry/venv/bin/trove-classifiers"
+   },
+   {
+    "name": "virtualenv",
+    "path": ".local/share/pypoetry/venv/bin/virtualenv"
+   },
+   {
+    "name": "\ud835\udf0bthon",
+    "path": ".local/share/pypoetry/venv/bin/\ud835\udf0bthon"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://install.python-poetry.org"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 4074,
+   "id": "poetry"
+  },
+  "knownAs": "install.python-poetry.org",
+  "lines": [],
+  "lookedFor": [],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 11.879369278,
+  "shell": []
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "poetry",
+   "exit": 0,
+   "first": "Poetry (version 2.5.2)"
+  },
+  {
+   "name": "cffi-gen-src",
+   "exit": 2,
+   "first": "usage: cffi-gen-src [-h] {exec-python,read-sources} ..."
+  },
+  {
+   "name": "doesitcache",
+   "exit": 2,
+   "first": "usage: doesitcache [-h] url"
+  },
+  {
+   "name": "dul-receive-pack",
+   "exit": 1,
+   "first": "Traceback (most recent call last):"
+  },
+  {
+   "name": "dul-upload-pack",
+   "exit": 1,
+   "first": "Traceback (most recent call last):"
+  },
+  {
+   "name": "dulwich",
+   "exit": 1,
+   "first": "No such subcommand: --version"
+  },
+  {
+   "name": "findpython",
+   "exit": 0,
+   "first": "findpython 0.8.0"
+  },
+  {
+   "name": "httpx2",
+   "exit": 1,
+   "first": "Traceback (most recent call last):"
+  },
+  {
+   "name": "idna",
+   "exit": 0,
+   "first": "idna 3.21 (Unicode 18.0.0)"
+  },
+  {
+   "name": "keyring",
+   "exit": 2,
+   "first": "usage: keyring [-h] [-p KEYRING_PATH] [-b KEYRING_BACKEND] [--list-backends]"
+  },
+  {
+   "name": "normalizer",
+   "exit": 0,
+   "first": "Charset-Normalizer 3.5.3 - Python 3.14.10 - Unicode 16.0.0 - SpeedUp ON"
+  },
+  {
+   "name": "pbs-install",
+   "exit": 2,
+   "first": "usage: pbs-install [-h] [--version-dir] [--build-dir] -d DESTINATION"
+  },
+  {
+   "name": "pip",
+   "exit": 0,
+   "first": "pip 26.3 from /home/kyle/p6c4-runs/poetry/home/.local/share/pypoetry/venv/lib/python3.14/site-packages/pip (python 3.14)"
+  },
+  {
+   "name": "pip3",
+   "exit": 0,
+   "first": "pip 26.3 from /home/kyle/p6c4-runs/poetry/home/.local/share/pypoetry/venv/lib/python3.14/site-packages/pip (python 3.14)"
+  },
+  {
+   "name": "pip3.14",
+   "exit": 0,
+   "first": "pip 26.3 from /home/kyle/p6c4-runs/poetry/home/.local/share/pypoetry/venv/lib/python3.14/site-packages/pip (python 3.14)"
+  },
+  {
+   "name": "pkginfo",
+   "exit": 2,
+   "first": "Usage: Print the metadata for one or more Python package distributions."
+  },
+  {
+   "name": "poetry",
+   "exit": 0,
+   "first": "Poetry (version 2.5.2)"
+  },
+  {
+   "name": "pyproject-build",
+   "exit": 0,
+   "first": "build 1.6.1 (/home/kyle/p6c4-runs/poetry/home/.local/share/pypoetry/venv/lib/python3.14/site-packages/build)"
+  },
+  {
+   "name": "python",
+   "exit": 0,
+   "first": "Python 3.14.10"
+  },
+  {
+   "name": "python3",
+   "exit": 0,
+   "first": "Python 3.14.10"
+  },
+  {
+   "name": "python3.14",
+   "exit": 0,
+   "first": "Python 3.14.10"
+  },
+  {
+   "name": "trove-classifiers",
+   "exit": 0,
+   "first": "Development Status :: 1 - Planning"
+  },
+  {
+   "name": "virtualenv",
+   "exit": 0,
+   "first": "virtualenv 21.16.0 from"
+  },
+  {
+   "name": "\ud835\udf0bthon",
+   "exit": 0,
+   "first": "Python 3.14.10"
+  }
+ ],
+ "seconds": 12.0
+}

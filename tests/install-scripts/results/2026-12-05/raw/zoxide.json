@@ -1,0 +1,54 @@
+{
+ "id": "zoxide",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "zoxide",
+    "path": ".local/bin/zoxide"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh"
+   },
+   {
+    "to": "passed on",
+    "url": "https://api.github.com/repos/ajeetdsouza/zoxide/releases/latest"
+   },
+   {
+    "to": "zoxide.tar.gz",
+    "url": "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-x86_64-unknown-linux-musl.tar.gz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 7,
+   "id": "zoxide"
+  },
+  "knownAs": "raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "Whether -- is installed",
+   "Whether can is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.950503117,
+  "shell": []
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "zoxide",
+   "exit": 0,
+   "first": "zoxide 0.11.0"
+  }
+ ],
+ "seconds": 1.0
+}

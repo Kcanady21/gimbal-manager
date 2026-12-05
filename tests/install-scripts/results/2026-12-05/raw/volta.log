@@ -1,0 +1,17 @@
+  |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+  |                                  Dload  Upload  Total   Spent   Left   Speed
+  | 
+  0      0   0      0   0      0      0      0                              0
+100  10460 100  10460   0      0  42033      0                              0
+100  10460 100  10460   0      0  42028      0                              0
+100  10460 100  10460   0      0  42025      0                              0
+  | [1;32m  Installing[0m latest version of Volta (2.0.2)
+  | [1;32m    Checking[0m for existing Volta installation
+  | [1;32m    Fetching[0m archive for Linux, version 2.0.2
+  | 
+#=#=#                                                                          
+####                                                                       6.5%
+######################################################################## 100.0%
+  | [1;32m    Creating[0m directory layout
+  | [1;32m  Extracting[0m Volta binaries and launchers
+  | [1;32m    Finished[0m installation. Updating user profile settings.

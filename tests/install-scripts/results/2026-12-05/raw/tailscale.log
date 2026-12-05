@@ -1,0 +1,4 @@
+  | Installing Tailscale for ubuntu noble, using method apt
+  | Installation complete! Log in to start using Tailscale by running:
+  | 
+  | sudo tailscale up

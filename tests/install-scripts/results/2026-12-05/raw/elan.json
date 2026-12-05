@@ -1,0 +1,39 @@
+{
+ "id": "elan",
+ "result": {
+  "code": 1,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh"
+   },
+   {
+    "to": "into the next command",
+    "url": "https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-unknown-linux-gnu.tar.gz"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 0,
+   "id": "raw-githubusercontent-com"
+  },
+  "knownAs": "raw.githubusercontent.com/leanprover/elan/master/elan-init.sh",
+  "lines": [],
+  "lookedFor": [
+   "Whether curl is installed",
+   "The processor and kernel (uname)",
+   "The C library version (ldd)"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.562840594,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.6
+}

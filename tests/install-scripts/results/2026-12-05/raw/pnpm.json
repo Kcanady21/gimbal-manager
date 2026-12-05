@@ -1,0 +1,175 @@
+{
+ "id": "pnpm",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "pn",
+    "path": ".local/share/pnpm/bin/pn"
+   },
+   {
+    "name": "pnpm",
+    "path": ".local/share/pnpm/bin/pnpm"
+   },
+   {
+    "name": "pnpx",
+    "path": ".local/share/pnpm/bin/pnpx"
+   },
+   {
+    "name": "pnx",
+    "path": ".local/share/pnpm/bin/pnx"
+   },
+   {
+    "name": "get-pnpm.js",
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ad601c798dabb69b5d56f4c9e3119a83d664dd9b13e55a1214318db963a33e63/node_modules/pnpm/dist/node_modules/get-pnpm/bin/get-pnpm.js"
+   },
+   {
+    "name": "node-gyp.js",
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ad601c798dabb69b5d56f4c9e3119a83d664dd9b13e55a1214318db963a33e63/node_modules/pnpm/dist/node_modules/node-gyp/bin/node-gyp.js"
+   },
+   {
+    "name": "nopt.js",
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ad601c798dabb69b5d56f4c9e3119a83d664dd9b13e55a1214318db963a33e63/node_modules/pnpm/dist/node_modules/nopt/bin/nopt.js"
+   },
+   {
+    "name": "semver.js",
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ad601c798dabb69b5d56f4c9e3119a83d664dd9b13e55a1214318db963a33e63/node_modules/pnpm/dist/node_modules/semver/bin/semver.js"
+   },
+   {
+    "name": "which.js",
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ad601c798dabb69b5d56f4c9e3119a83d664dd9b13e55a1214318db963a33e63/node_modules/pnpm/dist/node_modules/which/bin/which.js"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://get.pnpm.io/install.sh"
+   },
+   {
+    "to": "/tmp/tmp.dFi0VAmRCk",
+    "url": "https://registry.npmjs.org/pnpm"
+   },
+   {
+    "to": "/tmp/tmp.CWP8e8Jw1A",
+    "url": "https://registry.npmjs.org/@pnpm/exe.linux-x64/12.26.0"
+   },
+   {
+    "to": "/tmp/tmp.NqAJ8U7fT8",
+    "url": "https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.26.0.tgz"
+   },
+   {
+    "to": "/tmp/tmp.xjmatROxZn",
+    "url": "https://registry.npmjs.org/pnpm/12.26.0"
+   },
+   {
+    "to": "/tmp/tmp.JZYepm6OCf",
+    "url": "https://registry.npmjs.org/pnpm/-/pnpm-12.26.0.tgz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 506,
+   "id": "pn"
+  },
+  "knownAs": "get.pnpm.io/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "Whether has is installed",
+   "Whether curl is installed",
+   "Whether openssl is installed",
+   "Whether sha512sum is installed",
+   "The processor and kernel (uname)",
+   "Whether /system/bin/linker64 exists",
+   "Whether /nix/store/pf8mjkljzm75rwz1ypwj7nzzma989764-dpkg-1.23.7/bin/pnpm exists",
+   "Whether /nix/store/c1ppya716z9d1kmc4a5m9s4dz0whqzzx-squashfs-tools-4.7.5/bin/pnpm exists",
+   "Whether /nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin/pnpm exists",
+   "Whether /nix/store/bx3rs81wwi6r6q8ygvs9jwdd6q24j2vd-curl-8.23.0-bin/bin/pnpm exists",
+   "Whether /nix/store/84f51khcdyhm4774j8zpm92wbl9l80fw-wget-1.25.0/bin/pnpm exists",
+   "Whether /nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin/pnpm exists",
+   "Whether /nix/store/fd3vmv0y5rizw82kk97bamnszdxwxmld-libsecret-0.21.8.2/bin/pnpm exists",
+   "Whether /home/kyle/.local/share/flatpak/exports/bin exists",
+   "Whether /home/kyle/.local/share/flatpak/exports/bin/pnpm exists",
+   "Whether /var/lib/flatpak/exports/bin exists",
+   "Whether /var/lib/flatpak/exports/bin/pnpm exists",
+   "Whether /home/kyle/.nix-profile/bin exists",
+   "Whether /home/kyle/.nix-profile/bin/pnpm exists",
+   "Whether /nix/profile/bin exists",
+   "Whether /nix/profile/bin/pnpm exists",
+   "Whether /home/kyle/.local/state/nix/profile/bin exists",
+   "Whether /home/kyle/.local/state/nix/profile/bin/pnpm exists",
+   "Whether /etc/profiles/per-user/kyle/bin/pnpm exists",
+   "Whether /nix/var/nix/profiles/default/bin exists",
+   "Whether /nix/var/nix/profiles/default/bin/pnpm exists",
+   "Whether /run/current-system/sw/bin/pnpm exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 2.51599843,
+  "shell": [
+   {
+    "file": ".bashrc",
+    "lines": [
+     "# pnpm",
+     "export PNPM_HOME='/home/kyle/p6c4-runs/pnpm/home/.local/share/pnpm'",
+     "case \":$PATH:\" in",
+     "  \":$PNPM_HOME/bin:\"*) ;;",
+     "  *) export PATH=\"$PNPM_HOME/bin:$PATH\" ;;",
+     "esac",
+     "# pnpm end"
+    ]
+   }
+  ]
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "pn",
+   "exit": 0,
+   "first": "12.26.0"
+  },
+  {
+   "name": "pnpm",
+   "exit": 0,
+   "first": "12.26.0"
+  },
+  {
+   "name": "pnpx",
+   "exit": 0,
+   "first": "12.26.0"
+  },
+  {
+   "name": "pnx",
+   "exit": 0,
+   "first": "12.26.0"
+  },
+  {
+   "name": "get-pnpm.js",
+   "exit": 127,
+   "first": "env: \u2018node\u2019: No such file or directory"
+  },
+  {
+   "name": "node-gyp.js",
+   "exit": 127,
+   "first": "env: \u2018node\u2019: No such file or directory"
+  },
+  {
+   "name": "nopt.js",
+   "exit": 127,
+   "first": "env: \u2018node\u2019: No such file or directory"
+  },
+  {
+   "name": "semver.js",
+   "exit": 127,
+   "first": "env: \u2018node\u2019: No such file or directory"
+  },
+  {
+   "name": "which.js",
+   "exit": 127,
+   "first": "env: \u2018node\u2019: No such file or directory"
+  }
+ ],
+ "seconds": 2.6
+}

@@ -1,0 +1,33 @@
+{
+ "id": "starship",
+ "result": {
+  "code": 1,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://starship.rs/install.sh"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 0,
+   "id": "starship-rs"
+  },
+  "knownAs": "starship.rs/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.651525736,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.7
+}

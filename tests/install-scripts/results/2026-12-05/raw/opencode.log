@@ -1,0 +1,28 @@
+  | [0m
+  | [0;2mInstalling [0mopencode [0;2mversion: [0m1.19.6[0m
+  | 
+#=#=#                                                                          
+                                                                           0.8%
+##########                                                                14.0%
+################                                                          23.1%
+####################################                                      51.0%
+#################################################                         68.9%
+##############################################################            86.8%
+######################################################################## 100.0%
+  | [0mNo config file found for bash. You may need to manually add to PATH:[0m
+  | [0m  export PATH=/home/kyle/p6c4-runs/opencode/home/.opencode/bin:$PATH[0m
+  | 
+  | [0;2m                    [0m             ▄
+  | [0;2m█▀▀█ █▀▀█ █▀▀█ █▀▀▄ [0m█▀▀▀ █▀▀█ █▀▀█ █▀▀█
+  | [0;2m█░░█ █░░█ █▀▀▀ █░░█ [0m█░░░ █░░█ █░░█ █▀▀▀
+  | [0;2m▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀  ▀ [0m▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+  | 
+  | 
+  | [0;2mOpenCode includes free models, to start:[0m
+  | 
+  | cd <project>  [0;2m# Open directory[0m
+  | opencode      [0;2m# Run command[0m
+  | 
+  | [0;2mFor more information visit [0mhttps://opencode.ai/docs
+  | 
+  | 

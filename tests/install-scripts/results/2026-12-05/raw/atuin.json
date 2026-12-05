@@ -1,0 +1,103 @@
+{
+ "id": "atuin",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "atuin",
+    "path": ".atuin/bin/atuin"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://setup.atuin.sh"
+   },
+   {
+    "to": "passed on",
+    "url": "https://github.com/atuinsh/atuin/releases/latest/download/atuin-installer.sh"
+   },
+   {
+    "to": "/tmp/tmp.G37qgRPXfm/input.tar.gz",
+    "url": "https://github.com/atuinsh/atuin/releases/download/v18.26.0/atuin-x86_64-unknown-linux-gnu.tar.gz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 26,
+   "id": "atuin"
+  },
+  "knownAs": "setup.atuin.sh",
+  "lines": [],
+  "lookedFor": [
+   "Whether curl is installed",
+   "The processor (/proc/cpuinfo)",
+   "Whether do is installed",
+   "Whether attempts is installed",
+   "Whether have\\n is installed",
+   "Whether are is installed",
+   "Whether means is installed",
+   "Whether if is installed",
+   "Whether checks is installed",
+   "Whether >> is installed",
+   "Whether has is installed",
+   "Whether $1 is installed",
+   "The processor and kernel (uname)",
+   "The C library version (ldd)",
+   "Whether ~/.profile exists",
+   "Whether ~/.atuin/bin/env exists",
+   "Whether ~/.bashrc exists",
+   "Whether ~/.bash_profile exists",
+   "Whether ~/.bash_login exists",
+   "Whether ~/.zshrc exists",
+   "Whether ~/.zshenv exists",
+   "Whether ~/.config/fish/conf.d/atuin.env.fish exists",
+   "Whether ~/.atuin/bin/env.fish exists",
+   "Whether atuin is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 1.974058152,
+  "shell": [
+   {
+    "file": ".bashrc",
+    "lines": [
+     ". \"$HOME/.atuin/bin/env\"",
+     "eval \"$(atuin init bash)\""
+    ]
+   },
+   {
+    "file": ".config/fish/conf.d/atuin.env.fish",
+    "lines": [
+     "source \"$HOME/.atuin/bin/env.fish\""
+    ]
+   },
+   {
+    "file": ".profile",
+    "lines": [
+     ". \"$HOME/.atuin/bin/env\""
+    ]
+   },
+   {
+    "file": ".zshrc",
+    "lines": [
+     ". \"$HOME/.atuin/bin/env\"",
+     "",
+     "eval \"$(atuin init zsh)\""
+    ]
+   }
+  ]
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "atuin",
+   "exit": 0,
+   "first": "atuin 18.26.0 (c5604ebfc65f122de773fa708156844e8a44270b)"
+  }
+ ],
+ "seconds": 2.0
+}

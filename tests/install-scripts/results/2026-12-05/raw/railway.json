@@ -1,0 +1,68 @@
+{
+ "id": "railway",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "railway",
+    "path": ".railway/bin/railway"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://railway.com/install.sh"
+   },
+   {
+    "to": "/dev/null",
+    "url": "https://github.com/railwayapp/cli/releases/latest"
+   },
+   {
+    "to": "/tmp/tmp.DI54NOE5bP-railway.2082664343.tar.gz",
+    "url": "https://github.com/railwayapp/cli/releases/download/v5.77.2/railway-v5.77.2-x86_64-unknown-linux-musl.tar.gz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 3,
+   "id": "railway"
+  },
+  "knownAs": "railway.com/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "Whether ~/.railway/bin exists",
+   "Whether curl is installed",
+   "Whether ~/.railway/env exists",
+   "Whether ~/.railway/env.fish exists",
+   "Whether railway is installed",
+   "Whether ~/.bash_profile exists",
+   "Whether ~/.bashrc exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 1.5161397079999999,
+  "shell": [
+   {
+    "file": ".bashrc",
+    "lines": [
+     "# >>> railway initialize >>>",
+     "source \"$HOME/.railway/env\"",
+     "# <<< railway initialize <<<"
+    ]
+   }
+  ]
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "railway",
+   "exit": 0,
+   "first": "railway 5.77.2"
+  }
+ ],
+ "seconds": 1.5
+}

@@ -1,0 +1,33 @@
+{
+ "id": "direnv",
+ "result": {
+  "code": 1,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://direnv.net/install.sh"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 0,
+   "id": "direnv-net"
+  },
+  "knownAs": "direnv.net/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.171196712,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.2
+}

@@ -1,0 +1,889 @@
+{
+ "version": 1,
+ "about": "P6c4: the vendors' documented install commands, each run in the build VM's sandbox the way Gimbal runs it (shown this system, or Ubuntu where Gimbal's entry or recipe says so). 'expect' is written from a run and checked by hand against the script; see README.md.",
+ "scripts": [
+  {
+   "id": "aider",
+   "command": "curl -LsSf https://aider.chat/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "aider.chat/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "aider"
+    ],
+    "installs": true,
+    "versions": [
+     "aider"
+    ],
+    "lines": []
+   },
+   "mainCommandsOnly": true
+  },
+  {
+   "id": "amp",
+   "command": "curl -fsSL https://ampcode.com/install.sh | bash",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "ampcode.com/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "amp"
+    ],
+    "installs": true,
+    "versions": [
+     "amp"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "uv",
+   "command": "curl -LsSf https://astral.sh/uv/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "astral.sh/uv",
+    "recipeFor": null,
+    "commands": [
+     "uv",
+     "uvx"
+    ],
+    "installs": true,
+    "versions": [
+     "uv",
+     "uvx"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "bun",
+   "command": "curl -fsSL https://bun.sh/install | bash",
+   "distro": "this-system",
+   "install": true,
+   "note": "Stops: needs unzip, which Gimbal OS doesn't have.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "bun.sh/install",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "claude-code",
+   "command": "curl -fsSL https://claude.ai/install.sh | bash",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "claude.ai/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "claude"
+    ],
+    "installs": true,
+    "versions": [
+     "claude"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "cursor-cli",
+   "command": "curl https://cursor.com/install -fsS | bash",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "cursor.com/install",
+    "recipeFor": null,
+    "commands": [
+     "agent",
+     "cursor-agent"
+    ],
+    "installs": true,
+    "versions": [
+     "agent",
+     "cursor-agent"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "deno",
+   "command": "curl -fsSL https://deno.land/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "note": "Stops: needs unzip or 7z, which Gimbal OS doesn't have.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "deno.land/install.sh",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "deno-old",
+   "command": "curl -fsSL https://deno.land/x/install/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "note": "Stops: needs unzip or 7z, which Gimbal OS doesn't have.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "deno.land/x/install",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "direnv",
+   "command": "curl -sfL https://direnv.net/install.sh | bash",
+   "distro": "this-system",
+   "install": true,
+   "note": "Stops: wants a writable folder on PATH; Gimbal OS doesn't put ~/.local/bin on PATH.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "direnv.net/install.sh",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "brave",
+   "command": "curl -fsS https://dl.brave.com/install.sh | sh",
+   "distro": "ubuntu",
+   "install": false,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "dl.brave.com/install.sh",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": [
+     {
+      "key": "install -DTm644 /dev/stdin /usr/share/keyrings/brave-browser-archive-keyring.gpg",
+      "kind": "not-needed"
+     },
+     {
+      "key": "install -DTm644 /dev/stdin /etc/apt/sources.list.d/brave-browser-release.sources",
+      "kind": "not-needed"
+     },
+     {
+      "key": "rm -f /etc/apt/sources.list.d/brave-browser-*.list",
+      "kind": "not-needed"
+     },
+     {
+      "key": "apt-get update",
+      "kind": "not-needed"
+     },
+     {
+      "key": "install brave-browser",
+      "kind": "packages",
+      "debs": [
+       "brave-browser"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "brave-origin",
+   "command": "curl -fsS https://dl.brave.com/install.sh | FLAVOR=origin sh",
+   "distro": "ubuntu",
+   "install": false,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "dl.brave.com/install.sh FLAVOR=origin",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": [
+     {
+      "key": "install -DTm644 /dev/stdin /usr/share/keyrings/brave-browser-archive-keyring.gpg",
+      "kind": "not-needed"
+     },
+     {
+      "key": "install -DTm644 /dev/stdin /etc/apt/sources.list.d/brave-browser-release.sources",
+      "kind": "not-needed"
+     },
+     {
+      "key": "rm -f /etc/apt/sources.list.d/brave-browser-*.list",
+      "kind": "not-needed"
+     },
+     {
+      "key": "apt-get update",
+      "kind": "not-needed"
+     },
+     {
+      "key": "install brave-origin",
+      "kind": "packages",
+      "debs": [
+       "brave-origin"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "flyctl",
+   "command": "curl -L https://fly.io/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "fly.io/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "fly",
+     "flyctl"
+    ],
+    "installs": true,
+    "versions": [
+     "fly",
+     "flyctl"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "fnm",
+   "command": "curl -fsSL https://fnm.vercel.app/install | bash",
+   "distro": "this-system",
+   "install": true,
+   "note": "Stops: needs unzip, which Gimbal OS doesn't have.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "fnm.vercel.app/install",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "chezmoi",
+   "command": "sh -c \"$(curl -fsLS get.chezmoi.io)\"",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "get.chezmoi.io",
+    "recipeFor": null,
+    "commands": [
+     "chezmoi"
+    ],
+    "installs": true,
+    "versions": [
+     "chezmoi"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "pnpm",
+   "command": "curl -fsSL https://get.pnpm.io/install.sh | sh -",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "get.pnpm.io/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "pnpm",
+     "pnpx"
+    ],
+    "installs": true,
+    "versions": [
+     "pnpm",
+     "pnpx"
+    ],
+    "lines": []
+   },
+   "mainCommandsOnly": true
+  },
+  {
+   "id": "volta",
+   "command": "curl https://get.volta.sh | bash",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "get.volta.sh",
+    "recipeFor": null,
+    "commands": [
+     "volta"
+    ],
+    "installs": true,
+    "versions": [
+     "volta"
+    ],
+    "lines": []
+   },
+   "mainCommandsOnly": true
+  },
+  {
+   "id": "goose",
+   "command": "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
+   "distro": "this-system",
+   "install": true,
+   "note": "Installs goose, then stops at its setup question (no terminal in the sandbox).",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "github.com/block/goose/releases/download/stable/download_cli.sh",
+    "recipeFor": null,
+    "commands": [
+     "goose"
+    ],
+    "installs": false,
+    "versions": [
+     "goose"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "poetry",
+   "command": "curl -sSL https://install.python-poetry.org | python3 -",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "install.python-poetry.org",
+    "recipeFor": null,
+    "commands": [
+     "poetry"
+    ],
+    "installs": true,
+    "versions": [
+     "poetry"
+    ],
+    "lines": []
+   },
+   "mainCommandsOnly": true
+  },
+  {
+   "id": "mise",
+   "command": "curl https://mise.run | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "mise.run",
+    "recipeFor": null,
+    "commands": [
+     "mise"
+    ],
+    "installs": true,
+    "versions": [
+     "mise"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "oh-my-posh",
+   "command": "curl -s https://ohmyposh.dev/install.sh | bash -s",
+   "distro": "this-system",
+   "install": true,
+   "note": "Stops: needs unzip, which Gimbal OS doesn't have.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "ohmyposh.dev/install.sh",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "opencode",
+   "command": "curl -fsSL https://opencode.ai/install | bash",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "opencode.ai/install",
+    "recipeFor": null,
+    "commands": [
+     "opencode"
+    ],
+    "installs": true,
+    "versions": [
+     "opencode"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "pixi",
+   "command": "curl -fsSL https://pixi.sh/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "pixi.sh/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "pixi"
+    ],
+    "installs": true,
+    "versions": [
+     "pixi"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "railway",
+   "command": "curl -fsSL https://railway.com/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "railway.com/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "railway"
+    ],
+    "installs": true,
+    "versions": [
+     "railway"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "railway-old",
+   "command": "curl -fsSL https://railway.app/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "railway.app/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "railway"
+    ],
+    "installs": true,
+    "versions": [
+     "railway"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "zoxide",
+   "command": "curl -sSfL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "zoxide"
+    ],
+    "installs": true,
+    "versions": [
+     "zoxide"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "elan",
+   "command": "curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh",
+   "distro": "this-system",
+   "install": true,
+   "note": "Stops: asks a question, and the sandbox has no terminal to answer it.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "raw.githubusercontent.com/leanprover/elan/master/elan-init.sh",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "rclone",
+   "command": "sudo -v ; curl https://rclone.org/install.sh | sudo bash",
+   "distro": "this-system",
+   "install": true,
+   "note": "Piped into sudo bash, so the sandbox never runs the script (root part); the review shows 'sudo -v' (not needed) and 'sudo bash' (can't do). The 'sudo bash' line was lost to the recording race before the fix.",
+   "expect": {
+    "ending": "finished",
+    "knownAs": "rclone.org/install.sh",
+    "recipeFor": null,
+    "commands": [],
+    "installs": true,
+    "versions": [],
+    "lines": [
+     {
+      "key": "",
+      "kind": "not-needed"
+     },
+     {
+      "key": "bash",
+      "kind": "unknown"
+     }
+    ]
+   }
+  },
+  {
+   "id": "atuin",
+   "command": "curl --proto '=https' --tlsv1.2 -LsSf https://setup.atuin.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "setup.atuin.sh",
+    "recipeFor": null,
+    "commands": [
+     "atuin"
+    ],
+    "installs": true,
+    "versions": [
+     "atuin"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "rustup",
+   "command": "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
+   "distro": "this-system",
+   "install": true,
+   "note": "Stops: asks a question, and the sandbox has no terminal to answer it.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "sh.rustup.rs",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "starship",
+   "command": "curl -sS https://starship.rs/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "note": "Stops: asks before writing /usr/local/bin, and the sandbox has no terminal to answer it.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": "starship.rs/install.sh",
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "zed",
+   "command": "curl -f https://zed.dev/install.sh | sh",
+   "distro": "this-system",
+   "install": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": "zed.dev/install.sh",
+    "recipeFor": null,
+    "commands": [
+     "zed"
+    ],
+    "installs": true,
+    "versions": [
+     "zed"
+    ],
+    "lines": []
+   }
+  },
+  {
+   "id": "docker",
+   "command": "curl -fsSL https://get.docker.com | sh",
+   "distro": "ubuntu",
+   "install": false,
+   "recipe": "docker",
+   "expect": {
+    "ending": "finished",
+    "knownAs": null,
+    "recipeFor": "docker",
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": [
+     {
+      "key": "apt-get -qq update",
+      "kind": "not-needed"
+     },
+     {
+      "key": "install ca-certificates curl",
+      "kind": "not-needed"
+     },
+     {
+      "key": "install -m 0755 -d /etc/apt/keyrings",
+      "kind": "not-needed"
+     },
+     {
+      "key": "curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc",
+      "kind": "recipe",
+      "recipes": [
+       "docker"
+      ]
+     },
+     {
+      "key": "chmod a+r /etc/apt/keyrings/docker.asc",
+      "kind": "recipe",
+      "recipes": [
+       "docker"
+      ]
+     },
+     {
+      "key": "echo deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable /etc/apt/sources.list.d/docker.list",
+      "kind": "recipe",
+      "recipes": [
+       "docker"
+      ]
+     },
+     {
+      "key": "install containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-ce-rootless-extras docker-compose-plugin docker-model-plugin",
+      "kind": "recipe",
+      "recipes": [
+       "docker"
+      ]
+     },
+     {
+      "key": "systemctl enable --now docker.service",
+      "kind": "recipe",
+      "recipes": [
+       "docker"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tailscale",
+   "command": "curl -fsSL https://tailscale.com/install.sh | sh",
+   "distro": "ubuntu",
+   "install": false,
+   "recipe": "tailscale",
+   "expect": {
+    "ending": "finished",
+    "knownAs": null,
+    "recipeFor": "tailscale",
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": [
+     {
+      "key": "mkdir -p --mode=0755 /usr/share/keyrings",
+      "kind": "not-needed"
+     },
+     {
+      "key": "tee /usr/share/keyrings/tailscale-archive-keyring.gpg",
+      "kind": "recipe",
+      "recipes": [
+       "tailscale"
+      ]
+     },
+     {
+      "key": "chmod 0644 /usr/share/keyrings/tailscale-archive-keyring.gpg",
+      "kind": "recipe",
+      "recipes": [
+       "tailscale"
+      ]
+     },
+     {
+      "key": "tee /etc/apt/sources.list.d/tailscale.list",
+      "kind": "recipe",
+      "recipes": [
+       "tailscale"
+      ]
+     },
+     {
+      "key": "chmod 0644 /etc/apt/sources.list.d/tailscale.list",
+      "kind": "recipe",
+      "recipes": [
+       "tailscale"
+      ]
+     },
+     {
+      "key": "apt-get update",
+      "kind": "not-needed"
+     },
+     {
+      "key": "install tailscale tailscale-archive-keyring",
+      "kind": "recipe",
+      "recipes": [
+       "tailscale"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "nodesource",
+   "command": "curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -",
+   "distro": "ubuntu",
+   "install": false,
+   "extra": true,
+   "note": "Piped into sudo -E bash, so the sandbox never runs the script; 'bash -' is left as can't do.",
+   "expect": {
+    "ending": "finished",
+    "knownAs": null,
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": [
+     {
+      "key": "bash -",
+      "kind": "unknown"
+     }
+    ]
+   }
+  },
+  {
+   "id": "ollama",
+   "command": "curl -fsSL https://ollama.com/install.sh | sh",
+   "distro": "ubuntu",
+   "install": false,
+   "extra": true,
+   "note": "Its root lines (binary in /usr, a system user, a systemd service) have no recipe yet.",
+   "expect": {
+    "ending": "finished",
+    "knownAs": null,
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": [
+     {
+      "key": "install -o0 -g0 -m755 -d /bin",
+      "kind": "unknown"
+     },
+     {
+      "key": "install -o0 -g0 -m755 -d //lib/ollama",
+      "kind": "unknown"
+     },
+     {
+      "key": "tar -xf - -C /",
+      "kind": "unknown"
+     },
+     {
+      "key": "ln -sf //ollama /bin/ollama",
+      "kind": "unknown"
+     },
+     {
+      "key": "useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama",
+      "kind": "unknown"
+     },
+     {
+      "key": "usermod -a -G render ollama",
+      "kind": "unknown"
+     },
+     {
+      "key": "usermod -a -G video ollama",
+      "kind": "unknown"
+     },
+     {
+      "key": "usermod -a -G ollama kyle",
+      "kind": "unknown"
+     },
+     {
+      "key": "tee /etc/systemd/system/ollama.service",
+      "kind": "unknown"
+     },
+     {
+      "key": "systemctl daemon-reload",
+      "kind": "unknown"
+     },
+     {
+      "key": "systemctl enable ollama",
+      "kind": "unknown"
+     },
+     {
+      "key": "systemctl restart ollama",
+      "kind": "unknown"
+     }
+    ]
+   }
+  },
+  {
+   "id": "nvm",
+   "command": "curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash",
+   "distro": "this-system",
+   "install": true,
+   "extra": true,
+   "expect": {
+    "ending": "finished",
+    "knownAs": null,
+    "recipeFor": null,
+    "commands": [],
+    "installs": true,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "oh-my-zsh",
+   "command": "sh -c \"$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)\"",
+   "distro": "this-system",
+   "install": true,
+   "extra": true,
+   "note": "Stops: zsh isn't installed on Gimbal OS.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": null,
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  },
+  {
+   "id": "homebrew",
+   "command": "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+   "distro": "this-system",
+   "install": true,
+   "extra": true,
+   "note": "Stops: /usr/bin/install doesn't exist on NixOS; Homebrew can't work here.",
+   "expect": {
+    "ending": "failed",
+    "knownAs": null,
+    "recipeFor": null,
+    "commands": [],
+    "installs": false,
+    "versions": [],
+    "lines": []
+   }
+  }
+ ]
+}

@@ -1,0 +1,51 @@
+{
+ "id": "nvm",
+ "result": {
+  "code": 0,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 606,
+   "id": "raw-githubusercontent-com"
+  },
+  "knownAs": null,
+  "lines": [],
+  "lookedFor": [
+   "Whether xcode-select is installed",
+   "Whether git is installed",
+   "Whether ~/.nvm/.git exists",
+   "Whether ~/.bashrc exists",
+   "Whether ~/.bash_profile exists",
+   "Whether ~/.bash_login exists",
+   "Whether ~/.profile exists",
+   "Whether ~/.zprofile exists",
+   "Whether ~/.zshrc exists",
+   "Whether ~/.nvm/nvm.sh exists",
+   "Whether node is installed",
+   "Whether ~/.nvm/alias/default exists",
+   "Whether ~/.nvmrc exists",
+   "Whether /home/kyle/p6c4-runs/nvm/.nvmrc exists",
+   "Whether /home/kyle/p6c4-runs/.nvmrc exists",
+   "Whether /home/kyle/.nvmrc exists",
+   "Whether /home/.nvmrc exists",
+   "Whether /.nvmrc exists",
+   "Whether npm is installed"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 1.19293183,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 1.2
+}

@@ -1,0 +1,65 @@
+{
+ "id": "flyctl",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "fly",
+    "path": ".fly/bin/fly"
+   },
+   {
+    "name": "flyctl",
+    "path": ".fly/bin/flyctl"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://fly.io/install.sh"
+   },
+   {
+    "to": "passed on",
+    "url": "https://api.fly.io/app/flyctl_releases/Linux/x86_64/latest"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/flyctl/home/.fly/tmp/flyctl.tar.gz",
+    "url": "https://github.com/superfly/flyctl/releases/download/v0.5.27/flyctl_0.5.27_Linux_x86_64.tar.gz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 7,
+   "id": "fly"
+  },
+  "knownAs": "fly.io/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "Whether flyctl is installed",
+   "Whether ~/.bashrc.d exists",
+   "Whether ~/.bashrc exists",
+   "Whether ~/.bash_profile exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 1.419169787,
+  "shell": []
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "fly",
+   "exit": 0,
+   "first": "flyctl version 0.5.27"
+  },
+  {
+   "name": "flyctl",
+   "exit": 0,
+   "first": "flyctl version 0.5.27"
+  }
+ ],
+ "seconds": 1.5
+}

@@ -1,0 +1,510 @@
+{
+ "id": "aider",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "aider",
+    "path": ".local/bin/aider"
+   },
+   {
+    "name": "uv",
+    "path": ".local/bin/uv"
+   },
+   {
+    "name": "uvx",
+    "path": ".local/bin/uvx"
+   },
+   {
+    "name": "2to3",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/2to3"
+   },
+   {
+    "name": "2to3-3.12",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/2to3-3.12"
+   },
+   {
+    "name": "idle3",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/idle3"
+   },
+   {
+    "name": "idle3.12",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/idle3.12"
+   },
+   {
+    "name": "pip",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/pip"
+   },
+   {
+    "name": "pip3",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/pip3"
+   },
+   {
+    "name": "pip3.12",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/pip3.12"
+   },
+   {
+    "name": "pydoc3",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/pydoc3"
+   },
+   {
+    "name": "pydoc3.12",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/pydoc3.12"
+   },
+   {
+    "name": "python",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/python"
+   },
+   {
+    "name": "python3",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/python3"
+   },
+   {
+    "name": "python3-config",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/python3-config"
+   },
+   {
+    "name": "python3.12",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/python3.12"
+   },
+   {
+    "name": "python3.12-config",
+    "path": ".local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/python3.12-config"
+   },
+   {
+    "name": "aider",
+    "path": ".local/share/uv/tools/aider-chat/bin/aider"
+   },
+   {
+    "name": "distro",
+    "path": ".local/share/uv/tools/aider-chat/bin/distro"
+   },
+   {
+    "name": "dotenv",
+    "path": ".local/share/uv/tools/aider-chat/bin/dotenv"
+   },
+   {
+    "name": "f2py",
+    "path": ".local/share/uv/tools/aider-chat/bin/f2py"
+   },
+   {
+    "name": "fastapi",
+    "path": ".local/share/uv/tools/aider-chat/bin/fastapi"
+   },
+   {
+    "name": "flake8",
+    "path": ".local/share/uv/tools/aider-chat/bin/flake8"
+   },
+   {
+    "name": "gast",
+    "path": ".local/share/uv/tools/aider-chat/bin/gast"
+   },
+   {
+    "name": "grep-ast",
+    "path": ".local/share/uv/tools/aider-chat/bin/grep-ast"
+   },
+   {
+    "name": "hf",
+    "path": ".local/share/uv/tools/aider-chat/bin/hf"
+   },
+   {
+    "name": "httpx",
+    "path": ".local/share/uv/tools/aider-chat/bin/httpx"
+   },
+   {
+    "name": "jsonschema",
+    "path": ".local/share/uv/tools/aider-chat/bin/jsonschema"
+   },
+   {
+    "name": "litellm",
+    "path": ".local/share/uv/tools/aider-chat/bin/litellm"
+   },
+   {
+    "name": "litellm-proxy",
+    "path": ".local/share/uv/tools/aider-chat/bin/litellm-proxy"
+   },
+   {
+    "name": "markdown-it",
+    "path": ".local/share/uv/tools/aider-chat/bin/markdown-it"
+   },
+   {
+    "name": "mslex-split",
+    "path": ".local/share/uv/tools/aider-chat/bin/mslex-split"
+   },
+   {
+    "name": "normalizer",
+    "path": ".local/share/uv/tools/aider-chat/bin/normalizer"
+   },
+   {
+    "name": "openai",
+    "path": ".local/share/uv/tools/aider-chat/bin/openai"
+   },
+   {
+    "name": "pip",
+    "path": ".local/share/uv/tools/aider-chat/bin/pip"
+   },
+   {
+    "name": "pip3",
+    "path": ".local/share/uv/tools/aider-chat/bin/pip3"
+   },
+   {
+    "name": "pip3.12",
+    "path": ".local/share/uv/tools/aider-chat/bin/pip3.12"
+   },
+   {
+    "name": "pycodestyle",
+    "path": ".local/share/uv/tools/aider-chat/bin/pycodestyle"
+   },
+   {
+    "name": "pyflakes",
+    "path": ".local/share/uv/tools/aider-chat/bin/pyflakes"
+   },
+   {
+    "name": "pygmentize",
+    "path": ".local/share/uv/tools/aider-chat/bin/pygmentize"
+   },
+   {
+    "name": "pyjson5",
+    "path": ".local/share/uv/tools/aider-chat/bin/pyjson5"
+   },
+   {
+    "name": "python",
+    "path": ".local/share/uv/tools/aider-chat/bin/python"
+   },
+   {
+    "name": "python3",
+    "path": ".local/share/uv/tools/aider-chat/bin/python3"
+   },
+   {
+    "name": "python3.12",
+    "path": ".local/share/uv/tools/aider-chat/bin/python3.12"
+   },
+   {
+    "name": "shtab",
+    "path": ".local/share/uv/tools/aider-chat/bin/shtab"
+   },
+   {
+    "name": "tiny-agents",
+    "path": ".local/share/uv/tools/aider-chat/bin/tiny-agents"
+   },
+   {
+    "name": "tqdm",
+    "path": ".local/share/uv/tools/aider-chat/bin/tqdm"
+   },
+   {
+    "name": "typer",
+    "path": ".local/share/uv/tools/aider-chat/bin/typer"
+   },
+   {
+    "name": "watchfiles",
+    "path": ".local/share/uv/tools/aider-chat/bin/watchfiles"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://aider.chat/install.sh"
+   },
+   {
+    "to": "/tmp/tmp.TVHxtoYo3B/input.tar.gz",
+    "url": "https://github.com/astral-sh/uv/releases/download/0.5.9/uv-x86_64-unknown-linux-gnu.tar.gz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 15113,
+   "id": "aider"
+  },
+  "knownAs": "aider.chat/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "Whether curl is installed",
+   "The processor and kernel (uname)",
+   "The C library version (ldd)",
+   "Whether ~/.profile exists",
+   "Whether ~/.local/bin/env exists",
+   "Whether ~/.bashrc exists",
+   "Whether ~/.bash_profile exists",
+   "Whether ~/.bash_login exists",
+   "Whether ~/.zshrc exists",
+   "Whether ~/.zshenv exists",
+   "Whether ~/.config/fish/conf.d/uv.env.fish exists",
+   "Whether ~/.local/bin/env.fish exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 6.11566276,
+  "shell": [
+   {
+    "file": ".config/fish/conf.d/uv.env.fish",
+    "lines": [
+     "source \"$HOME/.local/bin/env.fish\""
+    ]
+   },
+   {
+    "file": ".profile",
+    "lines": [
+     ". \"$HOME/.local/bin/env\""
+    ]
+   },
+   {
+    "file": ".zshrc",
+    "lines": [
+     ". \"$HOME/.local/bin/env\""
+    ]
+   }
+  ]
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "aider",
+   "exit": 0,
+   "first": "aider 0.86.2"
+  },
+  {
+   "name": "uv",
+   "exit": 0,
+   "first": "uv 0.5.9"
+  },
+  {
+   "name": "uvx",
+   "exit": 0,
+   "first": "uv-tool-uvx 0.5.9"
+  },
+  {
+   "name": "2to3",
+   "exit": 2,
+   "first": "/home/kyle/p6c4-runs/aider/home/.local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/2to3:5: DeprecationWarning: lib2to3 package is deprecated and may not be able to parse Python 3.10+"
+  },
+  {
+   "name": "2to3-3.12",
+   "exit": 2,
+   "first": "/home/kyle/p6c4-runs/aider/home/.local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/2to3-3.12:5: DeprecationWarning: lib2to3 package is deprecated and may not be able to parse Python 3.10+"
+  },
+  {
+   "name": "idle3",
+   "exit": 2,
+   "first": "Error: option --version not recognized"
+  },
+  {
+   "name": "idle3.12",
+   "exit": 2,
+   "first": "Error: option --version not recognized"
+  },
+  {
+   "name": "pip",
+   "exit": 0,
+   "first": "pip 24.3.1 from /home/kyle/p6c4-runs/aider/home/.local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/lib/python3.12/site-packages/pip (python 3.12)"
+  },
+  {
+   "name": "pip3",
+   "exit": 0,
+   "first": "pip 24.3.1 from /home/kyle/p6c4-runs/aider/home/.local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/lib/python3.12/site-packages/pip (python 3.12)"
+  },
+  {
+   "name": "pip3.12",
+   "exit": 0,
+   "first": "pip 24.3.1 from /home/kyle/p6c4-runs/aider/home/.local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/lib/python3.12/site-packages/pip (python 3.12)"
+  },
+  {
+   "name": "pydoc3",
+   "exit": 0,
+   "first": "pydoc - the Python documentation tool"
+  },
+  {
+   "name": "pydoc3.12",
+   "exit": 0,
+   "first": "pydoc - the Python documentation tool"
+  },
+  {
+   "name": "python",
+   "exit": 0,
+   "first": "Python 3.12.8"
+  },
+  {
+   "name": "python3",
+   "exit": 0,
+   "first": "Python 3.12.8"
+  },
+  {
+   "name": "python3-config",
+   "exit": 1,
+   "first": "Usage: /home/kyle/p6c4-runs/aider/home/.local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/python3-config --prefix|--exec-prefix|--includes|--libs|--cflags|--ldflags|--extension-suffix|--help|-"
+  },
+  {
+   "name": "python3.12",
+   "exit": 0,
+   "first": "Python 3.12.8"
+  },
+  {
+   "name": "python3.12-config",
+   "exit": 1,
+   "first": "Usage: /home/kyle/p6c4-runs/aider/home/.local/share/uv/python/cpython-3.12.8-linux-x86_64-gnu/bin/python3.12-config --prefix|--exec-prefix|--includes|--libs|--cflags|--ldflags|--extension-suffix|--hel"
+  },
+  {
+   "name": "aider",
+   "exit": 0,
+   "first": "aider 0.86.2"
+  },
+  {
+   "name": "distro",
+   "exit": 2,
+   "first": "usage: distro [-h] [--json] [--root-dir ROOT_DIR]"
+  },
+  {
+   "name": "dotenv",
+   "exit": 0,
+   "first": "dotenv, version 1.2.1"
+  },
+  {
+   "name": "f2py",
+   "exit": 0,
+   "first": "Unknown option '--version'"
+  },
+  {
+   "name": "fastapi",
+   "exit": 1,
+   "first": "To use the fastapi command, please install \"fastapi[standard]\":"
+  },
+  {
+   "name": "flake8",
+   "exit": 0,
+   "first": "7.3.0 (mccabe: 0.7.0, pycodestyle: 2.14.0, pyflakes: 3.4.0) CPython 3.12.8 on"
+  },
+  {
+   "name": "gast",
+   "exit": 2,
+   "first": "usage: gast [-h] [--encoding ENCODING] [--languages] [-i] [--color]"
+  },
+  {
+   "name": "grep-ast",
+   "exit": 2,
+   "first": "usage: grep-ast [-h] [--encoding ENCODING] [--languages] [-i] [--color]"
+  },
+  {
+   "name": "hf",
+   "exit": 2,
+   "first": "A new version of huggingface_hub (2.6.0) is available! You are using version 1.4.1."
+  },
+  {
+   "name": "httpx",
+   "exit": 2,
+   "first": "Usage: httpx [OPTIONS] URL"
+  },
+  {
+   "name": "jsonschema",
+   "exit": 0,
+   "first": "4.26.0"
+  },
+  {
+   "name": "litellm",
+   "exit": 1,
+   "first": "Traceback (most recent call last):"
+  },
+  {
+   "name": "litellm-proxy",
+   "exit": 0,
+   "first": "LiteLLM Proxy CLI Version: 1.81.10"
+  },
+  {
+   "name": "markdown-it",
+   "exit": 0,
+   "first": "markdown-it-py [version 4.0.0]"
+  },
+  {
+   "name": "mslex-split",
+   "exit": 2,
+   "first": "usage: mslex-split [-h] [filename]"
+  },
+  {
+   "name": "normalizer",
+   "exit": 0,
+   "first": "Charset-Normalizer 3.4.4 - Python 3.12.8 - Unicode 15.0.0 - SpeedUp ON"
+  },
+  {
+   "name": "openai",
+   "exit": 0,
+   "first": "openai 2.20.0"
+  },
+  {
+   "name": "pip",
+   "exit": 0,
+   "first": "pip 26.3 from /home/kyle/p6c4-runs/aider/home/.local/share/uv/tools/aider-chat/lib/python3.12/site-packages/pip (python 3.12)"
+  },
+  {
+   "name": "pip3",
+   "exit": 0,
+   "first": "pip 26.3 from /home/kyle/p6c4-runs/aider/home/.local/share/uv/tools/aider-chat/lib/python3.12/site-packages/pip (python 3.12)"
+  },
+  {
+   "name": "pip3.12",
+   "exit": 0,
+   "first": "pip 26.3 from /home/kyle/p6c4-runs/aider/home/.local/share/uv/tools/aider-chat/lib/python3.12/site-packages/pip (python 3.12)"
+  },
+  {
+   "name": "pycodestyle",
+   "exit": 0,
+   "first": "2.14.0"
+  },
+  {
+   "name": "pyflakes",
+   "exit": 0,
+   "first": "3.4.0 Python 3.12.8 on Linux"
+  },
+  {
+   "name": "pygmentize",
+   "exit": 2,
+   "first": "usage: pygmentize [-l LEXER | -g] [-F FILTER[:options]] [-f FORMATTER]"
+  },
+  {
+   "name": "pyjson5",
+   "exit": 0,
+   "first": "0.13.0"
+  },
+  {
+   "name": "python",
+   "exit": 0,
+   "first": "Python 3.12.8"
+  },
+  {
+   "name": "python3",
+   "exit": 0,
+   "first": "Python 3.12.8"
+  },
+  {
+   "name": "python3.12",
+   "exit": 0,
+   "first": "Python 3.12.8"
+  },
+  {
+   "name": "shtab",
+   "exit": 0,
+   "first": "shtab 1.8.0"
+  },
+  {
+   "name": "tiny-agents",
+   "exit": 2,
+   "first": "Usage: tiny-agents [OPTIONS] COMMAND [ARGS]..."
+  },
+  {
+   "name": "tqdm",
+   "exit": 0,
+   "first": "4.67.3"
+  },
+  {
+   "name": "typer",
+   "exit": 0,
+   "first": "Typer version: 0.23.0"
+  },
+  {
+   "name": "watchfiles",
+   "exit": 0,
+   "first": "watchfiles v1.1.1"
+  }
+ ],
+ "seconds": 6.7
+}

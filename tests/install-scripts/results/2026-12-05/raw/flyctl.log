@@ -1,0 +1,20 @@
+  |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+  |                                  Dload  Upload  Total   Spent   Left   Speed
+  | 
+  0      0   0      0   0      0      0      0                              0
+100   6510 100   6510   0      0  45663      0                              0
+100   6510 100   6510   0      0  45656      0                              0
+100   6510 100   6510   0      0  45653      0                              0
+  | 
+#=#=#                                                                          
+                                                                           0.1%
+######                                                                     8.5%
+########################                                                  34.1%
+#######################################                                   54.2%
+###################################################################       94.4%
+######################################################################## 100.0%
+  | set update channel to shell
+  | flyctl was installed successfully to /home/kyle/p6c4-runs/flyctl/home/.fly/bin/flyctl
+  | Manually add the directory to your ~/.bashrc (or similar)
+  |   export FLYCTL_INSTALL="/home/kyle/p6c4-runs/flyctl/home/.fly"
+  |   export PATH="$FLYCTL_INSTALL/bin:$PATH"

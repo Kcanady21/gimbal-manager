@@ -1,0 +1,72 @@
+{
+ "id": "homebrew",
+ "result": {
+  "code": 1,
+  "commands": [],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
+   }
+  ],
+  "ending": "failed",
+  "installed": {
+   "files": 0,
+   "id": "raw-githubusercontent-com"
+  },
+  "knownAs": null,
+  "lines": [],
+  "lookedFor": [
+   "Which Linux this is (/etc/os-release)",
+   "Whether /etc/homebrew/brew.no_install exists",
+   "Whether /usr/bin/sudo exists",
+   "Whether /.dockerenv exists",
+   "Whether /run/.containerenv exists",
+   "Whether /Library/Developer/CommandLineTools/usr/bin/git exists",
+   "Whether $@\"\\n}\\n\\n# is installed",
+   "Whether is is installed",
+   "Whether was is installed",
+   "Whether /etc/paths.d exists",
+   "Whether curl is installed",
+   "The processor and kernel (uname)",
+   "Whether /home/linuxbrew/.linuxbrew exists",
+   "Whether /home/linuxbrew exists",
+   "Whether /home exists",
+   "Whether ruby is installed",
+   "The C library version (ldd)",
+   "Whether /home/linuxbrew/.linuxbrew/bin exists",
+   "Whether /home/linuxbrew/.linuxbrew/etc exists",
+   "Whether /home/linuxbrew/.linuxbrew/include exists",
+   "Whether /home/linuxbrew/.linuxbrew/lib exists",
+   "Whether /home/linuxbrew/.linuxbrew/libexec exists",
+   "Whether /home/linuxbrew/.linuxbrew/sbin exists",
+   "Whether /home/linuxbrew/.linuxbrew/share exists",
+   "Whether /home/linuxbrew/.linuxbrew/opt exists",
+   "Whether /home/linuxbrew/.linuxbrew/var exists",
+   "Whether /home/linuxbrew/.linuxbrew/Frameworks exists",
+   "Whether /home/linuxbrew/.linuxbrew/etc/bash_completion.d exists",
+   "Whether /home/linuxbrew/.linuxbrew/lib/pkgconfig exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/aclocal exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/doc exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/info exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/locale exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/man exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/man/man1 exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/man/man2 exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/man/man3 exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/man/man4 exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/man/man5 exists",
+   "Whether /home/linuxbrew/.linuxbrew/share/man/man6 exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 0.181134639,
+  "shell": []
+ },
+ "error": "",
+ "versions": [],
+ "seconds": 0.2
+}

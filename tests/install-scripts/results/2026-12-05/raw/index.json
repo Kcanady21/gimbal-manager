@@ -1,0 +1,49 @@
+{
+ "commands": [
+  "aider.chat/install.sh",
+  "ampcode.com/install.sh",
+  "astral.sh/uv",
+  "bun.sh/install",
+  "claude.ai/install.sh",
+  "cursor.com/install",
+  "deno.land/install.sh",
+  "deno.land/x/install",
+  "direnv.net/install.sh",
+  "dl.brave.com/install.sh",
+  "dl.brave.com/install.sh FLAVOR=origin",
+  "fly.io/install.sh",
+  "fnm.vercel.app/install",
+  "get.chezmoi.io",
+  "get.pnpm.io/install.sh",
+  "get.volta.sh",
+  "github.com/block/goose/releases/download/stable/download_cli.sh",
+  "install.python-poetry.org",
+  "mise.run",
+  "ohmyposh.dev/install.sh",
+  "opencode.ai/install",
+  "pixi.sh/install.sh",
+  "railway.app/install.sh",
+  "railway.com/install.sh",
+  "raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh",
+  "raw.githubusercontent.com/leanprover/elan/master/elan-init.sh",
+  "rclone.org/install.sh",
+  "setup.atuin.sh",
+  "sh.rustup.rs",
+  "starship.rs/install.sh",
+  "zed.dev/install.sh"
+ ],
+ "recipes": {
+  "docker": [
+   "get.docker.com",
+   "test.docker.com"
+  ],
+  "mullvad-vpn": [],
+  "proton-vpn": [],
+  "steam": [],
+  "tailscale": [
+   "tailscale.com/install.sh",
+   "pkgs.tailscale.com"
+  ],
+  "teamviewer": []
+ }
+}

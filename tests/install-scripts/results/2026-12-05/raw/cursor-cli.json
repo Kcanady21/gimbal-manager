@@ -1,0 +1,60 @@
+{
+ "id": "cursor-cli",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "agent",
+    "path": ".local/bin/agent"
+   },
+   {
+    "name": "cursor-agent",
+    "path": ".local/bin/cursor-agent"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://cursor.com/install"
+   },
+   {
+    "to": "into the next command",
+    "url": "https://downloads.cursor.com/lab/2026.12.04-3564be9/linux/x64/agent-cli-package.tar.gz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 362,
+   "id": "agent"
+  },
+  "knownAs": "cursor.com/install",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "Whether ~/.local/bin/agent exists",
+   "Whether ~/.local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent exists",
+   "Whether ~/.cursor/grok-switch.json exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 2.072651696,
+  "shell": []
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "agent",
+   "exit": 0,
+   "first": "2026.12.04-3564be9"
+  },
+  {
+   "name": "cursor-agent",
+   "exit": 0,
+   "first": "2026.12.04-3564be9"
+  }
+ ],
+ "seconds": 2.3
+}

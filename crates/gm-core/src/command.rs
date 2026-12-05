@@ -47,6 +47,90 @@ fn ends_link(c: char) -> bool {
         )
 }
 
+/// curl and wget options whose value is the next word.
+const VALUE_OPTIONS: &[&str] = &[
+    "-o",
+    "--output",
+    "-H",
+    "--header",
+    "-A",
+    "--user-agent",
+    "-u",
+    "--user",
+    "-d",
+    "--data",
+    "-e",
+    "--referer",
+    "-x",
+    "--proxy",
+    "--proto",
+    "-w",
+    "--write-out",
+    "-m",
+    "--max-time",
+    "--connect-timeout",
+    "--retry",
+    "-T",
+    "--upload-file",
+    "-X",
+    "--request",
+    "-b",
+    "--cookie",
+    "-c",
+    "--cookie-jar",
+    "-K",
+    "--config",
+    "-O",
+    "-P",
+    "--directory-prefix",
+    "--output-document",
+];
+
+/// The first argument of each curl or wget that's a link without a scheme:
+/// a host with a dot, then an optional path.
+fn bare_links(words: &[&str]) -> Vec<String> {
+    let clean = |w: &str| {
+        w.trim_matches(|c| matches!(c, '"' | '\'' | '$' | '`'))
+            .to_string()
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = clean(words[i]);
+        let base = w.rsplit('/').next().unwrap_or(&w).to_string();
+        if base == "curl" || base == "wget" {
+            let mut j = i + 1;
+            while j < words.len() {
+                let a = clean(words[j]);
+                if VALUE_OPTIONS.contains(&a.as_str()) {
+                    j += 2;
+                    continue;
+                }
+                if a.starts_with('-') || a.is_empty() {
+                    j += 1;
+                    continue;
+                }
+                let host = a.split('/').next().unwrap_or_default();
+                let looks_like_host = !a.contains("://")
+                    && host.contains('.')
+                    && !host.starts_with('.')
+                    && host.rsplit('.').next().is_some_and(|tld| {
+                        tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+                    })
+                    && a.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-._~/:%?=&+".contains(c));
+                if looks_like_host {
+                    out.push(a);
+                }
+                break;
+            }
+            i = j;
+        }
+        i += 1;
+    }
+    out
+}
+
 pub fn parse(text: &str) -> Parsed {
     let mut urls = Vec::new();
     let mut rest = text;
@@ -65,6 +149,15 @@ pub fn parse(text: &str) -> Parsed {
         .split(|c: char| c.is_whitespace() || matches!(c, '|' | ';' | '&' | '(' | ')'))
         .filter(|w| !w.is_empty())
         .collect();
+    // A link without its scheme after curl or wget (chezmoi's documented
+    // `sh -c "$(curl -fsLS get.chezmoi.io)"`): curl and wget take it as
+    // https. Found by the install-script test set (P6c4).
+    for link in bare_links(&words) {
+        let full = format!("https://{link}");
+        if !urls.iter().any(|u| normalize(u) == normalize(&full)) {
+            urls.push(full);
+        }
+    }
     let uses_sudo = words.iter().any(|w| matches!(*w, "sudo" | "doas"));
     let vars = words.iter().filter_map(|w| assignment(w)).collect();
     let pipes_to_shell = text.split('|').skip(1).any(|segment| {
@@ -129,6 +222,26 @@ pub fn matches_key(normalized: &str, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_without_its_scheme_after_curl_or_wget_is_found() {
+        let p = parse(r#"sh -c "$(curl -fsLS get.chezmoi.io)""#);
+        assert_eq!(p.urls, ["https://get.chezmoi.io"]);
+        let p = parse("wget -qO- example.com/install.sh | sh");
+        assert_eq!(p.urls, ["https://example.com/install.sh"]);
+        // An option's value isn't the link; a link with its scheme isn't
+        // found twice.
+        let p = parse("curl -o install.sh -fsSL https://astral.sh/uv/install.sh");
+        assert_eq!(p.urls, ["https://astral.sh/uv/install.sh"]);
+        // (Words are split on spaces, so a quoted option value with a
+        // space in it would be misread; install commands don't use one.)
+        let p = parse("curl -A gimbal get.example.org/a.sh -o out.sh");
+        assert_eq!(p.urls, ["https://get.example.org/a.sh"]);
+        // Not a host: a local file, a variable.
+        assert!(parse("curl -fsSL ./install.sh | sh").urls.is_empty());
+        assert!(parse("curl -fsSL $URL | sh").urls.is_empty());
+        assert!(parse("bash install.sh").urls.is_empty());
+    }
 
     #[test]
     fn links_and_the_shell_pipe_are_found() {

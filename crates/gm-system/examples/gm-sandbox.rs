@@ -2,7 +2,9 @@
 //! `gm-sandbox`: runs an install command in Gimbal Manager's sandbox from a
 //! terminal and prints the review, for the build VM. Not shipped.
 //!
-//! gm-sandbox [--distro ubuntu] [--install] COMMAND
+//! gm-sandbox [--distro ubuntu] [--install] [--json] COMMAND
+//!   --json prints the run and each line's verdict as one JSON object on
+//!   standard output (P6c4); the script's own output goes to standard error.
 //! gm-sandbox list
 //! gm-sandbox remove ID
 //! gm-sandbox choose LINE KIND=VALUE...   (save a choice, P6c3c; KIND is
@@ -135,6 +137,7 @@ fn main() -> ExitCode {
     }
     let mut distro = Distro::ThisSystem;
     let mut install = false;
+    let mut as_json = false;
     while let Some(a) = args.first().cloned() {
         match a.as_str() {
             "--distro" if args.len() > 1 => {
@@ -146,6 +149,10 @@ fn main() -> ExitCode {
             }
             "--install" => {
                 install = true;
+                args.remove(0);
+            }
+            "--json" => {
+                as_json = true;
                 args.remove(0);
             }
             _ => break,
@@ -165,7 +172,11 @@ fn main() -> ExitCode {
     let ctx = glib::MainContext::default();
     let started = std::time::Instant::now();
     let result = ctx.block_on(sb::run(&work, &places, Rc::default(), |l| {
-        println!("  | {l}")
+        if as_json {
+            eprintln!("  | {l}")
+        } else {
+            println!("  | {l}")
+        }
     }));
     let (ending, output) = match result {
         Ok(r) => r,
@@ -176,6 +187,40 @@ fn main() -> ExitCode {
         }
     };
     let r = sb::collect(&work, &places, ending, &output);
+    let index_path =
+        std::env::var("GM_SANDBOX_INDEX").unwrap_or_else(|_| gm_core::nixindex::PATH.to_string());
+    let index =
+        gm_core::nixindex::Index::parse(std::fs::read_to_string(index_path).ok().as_deref());
+    let choices = sb::read_choices(&places).unwrap_or_default();
+    let translation = gm_core::translate::translate_with(&r.system_lines, &index, &choices);
+    if as_json {
+        let mut v = gm_core::translate::report_json(&r, &translation);
+        v["seconds"] = started.elapsed().as_secs_f64().into();
+        // Which of Gimbal's known links and recipes this command is, by the
+        // app's own matching (P6c4's coverage check).
+        v["knownAs"] = index
+            .for_command(command)
+            .map_or(serde_json::Value::Null, |(k, _)| k.into());
+        v["recipeFor"] = index
+            .recipe_for_command(command)
+            .map_or(serde_json::Value::Null, |(k, _)| k.into());
+        if install {
+            let link = gm_core::command::parse(command)
+                .urls
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            let name = gm_core::sandbox::app_name(&r, &link);
+            let shell: Vec<bool> = r.shell.iter().map(|_| true).collect();
+            v["installed"] = match sb::install(&places, &work, &r, &name, &shell) {
+                Ok(app) => serde_json::json!({ "id": app.id, "files": app.files.len() }),
+                Err(e) => serde_json::json!({ "error": e }),
+            };
+        }
+        sb::discard(&places, &work);
+        println!("{v}");
+        return ExitCode::SUCCESS;
+    }
     println!(
         "== {:?} in {:.1} s, shown {}",
         r.ending,
@@ -223,14 +268,7 @@ fn main() -> ExitCode {
     for o in &r.outside {
         println!("outside: {o}");
     }
-    let index_path =
-        std::env::var("GM_SANDBOX_INDEX").unwrap_or_else(|_| gm_core::nixindex::PATH.to_string());
-    let index =
-        gm_core::nixindex::Index::parse(std::fs::read_to_string(index_path).ok().as_deref());
-    let choices = sb::read_choices(&places).unwrap_or_default();
-    for (line, verdict) in
-        gm_core::translate::translate_with(&r.system_lines, &index, &choices).lines
-    {
+    for (line, verdict) in translation.lines {
         println!("translated: {verdict:?} <- {line}");
     }
     let mut ok = true;

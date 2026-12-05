@@ -1,0 +1,83 @@
+{
+ "id": "amp",
+ "result": {
+  "code": 0,
+  "commands": [
+   {
+    "name": "amp",
+    "path": ".amp/bin/amp"
+   },
+   {
+    "name": "amp",
+    "path": ".local/bin/amp"
+   }
+  ],
+  "distro": "this-system",
+  "downloads": [
+   {
+    "to": "passed on",
+    "url": "https://ampcode.com/install.sh"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.7O3Zz5",
+    "url": "https://static.ampcode.com/cli/cli-version.txt"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.M02I15",
+    "url": "https://static.ampcode.com/cli/0.0.1796500835-g20916d/linux-x64-amp.sha256"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/amp/home/.amp/bin/tmp.TJqgLL.gz",
+    "url": "https://static.ampcode.com/cli/0.0.1796500835-g20916d/amp-linux-x64.gz"
+   }
+  ],
+  "ending": "finished",
+  "installed": {
+   "files": 2,
+   "id": "amp"
+  },
+  "knownAs": "ampcode.com/install.sh",
+  "lines": [],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "Whether curl is installed",
+   "Whether ~/.amp/amp-install-version.txt exists",
+   "Whether ~/.amp/bin/tmp.TJqgLL.gz exists",
+   "Whether ~/.amp/amp-install-checksum.txt exists",
+   "Whether ~/.local/bin exists",
+   "Whether ~/bin exists",
+   "Whether ~/.bin exists",
+   "Whether ~/.local/bin/amp exists",
+   "Whether ~/.bashrc exists",
+   "Whether ~/.bash_profile exists"
+  ],
+  "menuEntries": [],
+  "missing": [],
+  "outside": [],
+  "recipeFor": null,
+  "seconds": 2.792799432,
+  "shell": [
+   {
+    "file": ".bashrc",
+    "lines": [
+     "# Amp CLI",
+     "export PATH=\"$HOME/.local/bin:$PATH\""
+    ]
+   }
+  ]
+ },
+ "error": "",
+ "versions": [
+  {
+   "name": "amp",
+   "exit": 0,
+   "first": "0.0.1796500835-g20916d (released 2026-12-05T20:00:35.000Z, 2h ago)"
+  },
+  {
+   "name": "amp",
+   "exit": 0,
+   "first": "0.0.1796500835-g20916d (released 2026-12-05T20:00:35.000Z, 2h ago)"
+  }
+ ],
+ "seconds": 2.8
+}
