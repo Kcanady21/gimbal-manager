@@ -3,7 +3,9 @@
 Built by Claude, Dec 5, 2026 (Kyle: "Build as written"). Brief:
 `../gimbal-manager-prompts/P6c3c-saved-choices.md` (C1–C9, Claude's
 defaults). Evidence is in `../gimbal-nix-prompts/p6c3c-logs/`. Version
-0.9.0 = `2275187`, local, not tagged; gimbal-manager only (C9).
+Released as v0.9.0 (`2275187`, Kyle: "Release 0.9.0"); gimbal-manager
+only (C9): gimbal-nix main = stable = `fdb36fe` is the input bump; the
+package cache was refreshed (`publish-cache-fdb36fe.log`).
 
 ## What changed for the user
 
