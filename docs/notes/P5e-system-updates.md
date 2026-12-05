@@ -4,8 +4,9 @@ Built by Claude, Dec 5, 2026 (Kyle: "You can build P5e"). Brief:
 `../gimbal-manager-prompts/P5e-system-updates.md` (S1–S9; S4, S6 and S8
 decided by Kyle). Kyle renamed the tabs: the Apps tab is now **Store** and
 the brief's Updates tab is **Library**. Evidence is in
-`../gimbal-nix-prompts/p5e-logs/`. Ships as 0.6.0 together with gimbal-nix
-(S9).
+`../gimbal-nix-prompts/p5e-logs/`. Released as v0.6.0 (`6550ed2`, Kyle:
+"Release 0.6.0") with gimbal-nix main = stable = `807e6c4`; the package
+cache was refreshed (`publish-cache-807e6c4.log`).
 
 ## What changed for the user
 
