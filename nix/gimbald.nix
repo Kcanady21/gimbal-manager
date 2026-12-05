@@ -7,6 +7,39 @@
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.gimbald;
+  busctl = "${config.systemd.package}/bin/busctl";
+  retire = "${busctl} --system --auto-start=no call io.github.kcanady21.Gimbal1 /io/github/kcanady21/Gimbal1 io.github.kcanady21.Gimbal1 Retire";
+  # A switch that changed gimbald's unit (a newer gimbald is installed)
+  # reloads it: gimbald exits once idle, and the next call starts the new
+  # one. A gimbald from before P1b has no Retire; it's ended with SIGHUP,
+  # once. Never fails: a failed reload would fail the switch.
+  reloadScript = pkgs.writeShellScript "gimbald-reload" ''
+    out=$(${retire} 2>&1) && exit 0
+    case "$out" in
+      *"o such method"*|*"no method"*|*UnknownMethod*)
+        [ -n "$MAINPID" ] && ${pkgs.coreutils}/bin/kill -HUP "$MAINPID" ;;
+    esac
+    exit 0
+  '';
+  # A stop (or shutdown) lets a running job finish, rollback included:
+  # gimbald exits once idle, and this waits for it (TimeoutStopSec caps it).
+  stopScript = pkgs.writeShellScript "gimbald-stop" ''
+    out=$(${retire} 2>&1)
+    rc=$?
+    case "$out" in
+      # From before P1b: systemd's SIGTERM ends it, as it always did.
+      *"o such method"*|*"no method"*|*UnknownMethod*) exit 0 ;;
+    esac
+    waited=0
+    while [ -n "$MAINPID" ] && ${pkgs.coreutils}/bin/kill -0 "$MAINPID" 2>/dev/null; do
+      # Retired: wait for the job. Not reached (already exiting, or no
+      # bus): a few seconds, then systemd's SIGTERM.
+      if [ "$rc" -ne 0 ] && [ "$waited" -ge 25 ]; then break; fi
+      ${pkgs.coreutils}/bin/sleep 0.2
+      waited=$((waited + 1))
+    done
+    exit 0
+  '';
 in
 {
   options.services.gimbald = {
@@ -18,6 +51,16 @@ in
       defaultText = "gimbal-manager.packages.x86_64-linux.default";
       description = "The Gimbal Manager package, which contains gimbald.";
     };
+
+    idleExitSeconds = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 600;
+      description = ''
+        Seconds gimbald waits with nothing to do before it exits, so the next
+        call starts the newest gimbald (D-Bus activation). 0 never exits for
+        being idle.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -27,15 +70,21 @@ in
 
     systemd.services.gimbald = {
       description = "Gimbal OS system service (installs apps, rebuilds the system)";
-      # Started by D-Bus activation on the first call; it stays up after.
+      # Started by D-Bus activation on the first call. It exits on its own
+      # after idleExitSeconds, or once idle after a switch installed a newer
+      # one (reloadIfChanged below), and the next call starts it again
+      # (gimbal-manager-prompts/P1b-gimbald-restart-after-update.md).
       serviceConfig = {
         Type = "dbus";
         BusName = "io.github.kcanady21.Gimbal1";
         ExecStart = "${cfg.package}/bin/gimbald";
         StateDirectory = "gimbal";
         StateDirectoryMode = "0755";
-        # A rebuild runs as gimbald's child; let one finish rather than kill
-        # it half-way when the service is stopped.
+        ExecReload = "-${reloadScript}";
+        # A stop waits for the running job, rebuild and rollback included,
+        # then gimbald exits; KillMode keeps a rebuild child alive should
+        # the wait run out.
+        ExecStop = "-${stopScript}";
         KillMode = "process";
         TimeoutStopSec = "30min";
         # Not ProtectHome or NoNewPrivileges: `nixos-rebuild switch` runs
@@ -43,7 +92,12 @@ in
         PrivateTmp = true;
       };
       # A switch must not restart gimbald while gimbald is running that
-      # switch; a new gimbald starts on the next call after it exits.
+      # switch. It reloads it instead: gimbald exits once its job is done,
+      # and the next call starts the new one. (With reloadIfChanged, NixOS
+      # writes X-ReloadIfChanged rather than X-RestartIfChanged=false; the
+      # line below stays as the reason. When gimbald isn't running, the
+      # switch starts it, as the new version; it exits again when idle.)
+      reloadIfChanged = true;
       restartIfChanged = false;
       # What the jobs run: the rebuild, Nix, dpkg-deb and unsquashfs to read
       # packages and AppImages, and getent to name the account asking for a
@@ -58,6 +112,7 @@ in
         pkgs.getent
       ];
       environment.HOME = "/root";
+      environment.GIMBALD_IDLE_EXIT = toString cfg.idleExitSeconds;
     };
   };
 }

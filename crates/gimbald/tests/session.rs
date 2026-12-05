@@ -30,22 +30,52 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A private bus and a gimbald on it; both stopped when dropped.
+/// A private bus and a gimbald on it; both stopped when dropped. With
+/// `Setup::activated`, the bus starts gimbald itself on a call (D-Bus
+/// activation, as on the system), each start recorded in `pids`.
 struct Setup {
     dir: PathBuf,
     bus: Child,
-    daemon: Child,
+    daemon: Option<Child>,
     address: String,
 }
 
 impl Drop for Setup {
     fn drop(&mut self) {
-        let _ = self.daemon.kill();
-        let _ = self.daemon.wait();
+        if let Some(d) = self.daemon.as_mut() {
+            let _ = d.kill();
+            let _ = d.wait();
+        }
+        for pid in self.pids() {
+            let _ = Command::new("kill")
+                .arg("-9")
+                .arg(pid.to_string())
+                .stderr(Stdio::null())
+                .status();
+        }
         let _ = self.bus.kill();
         let _ = self.bus.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// Starts a dbus-daemon and reads its address.
+fn start_bus(args: &[&str]) -> (Child, String) {
+    let mut bus = Command::new("dbus-daemon")
+        .args(args)
+        .args(["--nofork", "--nopidfile", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("dbus-daemon");
+    let mut address = String::new();
+    {
+        use std::io::BufRead;
+        let out = bus.stdout.as_mut().unwrap();
+        std::io::BufReader::new(out)
+            .read_line(&mut address)
+            .unwrap();
+    }
+    (bus, address.trim().to_string())
 }
 
 impl Setup {
@@ -54,20 +84,7 @@ impl Setup {
         for sub in ["config", "state", "gcroots"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
-        let mut bus = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("dbus-daemon");
-        let mut address = String::new();
-        {
-            use std::io::BufRead;
-            let out = bus.stdout.as_mut().unwrap();
-            std::io::BufReader::new(out)
-                .read_line(&mut address)
-                .unwrap();
-        }
-        let address = address.trim().to_string();
+        let (bus, address) = start_bus(&["--session"]);
         let daemon = Command::new(env!("CARGO_BIN_EXE_gimbald"))
             .arg("--test-session")
             .env("DBUS_SESSION_BUS_ADDRESS", &address)
@@ -84,8 +101,136 @@ impl Setup {
         Setup {
             dir,
             bus,
-            daemon,
+            daemon: Some(daemon),
             address,
+        }
+    }
+
+    /// A private bus that starts gimbald itself on the first call, and again
+    /// after it exits (P1b). `env` adds `GIMBALD_*` settings. A file
+    /// `closing-once` makes the next gimbald answer its first call with
+    /// `Error.Restarting`. Each gimbald's PID goes to `pids` and its exit
+    /// status to `exits`.
+    fn activated(name: &str, env: &[(&str, &str)]) -> Setup {
+        let dir = scratch(name);
+        for sub in ["config", "state", "gcroots", "services"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let mut exports = vec![
+            (
+                "GIMBALD_CONFIG_DIR",
+                dir.join("config").display().to_string(),
+            ),
+            ("GIMBALD_STATE_DIR", dir.join("state").display().to_string()),
+            ("GIMBALD_GCROOTS", dir.join("gcroots").display().to_string()),
+            (
+                "GIMBALD_REBUILD",
+                fixture("fake-nixos-rebuild").display().to_string(),
+            ),
+            (
+                "GIMBALD_NIX_STORE",
+                fixture("fake-nix-store").display().to_string(),
+            ),
+            ("GIMBALD_NIX", fixture("fake-nix").display().to_string()),
+            (
+                "GIMBALD_NIX_INDEX",
+                fixture("nixpkgs-apps.json").display().to_string(),
+            ),
+            (
+                "GIMBALD_NIX_PACKAGES",
+                fixture("nixpkgs-packages.json").display().to_string(),
+            ),
+        ];
+        for (k, v) in env {
+            exports.push((k, v.to_string()));
+        }
+        let mut script = String::from("#!/bin/sh\n");
+        for (k, v) in &exports {
+            script.push_str(&format!("export {k}='{v}'\n"));
+        }
+        let d = dir.display();
+        script.push_str(&format!(
+            "[ -n \"$DBUS_SESSION_BUS_ADDRESS\" ] || export DBUS_SESSION_BUS_ADDRESS=\"$DBUS_STARTER_ADDRESS\"\n\
+             if [ -e '{d}/closing-once' ]; then rm -f '{d}/closing-once'; export GIMBALD_TEST_CLOSING=1; fi\n\
+             '{}' --test-session &\n\
+             echo $! >> '{d}/pids'\n\
+             wait $!\n\
+             echo $? >> '{d}/exits'\n",
+            env!("CARGO_BIN_EXE_gimbald")
+        ));
+        let wrapper = dir.join("gimbald.sh");
+        std::fs::write(&wrapper, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            dir.join("services/io.github.kcanady21.Gimbal1.service"),
+            format!(
+                "[D-BUS Service]\nName=io.github.kcanady21.Gimbal1\nExec={}\n",
+                wrapper.display()
+            ),
+        )
+        .unwrap();
+        let conf = dir.join("bus.conf");
+        std::fs::write(
+            &conf,
+            format!(
+                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir={tmp}</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>{services}</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#,
+                tmp = std::env::temp_dir().display(),
+                services = dir.join("services").display()
+            ),
+        )
+        .unwrap();
+        let (bus, address) = start_bus(&[&format!("--config-file={}", conf.display())]);
+        Setup {
+            dir,
+            bus,
+            daemon: None,
+            address,
+        }
+    }
+
+    /// The gimbalds the bus started, oldest first.
+    fn pids(&self) -> Vec<u32> {
+        std::fs::read_to_string(self.dir.join("pids"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect()
+    }
+
+    /// The exit statuses of the gimbalds that ended.
+    fn exits(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("exits"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Waits until `n` gimbalds have exited.
+    fn wait_exits(&self, n: usize, within: Duration) {
+        let start = Instant::now();
+        while self.exits().len() < n {
+            assert!(
+                start.elapsed() < within,
+                "gimbald didn't exit: pids {:?}, exits {:?}",
+                self.pids(),
+                self.exits()
+            );
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -113,6 +258,26 @@ impl Setup {
                     glib::timeout_future(Duration::from_millis(50)).await;
                 }
                 f(client).await
+            })
+        })
+        .unwrap()
+    }
+
+    /// Runs `f` with a plain connection to the private bus, without waiting
+    /// for (or starting) gimbald.
+    fn raw<T>(&self, f: impl AsyncFnOnce(gio::DBusConnection) -> T) -> T {
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(|| {
+            ctx.block_on(async {
+                let bus = gio::DBusConnection::for_address_future(
+                    &self.address,
+                    gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                        | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                    None,
+                )
+                .await
+                .expect("connect to the private bus");
+                f(bus).await
             })
         })
         .unwrap()
@@ -689,4 +854,207 @@ fn appimages_gimbal_cant_install_or_that_clash_are_refused() {
             .count(),
         1
     );
+}
+
+// ---- A new gimbald takes over (P1b) ---------------------------------------
+
+const NAME: &str = "io.github.kcanady21.Gimbal1";
+
+/// `Retire()`, as the module's reload and stop commands call it.
+async fn retire(bus: &gio::DBusConnection) -> Result<(), glib::Error> {
+    bus.call_future(
+        Some(NAME),
+        "/io/github/kcanady21/Gimbal1",
+        NAME,
+        "Retire",
+        None,
+        None,
+        gio::DBusCallFlags::NO_AUTO_START,
+        10_000,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Whether anyone owns gimbald's name now.
+async fn owned(bus: &gio::DBusConnection) -> bool {
+    bus.call_future(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        Some(&(NAME,).to_variant()),
+        Some(glib::VariantTy::new("(b)").unwrap()),
+        gio::DBusCallFlags::NONE,
+        10_000,
+    )
+    .await
+    .ok()
+    .and_then(|r| r.child_value(0).get::<bool>())
+    .unwrap_or(false)
+}
+
+use glib::prelude::ToVariant;
+
+#[test]
+fn an_idle_gimbald_exits_and_the_next_call_starts_a_new_one() {
+    let s = Setup::activated("idle", &[("GIMBALD_IDLE_EXIT", "1")]);
+    let first = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(first.ok, "{}", first.message);
+    s.wait_exits(1, Duration::from_secs(5));
+    assert_eq!(s.exits(), ["0"], "a clean exit");
+    assert!(!s.raw(async |b| owned(&b).await), "the name is free");
+    // The next call starts a new gimbald, whose signals the client follows
+    // (subscribed by the well-known name), and its job number continues.
+    let mut events = Vec::new();
+    let second = s.with(async |c| c.apply(|e| events.push(e)).await.unwrap());
+    assert!(second.ok, "{}", second.message);
+    assert!(events.iter().any(|e| matches!(e, Event::Log(_))));
+    assert_eq!(s.pids().len(), 2);
+    assert!(s.dir.join("state/logs/job-1.log").exists());
+    assert!(
+        s.dir.join("state/logs/job-2.log").exists(),
+        "not job-1 again"
+    );
+}
+
+#[test]
+fn never_while_a_job_runs_or_a_password_is_asked() {
+    // A job longer than the idle time.
+    let s = Setup::activated("idle-job", &[("GIMBALD_IDLE_EXIT", "1")]);
+    std::fs::write(s.dir.join("state/slow"), "").unwrap();
+    let outcome = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(s.pids().len(), 1);
+    s.wait_exits(1, Duration::from_secs(5));
+    drop(s);
+
+    // A password prompt longer than the idle time.
+    let s = Setup::activated(
+        "idle-password",
+        &[
+            ("GIMBALD_IDLE_EXIT", "1"),
+            ("GIMBALD_TEST_AUTH_DELAY_MS", "2000"),
+        ],
+    );
+    let outcome = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(s.pids().len(), 1, "the same gimbald throughout");
+}
+
+#[test]
+fn retired_it_exits_once_its_job_is_done() {
+    // Idle: at once.
+    let s = Setup::activated("retire-idle", &[]);
+    assert!(!s.with(async |c| c.busy().await.unwrap()));
+    s.raw(async |b| retire(&b).await.unwrap());
+    s.wait_exits(1, Duration::from_secs(3));
+    assert_eq!(s.exits(), ["0"]);
+    drop(s);
+
+    // Mid-job (a switch made by gimbald's own job): the job finishes, then
+    // gimbald exits; the next job (as "Switch to this" sends) runs on a new
+    // one.
+    let s = Setup::activated("retire-mid", &[]);
+    std::fs::write(s.dir.join("state/slow"), "").unwrap();
+    let address = s.address.clone();
+    let retirer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(|| {
+            ctx.block_on(async {
+                let bus = gio::DBusConnection::for_address_future(
+                    &address,
+                    gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                        | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                    None,
+                )
+                .await
+                .unwrap();
+                retire(&bus).await
+            })
+        })
+        .unwrap()
+    });
+    let outcome = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(retirer.join().unwrap().is_ok());
+    assert!(outcome.ok, "{}", outcome.message);
+    s.wait_exits(1, Duration::from_secs(3));
+    let next = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(next.ok);
+    assert_eq!(s.pids().len(), 2, "a new gimbald took the next job");
+}
+
+#[test]
+fn a_stop_during_a_failing_install_still_puts_everything_back() {
+    let s = Setup::activated("retire-broken", &[]);
+    std::fs::write(s.dir.join("state/slow"), "").unwrap();
+    let broken = s.deb("broken", "1", "amd64");
+    let address = s.address.clone();
+    let retirer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(|| {
+            ctx.block_on(async {
+                let bus = gio::DBusConnection::for_address_future(
+                    &address,
+                    gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                        | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                    None,
+                )
+                .await
+                .unwrap();
+                retire(&bus).await
+            })
+        })
+        .unwrap()
+    });
+    let outcome = s.with(async |c| c.install_deb(&broken, "", |_| {}).await.unwrap());
+    assert!(retirer.join().unwrap().is_ok());
+    assert!(!outcome.ok);
+    assert!(
+        outcome
+            .message
+            .starts_with("Couldn't install broken for tests"),
+        "{}",
+        outcome.message
+    );
+    assert!(!s.dir.join("config/apps.json").exists(), "rolled back");
+    assert!(s.root("broken").is_none());
+    s.wait_exits(1, Duration::from_secs(3));
+    assert_eq!(s.exits(), ["0"]);
+}
+
+#[test]
+fn a_gimbald_that_dies_mid_job_is_reported_not_waited_for() {
+    let s = Setup::activated("killed", &[]);
+    std::fs::write(s.dir.join("state/slow"), "").unwrap();
+    assert!(!s.with(async |c| c.busy().await.unwrap()));
+    let pid = s.pids()[0];
+    let killer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
+    });
+    let start = Instant::now();
+    let result = s.with(async |c| c.apply(|_| {}).await);
+    killer.join().unwrap();
+    let err = result.unwrap_err();
+    assert!(
+        err.starts_with("Lost contact with gimbald before job 1 finished."),
+        "{err}"
+    );
+    assert!(err.ends_with("job-1.log."), "{err}");
+    assert!(start.elapsed() < Duration::from_secs(4), "not waited for");
+}
+
+#[test]
+fn a_call_that_lands_as_gimbald_exits_is_sent_once_more() {
+    let s = Setup::activated("restarting", &[]);
+    std::fs::write(s.dir.join("closing-once"), "").unwrap();
+    let outcome = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(s.pids().len(), 2, "the second gimbald did it");
+    // The first drains for a second before it exits.
+    s.wait_exits(1, Duration::from_secs(3));
+    assert_eq!(s.exits(), ["0"], "the first exited cleanly");
 }

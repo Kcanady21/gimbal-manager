@@ -17,7 +17,8 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     install commands in bubblewrap as the user (examples/gm-sandbox);
                     assistant.rs: keyring, nixpkgs lookup, the request (examples/gm-assistant)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
-                    D-Bus, polkit, jobs, rollback;
+                    D-Bus, polkit, jobs, rollback; exits when idle or retired (Retire, root only) so a
+                    new gimbald takes over after an update (P1b);
                     tests/ run it on a private dbus-daemon with fake nix-store and nixos-rebuild
 crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs, Settings sidebar), wifi_page.rs,
                     apps_page.rs, sandbox_ui.rs (the sandbox run, review and home-folder lists),

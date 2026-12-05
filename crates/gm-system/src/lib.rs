@@ -66,7 +66,8 @@ impl Client {
         Client { bus }
     }
 
-    /// Whether a job is running now.
+    /// Whether a job is running now. Asking starts gimbald when it isn't
+    /// running (D-Bus activation), so don't poll this from a UI.
     pub async fn busy(&self) -> Result<bool, String> {
         let reply = self
             .bus
@@ -98,10 +99,8 @@ impl Client {
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("Couldn't open the file: {e}"))?;
-        let fds = gio::UnixFDList::new();
-        let index = fds.append(&file).map_err(|e| e.to_string())?;
-        let args = (glib::variant::Handle(index), url).to_variant();
-        self.job("InstallDeb", Some(args), Some(fds), on).await
+        let args = (glib::variant::Handle(0), url).to_variant();
+        self.job("InstallDeb", Some(args), Some(&file), on).await
     }
 
     /// Installs (or updates) the AppImage at `path` (P5a). `url` is where it
@@ -113,14 +112,13 @@ impl Client {
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("Couldn't open the file: {e}"))?;
-        let fds = gio::UnixFDList::new();
-        let index = fds.append(&file).map_err(|e| e.to_string())?;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let args = (glib::variant::Handle(index), url, name).to_variant();
-        self.job("InstallAppImage", Some(args), Some(fds), on).await
+        let args = (glib::variant::Handle(0), url, name).to_variant();
+        self.job("InstallAppImage", Some(args), Some(&file), on)
+            .await
     }
 
     /// Installs the NixOS version of an app (an attribute from the index)
@@ -185,17 +183,24 @@ impl Client {
     }
 
     /// Calls `method` (which may wait for the password), then follows the
-    /// job's signals until it finishes.
+    /// job's signals until it finishes. `file`, if any, goes as the call's
+    /// one file descriptor (handle 0).
+    ///
+    /// gimbald may be exiting just as the call arrives (P1b): a call that
+    /// got no job id changed nothing, so it's sent once more, which starts
+    /// the new gimbald. A gimbald that goes away mid-job is reported
+    /// instead of waited for.
     async fn job(
         &self,
         method: &str,
         args: Option<glib::Variant>,
-        fds: Option<gio::UnixFDList>,
+        file: Option<&std::fs::File>,
         mut on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
         // Subscribe first: the job's first signals can follow the reply
         // closely.
         let (send, receive) = async_channel::unbounded::<(u32, Signal)>();
+        let jobs = send.clone();
         let _subscription = self.bus.subscribe_to_signal(
             Some(NAME),
             Some(NAME),
@@ -217,45 +222,191 @@ impl Client {
                     _ => None,
                 };
                 if let Some(s) = parsed {
-                    let _ = send.try_send((job, s));
+                    let _ = jobs.try_send((job, s));
                 }
             },
         );
-        let reply = self
-            .bus
-            .call_with_unix_fd_list_future(
-                Some(NAME),
-                PATH,
-                NAME,
-                method,
-                args.as_ref(),
-                Some(glib::VariantTy::new("(u)").expect("type")),
-                gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION,
-                // The password prompt is inside this call.
-                600_000,
-                fds.as_ref(),
-            )
-            .await
-            .map_err(|e| plain(&e))?;
-        let id = reply.0.child_value(0).get::<u32>().unwrap_or(0);
-        while let Ok((job, signal)) = receive.recv().await {
-            if job != id {
-                continue;
+        // Who owns the name while the job runs; its going away means gimbald
+        // is gone (it never exits mid-job on its own).
+        let owner: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
+        let watched = owner.clone();
+        let lost = send.clone();
+        let _owner_watch = self.bus.subscribe_to_signal(
+            Some("org.freedesktop.DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("NameOwnerChanged"),
+            Some("/org/freedesktop/DBus"),
+            Some(NAME),
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let Some((_, old, _)) = signal.parameters.get::<(String, String, String)>() else {
+                    return;
+                };
+                let ours = watched.lock().map(|o| o.as_deref() == Some(old.as_str()));
+                if ours.unwrap_or(false) {
+                    let _ = lost.try_send((0, Signal::Lost));
+                }
+            },
+        );
+        let mut attempt = 0;
+        let reply = loop {
+            attempt += 1;
+            let fds = match file {
+                Some(f) => {
+                    let list = gio::UnixFDList::new();
+                    list.append(f).map_err(|e| e.to_string())?;
+                    Some(list)
+                }
+                None => None,
+            };
+            let result = self
+                .bus
+                .call_with_unix_fd_list_future(
+                    Some(NAME),
+                    PATH,
+                    NAME,
+                    method,
+                    args.as_ref(),
+                    Some(glib::VariantTy::new("(u)").expect("type")),
+                    gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION,
+                    // The password prompt is inside this call.
+                    600_000,
+                    fds.as_ref(),
+                )
+                .await;
+            match result {
+                Ok(reply) => break reply,
+                Err(e) if attempt == 1 && retryable(&e) => {
+                    glib::timeout_future(std::time::Duration::from_millis(200)).await;
+                }
+                Err(e) => return Err(plain(&e)),
             }
+        };
+        let id = reply.0.child_value(0).get::<u32>().unwrap_or(0);
+        let lost_contact = format!(
+            "Lost contact with gimbald before job {id} finished. Its log is /var/lib/gimbal/logs/job-{id}.log."
+        );
+        match self.owner().await {
+            Some(name) => {
+                if let Ok(mut o) = owner.lock() {
+                    *o = Some(name);
+                }
+            }
+            // Gone already: a quick job's Finished may still be on its way.
+            None => {
+                let _ = send.try_send((0, Signal::Lost));
+            }
+        }
+        while let Ok((job, signal)) = receive.recv().await {
             match signal {
+                Signal::Lost => {
+                    // Signals sent before gimbald went arrive first; give
+                    // any that are still being delivered a moment.
+                    let grace = glib::timeout_future(std::time::Duration::from_millis(500));
+                    return match drain(&receive, id, &mut on, grace).await {
+                        Some(outcome) => Ok(outcome),
+                        None => Err(lost_contact),
+                    };
+                }
+                _ if job != id => continue,
                 Signal::Progress(f, s) => on(Event::Progress(f, s)),
                 Signal::Log(l) => on(Event::Log(l)),
                 Signal::Finished(ok, message) => return Ok(Outcome { ok, message }),
             }
         }
-        Err("Lost contact with gimbald.".into())
+        Err(lost_contact)
     }
+
+    /// The unique name owning gimbald's name now, without starting it.
+    async fn owner(&self) -> Option<String> {
+        self.bus
+            .call_future(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                Some(&(NAME,).to_variant()),
+                Some(glib::VariantTy::new("(s)").expect("type")),
+                gio::DBusCallFlags::NO_AUTO_START,
+                10_000,
+            )
+            .await
+            .ok()
+            .and_then(|r| r.child_value(0).get::<String>())
+    }
+}
+
+/// Whether a call that failed this way reached no gimbald that could have
+/// started anything, so sending it again is safe (P1b, R5): gimbald was
+/// exiting, wasn't there, or went away before answering. A timeout is never
+/// retried (gimbald may have started a job).
+pub fn retryable(e: &glib::Error) -> bool {
+    match gio::DBusError::remote_error(e) {
+        Some(name) => retryable_name(&name, e.message()),
+        None => false,
+    }
+}
+
+/// `retryable`, by the error's D-Bus name and message.
+pub fn retryable_name(name: &str, message: &str) -> bool {
+    match name {
+        "io.github.kcanady21.Gimbal1.Error.Restarting"
+        | "org.freedesktop.DBus.Error.ServiceUnknown"
+        | "org.freedesktop.DBus.Error.NameHasNoOwner" => true,
+        // The bus says this both when gimbald went away before answering
+        // ("…disconnected from message bus without replying") and when it
+        // gave up waiting; only the first is safe.
+        "org.freedesktop.DBus.Error.NoReply" => message.contains("disconnected"),
+        _ => false,
+    }
+}
+
+/// After gimbald went away: the job's signals still arriving, for up to
+/// `grace`. Its `Finished`, if it came.
+async fn drain(
+    receive: &async_channel::Receiver<(u32, Signal)>,
+    id: u32,
+    on: &mut impl FnMut(Event),
+    grace: impl std::future::Future<Output = ()>,
+) -> Option<Outcome> {
+    let mut grace = std::pin::pin!(grace);
+    loop {
+        let next = std::pin::pin!(receive.recv());
+        match first(next, grace.as_mut()).await? {
+            Ok((job, Signal::Progress(f, s))) if job == id => on(Event::Progress(f, s)),
+            Ok((job, Signal::Log(l))) if job == id => on(Event::Log(l)),
+            Ok((job, Signal::Finished(ok, message))) if job == id => {
+                return Some(Outcome { ok, message });
+            }
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The first of two futures: `Some` from `a`, `None` when `b` ends first.
+async fn first<A: std::future::Future + Unpin, B: std::future::Future + Unpin>(
+    mut a: A,
+    mut b: B,
+) -> Option<A::Output> {
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(v) = std::pin::Pin::new(&mut a).poll(cx) {
+            return std::task::Poll::Ready(Some(v));
+        }
+        if std::pin::Pin::new(&mut b).poll(cx).is_ready() {
+            return std::task::Poll::Ready(None);
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
 
 enum Signal {
     Progress(f64, String),
     Log(String),
     Finished(bool, String),
+    /// gimbald's name lost its owner mid-job.
+    Lost,
 }
 
 /// What the preview shows about a `.deb` before anything is installed
@@ -340,6 +491,37 @@ pub fn installed(config_dir: &Path) -> Result<gm_core::apps::Apps, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_calls_that_reached_no_gimbald_are_sent_again() {
+        use super::retryable_name as r;
+        assert!(r(
+            "io.github.kcanady21.Gimbal1.Error.Restarting",
+            "gimbald is restarting; try again."
+        ));
+        assert!(r(
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "The name is not activatable"
+        ));
+        assert!(r("org.freedesktop.DBus.Error.NameHasNoOwner", "no owner"));
+        assert!(r(
+            "org.freedesktop.DBus.Error.NoReply",
+            "Message recipient disconnected from message bus without replying"
+        ));
+        assert!(!r(
+            "org.freedesktop.DBus.Error.NoReply",
+            "Did not receive a reply"
+        ));
+        assert!(!r(
+            "io.github.kcanady21.Gimbal1.Error.NotAuthorized",
+            "Not allowed"
+        ));
+        assert!(!r(
+            "io.github.kcanady21.Gimbal1.Error.Busy",
+            "already making a change"
+        ));
+        assert!(!r("org.freedesktop.DBus.Error.Timeout", "timed out"));
+    }
+
     #[test]
     fn dbus_errors_lose_their_prefix() {
         let e = glib::Error::new(

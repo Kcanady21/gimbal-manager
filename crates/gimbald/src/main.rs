@@ -46,6 +46,26 @@ pub struct Config {
     /// The NixOS package list (`gm_core::packages`): since P5b's F14, the
     /// other attributes `InstallNixpkgs` accepts.
     pub nix_packages: PathBuf,
+    /// Seconds idle before gimbald exits, so the next call starts the
+    /// newest one (P1b, R2); 0 never exits for being idle.
+    /// `GIMBALD_IDLE_EXIT`, in both modes; the NixOS module sets it.
+    pub idle_exit: u32,
+    /// Tests only (`--test-session`): `authorized` waits this long, like a
+    /// password prompt (`GIMBALD_TEST_AUTH_DELAY_MS`).
+    pub test_auth_delay_ms: u64,
+    /// Tests only: answer the first call with `Error.Restarting` and exit
+    /// (`GIMBALD_TEST_CLOSING`).
+    pub test_closing: bool,
+}
+
+/// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
+pub const DEFAULT_IDLE_EXIT: u32 = 600;
+
+fn idle_exit_from_env() -> u32 {
+    std::env::var("GIMBALD_IDLE_EXIT")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_IDLE_EXIT)
 }
 
 impl Config {
@@ -68,6 +88,9 @@ impl Config {
             unsquashfs: "unsquashfs".into(),
             nix_index: PathBuf::from(gm_core::nixindex::PATH),
             nix_packages: PathBuf::from(gm_core::packages::PATH),
+            idle_exit: idle_exit_from_env(),
+            test_auth_delay_ms: 0,
+            test_closing: false,
         }
     }
 
@@ -91,6 +114,12 @@ impl Config {
             nix_packages: std::env::var("GIMBALD_NIX_PACKAGES")
                 .unwrap_or_else(|_| gm_core::packages::PATH.into())
                 .into(),
+            idle_exit: idle_exit_from_env(),
+            test_auth_delay_ms: std::env::var("GIMBALD_TEST_AUTH_DELAY_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            test_closing: std::env::var("GIMBALD_TEST_CLOSING").is_ok_and(|v| v == "1"),
         })
     }
 }

@@ -3,20 +3,40 @@
 # polkit, the real nix-store, and the rollback. The machine has no Gimbal
 # flake in /etc/nixos, so every rebuild fails; the success path is covered
 # by the session-bus tests (crates/gimbald/tests) and gimbal-nix's own VM
-# check of an installed system.
+# check of an installed system. P1b: gimbald exits when idle, and a switch
+# that installs a newer gimbald (the `next` specialisation) hands over to it.
 { pkgs, gimbaldModule, gm-apps }:
 pkgs.testers.runNixOSTest {
   name = "gimbald";
-  nodes.machine = { pkgs, ... }: {
+  nodes.machine = { config, pkgs, lib, ... }: {
     imports = [ gimbaldModule ];
     services.gimbald.enable = true;
+    # P1b: exits after 15 s idle here (600 on installed systems).
+    services.gimbald.idleExitSeconds = 15;
+    # A newer gimbald, as an update brings: the same package under another
+    # store path (same name, so every path keeps its length), so the unit
+    # changes. Files that name the package (the compiled wrappers, the D-Bus
+    # activation file) are pointed at the copy; the paths have the same
+    # length, so binary files stay intact.
+    specialisation.next.configuration = {
+      services.gimbald.package = lib.mkForce (
+        pkgs.runCommand config.services.gimbald.package.name { } ''
+          cp -r ${config.services.gimbald.package} $out
+          chmod -R u+w $out
+          grep -rl ${config.services.gimbald.package} $out \
+            | xargs sed -i "s|${config.services.gimbald.package}|$out|g"
+        ''
+      );
+    };
     users.users.ada = {
       isNormalUser = true;
       password = "test";
     };
     environment.systemPackages = [ gm-apps pkgs.dpkg pkgs.squashfsTools pkgs.python3 ];
   };
-  testScript = ''
+  testScript = { nodes, ... }: let
+    next = nodes.machine.specialisation.next.configuration.services.gimbald.package;
+  in ''
     machine.wait_for_unit("multi-user.target")
 
     # A real .deb.
@@ -82,5 +102,37 @@ pkgs.testers.runNixOSTest {
     machine.succeed("test -n \"$(find /nix/store -maxdepth 1 -name '*-org.example.Tool-1.0.AppImage')\"")
     out = machine.fail("su - ada -c 'gm-apps install-appimage /root/Tool-1.0-x86_64.AppImage'")
     assert "Not allowed" in out or "Couldn't open" in out, out
+
+    # P1b: a new gimbald takes over after an update.
+    def main_exe():
+        pid = machine.succeed("systemctl show -p MainPID --value gimbald").strip()
+        return machine.succeed(f"readlink /proc/{pid}/exe").strip()
+
+    # Idle: it exits on its own, and the unit ends clean, not failed.
+    machine.wait_until_fails("systemctl is-active gimbald", timeout=60)
+    assert machine.succeed("systemctl show -p Result --value gimbald").strip() == "success"
+    print(machine.succeed("journalctl -u gimbald --no-pager | tail -8"))
+
+    # A switch made outside gimbald (as `gimbal update` does) while it runs:
+    # the switch reloads it (Retire), the switch succeeds, gimbald exits,
+    # and the next call runs the new one.
+    machine.fail("gm-apps apply")
+    machine.succeed("systemctl is-active gimbald")
+    old_exe = main_exe()
+    assert "${next}" not in old_exe, old_exe
+    print(machine.succeed("/run/current-system/specialisation/next/bin/switch-to-configuration test 2>&1"))
+    machine.wait_until_fails("systemctl is-active gimbald", timeout=15)
+    assert machine.succeed("systemctl show -p Result --value gimbald").strip() == "success"
+    machine.fail("gm-apps apply")
+    new_exe = main_exe()
+    assert new_exe.startswith("${next}/"), new_exe
+    # Job numbers continued across the restarts: no log was written twice.
+    logs = machine.succeed("ls /var/lib/gimbal/logs").split()
+    print(logs)
+    assert len(logs) == len(set(logs))
+
+    # A stop (shutdown, reboot) of an idle gimbald: quick and clean.
+    machine.succeed("timeout 20 systemctl stop gimbald")
+    assert machine.succeed("systemctl show -p Result --value gimbald").strip() == "success"
   '';
 }

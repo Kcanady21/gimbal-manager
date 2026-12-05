@@ -32,6 +32,23 @@
 //! A method returns once polkit agreed and the job took the lock; the job
 //! then runs and reports through the signals. Clients subscribe before
 //! calling.
+//!
+//! A new gimbald takes over after an update (gimbal-manager-prompts/
+//! P1b-gimbald-restart-after-update.md). gimbald exits, status 0, when it's
+//! idle (no call between arrival and its end, which covers a job and a
+//! password prompt) and one of these happened:
+//! - `Retire()` was called (root only): the module's `ExecReload`, when a
+//!   switch changed gimbald's unit (a newer gimbald is installed), and its
+//!   `ExecStop` (a stop, shutdown or reboot), which then waits for gimbald,
+//!   so a running job finishes first, rollback included. glib 0.22 has no
+//!   Unix signal source, so this is a D-Bus call instead of SIGHUP/SIGTERM;
+//! - `idle_exit` seconds passed with nothing to do.
+//!
+//! It then releases its name and keeps answering for a second: a call that
+//! was already on its way gets `Error.Restarting` and no job, and the
+//! client asks once more, which starts the new gimbald (D-Bus activation).
+//! Job numbers continue across restarts (the highest `logs/job-N.log` + 1),
+//! so no log is overwritten.
 
 use std::cell::Cell;
 use std::fs::File;
@@ -53,6 +70,11 @@ pub const PATH: &str = "/io/github/kcanady21/Gimbal1";
 const ERROR_BUSY: &str = "io.github.kcanady21.Gimbal1.Error.Busy";
 const ERROR_NOT_AUTHORIZED: &str = "io.github.kcanady21.Gimbal1.Error.NotAuthorized";
 const ERROR_FAILED: &str = "io.github.kcanady21.Gimbal1.Error.Failed";
+/// gimbald is exiting: nothing was done, try again (P1b, R3).
+pub const ERROR_RESTARTING: &str = "io.github.kcanady21.Gimbal1.Error.Restarting";
+
+/// How long a closing gimbald keeps answering `Error.Restarting`.
+const DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The largest `.deb` taken. Claude Desktop is about 120 MB.
 const MAX_DEB: u64 = 4 << 30;
@@ -97,6 +119,7 @@ const XML: &str = r#"
     <method name="Apply">
       <arg type="u" name="job" direction="out"/>
     </method>
+    <method name="Retire"/>
     <signal name="Progress">
       <arg type="u" name="job"/>
       <arg type="d" name="fraction"/>
@@ -121,6 +144,17 @@ struct Daemon {
     bus: gio::DBusConnection,
     busy: Cell<bool>,
     next_job: Cell<u32>,
+    /// Calls between arrival and the end of their `dispatch` (a password
+    /// prompt, then the job): gimbald never exits while any is open.
+    in_flight: Cell<u32>,
+    /// Exit once idle: a newer gimbald is installed, or a stop was asked.
+    stale: Cell<bool>,
+    /// Exiting: the name is being given up; calls get `Error.Restarting`.
+    closing: Cell<bool>,
+    /// The idle timer's generation: a timer only fires if nothing happened
+    /// since it was armed.
+    idle_generation: Cell<u64>,
+    main_loop: glib::MainLoop,
 }
 
 pub fn run(config: Config) -> Result<(), String> {
@@ -132,11 +166,17 @@ pub fn run(config: Config) -> Result<(), String> {
     let bus = gio::bus_get_sync(bus_type, gio::Cancellable::NONE).map_err(|e| e.to_string())?;
     let node = gio::DBusNodeInfo::for_xml(XML).map_err(|e| e.to_string())?;
     let interface = node.lookup_interface(NAME).ok_or("no interface")?;
+    let next_job = next_job_number(&config.state_dir);
     let daemon = Rc::new(Daemon {
         config,
         bus: bus.clone(),
         busy: Cell::new(false),
-        next_job: Cell::new(1),
+        next_job: Cell::new(next_job),
+        in_flight: Cell::new(0),
+        stale: Cell::new(false),
+        closing: Cell::new(false),
+        idle_generation: Cell::new(0),
+        main_loop: glib::MainLoop::new(None, false),
     });
     let d = daemon.clone();
     let d2 = daemon.clone();
@@ -146,8 +186,30 @@ pub fn run(config: Config) -> Result<(), String> {
             let d = d.clone();
             let sender = sender.unwrap_or_default().to_string();
             let method = method.to_string();
+            if d.closing.get() {
+                invocation.return_dbus_error(ERROR_RESTARTING, "gimbald is restarting; try again.");
+                return;
+            }
+            if d.config.test_closing {
+                // Tests: a call that lands just as gimbald exits.
+                invocation.return_dbus_error(ERROR_RESTARTING, "gimbald is restarting; try again.");
+                d.stale.set(true);
+                d.check_idle();
+                return;
+            }
+            if method == "Retire" {
+                glib::spawn_future_local(async move {
+                    d.retire(invocation, &sender).await;
+                });
+                return;
+            }
+            d.in_flight.set(d.in_flight.get() + 1);
+            // Something to do: any idle timer is now out of date.
+            d.idle_generation.set(d.idle_generation.get() + 1);
             glib::spawn_future_local(async move {
                 d.dispatch(&method, &params, invocation, &sender).await;
+                d.in_flight.set(d.in_flight.get().saturating_sub(1));
+                d.check_idle();
             });
         })
         .property(move |_, _, _, _, property| match property {
@@ -156,20 +218,46 @@ pub fn run(config: Config) -> Result<(), String> {
         })
         .build()
         .map_err(|e| e.to_string())?;
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
+    let d = daemon.clone();
     let _owner = gio::bus_own_name_on_connection(
         &bus,
         NAME,
         gio::BusNameOwnerFlags::NONE,
         |_, _| {},
         move |_, name| {
+            // Giving the name up on purpose: the drain ends the loop.
+            if d.closing.get() {
+                return;
+            }
             eprintln!("gimbald: lost the bus name {name}");
-            quit.quit();
+            d.main_loop.quit();
         },
     );
-    main_loop.run();
+    daemon.check_idle();
+    daemon.main_loop.run();
     Ok(())
+}
+
+/// The number after the highest `logs/job-N.log`, so a restarted gimbald
+/// never overwrites a log (R6).
+fn next_job_number(state_dir: &Path) -> u32 {
+    std::fs::read_dir(state_dir.join("logs"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_str()?
+                        .strip_prefix("job-")?
+                        .strip_suffix(".log")?
+                        .parse::<u32>()
+                        .ok()
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+        .saturating_add(1)
 }
 
 /// One running job: its id, its log file, and the signals it sends.
@@ -198,6 +286,92 @@ impl Job {
 }
 
 impl Daemon {
+    /// `Retire()`: exit once idle. Root only (the module's reload and stop
+    /// commands); anyone in `--test-session`.
+    async fn retire(self: &Rc<Self>, invocation: gio::DBusMethodInvocation, sender: &str) {
+        if !self.config.test_session {
+            let uid = self
+                .bus
+                .call_future(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "GetConnectionUnixUser",
+                    Some(&(sender,).to_variant()),
+                    Some(glib::VariantTy::new("(u)").expect("type")),
+                    gio::DBusCallFlags::NONE,
+                    10_000,
+                )
+                .await
+                .ok()
+                .and_then(|r| r.child_value(0).get::<u32>());
+            if uid != Some(0) {
+                invocation
+                    .return_dbus_error(ERROR_NOT_AUTHORIZED, "Only the system may retire gimbald.");
+                return;
+            }
+        }
+        eprintln!("gimbald: asked to retire; exiting once idle");
+        invocation.return_value(None);
+        self.stale.set(true);
+        self.check_idle();
+    }
+
+    /// After any call ends, and when retired: exit if it's time, else arm
+    /// the idle timer.
+    fn check_idle(self: &Rc<Self>) {
+        if self.closing.get() || self.in_flight.get() > 0 {
+            return;
+        }
+        if self.stale.get() {
+            self.close();
+            return;
+        }
+        let seconds = self.config.idle_exit;
+        if seconds == 0 {
+            return;
+        }
+        let generation = self.idle_generation.get() + 1;
+        self.idle_generation.set(generation);
+        let d = self.clone();
+        glib::timeout_add_seconds_local_once(seconds, move || {
+            if d.idle_generation.get() == generation && d.in_flight.get() == 0 {
+                eprintln!("gimbald: idle for {seconds} s; exiting");
+                d.close();
+            }
+        });
+    }
+
+    /// Gives the name up, answers late calls with `Error.Restarting` for a
+    /// moment, then ends the main loop (R3).
+    fn close(self: &Rc<Self>) {
+        if self.closing.replace(true) {
+            return;
+        }
+        let d = self.clone();
+        glib::spawn_future_local(async move {
+            let released = d
+                .bus
+                .call_future(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "ReleaseName",
+                    Some(&(NAME,).to_variant()),
+                    Some(glib::VariantTy::new("(u)").expect("type")),
+                    gio::DBusCallFlags::NONE,
+                    10_000,
+                )
+                .await;
+            if let Err(e) = released {
+                eprintln!("gimbald: couldn't release {NAME}: {e}");
+            }
+            glib::timeout_future(DRAIN).await;
+            let _ = d.bus.flush_future().await;
+            d.main_loop.quit();
+        });
+    }
+
     fn set_busy(&self, busy: bool) {
         self.busy.set(busy);
         let changed = glib::VariantDict::new(None);
@@ -218,6 +392,11 @@ impl Daemon {
 
     async fn authorized(&self, sender: &str, action: &str) -> Result<bool, String> {
         if self.config.test_session {
+            // Tests: a password prompt that takes a while.
+            let delay = self.config.test_auth_delay_ms;
+            if delay > 0 {
+                glib::timeout_future(std::time::Duration::from_millis(delay)).await;
+            }
             return Ok(true);
         }
         polkit::check(&self.bus, sender, action).await
@@ -375,6 +554,8 @@ impl Daemon {
         job.log(&message);
         job.progress(1.0, if ok { "Done" } else { "Failed" });
         job.signal("Finished", (id, ok, message.as_str()).to_variant());
+        // Out before gimbald may exit (it can, right after this).
+        let _ = self.bus.flush_future().await;
         self.set_busy(false);
     }
 }
@@ -1038,5 +1219,27 @@ impl Label for DebApp {
         } else {
             format!("{} ({})", self.summary, self.id)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn job_numbers_continue_after_the_highest_log() {
+        let dir = std::env::temp_dir().join(format!("gimbald-jobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(super::next_job_number(&dir), 1, "no logs yet");
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        for name in [
+            "job-1.log",
+            "job-12.log",
+            "job-3.log",
+            "job-x.log",
+            "notes.txt",
+        ] {
+            std::fs::write(dir.join("logs").join(name), "").unwrap();
+        }
+        assert_eq!(super::next_job_number(&dir), 13);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
