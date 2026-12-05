@@ -742,45 +742,72 @@ async fn install_appimage(
 
 async fn install_nix(job: &mut Job, attr: &str, instead_of: &str) -> Result<String, String> {
     let config = job.d.config.clone();
-    // Only what gimbal-nix's index lists: never an attribute the caller
-    // made up.
+    // Only what gimbal-nix lists: the hand lists' apps (the index), or since
+    // P5b's F14 a top-level package from the system's own package list.
+    // Never an attribute the caller made up, and never one that needs
+    // system setup through its NixOS module.
     let index =
         gm_core::nixindex::Index::parse(std::fs::read_to_string(&config.nix_index).ok().as_deref());
-    let Some(entry) = index.by_attr(attr) else {
-        return Err(format!(
-            "“{attr}” isn't one of the NixOS apps Gimbal offers."
-        ));
+    let app = match index.by_attr(attr) {
+        Some(entry) => NixApp {
+            attr: entry.attr.clone(),
+            name: entry.name.clone(),
+            version: entry.version.clone(),
+            instead_of: instead_of.to_string(),
+            ..NixApp::default()
+        },
+        None if index.needs_setup.iter().any(|a| a == attr) => {
+            return Err(format!(
+                "“{attr}” needs more setup than installing a package, so Gimbal can't install it this way yet."
+            ));
+        }
+        None => {
+            let list = gm_core::packages::PackageList::parse(
+                std::fs::read_to_string(&config.nix_packages)
+                    .ok()
+                    .as_deref(),
+            );
+            let Some(p) = gm_core::packages::top_level(attr)
+                .then(|| list.get(attr))
+                .flatten()
+            else {
+                return Err(format!(
+                    "“{attr}” isn't one of the NixOS apps Gimbal offers."
+                ));
+            };
+            NixApp {
+                attr: p.attr.clone(),
+                name: p.pname.clone(),
+                version: p.version.clone(),
+                instead_of: instead_of.to_string(),
+                unfree: p.unfree,
+                pname: p.pname.clone(),
+            }
+        }
     };
     job.log(&format!(
-        "{} {} from nixpkgs ({}){}",
-        entry.name,
-        entry.version,
-        entry.attr,
+        "{} {} from nixpkgs ({}){}{}",
+        app.name,
+        app.version,
+        app.attr,
+        if app.unfree { ", not open source" } else { "" },
         if instead_of.is_empty() {
             String::new()
         } else {
-            format!(", instead of the .deb {instead_of}")
+            format!(", instead of {instead_of}")
         }
     ));
     let old_text = read_apps(&config)?;
     let mut list = Apps::parse(old_text.as_deref())?;
-    list.upsert_nix(NixApp {
-        attr: entry.attr.clone(),
-        name: entry.name.clone(),
-        version: entry.version.clone(),
-        instead_of: instead_of.to_string(),
-    });
+    let (name, version) = (app.name.clone(), app.version.clone());
+    list.upsert_nix(app);
     write_apps(&config, Some(&list.to_json()))?;
     if rebuild(job).await? {
-        return Ok(format!(
-            "Installed {}, version {}, from NixOS.",
-            entry.name, entry.version
-        ));
+        return Ok(format!("Installed {name}, version {version}, from NixOS."));
     }
     write_apps(&config, old_text.as_deref())?;
     Err(format!(
-        "Couldn't install {}. Nothing was changed. The build log is under Details.",
-        entry.name
+        "Couldn't install {name}. Nothing was changed. The build log is under Details."
     ))
 }
 

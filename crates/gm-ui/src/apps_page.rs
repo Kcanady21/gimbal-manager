@@ -152,6 +152,10 @@ pub struct AppsPage {
     pub update_all: gtk::Button,
     pub flatpak_preview: RefCell<Option<Rc<crate::flatpak_ui::FlatpakForm>>>,
     pub flatpak_remove: RefCell<Option<Rc<crate::flatpak_ui::RemoveForm>>>,
+    /// One search across NixOS and Flathub (P5b part 3): the box, the
+    /// groups it swaps in for the lists, and the index it searches.
+    pub search: crate::search_ui::SearchUi,
+    pub installed_group: adw::PreferencesGroup,
 }
 
 pub fn build(source: Source) -> Rc<AppsPage> {
@@ -218,6 +222,10 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     group.add(&empty);
     group.add(&list);
     let root = adw::PreferencesPage::new();
+    let search = crate::search_ui::SearchUi::new();
+    root.add(&search.entry_group);
+    root.add(&search.results_group);
+    root.add(&search.more_group);
     root.add(&group);
     let home_list = gtk::ListBox::new();
     home_list.add_css_class("boxed-list");
@@ -283,6 +291,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         update_all,
         flatpak_preview: RefCell::default(),
         flatpak_remove: RefCell::default(),
+        search,
+        installed_group: group,
     });
     let p = page.clone();
     page.install
@@ -307,6 +317,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         )
     });
     crate::flatpak_ui::start(&page);
+    crate::search_ui::connect(&page);
     refresh(&page);
     page
 }
@@ -511,9 +522,13 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
 }
 
 fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
+    let mut subtitle = String::from("NixOS version · updates with Gimbal OS");
+    if crate::search_ui::flatpak_twin_installed(page, &n.attr) {
+        subtitle.push_str(" · Also installed as a Flatpak");
+    }
     let row = adw::ActionRow::builder()
         .title(&n.name)
-        .subtitle("NixOS version · updates with Gimbal OS")
+        .subtitle(subtitle)
         .use_markup(false)
         .build();
     row.add_prefix(&gtk::Image::from_icon_name(
@@ -1568,6 +1583,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 name: name.clone(),
                 version: version.clone(),
                 instead_of: instead_of.clone(),
+                ..NixApp::default()
             });
             Outcome {
                 ok: true,

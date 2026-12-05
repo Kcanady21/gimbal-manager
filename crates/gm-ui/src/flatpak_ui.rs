@@ -75,6 +75,7 @@ pub fn load_catalog(page: &Rc<AppsPage>) {
             .await
             .unwrap_or_default();
         p.catalog.replace(Rc::new(apps));
+        crate::search_ui::rebuild(&p);
         apps_page::draw(&p);
     });
 }

@@ -1859,3 +1859,210 @@ fn other_remotes_and_refusals_are_said_plainly() {
     );
     assert!(flatpak_rows(&ui).is_empty());
 }
+
+// ---- One search (P5b part 3) ---------------------------------------------
+
+/// The Flatpak fixture plus gimbal-nix's index (Moonlight and Spotify on the
+/// hand list) and a small NixOS package list.
+fn search_fixture(dir: &std::path::Path) -> PathBuf {
+    let f = flatpak_fixture(dir, "");
+    std::fs::write(
+        dir.join("nixpkgs-apps.json"),
+        r#"{"version":1,
+            "flathub":{
+              "com.moonlight_stream.Moonlight":{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0","description":"Play your PC games on almost any device"},
+              "com.spotify.Client":{"attr":"spotify","name":"Spotify","version":"1.2.95","description":"Play music","unfree":true}},
+            "needsSetup":["steam"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("nixpkgs-packages.json"),
+        r#"{"version":1,"rev":"x","packages":{
+            "moonlight-qt":["moonlight-qt","6.2.0","Play your PC games on almost any device","https://moonlight-stream.org","moonlight",0],
+            "moonlight-embedded":["moonlight-embedded","2.7.1","Open source implementation of NVIDIA's GameStream","https://github.com/moonlight-stream/moonlight-embedded","moonlight",0],
+            "spotify":["spotify","1.2.95","Play music","https://www.spotify.com/","spotify",1],
+            "steam":["steam","1.0","Digital distribution platform","","steam",1]}}"#,
+    )
+    .unwrap();
+    f
+}
+
+fn search(ui: &Ui, text: &str) -> gm_core::search::Results {
+    settle("the search index", || {
+        ui.apps.search.index.borrow().is_some()
+    });
+    ui.apps.search.entry.set_text(text);
+    let want = text.to_string();
+    settle("the results", || {
+        ui.apps.search.entry.text() == want
+            && (!ui.apps.search.last.borrow().apps.is_empty() || ui.apps.search.status.is_visible())
+    });
+    ui.apps.search.last.borrow().clone()
+}
+
+fn result_rows(ui: &Ui) -> Vec<(String, String)> {
+    rows(&ui.apps.search.results)
+        .iter()
+        .map(|r| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[gtk::test]
+fn search_shows_each_app_once_and_installs_the_nixos_version_first() {
+    let (ui, _, dir) = window_with_apps_then("search-nix", "no-device\n", |dir| {
+        search_fixture(dir);
+    });
+    settle("the catalog", || !ui.apps.catalog.borrow().is_empty());
+    let r = search(&ui, "moon");
+    assert_eq!(
+        result_rows(&ui),
+        [(
+            "Moonlight".to_string(),
+            "NixOS · Flatpak · About Moonlight".to_string()
+        )]
+    );
+    assert!(
+        !ui.apps.installed_group.is_visible(),
+        "results take the list's place"
+    );
+    assert!(ui.apps.search.results_group.is_visible());
+    let more: Vec<&str> = r.more_from_nixos.iter().map(|p| p.attr.as_str()).collect();
+    assert_eq!(more, ["moonlight-embedded"]);
+    assert!(ui.apps.search.more_group.is_visible());
+
+    rows(&ui.apps.search.results)[0].emit_activate();
+    let form = ui.apps.search.choice.borrow().clone().expect("the choice");
+    assert!(form.use_nix.is_active(), "NixOS first (D13)");
+    assert_eq!(
+        form.comparison.label(),
+        "The Flatpak is newer. Choose it if you need what's new."
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"next"]);
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(*ui.apps.last_toast.borrow(), "Moonlight is installed.");
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    let n = apps.nix("moonlight-qt").unwrap();
+    assert_eq!(n.instead_of, "com.moonlight_stream.Moonlight");
+
+    // Installed now: the result says so, and opening it doesn't install again.
+    search(&ui, "moonlight");
+    settle("the redraw", || {
+        rows(&ui.apps.search.results)
+            .first()
+            .is_some_and(|r| find_label(r.upcast_ref(), "Installed"))
+    });
+
+    // Nothing found, then the list is back.
+    search(&ui, "zzzz nothing");
+    assert_eq!(
+        ui.apps.search.status.label(),
+        "No apps found for “zzzz nothing”."
+    );
+    ui.apps.search.entry.set_text("");
+    settle("the list", || ui.apps.installed_group.is_visible());
+    assert!(!ui.apps.search.results_group.is_visible());
+    assert!(!ui.apps.search.more_group.is_visible());
+    assert!(app_titles(&ui).contains(&"Moonlight".to_string()));
+}
+
+fn find_label(w: &gtk::Widget, text: &str) -> bool {
+    if let Ok(l) = w.clone().downcast::<gtk::Label>()
+        && l.label() == text
+    {
+        return true;
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if find_label(&c, text) {
+            return true;
+        }
+        child = c.next_sibling();
+    }
+    false
+}
+
+#[gtk::test]
+fn choosing_the_flatpak_goes_through_its_preview_and_duplicates_are_noted() {
+    let mut f = PathBuf::new();
+    let (ui, _, dir) = window_with_apps_then("search-flatpak", "no-device\n", |dir| {
+        f = search_fixture(dir);
+    });
+    settle("the catalog", || !ui.apps.catalog.borrow().is_empty());
+    flathub_app(
+        &f,
+        "com.spotify.Client",
+        "Spotify",
+        "[Context]\nshared=network;\n",
+    );
+    search(&ui, "spotify");
+    assert_eq!(result_rows(&ui)[0].1, "NixOS · Flatpak · About Spotify");
+    rows(&ui.apps.search.results)[0].emit_activate();
+    let form = ui.apps.search.choice.borrow().clone().unwrap();
+    form.use_flatpak.set_active(true);
+    form.dialog.emit_by_name::<()>("response", &[&"next"]);
+    let preview = flatpak_preview(&ui);
+    assert_eq!(
+        preview.access,
+        ["Can only see files you give it", "Can use the internet"]
+    );
+    preview.dialog.emit_by_name::<()>("response", &[&"install"]);
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(*ui.apps.last_toast.borrow(), "Spotify is installed.");
+
+    // Steam's package needs setup: Flatpak only, never "More from NixOS".
+    let r = search(&ui, "steam");
+    assert!(r.more_from_nixos.is_empty());
+
+    // The NixOS version too (installed elsewhere): both rows say so (F15).
+    std::fs::write(
+        dir.join("apps.json"),
+        r#"{"version":1,"nixpkgs":[{"attr":"spotify","name":"Spotify","version":"1.2.95","insteadOf":""}]}"#,
+    )
+    .unwrap();
+    ui.apps.search.entry.set_text("");
+    crate::apps_page::refresh(&ui.apps);
+    settle("both notes", || {
+        let rows = rows(&ui.apps.list);
+        rows.iter().any(|r| {
+            r.subtitle().unwrap_or_default()
+                == "NixOS version · updates with Gimbal OS · Also installed as a Flatpak"
+        }) && rows.iter().any(|r| {
+            r.subtitle()
+                .unwrap_or_default()
+                .ends_with("· Also installed as the NixOS version")
+        })
+    });
+}
+
+#[gtk::test]
+fn other_nixos_packages_install_from_more_from_nixos() {
+    let (ui, _, dir) = window_with_apps_then("search-more", "no-device\n", |dir| {
+        search_fixture(dir);
+    });
+    search(&ui, "moonlight");
+    let button = find_button(
+        ui.apps.search.more.upcast_ref(),
+        "install-nix-moonlight-embedded",
+    )
+    .expect("an Install button");
+    button.emit_clicked();
+    let dialog = ui
+        .apps
+        .search
+        .nix_confirm
+        .borrow()
+        .clone()
+        .expect("the confirmation");
+    assert_eq!(dialog.heading().unwrap(), "Install “moonlight-embedded”?");
+    dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    assert_eq!(apps.nix("moonlight-embedded").unwrap().version, "2.7.1");
+}

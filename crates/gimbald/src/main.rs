@@ -43,6 +43,9 @@ pub struct Config {
     /// gimbal-nix's index of nixpkgs apps (`gm_core::nixindex`): the only
     /// attributes `InstallNixpkgs` accepts.
     pub nix_index: PathBuf,
+    /// The NixOS package list (`gm_core::packages`): since P5b's F14, the
+    /// other attributes `InstallNixpkgs` accepts.
+    pub nix_packages: PathBuf,
 }
 
 impl Config {
@@ -64,6 +67,7 @@ impl Config {
             dpkg_deb: "dpkg-deb".into(),
             unsquashfs: "unsquashfs".into(),
             nix_index: PathBuf::from(gm_core::nixindex::PATH),
+            nix_packages: PathBuf::from(gm_core::packages::PATH),
         }
     }
 
@@ -83,6 +87,9 @@ impl Config {
             unsquashfs: std::env::var("GIMBALD_UNSQUASHFS").unwrap_or_else(|_| "unsquashfs".into()),
             nix_index: std::env::var("GIMBALD_NIX_INDEX")
                 .unwrap_or_else(|_| gm_core::nixindex::PATH.into())
+                .into(),
+            nix_packages: std::env::var("GIMBALD_NIX_PACKAGES")
+                .unwrap_or_else(|_| gm_core::packages::PATH.into())
                 .into(),
         })
     }

@@ -78,6 +78,7 @@ impl Setup {
             .env("GIMBALD_NIX_STORE", fixture("fake-nix-store"))
             .env("GIMBALD_NIX", fixture("fake-nix"))
             .env("GIMBALD_NIX_INDEX", fixture("nixpkgs-apps.json"))
+            .env("GIMBALD_NIX_PACKAGES", fixture("nixpkgs-packages.json"))
             .spawn()
             .expect("gimbald");
         Setup {
@@ -339,6 +340,55 @@ fn one_job_at_a_time() {
         err.starts_with("Gimbal is already making a change"),
         "{err}"
     );
+}
+
+/// P5b, F14: search can install any top-level package in the system's
+/// package list, recording unfree ones by pname; never one needing setup,
+/// a nested one, or one the list doesn't have.
+#[test]
+fn any_listed_package_installs_from_search() {
+    let s = Setup::new("search");
+    let outcome = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(
+        outcome.message,
+        "Installed localsend, version 1.18.0, from NixOS."
+    );
+    let app = s.apps().nix("localsend").cloned().unwrap();
+    assert!(!app.unfree);
+    assert_eq!(app.pname, "localsend");
+
+    let outcome = s.with(async |c| c.install_nixpkgs("unrar", "", |_| {}).await.unwrap());
+    assert!(outcome.ok, "{}", outcome.message);
+    let app = s.apps().nix("unrar").cloned().unwrap();
+    assert!(app.unfree);
+    assert_eq!(app.pname, "unrar");
+
+    // A hand-listed nested attribute (the Flathub list) still installs.
+    let outcome = s.with(async |c| {
+        c.install_nixpkgs("kdePackages.okular", "org.kde.okular", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(s.apps().nix("kdePackages.okular").unwrap().name, "Okular");
+
+    for (attr, why) in [
+        ("steam", "needs more setup than installing a package"),
+        (
+            "kdePackages.dolphin",
+            "isn't one of the NixOS apps Gimbal offers",
+        ),
+        (
+            "no-such-package",
+            "isn't one of the NixOS apps Gimbal offers",
+        ),
+    ] {
+        let refused = s.with(async |c| c.install_nixpkgs(attr, "", |_| {}).await.unwrap());
+        assert!(!refused.ok, "{attr}");
+        assert!(refused.message.contains(why), "{attr}: {}", refused.message);
+    }
+    assert_eq!(s.apps().nixpkgs.len(), 3);
 }
 
 #[test]

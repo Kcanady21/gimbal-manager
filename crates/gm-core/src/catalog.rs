@@ -115,7 +115,7 @@ impl Building {
         let text = f.text.trim();
         let a = &mut self.app;
         match (stack.len(), parent, f.name.as_str()) {
-            (0, _, "id") => a.id = text.to_string(),
+            (0, _, "id") if a.id.is_empty() => a.id = text.to_string(),
             (0, _, "name") if !f.translated => a.name = text.to_string(),
             (0, _, "summary") if !f.translated => a.summary = text.to_string(),
             (0, _, "project_license") => a.license = text.to_string(),
@@ -139,7 +139,11 @@ impl Building {
                 if let Some(r) = crate::flatpak::Ref::parse(text)
                     && !r.runtime
                 {
+                    // The ref's id, not <id>: older entries' <id> ends in
+                    // ".desktop" (org.kde.kdenlive.desktop for the app
+                    // org.kde.kdenlive).
                     self.is_app_bundle = true;
+                    a.id = r.id;
                     a.branch = r.branch;
                 }
             }
@@ -311,7 +315,7 @@ mod tests {
     <bundle type="flatpak">runtime/org.x.Y.Plugin/x86_64/stable</bundle>
   </component>
   <component type="desktop">
-    <id>org.example.Old</id>
+    <id>org.example.Old.desktop</id>
     <name>Old Style</name>
     <bundle type="flatpak">app/org.example.Old/x86_64/beta</bundle>
   </component>

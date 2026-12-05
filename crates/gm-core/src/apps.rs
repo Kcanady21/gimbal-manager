@@ -52,7 +52,7 @@ pub struct DebApp {
 
 /// One app installed from nixpkgs instead of its `.deb` (SCOPE-APPS.md,
 /// A10). Only attributes in gimbal-nix's index (`nixindex`) are accepted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NixApp {
     /// The nixpkgs attribute path, for example `vscode`; also the app's id.
@@ -65,6 +65,12 @@ pub struct NixApp {
     /// The `.deb` package name it was chosen instead of.
     #[serde(default)]
     pub instead_of: String,
+    /// From search (P5b, F14): not open source, so gimbal-nix allows it by
+    /// `pname` (recorded by gimbald from the package list).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unfree: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pname: String,
 }
 
 /// A verified recipe (SCOPE-APPS.md, P6c1): system setup that gimbal-nix's
@@ -397,10 +403,30 @@ mod tests {
             name: "Visual Studio Code".into(),
             version: "1.95.3".into(),
             instead_of: "code".into(),
+            ..NixApp::default()
         };
         assert!(apps.upsert_nix(code.clone()).is_none());
         let text = apps.to_json();
         assert!(text.contains("\"insteadOf\": \"code\""));
+        assert!(
+            !text.contains("unfree") && !text.contains("pname"),
+            "not written when unset"
+        );
+        let searched = NixApp {
+            attr: "unrar".into(),
+            name: "unrar".into(),
+            unfree: true,
+            pname: "unrar".into(),
+            ..NixApp::default()
+        };
+        let mut more = apps.clone();
+        more.upsert_nix(searched.clone());
+        let text = more.to_json();
+        assert!(text.contains("\"unfree\": true") && text.contains("\"pname\": \"unrar\""));
+        assert_eq!(
+            Apps::parse(Some(&text)).unwrap().nix("unrar"),
+            Some(&searched)
+        );
         let back = Apps::parse(Some(&text)).unwrap();
         assert_eq!(back.nix("vscode"), Some(&code));
         let mut back = back;

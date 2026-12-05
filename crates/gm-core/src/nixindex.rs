@@ -127,6 +127,14 @@ pub struct Index {
     /// (P5a, B7; gimbal-nix `lib/appimage-nixpkgs.nix`).
     #[serde(default)]
     pub appimages: BTreeMap<String, Entry>,
+    /// Flatpak app id -> the nixpkgs app (P5b, F12; gimbal-nix
+    /// `lib/flathub-nixpkgs.nix`).
+    #[serde(default)]
+    pub flathub: BTreeMap<String, Entry>,
+    /// nixpkgs attributes that need system setup through their NixOS
+    /// module: never installed as a plain package (P5b).
+    #[serde(default, rename = "needsSetup")]
+    pub needs_setup: Vec<String>,
 }
 
 impl Index {
@@ -156,6 +164,7 @@ impl Index {
             .values()
             .chain(self.commands.values())
             .chain(self.appimages.values())
+            .chain(self.flathub.values())
             .find(|e| e.attr == attr)
     }
 
