@@ -74,7 +74,8 @@ writes `results/<date>/REPORT.md`. It exits non-zero on any fail.
 - **Gimbal OS had no `unzip`** (Gimbal Files reads zips with its own
   code, so nothing brought the command): the bun, Deno (both links), fnm
   and Oh My Posh installers stopped at once ("unzip is required"). **Kyle:
-  "Yes, add unzip"** → gimbal-nix `ae8965c` (`base.nix`, local). **[observed]**
+  "Yes, add unzip"** → gimbal-nix `ae8965c` (`base.nix`; pushed, main = stable, cache
+  refreshed, Kyle: "Push it"). **[observed]**
   deployed to the build VM (`p6c4-logs/unzip-deploy.log`) and the set run
   again: all five now finish, and bun 1.4.5, Deno 2.9.8 and Oh My Posh
   33.4.2 answer `--version`. fnm puts its program in `~/.local/share/fnm`
