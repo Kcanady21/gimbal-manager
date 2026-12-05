@@ -544,12 +544,16 @@ fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
 }
 
 fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
+    let mut subtitle = format!(
+        "Gimbal recipe · set up for {} · updates with Gimbal OS",
+        r.users.join(", ")
+    );
+    if crate::search_ui::flatpak_twin_of_recipe_installed(page, &r.id) {
+        subtitle.push_str(" · Also installed as a Flatpak");
+    }
     let row = adw::ActionRow::builder()
         .title(&r.name)
-        .subtitle(format!(
-            "Gimbal recipe · set up for {} · updates with Gimbal OS",
-            r.users.join(", ")
-        ))
+        .subtitle(subtitle)
         .use_markup(false)
         .build();
     row.add_prefix(&gtk::Image::from_icon_name("emblem-system-symbolic"));

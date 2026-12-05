@@ -1463,7 +1463,7 @@ fn flatpak_fixture(dir: &std::path::Path, apps: &str) -> PathBuf {
     std::fs::write(
         catalog.join("appstream.xml"),
         format!(
-            "<components>{}{}{}</components>",
+            "<components>{}{}{}{}</components>",
             one(
                 "org.localsend.localsend_app",
                 "LocalSend",
@@ -1483,6 +1483,13 @@ fn flatpak_fixture(dir: &std::path::Path, apps: &str) -> PathBuf {
                 "Spotify",
                 "Spotify AB",
                 false,
+                "LicenseRef-proprietary"
+            ),
+            one(
+                "com.valvesoftware.Steam",
+                "Steam",
+                "Valve",
+                true,
                 "LicenseRef-proprietary"
             ),
         ),
@@ -1872,7 +1879,10 @@ fn search_fixture(dir: &std::path::Path) -> PathBuf {
             "flathub":{
               "com.moonlight_stream.Moonlight":{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0","description":"Play your PC games on almost any device"},
               "com.spotify.Client":{"attr":"spotify","name":"Spotify","version":"1.2.95","description":"Play music","unfree":true}},
-            "needsSetup":["steam"]}"#,
+            "needsSetup":["steam","docker"],
+            "recipes":{
+              "steam":{"name":"Steam","summary":"Valve's game store and launcher.","changes":["Install Steam with the 32-bit graphics and libraries games need","Let controllers work"],"flathub":"com.valvesoftware.Steam"},
+              "docker":{"name":"Docker","summary":"Runs containers.","changes":["Turn on the Docker service","Add you to the docker group"]}}}"#,
     )
     .unwrap();
     std::fs::write(
@@ -2070,4 +2080,69 @@ fn other_nixos_packages_install_from_more_from_nixos() {
     assert!(finish(&ui).ok);
     let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
     assert_eq!(apps.nix("moonlight-embedded").unwrap().version, "2.7.1");
+}
+
+#[gtk::test]
+fn apps_that_need_setup_are_offered_through_their_recipe() {
+    let (ui, _, dir) = window_with_apps_then("search-recipe", "no-device\n", |dir| {
+        search_fixture(dir);
+    });
+    settle("the catalog", || !ui.apps.catalog.borrow().is_empty());
+    let r = search(&ui, "steam");
+    assert_eq!(
+        result_rows(&ui)[0],
+        (
+            "Steam".to_string(),
+            "NixOS (set up by Gimbal) · Flatpak · About Steam".to_string()
+        )
+    );
+    assert!(r.more_from_nixos.is_empty(), "never the plain package");
+    rows(&ui.apps.search.results)[0].emit_activate();
+    let form = ui.apps.search.choice.borrow().clone().expect("the choice");
+    assert!(form.use_nix.is_active());
+    assert_eq!(form.comparison.label(), "", "no versions to compare");
+    form.dialog.emit_by_name::<()>("response", &[&"next"]);
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(*ui.apps.last_toast.borrow(), "Steam is set up.");
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    let steam = apps.recipes.iter().find(|r| r.id == "steam").unwrap();
+    assert_eq!(steam.instead_of, "com.valvesoftware.Steam");
+    assert_eq!(
+        steam.users,
+        [std::env::var("USER").unwrap_or_else(|_| "tester".into())]
+    );
+    settle("the result to say so", || {
+        rows(&ui.apps.search.results)
+            .first()
+            .is_some_and(|r| find_label(r.upcast_ref(), "Installed"))
+    });
+
+    // A recipe with no Flatpak: its own "Set up?" with what it changes.
+    search(&ui, "docker");
+    assert_eq!(
+        result_rows(&ui)[0].1,
+        "NixOS (set up by Gimbal) · Runs containers."
+    );
+    rows(&ui.apps.search.results)[0].emit_activate();
+    let dialog = ui
+        .apps
+        .search
+        .recipe_dialog
+        .borrow()
+        .clone()
+        .expect("the dialog");
+    assert_eq!(dialog.heading().unwrap(), "Set up “Docker”?");
+    let changes: Vec<String> = rows_in(dialog.upcast_ref())
+        .iter()
+        .map(|r| r.title().to_string())
+        .collect();
+    assert_eq!(
+        changes,
+        ["Turn on the Docker service", "Add you to the docker group"]
+    );
+    dialog.emit_by_name::<()>("response", &[&"setup"]);
+    assert!(finish(&ui).ok);
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    assert!(apps.recipes.iter().any(|r| r.id == "docker"));
 }

@@ -92,6 +92,10 @@ pub struct Recipe {
     /// The Linux to show its script in the sandbox: `ubuntu`.
     #[serde(default)]
     pub distro: String,
+    /// The Flatpak of the same app: search shows the two as one app, the
+    /// recipe as its NixOS kind.
+    #[serde(default)]
+    pub flathub: String,
 }
 
 /// A Debian package name Gimbal can translate (gimbal-nix

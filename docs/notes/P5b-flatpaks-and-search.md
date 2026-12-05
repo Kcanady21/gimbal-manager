@@ -231,3 +231,44 @@ Commits (local, not pushed):
 - **Browsing** (categories, one page per app with the kind chosen there),
   `.deb` and AppImage downloads in search, and Flatpak permissions editing
   are later (brief: out of scope).
+
+## Follow-up (Dec 5): recipes in search
+
+Kyle asked why Steam only showed as a Flatpak. Steam is on `needsSetup`:
+NixOS's Steam setting does what the package alone can't. So gimbal-nix now
+has a Steam recipe, and search offers recipes as an app's NixOS kind.
+
+- **gimbal-nix `recipes/steam.nix`:** turns on `programs.steam`, with Remote
+  Play and local game-transfer firewall openings. NixOS's Steam module turns
+  on 32-bit graphics and the controller device rules.
+  - Steam isn't open source, so recipes in `recipes/index.nix` may now list
+    `unfree` names. Steam needs exactly `steam` and `steam-unwrapped`: with
+    only `steam`, evaluation refused `steam-unwrapped`.
+  - Recipes can also name their `flathub` id, and Steam's is
+    `com.valvesoftware.Steam`.
+- **gm-core `search`:**
+  - a recipe whose Flathub app is in the catalog becomes that app's NixOS
+    kind, "NixOS (set up by Gimbal) · Flatpak";
+  - recipes without one (Docker, Tailscale) are their own entries;
+  - an app with a recipe never gets the plain package as its NixOS kind.
+- **gm-ui:**
+  - the choice shows "NixOS, set up by Gimbal · Recommended" with what it
+    changes;
+  - a recipe-only app opens "Set up “Docker”?" with its changes;
+  - both run the existing `InstallRecipe` (password, rebuild, Remove undoes
+    it);
+  - results and rows show "Installed" and "Also installed as …" for recipes
+    too.
+- **Checks:**
+  - **[observed]** `check.sh` passes: 157 tests, including the new UI test
+    "apps that need setup are offered through their recipe".
+  - **[observed]** In the build VM, an installed-style system with the Steam
+    recipe on evaluates, with `programs.steam.enable`, 32-bit graphics, and
+    TCP ports 27036, 27037 and 27040 open. It builds, and `bin/steam` comes
+    from NixOS's cache (`p5b-logs/steam-recipe-eval.txt`,
+    `steam-recipe-build.txt`).
+  - **[observed]** With the real catalog, package list and recipe index,
+    "steam", "docker" and "tailscale" each find their recipe first
+    (`p5b-logs/recipe-search-real.txt`).
+  - **Not run:** Steam set up through the real gimbald, and Steam started on
+    a real display.

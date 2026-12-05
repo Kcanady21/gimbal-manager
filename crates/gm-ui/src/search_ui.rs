@@ -37,6 +37,8 @@ pub struct SearchUi {
     pub choice: RefCell<Option<Rc<ChoiceForm>>>,
     /// The open NixOS-only confirmation.
     pub nix_confirm: RefCell<Option<adw::AlertDialog>>,
+    /// The open "Set up?" for a recipe without a Flatpak.
+    pub recipe_dialog: RefCell<Option<adw::AlertDialog>>,
 }
 
 /// The NixOS-or-Flatpak choice (F13).
@@ -98,6 +100,7 @@ impl SearchUi {
             last: RefCell::default(),
             choice: RefCell::default(),
             nix_confirm: RefCell::default(),
+            recipe_dialog: RefCell::default(),
         }
     }
 }
@@ -138,6 +141,26 @@ pub fn rebuild(page: &Rc<AppsPage>) {
             apps_page::draw(&p);
         }
     });
+}
+
+/// The account recipes are set up for: gimbald records the caller's name.
+fn me(page: &AppsPage) -> String {
+    match &page.source {
+        Source::Fake(_) => std::env::var("USER").unwrap_or_else(|_| "tester".into()),
+        Source::System => glib::user_name().to_string_lossy().to_string(),
+    }
+}
+
+/// Recipes set up for this account.
+fn my_recipes(page: &AppsPage) -> Vec<String> {
+    let me = me(page);
+    page.apps
+        .borrow()
+        .recipes
+        .iter()
+        .filter(|r| r.users.contains(&me))
+        .map(|r| r.id.clone())
+        .collect()
 }
 
 fn installed_now(page: &AppsPage) -> (Vec<String>, Vec<String>) {
@@ -186,11 +209,13 @@ pub fn show(page: &Rc<AppsPage>) {
         return;
     };
     let (nix, flatpak) = installed_now(page);
+    let recipes = my_recipes(page);
     let results = index.query(
         &text,
         Installed {
             nix: &nix,
             flatpak: &flatpak,
+            recipes: &recipes,
         },
     );
     s.status.set_visible(results.apps.is_empty());
@@ -292,6 +317,19 @@ fn more_row(page: &Rc<AppsPage>, pkg: &gm_core::packages::Package) -> adw::Actio
 /// An app picked from the results: its one kind, or the choice (F13).
 pub fn open(page: &Rc<AppsPage>, hit: &Hit) {
     let app = &hit.app;
+    if let Some(recipe) = &app.recipe {
+        match &app.flatpak {
+            Some(_) if !hit.installed() => show_choice(page, app),
+            Some(f) if hit.flatpak_installed => {
+                crate::flatpak_ui::open_flatpak(page, &f.id, &f.branch)
+            }
+            _ if hit.nix_installed => {
+                apps_page::set_note(page, &format!("{} is already set up.", app.name), false)
+            }
+            _ => show_recipe(page, recipe, ""),
+        }
+        return;
+    }
     match (&app.nix, &app.flatpak) {
         (Some(_), Some(_)) if !hit.installed() => show_choice(page, app),
         (Some(_), Some(f)) if hit.flatpak_installed => {
@@ -318,9 +356,12 @@ pub fn comparison_line(flatpak_version: &str, nix_version: &str) -> &'static str
 }
 
 fn show_choice(page: &Rc<AppsPage>, app: &App) {
-    let (Some(nix), Some(f)) = (&app.nix, &app.flatpak) else {
+    let Some(f) = &app.flatpak else {
         return;
     };
+    if app.nix.is_none() && app.recipe.is_none() {
+        return;
+    }
     let dialog = adw::AlertDialog::builder()
         .heading(format!("Install “{}”", app.name))
         .body("It comes two ways. Pick one.")
@@ -336,13 +377,29 @@ fn show_choice(page: &Rc<AppsPage>, app: &App) {
     let use_flatpak = gtk::CheckButton::new();
     use_flatpak.set_group(Some(&use_nix));
     use_nix.set_active(true);
-    let mut nix_title = format!("NixOS version — {} · Recommended", nix.version);
-    if nix.unfree {
-        nix_title.push_str(" · Not open source");
-    }
+    let (nix_title, nix_subtitle) = match (&app.nix, &app.recipe) {
+        (Some(nix), _) => {
+            let mut title = format!("NixOS version — {} · Recommended", nix.version);
+            if nix.unfree {
+                title.push_str(" · Not open source");
+            }
+            (
+                title,
+                "Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.".to_string(),
+            )
+        }
+        (None, Some(r)) => (
+            "NixOS, set up by Gimbal · Recommended".to_string(),
+            format!(
+                "{}. Updates with Gimbal OS, and Remove undoes it.",
+                r.changes.join(". ")
+            ),
+        ),
+        (None, None) => return,
+    };
     let nix_row = adw::ActionRow::builder()
         .title(nix_title)
-        .subtitle("Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.")
+        .subtitle(nix_subtitle)
         .subtitle_lines(0)
         .use_markup(false)
         .activatable_widget(&use_nix)
@@ -363,7 +420,13 @@ fn show_choice(page: &Rc<AppsPage>, app: &App) {
     choice.append(&nix_row);
     choice.append(&flatpak_row);
     content.append(&choice);
-    let comparison = apps_page::small(comparison_line(&f.version, &nix.version), "dim-label");
+    let comparison = apps_page::small(
+        app.nix
+            .as_ref()
+            .map(|nix| comparison_line(&f.version, &nix.version))
+            .unwrap_or(""),
+        "dim-label",
+    );
     content.append(&comparison);
     dialog.set_extra_child(Some(&content));
     dialog.add_response("cancel", "Cancel");
@@ -389,10 +452,16 @@ fn show_choice(page: &Rc<AppsPage>, app: &App) {
         if response != "next" {
             return;
         }
-        let (Some(nix), Some(flatpak)) = (&f.app.nix, &f.app.flatpak) else {
+        let Some(flatpak) = &f.app.flatpak else {
             return;
         };
-        if f.use_nix.is_active() {
+        if f.use_nix.is_active()
+            && let Some(r) = &f.app.recipe
+        {
+            set_up_recipe(&p, r, &flatpak.id);
+        } else if f.use_nix.is_active()
+            && let Some(nix) = &f.app.nix
+        {
             install_nix(&p, nix, &flatpak.id, &f.app.name);
         } else {
             crate::flatpak_ui::open_flatpak(&p, &flatpak.id, &flatpak.branch);
@@ -412,6 +481,61 @@ fn install_nix(page: &Rc<AppsPage>, nix: &gm_core::search::NixKind, instead_of: 
             instead_of: instead_of.to_string(),
         },
     );
+}
+
+fn set_up_recipe(page: &Rc<AppsPage>, r: &gm_core::search::RecipeKind, instead_of: &str) {
+    apps_page::run(
+        page,
+        Job::Recipe {
+            id: r.id.clone(),
+            name: r.name.clone(),
+            instead_of: instead_of.to_string(),
+        },
+    );
+}
+
+/// A recipe with no Flatpak (Docker, Tailscale): what it changes, then
+/// "Set up".
+fn show_recipe(page: &Rc<AppsPage>, r: &gm_core::search::RecipeKind, instead_of: &str) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Set up “{}”?", r.name))
+        .body(&r.summary)
+        .default_response("setup")
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    for change in &r.changes {
+        let row = adw::ActionRow::builder()
+            .title(change)
+            .use_markup(false)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name("object-select-symbolic"));
+        list.append(&row);
+    }
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.append(&list);
+    content.append(&apps_page::small(
+        "Gimbal does this with NixOS settings, and Remove undoes it. Your password is asked for.",
+        "dim-label",
+    ));
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("setup", "Set up");
+    dialog.set_response_appearance("setup", adw::ResponseAppearance::Suggested);
+    let p = page.clone();
+    let r2 = r.clone();
+    let instead_of = instead_of.to_string();
+    dialog.connect_response(None, move |_, response| {
+        p.search.recipe_dialog.replace(None);
+        if response == "setup" {
+            set_up_recipe(&p, &r2, &instead_of);
+        }
+    });
+    page.search.recipe_dialog.replace(Some(dialog.clone()));
+    apps_page::present(page, &dialog);
 }
 
 /// A NixOS app with nothing to choose between: say what it is, then install.
@@ -456,7 +580,13 @@ fn confirm_nix(page: &Rc<AppsPage>, nix: &gm_core::search::NixKind, instead_of: 
 /// F15: what an installed Flatpak is also installed as, if anything.
 pub fn installed_twin_of_flatpak(page: &AppsPage, id: &str) -> Option<String> {
     let index = page.search.index.borrow().clone()?;
-    let attr = index.for_flatpak(id)?.nix.as_ref()?.attr.clone();
+    let app = index.for_flatpak(id)?;
+    if let Some(r) = &app.recipe {
+        return my_recipes(page)
+            .contains(&r.id)
+            .then(|| "the NixOS version".to_string());
+    }
+    let attr = app.nix.as_ref()?.attr.clone();
     page.apps
         .borrow()
         .nix(&attr)
@@ -476,4 +606,19 @@ pub fn flatpak_twin_installed(page: &AppsPage, attr: &str) -> bool {
         return false;
     };
     page.flatpaks.borrow().iter().any(|f| f.id == id)
+}
+
+/// F15 for recipes: whether a recipe's Flatpak is installed too.
+pub fn flatpak_twin_of_recipe_installed(page: &AppsPage, id: &str) -> bool {
+    let Some(index) = page.search.index.borrow().clone() else {
+        return false;
+    };
+    let Some(fid) = index
+        .for_recipe(id)
+        .and_then(|a| a.flatpak.as_ref())
+        .map(|f| f.id.clone())
+    else {
+        return false;
+    };
+    page.flatpaks.borrow().iter().any(|f| f.id == fid)
 }

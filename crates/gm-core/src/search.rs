@@ -3,7 +3,9 @@
 //! P5b-flatpaks-and-search.md, F10-F13, F15). Each app is one entry, with
 //! the kinds it comes in; an app counts as the same in both only when
 //! gimbal-nix's hand list says so, or when its homepage *and* its name agree
-//! with exactly one NixOS package (F12). Never on the name alone. No I/O.
+//! with exactly one NixOS package (F12). Never on the name alone. An app
+//! that needs system setup (Steam, Docker) is offered through its Gimbal
+//! recipe as its NixOS kind, when Gimbal has one. No I/O.
 
 use std::collections::HashMap;
 
@@ -19,6 +21,16 @@ pub struct NixKind {
     pub version: String,
     pub description: String,
     pub unfree: bool,
+}
+
+/// An app's NixOS kind when it's a Gimbal recipe (system setup, not just a
+/// package).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecipeKind {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub changes: Vec<String>,
 }
 
 /// How a Flatpak and a NixOS package were found to be the same app.
@@ -37,6 +49,8 @@ pub struct App {
     pub summary: String,
     pub flatpak: Option<CatalogApp>,
     pub nix: Option<NixKind>,
+    /// The recipe, in place of `nix`, for an app that needs system setup.
+    pub recipe: Option<RecipeKind>,
     pub matched: Option<Matched>,
 }
 
@@ -46,6 +60,9 @@ impl App {
         let mut kinds = Vec::new();
         if self.nix.is_some() {
             kinds.push("NixOS");
+        }
+        if self.recipe.is_some() {
+            kinds.push("NixOS (set up by Gimbal)");
         }
         if self.flatpak.is_some() {
             kinds.push("Flatpak");
@@ -61,6 +78,8 @@ pub struct Installed<'a> {
     pub nix: &'a [String],
     /// Installed Flatpak app ids.
     pub flatpak: &'a [String],
+    /// Recipe ids set up for this account.
+    pub recipes: &'a [String],
 }
 
 /// A result: the app and which of its kinds are installed.
@@ -191,8 +210,31 @@ impl SearchIndex {
             }
         }
 
+        let recipe_kind = |id: &str, r: &crate::nixindex::Recipe| RecipeKind {
+            id: id.to_string(),
+            name: r.name.clone(),
+            summary: r.summary.clone(),
+            changes: r.changes.clone(),
+        };
+        let recipe_for: HashMap<&str, (&String, &crate::nixindex::Recipe)> = index
+            .recipes
+            .iter()
+            .filter(|(_, r)| !r.flathub.is_empty())
+            .map(|(id, r)| (r.flathub.as_str(), (id, r)))
+            .collect();
         let mut apps: Vec<App> = Vec::new();
         for app in catalog {
+            if let Some((id, r)) = recipe_for.get(app.id.as_str()) {
+                apps.push(App {
+                    name: app.name.clone(),
+                    summary: app.summary.clone(),
+                    flatpak: Some(app.clone()),
+                    nix: None,
+                    recipe: Some(recipe_kind(id, r)),
+                    matched: Some(Matched::HandList),
+                });
+                continue;
+            }
             let (nix, matched) = if let Some(e) = index.flathub.get(&app.id)
                 && !setup(&e.attr)
             {
@@ -221,9 +263,29 @@ impl SearchIndex {
                 summary: app.summary.clone(),
                 flatpak: Some(app.clone()),
                 nix,
+                recipe: None,
                 matched,
             });
         }
+        // Recipes without a Flatpak in the catalog: their own entries.
+        let with_flatpak: std::collections::HashSet<String> = apps
+            .iter()
+            .filter_map(|a| a.recipe.as_ref().map(|r| r.id.clone()))
+            .collect();
+        let standalone: Vec<App> = index
+            .recipes
+            .iter()
+            .filter(|(id, _)| !with_flatpak.contains(id.as_str()))
+            .map(|(id, r)| App {
+                name: r.name.clone(),
+                summary: r.summary.clone(),
+                flatpak: None,
+                nix: None,
+                recipe: Some(recipe_kind(id, r)),
+                matched: None,
+            })
+            .collect();
+        apps.extend(standalone);
         // Hand-listed NixOS apps without a Flatpak: their own entries.
         let mut seen: std::collections::HashSet<String> = apps
             .iter()
@@ -243,6 +305,7 @@ impl SearchIndex {
                 summary: e.description.clone(),
                 flatpak: None,
                 nix: Some(nix_of_entry(e)),
+                recipe: None,
                 matched: None,
             });
         }
@@ -259,6 +322,10 @@ impl SearchIndex {
                 if let Some(n) = &a.nix {
                     words.push(' ');
                     words.push_str(&n.attr);
+                }
+                if let Some(r) = &a.recipe {
+                    words.push(' ');
+                    words.push_str(&r.id);
                 }
                 Keys {
                     name: fold(&a.name),
@@ -322,6 +389,13 @@ impl SearchIndex {
         self.by_attr.get(attr).map(|i| &self.apps[*i])
     }
 
+    /// The app a recipe stands for.
+    pub fn for_recipe(&self, id: &str) -> Option<&App> {
+        self.apps
+            .iter()
+            .find(|a| a.recipe.as_ref().is_some_and(|r| r.id == id))
+    }
+
     /// Whether search keeps this attribute out (it needs system setup).
     pub fn needs_setup(&self, attr: &str) -> bool {
         self.needs_setup.iter().any(|a| a == attr)
@@ -373,7 +447,11 @@ impl SearchIndex {
                     nix_installed: app
                         .nix
                         .as_ref()
-                        .is_some_and(|n| installed.nix.contains(&n.attr)),
+                        .is_some_and(|n| installed.nix.contains(&n.attr))
+                        || app
+                            .recipe
+                            .as_ref()
+                            .is_some_and(|r| installed.recipes.contains(&r.id)),
                     flatpak_installed: app
                         .flatpak
                         .as_ref()
@@ -491,7 +569,10 @@ mod tests {
         let index: Index = serde_json::from_str(
             r#"{"flathub":{"org.kde.okular":{"attr":"kdePackages.okular","name":"Okular","version":"26.08.3"}},
                 "apps":{"brave-origin":{"attr":"brave-origin","name":"Brave Origin","version":"1.100","description":"Web browser"}},
-                "needsSetup":["steam"]}"#,
+                "needsSetup":["steam","docker"],
+                "recipes":{
+                  "steam":{"name":"Steam","summary":"Valve's game store.","changes":["Turn on Steam"],"flathub":"com.valvesoftware.Steam"},
+                  "docker":{"name":"Docker","summary":"Runs containers.","changes":["Turn on the Docker service"]}}}"#,
         )
         .unwrap();
         let packages = PackageList::parse(Some(&format!(
@@ -519,6 +600,7 @@ mod tests {
                     "https://github.com/moonlight-stream/moonlight-embedded",
                     "moonlight"
                 ),
+                package("docker", "docker", "https://www.docker.com", "docker"),
                 package("brave-origin", "brave-origin", "", "brave-origin"),
             ]
             .join(",")
@@ -539,16 +621,21 @@ mod tests {
         assert_eq!(moon.matched, Some(Matched::Automatic));
         assert_eq!(s.for_attr("moonlight-qt").unwrap().name, "Moonlight");
 
-        for id in [
-            "org.example.Viewer",
-            "io.other.Krita",
-            "org.twins.Twin",
-            "com.valvesoftware.Steam",
-        ] {
+        for id in ["org.example.Viewer", "io.other.Krita", "org.twins.Twin"] {
             let app = s.for_flatpak(id).unwrap();
             assert_eq!(app.nix, None, "{id}");
             assert_eq!(app.kinds(), "Flatpak");
         }
+        // Steam needs setup: its recipe is the NixOS kind, never the package.
+        let steam = s.for_flatpak("com.valvesoftware.Steam").unwrap();
+        assert_eq!(steam.nix, None);
+        assert_eq!(steam.recipe.as_ref().unwrap().id, "steam");
+        assert_eq!(steam.kinds(), "NixOS (set up by Gimbal) · Flatpak");
+        assert_eq!(s.for_recipe("steam").unwrap().name, "Steam");
+        // A recipe with no Flatpak is its own entry.
+        let r = s.query("docker", Installed::default());
+        assert_eq!(r.apps[0].app.kinds(), "NixOS (set up by Gimbal)");
+        assert!(r.more_from_nixos.is_empty(), "docker's package needs setup");
         // A hand-listed NixOS app with no Flatpak is its own entry.
         assert_eq!(s.for_attr("brave-origin").unwrap().kinds(), "NixOS");
         assert!(s.needs_setup("steam"));
@@ -564,6 +651,7 @@ mod tests {
             Installed {
                 nix: &installed_nix,
                 flatpak: &none,
+                recipes: &none,
             },
         );
         assert_eq!(r.apps.len(), 1, "one row for both kinds");
@@ -593,9 +681,18 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(s.query("  ", Installed::default()), Results::default());
-        // Steam has no NixOS kind, and its package never shows.
-        let r = s.query("steam", Installed::default());
-        assert_eq!(r.apps[0].app.kinds(), "Flatpak");
+        // Steam: the recipe, installed once it's set up; its package never
+        // shows.
+        let recipes = vec!["steam".to_string()];
+        let r = s.query(
+            "steam",
+            Installed {
+                recipes: &recipes,
+                ..Installed::default()
+            },
+        );
+        assert_eq!(r.apps[0].app.kinds(), "NixOS (set up by Gimbal) · Flatpak");
+        assert!(r.apps[0].nix_installed && !r.apps[0].flatpak_installed);
         assert!(r.more_from_nixos.is_empty());
         // Exact names first among packages.
         let r = s.query("krita", Installed::default());
