@@ -48,6 +48,15 @@ pub struct DebApp {
     pub depends: Vec<String>,
     #[serde(default)]
     pub mode: Mode,
+    /// The user chose `mode` ("Try compatibility mode" or "Back to normal
+    /// mode", P5f F4): an update keeps it instead of starting from patch
+    /// mode.
+    #[serde(
+        default,
+        rename = "modeChosen",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub mode_chosen: bool,
 }
 
 /// One app installed from nixpkgs instead of its `.deb` (SCOPE-APPS.md,
@@ -382,6 +391,7 @@ mod tests {
             url: None,
             depends: vec!["libgtk-3-0".into()],
             mode: Mode::Patch,
+            mode_chosen: false,
         }
     }
 

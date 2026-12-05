@@ -1266,6 +1266,243 @@ fn with_ai_off_the_review_says_nothing_about_it() {
     form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
 
+// ---- Smarter .deb imports (P5f) -------------------------------------------
+
+/// A `.deb` like Proton VPN's: only an apt source and its keyring.
+fn apt_source_deb(dir: &std::path::Path, package: &str, summary: &str) -> PathBuf {
+    let root = dir.join(format!("build-{package}"));
+    std::fs::create_dir_all(root.join("DEBIAN")).unwrap();
+    std::fs::create_dir_all(root.join("etc/apt/sources.list.d")).unwrap();
+    std::fs::create_dir_all(root.join("usr/share/keyrings")).unwrap();
+    std::fs::write(
+        root.join("DEBIAN/control"),
+        format!("Package: {package}\nVersion: 1.0.10\nArchitecture: all\nMaintainer: Example AG <apt@example.com>\nDescription: {summary}\n The package repository.\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(format!("etc/apt/sources.list.d/{package}.sources")),
+        "Types: deb\nURIs: https://repo.example.com/apt\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(format!("usr/share/keyrings/{package}.gpg")),
+        "key",
+    )
+    .unwrap();
+    let out = dir.join(format!("{package}_1.0.10_all.deb"));
+    assert!(
+        std::process::Command::new("dpkg-deb")
+            .args(["--build", "--root-owner-group"])
+            .arg(&root)
+            .arg(&out)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+    out
+}
+
+const P5F_INDEX: &str = r#"{"version":1,
+  "apps":{"tool-app":{"attr":"tool-app","name":"Tool App","version":"3.0","description":"A tool"}},
+  "commands":{},
+  "recipes":{
+    "proton-vpn":{"name":"Proton VPN","summary":"Proton's VPN app, from NixOS.","changes":["Install the Proton VPN app"],
+      "packages":["protonvpn-stable-release"],"debNote":"Proton's .deb only adds its download source for Ubuntu; there's no app in it."},
+    "mullvad-vpn":{"name":"Mullvad VPN","summary":"Mullvad's VPN app.","changes":["Install the Mullvad VPN app","Run its background service (mullvad-daemon)"],
+      "packages":["mullvad-vpn"],"debNote":"Without the setup, Mullvad VPN can't connect: it needs its background service (mullvad-daemon), which the .deb doesn't run here."},
+    "tool-setup":{"name":"Tool App (set up)","summary":"The tool with its service.","changes":["Run the tool's service"],
+      "packages":["tool-app"]}}}"#;
+
+/// The preview's choice rows, top to bottom: (title, subtitle).
+fn choice_rows(form: &crate::apps_page::PreviewForm) -> Vec<(String, String)> {
+    let content = form.dialog.extra_child().unwrap();
+    rows_in(&content)
+        .into_iter()
+        .filter(|r| r.activatable_widget().is_some())
+        .map(|r| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[gtk::test]
+fn an_apt_source_deb_offers_the_recipe_instead() {
+    let (ui, _, dir) = window_with_apps("p5f-apt-recipe", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), P5F_INDEX).unwrap();
+    let file = apt_source_deb(
+        &dir,
+        "protonvpn-stable-release",
+        "Proton VPN stable release",
+    );
+    let form = preview(&ui, &file);
+    assert!(form.apt_only);
+    assert_eq!(
+        form.dialog.heading().unwrap(),
+        "Set up “Proton VPN” instead?"
+    );
+    assert!(
+        form.use_deb.is_none(),
+        "nothing to install from the file itself"
+    );
+    assert!(form.use_recipe.as_ref().unwrap().is_active());
+    assert!(form.dialog.is_response_enabled("install"));
+    assert_eq!(form.dialog.response_label("install"), "Set up");
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let apps = gm_system::installed(&dir).unwrap();
+    assert!(apps.recipe("proton-vpn").is_some());
+    assert!(apps.debs.is_empty());
+}
+
+#[gtk::test]
+fn an_apt_source_deb_gimbal_doesnt_know_offers_a_search() {
+    let (ui, _, dir) = window_with_apps("p5f-apt-search", "no-device\n");
+    let file = apt_source_deb(&dir, "example-vpn-release", "Example VPN stable release");
+    let form = preview(&ui, &file);
+    assert_eq!(form.dialog.heading().unwrap(), "This file has no app in it");
+    assert!(!form.dialog.has_response("install"));
+    assert!(form.dialog.has_response("search"));
+    let text = form.dialog.extra_child().unwrap();
+    assert!(
+        rows_in(&text).is_empty() || choice_rows(&form).is_empty(),
+        "no choices"
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"search"]);
+    assert_eq!(ui.tabs.visible_child_name().unwrap(), "store");
+    assert_eq!(ui.apps.search.entry.text(), "Example VPN");
+    assert!(gm_system::installed(&dir).unwrap().debs.is_empty());
+}
+
+#[gtk::test]
+fn a_deb_a_recipe_provides_defaults_to_the_recipe_and_says_what_the_deb_lacks() {
+    let (ui, _, dir) = window_with_apps("p5f-recipe", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), P5F_INDEX).unwrap();
+    let file = deb(&dir, "mullvad-vpn", "2026.5", "amd64", false);
+    let form = preview(&ui, &file);
+    assert_eq!(
+        form.dialog.heading().unwrap(),
+        "“Mullvad VPN” needs setup a .deb can't do"
+    );
+    let rows = choice_rows(&form);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, "Set up by Gimbal — Mullvad VPN · Recommended");
+    assert!(
+        rows[0].1.ends_with(
+            "It will: install the Mullvad VPN app; run its background service (mullvad-daemon)."
+        ),
+        "{}",
+        rows[0].1
+    );
+    assert!(rows[1].0.starts_with("This .deb — 2026.5"));
+    assert!(
+        rows[1]
+            .1
+            .starts_with("Without the setup, Mullvad VPN can't connect")
+    );
+    assert!(form.use_recipe.as_ref().unwrap().is_active());
+    // The .deb is still a choice.
+    form.use_deb.as_ref().unwrap().set_active(true);
+    assert_eq!(form.dialog.response_label("install"), "Install");
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    assert!(
+        gm_system::installed(&dir)
+            .unwrap()
+            .deb("mullvad-vpn")
+            .is_some()
+    );
+}
+
+#[gtk::test]
+fn the_nixos_version_comes_first_then_the_recipe_then_the_deb() {
+    let (ui, _, dir) = window_with_apps("p5f-order", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), P5F_INDEX).unwrap();
+    let file = deb(&dir, "tool-app", "2.0", "amd64", false);
+    let form = preview(&ui, &file);
+    let rows = choice_rows(&form);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].0, "NixOS version — 3.0 · Recommended");
+    assert_eq!(
+        rows[1].0, "Set up by Gimbal — Tool App (set up)",
+        "no second Recommended"
+    );
+    assert!(rows[2].0.starts_with("This .deb — 2.0"));
+    assert!(form.use_nix.as_ref().unwrap().is_active());
+    form.use_recipe.as_ref().unwrap().set_active(true);
+    assert_eq!(form.dialog.response_label("install"), "Set up");
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    assert!(
+        gm_system::installed(&dir)
+            .unwrap()
+            .recipe("tool-setup")
+            .is_some()
+    );
+}
+
+#[gtk::test]
+fn try_compatibility_mode_and_back() {
+    let (ui, _, dir) = window_with_apps("p5f-mode", "no-device\n");
+    for name in ["hello-app", "no-fhs"] {
+        let file = deb(&dir, name, "1.0", "amd64", false);
+        preview(&ui, &file)
+            .dialog
+            .emit_by_name::<()>("response", &[&"install"]);
+        assert!(finish(&ui).ok);
+    }
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    let ap = open_installed(&ui, "hello-app for tests");
+    find_button(ap.kinds.upcast_ref(), "deb-mode-compat")
+        .expect("Try compatibility mode")
+        .emit_clicked();
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "hello-app for tests now runs in compatibility mode. Updates keep it that way."
+    );
+    let d = gm_system::installed(&dir)
+        .unwrap()
+        .deb("hello-app")
+        .cloned()
+        .unwrap();
+    assert!(d.mode == gm_core::apps::Mode::Fhs && d.mode_chosen);
+    settle("Back to normal mode", || {
+        find_button(ap.kinds.upcast_ref(), "deb-mode-normal").is_some()
+    });
+    assert!(ap.kinds.first_child().is_some());
+    find_button(ap.kinds.upcast_ref(), "deb-mode-normal")
+        .unwrap()
+        .emit_clicked();
+    assert!(finish(&ui).ok);
+    let d = gm_system::installed(&dir)
+        .unwrap()
+        .deb("hello-app")
+        .cloned()
+        .unwrap();
+    assert!(d.mode == gm_core::apps::Mode::Patch && !d.mode_chosen);
+    back(&ui);
+
+    // One that doesn't build that way: nothing changes, the log stays open.
+    let ap = open_installed(&ui, "no-fhs for tests");
+    find_button(ap.kinds.upcast_ref(), "deb-mode-compat")
+        .unwrap()
+        .emit_clicked();
+    let o = finish(&ui);
+    assert!(!o.ok);
+    assert!(o.message.starts_with("Couldn't switch no-fhs"));
+    let d = gm_system::installed(&dir)
+        .unwrap()
+        .deb("no-fhs")
+        .cloned()
+        .unwrap();
+    assert_eq!(d.mode, gm_core::apps::Mode::Patch);
+}
+
 // ---- Agent settings (D16) --------------------------------------------------
 
 /// Every widget under `w`, depth first.

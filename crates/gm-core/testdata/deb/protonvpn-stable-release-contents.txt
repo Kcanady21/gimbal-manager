@@ -1,0 +1,14 @@
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./etc/
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./etc/apt/
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./etc/apt/sources.list.d/
+-rw-r--r-- root/root       151 2026-10-13 05:00 ./etc/apt/sources.list.d/protonvpn-stable.sources
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./usr/
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./usr/share/
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./usr/share/doc/
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./usr/share/doc/protonvpn-stable-release/
+-rw-r--r-- root/root       651 2026-10-13 05:00 ./usr/share/doc/protonvpn-stable-release/changelog.gz
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./usr/share/keyrings/
+-rw-r--r-- root/root      1765 2026-10-13 05:00 ./usr/share/keyrings/protonvpn-stable-archive-keyring.gpg
+drwxr-xr-x root/root         0 2026-10-13 05:00 ./usr/share/protonvpn-stable-release/
+-rw-r--r-- root/root       151 2026-10-13 05:00 ./usr/share/protonvpn-stable-release/protonvpn-stable.sources

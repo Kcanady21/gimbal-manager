@@ -726,6 +726,9 @@ fn deb_buttons(
     let Some(deb) = page.apps.borrow().deb(&k.id).cloned() else {
         return;
     };
+    if k.state == State::Installed {
+        row.add_row(&mode_row(page, &deb, &m.name));
+    }
     let saved = gm_system::deb_update::read_sources(&page.source.deb_sources());
     if saved.contains_key(&k.id) && !page.source.index().deb_updates.contains_key(&k.id) {
         let b = button("Forget source", "forget-deb-source".into(), false);
@@ -789,6 +792,53 @@ fn deb_buttons(
         }
         DebCheck::Known(_) | DebCheck::NotDeb => {}
     }
+}
+
+/// "Doesn't open? Try compatibility mode", or "Back to normal mode" (P5f,
+/// F4), inside the `.deb` row.
+fn mode_row(page: &Rc<AppsPage>, deb: &gm_core::apps::DebApp, name: &str) -> adw::ActionRow {
+    let fhs = deb.mode == gm_core::apps::Mode::Fhs;
+    let (title, subtitle, label, widget, to_fhs) = if fhs {
+        (
+            "Runs in compatibility mode",
+            if deb.mode_chosen {
+                "You chose it, and updates keep it. Normal mode uses Gimbal OS's own libraries and starts faster."
+            } else {
+                "Gimbal chose it because the normal build failed. Normal mode uses Gimbal OS's own libraries and starts faster."
+            },
+            "Back to normal mode",
+            "deb-mode-normal",
+            false,
+        )
+    } else {
+        (
+            "Doesn't open?",
+            "Compatibility mode runs it among files laid out like Ubuntu's. It starts more slowly, but more apps work that way.",
+            "Try compatibility mode",
+            "deb-mode-compat",
+            true,
+        )
+    };
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .subtitle_lines(0)
+        .use_markup(false)
+        .build();
+    let b = button(label, widget.into(), false);
+    let (p, id, name) = (page.clone(), deb.id.clone(), name.to_string());
+    b.connect_clicked(move |_| {
+        apps_page::run(
+            &p,
+            Job::SetDebMode {
+                id: id.clone(),
+                name: name.clone(),
+                fhs: to_fhs,
+            },
+        )
+    });
+    row.add_suffix(&b);
+    row
 }
 
 /// The open "Where does NAME publish updates?" dialog, for the tests.

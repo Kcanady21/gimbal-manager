@@ -12,6 +12,7 @@
 //! gm-apps install-translated ID NAME DEB...
 //! gm-apps install-attrs ID NAME ATTR...   (nixpkgs attributes, checked)
 //! gm-apps remove ID
+//! gm-apps set-deb-mode ID fhs|patch      (compatibility or normal mode, P5f)
 //! gm-apps apply
 //!
 //! With GM_APPS_SESSION=1 it talks to a gimbald on the session bus (a test
@@ -126,6 +127,7 @@ async fn run(args: Vec<String>) -> Result<bool, String> {
         ["install-recipe", id] => client.install_recipe(id, "", show).await?,
         ["install-recipe", id, of] => client.install_recipe(id, of, show).await?,
         ["remove", id] => client.remove(id, show).await?,
+        ["set-deb-mode", id, mode] => client.set_deb_mode(id, mode, show).await?,
         ["apply"] => client.apply(show).await?,
         _ => return Err("see the usage at the top of examples/gm-apps.rs".into()),
     };

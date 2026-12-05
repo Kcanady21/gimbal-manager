@@ -179,6 +179,18 @@ impl Client {
         self.job("Remove", Some((id,).to_variant()), None, on).await
     }
 
+    /// An imported `.deb`'s mode: `"fhs"` (compatibility) or `"patch"`
+    /// (P5f, F4).
+    pub async fn set_deb_mode(
+        &self,
+        id: &str,
+        mode: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job("SetDebMode", Some((id, mode).to_variant()), None, on)
+            .await
+    }
+
     pub async fn apply(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("Apply", None, None, on).await
     }
@@ -436,6 +448,10 @@ pub struct Preview {
     pub scripts: Vec<String>,
     /// Why it can't be installed, if it can't.
     pub problem: Option<String>,
+    /// The files it holds (`dpkg-deb --contents`), without the leading
+    /// `./`; directories left out. Used to spot a `.deb` that only adds an
+    /// apt source (P5f, F1).
+    pub files: Vec<String>,
 }
 
 /// Reads a `.deb` with `dpkg-deb` (blocking: call it off the main thread).
@@ -458,11 +474,13 @@ pub fn inspect_deb(path: &Path, dpkg_deb: &str) -> Result<Preview, String> {
     let control = gm_core::deb::parse_control(&run(&["--field"])?);
     let scripts = gm_core::deb::maintainer_scripts(&run(&["--info"])?);
     let problem = gm_core::deb::check(&control).err();
+    let files = gm_core::deb::content_paths(&run(&["--contents"])?);
     Ok(Preview {
         control,
         size,
         scripts,
         problem,
+        files,
     })
 }
 

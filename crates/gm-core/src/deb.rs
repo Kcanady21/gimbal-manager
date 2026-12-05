@@ -148,6 +148,41 @@ pub fn store_file_name(control: &Control) -> String {
 /// The maintainer scripts a `.deb` carries, from `dpkg-deb --info` output
 /// (its list of control-archive members). Gimbal never runs them (A7); the
 /// preview says so when there are any.
+/// The paths in `dpkg-deb --contents` output (tar's long listing), without
+/// the leading `./`, directories left out; a link's own path.
+pub fn content_paths(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .filter(|l| !l.starts_with('d'))
+        .filter_map(|l| {
+            // mode owner size date time path [-> target]
+            let path = l.split_whitespace().nth(5)?;
+            let start = l.find(path)?;
+            let rest = &l[start..];
+            let path = rest.split(" -> ").next().unwrap_or(rest);
+            let path = path.trim_start_matches("./").trim_end();
+            (!path.is_empty()).then(|| path.to_string())
+        })
+        .collect()
+}
+
+/// A `.deb` that only adds a download source for apt (P5f, F1), like
+/// Proton VPN's `protonvpn-stable-release`: every file is apt plumbing (a
+/// sources or list file, a keyring, documentation) and there's at least one
+/// source. Such a file has no app in it.
+pub fn only_apt_source(paths: &[String]) -> bool {
+    let plumbing = |p: &str| {
+        p.starts_with("etc/apt/")
+            || p.starts_with("usr/share/keyrings/")
+            || p.starts_with("usr/share/doc/")
+            || [".sources", ".list", ".gpg", ".asc"]
+                .iter()
+                .any(|e| p.ends_with(e))
+    };
+    let source = |p: &str| p.ends_with(".sources") || p.ends_with(".list");
+    !paths.is_empty() && paths.iter().all(|p| plumbing(p)) && paths.iter().any(|p| source(p))
+}
+
 pub fn maintainer_scripts(info: &str) -> Vec<String> {
     const SCRIPTS: [&str; 5] = ["preinst", "postinst", "prerm", "postrm", "config"];
     let mut found: Vec<String> = info
@@ -188,6 +223,31 @@ pub fn desktop_name(desktop_files: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Real listings from the .deb test set (build VM, Dec 5).
+    #[test]
+    fn a_deb_that_only_adds_an_apt_source() {
+        let proton = content_paths(include_str!(
+            "../testdata/deb/protonvpn-stable-release-contents.txt"
+        ));
+        assert_eq!(proton.len(), 4, "{proton:?}");
+        assert!(proton.contains(&"etc/apt/sources.list.d/protonvpn-stable.sources".to_string()));
+        assert!(only_apt_source(&proton));
+        let minecraft = content_paths(include_str!(
+            "../testdata/deb/minecraft-launcher-contents.txt"
+        ));
+        assert!(minecraft.contains(&"usr/bin/minecraft-launcher".to_string()));
+        assert!(!only_apt_source(&minecraft));
+        // Docs alone, or a keyring with no source, isn't one.
+        assert!(!only_apt_source(&["usr/share/doc/x/copyright".into()]));
+        assert!(!only_apt_source(&["usr/share/keyrings/x.gpg".into()]));
+        assert!(!only_apt_source(&[]));
+        // A link keeps its own path.
+        let link = content_paths(
+            "lrwxrwxrwx root/root 0 2026-01-01 00:00 ./usr/bin/tool -> ../lib/tool/run\n",
+        );
+        assert_eq!(link, ["usr/bin/tool"]);
+    }
 
     #[test]
     fn the_desktop_name_skips_translations_and_actions() {

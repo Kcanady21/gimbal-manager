@@ -96,6 +96,9 @@ pub struct Recipe {
     /// recipe as its NixOS kind.
     #[serde(default)]
     pub flathub: String,
+    /// What the vendor's `.deb` lacks without the recipe (P5f, F2).
+    #[serde(default, rename = "debNote")]
+    pub deb_note: String,
 }
 
 /// A Debian package name Gimbal can translate (gimbal-nix
@@ -164,6 +167,14 @@ impl Index {
     /// The nixpkgs app for a `.deb` package name.
     pub fn for_deb(&self, package: &str) -> Option<&Entry> {
         self.apps.get(package)
+    }
+
+    /// The recipe that provides a `.deb`'s `Package:` (P5f, F2), by id.
+    pub fn recipe_for_deb(&self, package: &str) -> Option<(&str, &Recipe)> {
+        self.recipes
+            .iter()
+            .find(|(_, r)| r.packages.iter().any(|p| p == package))
+            .map(|(id, r)| (id.as_str(), r))
     }
 
     /// The entry with this attribute (gimbald accepts only these).
@@ -278,6 +289,24 @@ pub fn appimage_comparison_line(appimage_version: &str, nix_version: &str) -> &'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recipe_is_found_by_the_debian_package_it_provides() {
+        let index = Index::parse(Some(
+            r#"{"version":1,"apps":{},"recipes":{
+              "mullvad-vpn":{"name":"Mullvad VPN","packages":["mullvad-vpn"],"debNote":"Needs its service."},
+              "steam":{"name":"Steam","packages":["steam-launcher","steam"]}}}"#,
+        ));
+        let (id, r) = index.recipe_for_deb("steam-launcher").unwrap();
+        assert_eq!((id, r.name.as_str()), ("steam", "Steam"));
+        assert_eq!(r.deb_note, "");
+        let (id, r) = index.recipe_for_deb("mullvad-vpn").unwrap();
+        assert_eq!(
+            (id, r.deb_note.as_str()),
+            ("mullvad-vpn", "Needs its service.")
+        );
+        assert!(index.recipe_for_deb("slack-desktop").is_none());
+    }
 
     #[test]
     fn appimages_match_by_desktop_id_then_name() {

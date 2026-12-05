@@ -1,0 +1,12 @@
+drwxr-xr-x root/root         0 2024-09-25 17:29 ./
+drwxr-xr-x root/root         0 2024-09-25 17:29 ./usr/
+drwxr-xr-x root/root         0 2024-09-25 17:29 ./usr/bin/
+-rwxr-xr-x root/root   2939048 2024-09-25 17:29 ./usr/bin/minecraft-launcher
+drwxr-xr-x root/root         0 2024-09-25 17:29 ./usr/share/
+drwxr-xr-x root/root         0 2024-09-25 17:29 ./usr/share/applications/
+-rw-r--r-- root/root       231 2024-09-25 17:29 ./usr/share/applications/minecraft-launcher.desktop
+drwxr-xr-x root/root         0 2024-09-25 17:29 ./usr/share/icons/
+drwxr-xr-x root/root         0 2024-09-25 17:29 ./usr/share/icons/hicolor/
+drwxr-xr-x root/root         0 2024-09-25 17:29 ./usr/share/icons/hicolor/symbolic/
+drwxr-xr-x root/root         0 2024-09-25 17:29 ./usr/share/icons/hicolor/symbolic/apps/
+-rw-r--r-- root/root      1077 2024-09-25 17:29 ./usr/share/icons/hicolor/symbolic/apps/minecraft-launcher.svg

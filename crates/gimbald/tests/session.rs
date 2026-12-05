@@ -428,6 +428,74 @@ fn a_failed_patch_build_retries_in_compatibility_mode() {
 }
 
 #[test]
+fn compatibility_mode_by_hand_sticks_through_an_update_and_back() {
+    let s = Setup::new("mode");
+    let deb = s.deb("hello-app", "1", "amd64");
+    s.with(async |c| assert!(c.install_deb(&deb, "", |_| {}).await.unwrap().ok));
+    let o = s.with(async |c| c.set_deb_mode("hello-app", "fhs", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "hello-app for tests (hello-app) now runs in compatibility mode."
+    );
+    let app = s.apps().deb("hello-app").cloned().unwrap();
+    assert!(app.mode == Mode::Fhs && app.mode_chosen);
+    // An update (a newer file) keeps it, with one rebuild.
+    let newer = s.deb("hello-app", "2", "amd64");
+    let before = std::fs::read_to_string(s.dir.join("state/rebuilds")).unwrap();
+    let o = s.with(async |c| c.install_deb(&newer, "", |_| {}).await.unwrap());
+    assert!(
+        o.message.ends_with("in compatibility mode, as you chose."),
+        "{}",
+        o.message
+    );
+    let after = std::fs::read_to_string(s.dir.join("state/rebuilds")).unwrap();
+    assert_eq!(
+        after.matches("--- rebuild").count() - before.matches("--- rebuild").count(),
+        1
+    );
+    let app = s.apps().deb("hello-app").cloned().unwrap();
+    assert!(app.version == "2" && app.mode == Mode::Fhs && app.mode_chosen);
+    // Back to normal: the default again.
+    let o = s.with(async |c| c.set_deb_mode("hello-app", "patch", |_| {}).await.unwrap());
+    assert_eq!(
+        o.message,
+        "hello-app for tests (hello-app) now runs in normal mode."
+    );
+    let app = s.apps().deb("hello-app").cloned().unwrap();
+    assert!(app.mode == Mode::Patch && !app.mode_chosen);
+    assert!(
+        !std::fs::read_to_string(s.dir.join("config/apps.json"))
+            .unwrap()
+            .contains("modeChosen")
+    );
+}
+
+#[test]
+fn a_mode_that_doesnt_build_is_put_back_and_unknowns_are_refused() {
+    let s = Setup::new("mode-fails");
+    let deb = s.deb("no-fhs", "1", "amd64");
+    s.with(async |c| assert!(c.install_deb(&deb, "", |_| {}).await.unwrap().ok));
+    let before = std::fs::read_to_string(s.dir.join("config/apps.json")).unwrap();
+    let o = s.with(async |c| c.set_deb_mode("no-fhs", "fhs", |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(
+        o.message
+            .starts_with("Couldn't switch no-fhs for tests (no-fhs) to compatibility mode."),
+        "{}",
+        o.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("config/apps.json")).unwrap(),
+        before
+    );
+    let o = s.with(async |c| c.set_deb_mode("nothing", "fhs", |_| {}).await.unwrap());
+    assert_eq!(o.message, "“nothing” isn't an imported .deb.");
+    let o = s.with(async |c| c.set_deb_mode("no-fhs", "wine", |_| {}).await.unwrap());
+    assert_eq!(o.message, "“wine” isn't a mode Gimbal knows.");
+}
+
+#[test]
 fn a_failed_install_puts_everything_back() {
     let s = Setup::new("broken");
     let good = s.deb("hello-app", "1", "amd64");

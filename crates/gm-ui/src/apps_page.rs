@@ -72,6 +72,11 @@ pub struct PreviewForm {
     pub use_nix: Option<gtk::CheckButton>,
     pub use_deb: Option<gtk::CheckButton>,
     pub comparison: Option<gtk::Label>,
+    /// P5f: a recipe that provides this package (F2), its choice, and
+    /// whether the file only adds an apt source (F1).
+    pub recipe: Option<(String, nixindex::Recipe)>,
+    pub use_recipe: Option<gtk::CheckButton>,
+    pub apt_only: bool,
 }
 
 /// The open AppImage preview (P5a, B6-B8).
@@ -1209,14 +1214,23 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
     let c = &preview.control;
     let index = page.source.index();
     let nix = index.for_deb(&c.package).cloned();
+    // P5f: a recipe that provides this package (F2), and a file that only
+    // adds an apt source (F1).
+    let recipe = index
+        .recipe_for_deb(&c.package)
+        .map(|(id, r)| (id.to_string(), r.clone()));
+    let apt_only = gm_core::deb::only_apt_source(&preview.files);
     let title = if c.summary.is_empty() {
         c.package.clone()
     } else {
         c.summary.clone()
     };
-    let heading = match &nix {
-        Some(n) => format!("“{}” is also available from NixOS", n.name),
-        None => format!("Install “{title}”?"),
+    let heading = match (&nix, &recipe, apt_only) {
+        (Some(n), _, _) => format!("“{}” is also available from NixOS", n.name),
+        (None, Some((_, r)), true) => format!("Set up “{}” instead?", r.name),
+        (None, Some((_, r)), false) => format!("“{}” needs setup a .deb can't do", r.name),
+        (None, None, true) => "This file has no app in it".to_string(),
+        (None, None, false) => format!("Install “{title}”?"),
     };
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
@@ -1226,7 +1240,17 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
 
-    // With a NixOS match the two choices already name the versions and the
+    if apt_only {
+        content.append(&small(
+            &format!(
+                "This file doesn't contain an app: it only adds {}'s download source to Ubuntu, which Gimbal OS doesn't use.",
+                publisher(&c.maintainer)
+            ),
+            "warning",
+        ));
+    }
+
+    // With a NixOS match the choices already name the versions and the
     // publisher; the details keep only what they don't.
     let details = gtk::ListBox::new();
     details.add_css_class("boxed-list");
@@ -1239,54 +1263,97 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
     details.append(&detail_row(".deb size", &human_size(preview.size)));
     content.append(&details);
 
-    let (mut use_nix, mut use_deb, mut comparison) = (None, None, None);
-    if let Some(n) = &nix {
+    // The choices, in Kyle's order (P5f, F2): the NixOS version, then the
+    // recipe, then the .deb; the first is chosen.
+    let (mut use_nix, mut use_recipe, mut use_deb, mut comparison) = (None, None, None, None);
+    if nix.is_some() || recipe.is_some() {
         let choice = gtk::ListBox::new();
         choice.add_css_class("boxed-list");
         choice.set_selection_mode(gtk::SelectionMode::None);
-        let nix_check = gtk::CheckButton::new();
-        let deb_check = gtk::CheckButton::new();
-        deb_check.set_group(Some(&nix_check));
-        nix_check.set_active(true);
-        let nix_row = adw::ActionRow::builder()
-            .title(format!("NixOS version — {} · Recommended", n.version))
-            .subtitle("Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.")
-            .subtitle_lines(0)
-            .use_markup(false)
-            .activatable_widget(&nix_check)
-            .build();
-        nix_row.add_prefix(&nix_check);
-        let deb_row = adw::ActionRow::builder()
-            .title(format!(
-                "This .deb — {}, from {}",
-                c.version,
-                publisher(&c.maintainer)
-            ))
-            .subtitle("Comes straight from the vendor, so it can be newer. Choose it if you need this exact version or something the NixOS version doesn't have yet. Gimbal Manager can't check this vendor for updates, so it only updates when you install a newer .deb.")
-            .subtitle_lines(0)
-            .use_markup(false)
-            .activatable_widget(&deb_check)
-            .build();
-        deb_row.add_prefix(&deb_check);
-        choice.append(&nix_row);
-        choice.append(&deb_row);
+        let mut first: Option<gtk::CheckButton> = None;
+        let mut add = |title: String, subtitle: String| {
+            let check = gtk::CheckButton::new();
+            match &first {
+                Some(f) => check.set_group(Some(f)),
+                None => {
+                    check.set_active(true);
+                    first = Some(check.clone());
+                }
+            }
+            let row = adw::ActionRow::builder()
+                .title(title)
+                .subtitle(subtitle)
+                .subtitle_lines(0)
+                .use_markup(false)
+                .activatable_widget(&check)
+                .build();
+            row.add_prefix(&check);
+            choice.append(&row);
+            check
+        };
+        if let Some(n) = &nix {
+            use_nix = Some(add(
+                format!("NixOS version — {} · Recommended", n.version),
+                "Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.".into(),
+            ));
+        }
+        if let Some((_, r)) = &recipe {
+            let recommended = if nix.is_none() { " · Recommended" } else { "" };
+            let mut subtitle = r.summary.clone();
+            if !r.changes.is_empty() {
+                // Only each change's first letter: names keep theirs
+                // ("Install the Proton VPN app", seen in the build VM).
+                let changes: Vec<String> = r
+                    .changes
+                    .iter()
+                    .map(|c| {
+                        let mut chars = c.chars();
+                        chars
+                            .next()
+                            .map(|f| f.to_lowercase().chain(chars).collect())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                subtitle.push_str(&format!(" It will: {}.", changes.join("; ")));
+            }
+            use_recipe = Some(add(
+                format!("Set up by Gimbal — {}{recommended}", r.name),
+                subtitle,
+            ));
+        }
+        if !apt_only {
+            let subtitle = match &recipe {
+                Some((_, r)) if !r.deb_note.is_empty() => r.deb_note.clone(),
+                _ => "Comes straight from the vendor, so it can be newer. Choose it if you need this exact version or something the NixOS version doesn't have yet. Gimbal Manager can't check this vendor for updates, so it only updates when you install a newer .deb.".into(),
+            };
+            use_deb = Some(add(
+                format!(
+                    "This .deb — {}, from {}",
+                    c.version,
+                    publisher(&c.maintainer)
+                ),
+                subtitle,
+            ));
+        }
         content.append(&choice);
-        let line = small(
-            nixindex::comparison_line(&c.version, &n.version),
-            "dim-label",
-        );
-        content.append(&line);
-        use_nix = Some(nix_check);
-        use_deb = Some(deb_check);
-        comparison = Some(line);
+        if let Some(n) = &nix {
+            let line = small(
+                nixindex::comparison_line(&c.version, &n.version),
+                "dim-label",
+            );
+            content.append(&line);
+            comparison = Some(line);
+        }
     }
 
-    let trust = small(
-        "The .deb doesn't come from Gimbal OS. It will run with your account's access to your files, so only install apps from publishers you trust.",
-        "warning",
-    );
-    content.append(&trust);
-    if !preview.scripts.is_empty() {
+    if !apt_only {
+        let trust = small(
+            "The .deb doesn't come from Gimbal OS. It will run with your account's access to your files, so only install apps from publishers you trust.",
+            "warning",
+        );
+        content.append(&trust);
+    }
+    if !preview.scripts.is_empty() && !apt_only {
         content.append(&small(
             &format!(
                 "This package has setup scripts ({}). Gimbal doesn't run them; most apps work without them.",
@@ -1300,8 +1367,23 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
     }
     dialog.set_extra_child(Some(&content));
     dialog.add_response("cancel", "Cancel");
-    dialog.add_response("install", "Install");
-    dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    // Nothing to install and nothing known instead: look for the app.
+    let search_only = apt_only && nix.is_none() && recipe.is_none();
+    if search_only {
+        dialog.add_response("search", "Search the Store");
+        dialog.set_default_response(Some("search"));
+        dialog.set_response_appearance("search", adw::ResponseAppearance::Suggested);
+    } else {
+        dialog.add_response(
+            "install",
+            if use_recipe.as_ref().is_some_and(|b| b.is_active()) {
+                "Set up"
+            } else {
+                "Install"
+            },
+        );
+        dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    }
     let form = Rc::new(PreviewForm {
         dialog: dialog.clone(),
         preview,
@@ -1310,17 +1392,31 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
         use_nix,
         use_deb,
         comparison,
+        recipe,
+        use_recipe,
+        apt_only,
     });
-    // A .deb that can't be installed may still have a NixOS version.
+    // A .deb that can't be installed may still have a NixOS version or a
+    // recipe; an apt-source file installs only through them.
     let can_install = |f: &PreviewForm| {
-        f.preview.problem.is_none() || f.use_nix.as_ref().is_some_and(|b| b.is_active())
+        let other = f.use_nix.as_ref().is_some_and(|b| b.is_active())
+            || f.use_recipe.as_ref().is_some_and(|b| b.is_active());
+        other || (f.preview.problem.is_none() && !f.apt_only)
     };
-    dialog.set_response_enabled("install", can_install(&form));
-    if let Some(b) = &form.use_nix {
+    if !search_only {
+        dialog.set_response_enabled("install", can_install(&form));
+    }
+    for b in [&form.use_nix, &form.use_recipe, &form.use_deb]
+        .into_iter()
+        .flatten()
+    {
         let f = Rc::downgrade(&form);
         b.connect_toggled(move |_| {
             if let Some(f) = f.upgrade() {
                 f.dialog.set_response_enabled("install", can_install(&f));
+                let recipe = f.use_recipe.as_ref().is_some_and(|b| b.is_active());
+                f.dialog
+                    .set_response_label("install", if recipe { "Set up" } else { "Install" });
             }
         });
     }
@@ -1328,12 +1424,17 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
     let f = form.clone();
     dialog.connect_response(None, move |_, response| {
         p.preview.replace(None);
+        if response == "search" {
+            search_store(&p, &store_words(&f.preview.control));
+            return;
+        }
         if response != "install" {
             return;
         }
         let nix_chosen = f.use_nix.as_ref().is_some_and(|b| b.is_active());
-        match (&f.nix, nix_chosen) {
-            (Some(n), true) => run(
+        let recipe_chosen = f.use_recipe.as_ref().is_some_and(|b| b.is_active());
+        match (&f.nix, &f.recipe) {
+            (Some(n), _) if nix_chosen => run(
                 &p,
                 Job::Nix {
                     attr: n.attr.clone(),
@@ -1342,11 +1443,70 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
                     instead_of: f.preview.control.package.clone(),
                 },
             ),
+            (_, Some((id, r))) if recipe_chosen => run(
+                &p,
+                Job::Recipe {
+                    id: id.clone(),
+                    name: r.name.clone(),
+                    instead_of: f.preview.control.package.clone(),
+                },
+            ),
             _ => run(&p, Job::Deb(f.path.clone(), f.preview.clone())),
         }
     });
     page.preview.replace(Some(form));
     present(page, &dialog);
+}
+
+/// What to search the Store for, from an apt-source `.deb` (F1): its
+/// summary without the release words ("Proton VPN stable release" ->
+/// "Proton VPN"), else its package name.
+pub(crate) fn store_words(c: &gm_core::deb::Control) -> String {
+    let base = if c.summary.is_empty() {
+        &c.package
+    } else {
+        &c.summary
+    };
+    let skip = [
+        "stable",
+        "beta",
+        "release",
+        "repository",
+        "repo",
+        "package",
+        "apt",
+        "source",
+        "sources",
+        "archive",
+        "keyring",
+        "for",
+        "the",
+        "debian",
+        "ubuntu",
+        "-",
+    ];
+    let words: Vec<&str> = base
+        .split_whitespace()
+        .filter(|w| !skip.contains(&w.to_lowercase().as_str()))
+        .collect();
+    if words.is_empty() {
+        c.package.clone()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// The Store tab, searching for `text`.
+pub(crate) fn search_store(page: &Rc<AppsPage>, text: &str) {
+    if let Some(stack) = page
+        .nav
+        .ancestor(adw::ViewStack::static_type())
+        .and_downcast::<adw::ViewStack>()
+    {
+        stack.set_visible_child_name("store");
+    }
+    page.nav.pop_to_tag("store");
+    page.search.entry.set_text(text);
 }
 
 /// The AppImage preview (B6-B8): what it is, the trust note, the NixOS
@@ -1646,6 +1806,13 @@ pub enum Job {
         available: gm_core::appimage_update::Available,
         downloaded: Option<PathBuf>,
     },
+    /// An imported `.deb` to compatibility mode, or back to normal mode
+    /// (P5f, F4).
+    SetDebMode {
+        id: String,
+        name: String,
+        fhs: bool,
+    },
     /// Gimbal OS to the newest commit of the branch it follows (P5e, S1),
     /// keeping the running kernel when asked (S3).
     SystemUpdate {
@@ -1686,6 +1853,12 @@ impl Job {
                 name, available, ..
             } => format!("Updating {name} to version {}", available.version),
             Job::CheckDebNow { name, .. } => format!("Getting the latest {name}"),
+            Job::SetDebMode {
+                name, fhs: true, ..
+            } => {
+                format!("Switching {name} to compatibility mode")
+            }
+            Job::SetDebMode { name, .. } => format!("Switching {name} back to normal mode"),
             Job::SystemUpdate { .. } => "Updating Gimbal OS".into(),
             Job::Apply => "Applying your changes".into(),
         }
@@ -1757,6 +1930,12 @@ impl Job {
             // gimbald says which versions, or that it was already the latest.
             Job::SystemUpdate { .. } => None,
             Job::Apply => Some("Your changes are applied.".into()),
+            Job::SetDebMode {
+                name, fhs: true, ..
+            } => Some(format!(
+                "{name} now runs in compatibility mode. Updates keep it that way."
+            )),
+            Job::SetDebMode { name, .. } => Some(format!("{name} runs in normal mode again.")),
         }
     }
 }
@@ -2067,6 +2246,11 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         } => check_deb_now(&client, id, name, installed, url, on).await,
         Job::SystemUpdate { keep_kernel } => client.update(*keep_kernel, on).await,
         Job::Apply => client.apply(on).await,
+        Job::SetDebMode { id, fhs, .. } => {
+            client
+                .set_deb_mode(id, if *fhs { "fhs" } else { "patch" }, on)
+                .await
+        }
     }
 }
 
@@ -2283,6 +2467,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 url: None,
                 depends: c.depends.clone(),
                 mode: gm_core::apps::Mode::Patch,
+                mode_chosen: false,
             });
             Outcome {
                 ok: true,
@@ -2461,6 +2646,32 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         Job::Apply => Outcome {
             ok: true,
             message: "The system is rebuilt.".into(),
+        },
+        // The stand-in: "no-fhs" doesn't build in compatibility mode.
+        Job::SetDebMode { id, fhs, .. } => match apps.deb(id).cloned() {
+            Some(_) if *fhs && id == "no-fhs" => Outcome {
+                ok: false,
+                message: format!(
+                    "Couldn't switch {id} to compatibility mode. Nothing was changed. The build log is under Details."
+                ),
+            },
+            Some(mut d) => {
+                d.mode = if *fhs {
+                    gm_core::apps::Mode::Fhs
+                } else {
+                    gm_core::apps::Mode::Patch
+                };
+                d.mode_chosen = *fhs;
+                apps.upsert(d);
+                Outcome {
+                    ok: true,
+                    message: format!("{id} now runs in another mode."),
+                }
+            }
+            None => Outcome {
+                ok: false,
+                message: format!("“{id}” isn't an imported .deb."),
+            },
         },
         Job::SystemUpdate { .. } => unreachable!("handled above"),
     };

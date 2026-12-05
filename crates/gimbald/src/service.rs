@@ -125,6 +125,11 @@ const XML: &str = r#"
       <arg type="s" name="id" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
+    <method name="SetDebMode">
+      <arg type="s" name="id" direction="in"/>
+      <arg type="s" name="mode" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
     <method name="Apply">
       <arg type="u" name="job" direction="out"/>
     </method>
@@ -563,6 +568,10 @@ impl Daemon {
                 params.child_value(0).str().unwrap_or_default().to_string(),
                 caller_user(&self.bus, sender).await.ok(),
             ),
+            "SetDebMode" => Work::SetDebMode(
+                params.child_value(0).str().unwrap_or_default().to_string(),
+                params.child_value(1).str().unwrap_or_default().to_string(),
+            ),
             "Apply" => Work::Apply,
             "Update" => Work::Update(params.child_value(0).get::<bool>().unwrap_or(false)),
             "Prepare" => Work::Prepare,
@@ -597,6 +606,7 @@ impl Daemon {
             }
             Work::InstallTranslated(app) => install_translated(&mut job, app).await,
             Work::Remove(app, user) => remove(&mut job, &app, user.as_deref()).await,
+            Work::SetDebMode(app, mode) => set_deb_mode(&mut job, &app, &mode).await,
             Work::Apply => apply(&mut job).await,
             Work::Update(keep_kernel) => crate::update::update(&mut job, keep_kernel).await,
             Work::Prepare => {
@@ -629,6 +639,7 @@ enum Work {
     InstallRecipe(String, String, String),
     InstallTranslated(TranslatedApp),
     Remove(String, Option<String>),
+    SetDebMode(String, String),
     Apply,
 }
 
@@ -813,6 +824,8 @@ async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String
 
     let old_text = read_apps(&config)?;
     let mut list = Apps::parse(old_text.as_deref())?;
+    // A mode the user chose for this app is kept (an update, P5f F4).
+    let chosen = list.deb(&id).filter(|d| d.mode_chosen).map(|d| d.mode);
     let old_root = std::fs::read_link(config.gcroots.join(&id))
         .ok()
         .map(|p| p.to_string_lossy().to_string());
@@ -827,12 +840,26 @@ async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String
         size,
         url: (!url.is_empty()).then(|| url.to_string()),
         depends: control.depends.clone(),
-        mode: Mode::Patch,
+        mode: chosen.unwrap_or(Mode::Patch),
+        mode_chosen: chosen.is_some(),
     };
     list.upsert(app.clone());
     write_apps(&config, Some(&list.to_json()))?;
     if rebuild(job).await? {
-        return Ok(format!("Installed {label}, version {}.", control.version));
+        return Ok(match chosen {
+            Some(Mode::Fhs) => format!(
+                "Installed {label}, version {}, in compatibility mode, as you chose.",
+                control.version
+            ),
+            _ => format!("Installed {label}, version {}.", control.version),
+        });
+    }
+    if chosen.is_some() {
+        write_apps(&config, old_text.as_deref())?;
+        set_root(&config, &id, old_root.as_deref()).await?;
+        return Err(format!(
+            "Couldn't install {label}. Nothing was changed. The build log is under Details."
+        ));
     }
     job.log("The patched build failed. Trying again in compatibility mode (FHS environment).");
     app.mode = Mode::Fhs;
@@ -1259,6 +1286,42 @@ async fn remove(job: &mut Job, id: &str, user: Option<&str>) -> Result<String, S
     write_apps(&config, old_text.as_deref())?;
     Err(format!(
         "Couldn't remove {label}. Nothing was changed. The build log is under Details."
+    ))
+}
+
+/// "Try compatibility mode" / "Back to normal mode" (P5f, F4): only the
+/// mode of an imported `.deb` changes, then the rebuild; it's put back if
+/// the rebuild fails. Compatibility mode chosen by hand is kept through
+/// updates (`modeChosen`); normal mode is the default again (an update tries
+/// patch mode first, then compatibility mode if the build fails).
+async fn set_deb_mode(job: &mut Job, id: &str, mode: &str) -> Result<String, String> {
+    let (mode, chosen, words) = match mode {
+        "fhs" => (Mode::Fhs, true, "compatibility mode"),
+        "patch" => (Mode::Patch, false, "normal mode"),
+        other => return Err(format!("“{other}” isn't a mode Gimbal knows.")),
+    };
+    let config = job.d.config.clone();
+    let old_text = read_apps(&config)?;
+    let mut list = Apps::parse(old_text.as_deref())?;
+    let Some(mut app) = list.deb(id).cloned() else {
+        return Err(format!("“{id}” isn't an imported .deb."));
+    };
+    let label = app.summary_or_id();
+    let same = app.mode == mode;
+    app.mode = mode;
+    app.mode_chosen = chosen;
+    list.upsert(app);
+    write_apps(&config, Some(&list.to_json()))?;
+    if same {
+        return Ok(format!("{label} already runs in {words}."));
+    }
+    job.log(&format!("Switching {label} to {words}"));
+    if rebuild(job).await? {
+        return Ok(format!("{label} now runs in {words}."));
+    }
+    write_apps(&config, old_text.as_deref())?;
+    Err(format!(
+        "Couldn't switch {label} to {words}. Nothing was changed. The build log is under Details."
     ))
 }
 
