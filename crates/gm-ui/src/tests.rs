@@ -47,6 +47,16 @@ fn window(name: &str, text: &str) -> (Rc<Ui>, PathBuf) {
 
 /// The same, also returning the Apps tab's fake folder.
 fn window_with_apps(name: &str, text: &str) -> (Rc<Ui>, PathBuf, PathBuf) {
+    window_with_apps_then(name, text, |_| {})
+}
+
+/// The same, with `setup` run on the Apps tab's folder before the window
+/// is built (the Flatpak stand-in must be there for its monitors).
+fn window_with_apps_then(
+    name: &str,
+    text: &str,
+    setup: impl FnOnce(&std::path::Path),
+) -> (Rc<Ui>, PathBuf, PathBuf) {
     let path = fake_file(name, text);
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -62,6 +72,7 @@ fn window_with_apps(name: &str, text: &str) -> (Rc<Ui>, PathBuf, PathBuf) {
     let apps_dir = fake_file(&format!("{name}-apps-dir"), "");
     let _ = std::fs::remove_file(&apps_dir);
     std::fs::create_dir_all(&apps_dir).unwrap();
+    setup(&apps_dir);
     let ui = window::build(
         &app,
         Source::Fake(path.clone()),
@@ -1403,7 +1414,7 @@ fn an_appimage_update_is_offered_and_installed() {
     // Nothing newer yet.
     ui.apps.check_updates.emit_clicked();
     settle("the check", || {
-        ui.apps.note.label() == "Your AppImages are up to date."
+        ui.apps.note.label() == "Your apps are up to date."
     });
     assert!(find_button(ui.apps.list.upcast_ref(), "update-org.example.Tool").is_none());
 
@@ -1431,4 +1442,420 @@ fn an_appimage_update_is_offered_and_installed() {
         *ui.apps.last_toast.borrow(),
         "Example Tool is updated to version 2.5.0."
     );
+}
+
+// ---- Flatpaks (P5b) ------------------------------------------------------
+
+/// The Flatpak stand-in in the Apps tab's folder, with `apps` installed and
+/// a small Flathub catalog naming their developers.
+fn flatpak_fixture(dir: &std::path::Path, apps: &str) -> PathBuf {
+    use gm_system::flatpak::testing;
+    let f = dir.join("flatpak");
+    testing::install(&f);
+    std::fs::write(f.join("apps.tsv"), apps).unwrap();
+    let catalog = f.join("system/appstream/flathub/x86_64/active");
+    std::fs::create_dir_all(&catalog).unwrap();
+    let one = |id: &str, name: &str, dev: &str, verified: bool, licence: &str| {
+        format!(
+            "<component type=\"desktop-application\"><id>{id}</id><name>{name}</name><summary>About {name}</summary><project_license>{licence}</project_license><developer><name>{dev}</name></developer><custom><value key=\"flathub::verification::verified\">{verified}</value></custom><releases><release version=\"9.9\"/></releases><bundle type=\"flatpak\">app/{id}/x86_64/stable</bundle></component>"
+        )
+    };
+    std::fs::write(
+        catalog.join("appstream.xml"),
+        format!(
+            "<components>{}{}{}</components>",
+            one(
+                "org.localsend.localsend_app",
+                "LocalSend",
+                "Tien Do Nam",
+                true,
+                "Apache-2.0"
+            ),
+            one(
+                "com.moonlight_stream.Moonlight",
+                "Moonlight",
+                "Moonlight Game Streaming Team",
+                true,
+                "GPL-3.0+"
+            ),
+            one(
+                "com.spotify.Client",
+                "Spotify",
+                "Spotify AB",
+                false,
+                "LicenseRef-proprietary"
+            ),
+        ),
+    )
+    .unwrap();
+    f
+}
+
+fn flatpak_rows(ui: &Ui) -> Vec<(String, String)> {
+    rows(&ui.apps.list)
+        .iter()
+        .map(|r| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .filter(|(_, s)| s.starts_with("Flatpak"))
+        .collect()
+}
+
+fn calls(f: &std::path::Path) -> String {
+    std::fs::read_to_string(f.join("calls.log")).unwrap_or_default()
+}
+
+#[gtk::test]
+fn flatpaks_installed_elsewhere_are_listed_and_outside_changes_show() {
+    use gm_system::flatpak::testing::row;
+    let mut f = PathBuf::new();
+    let (ui, _, _) = window_with_apps_then("flatpak-list", "no-device\n", |dir| {
+        f = flatpak_fixture(
+            dir,
+            &(row(
+                "org.localsend.localsend_app",
+                "LocalSend",
+                "1.18.2",
+                "system",
+            ) + &row("org.example.Tool", "Tool", "1.0", "user")),
+        );
+    });
+    settle("the Flatpak rows", || {
+        flatpak_rows(&ui).len() == 2 && !ui.apps.catalog.borrow().is_empty()
+    });
+    assert_eq!(
+        flatpak_rows(&ui),
+        [
+            (
+                "LocalSend".to_string(),
+                "Flatpak · version 1.18.2 · from Tien Do Nam".to_string()
+            ),
+            (
+                "Tool".to_string(),
+                "Flatpak · version 1.0 · from an unknown developer · just for you".to_string()
+            ),
+        ]
+    );
+    assert!(!ui.apps.empty.is_visible());
+    assert!(ui.apps.check_updates.is_visible());
+
+    // Something else (Bazaar, a terminal) installs an app: no click needed.
+    let reads = ui.apps.flatpak_reads.get();
+    let mut text = std::fs::read_to_string(f.join("apps.tsv")).unwrap();
+    text.push_str(&row(
+        "com.moonlight_stream.Moonlight",
+        "Moonlight",
+        "6.2.0",
+        "system",
+    ));
+    std::fs::write(f.join("apps.tsv"), text).unwrap();
+    std::fs::write(f.join("system/.changed"), "").unwrap();
+    settle("the outside change", || flatpak_rows(&ui).len() == 3);
+    assert!(ui.apps.flatpak_reads.get() > reads);
+    assert!(flatpak_rows(&ui).iter().any(|(t, s)| t == "Moonlight"
+        && s == "Flatpak · version 6.2.0 · from Moonlight Game Streaming Team"));
+}
+
+#[gtk::test]
+fn removing_a_flatpak_keeps_its_files_unless_asked() {
+    use gm_system::flatpak::testing::row;
+    let mut f = PathBuf::new();
+    let (ui, _, _) = window_with_apps_then("flatpak-remove", "no-device\n", |dir| {
+        f = flatpak_fixture(
+            dir,
+            &(row(
+                "org.localsend.localsend_app",
+                "LocalSend",
+                "1.18.2",
+                "system",
+            ) + &row("org.example.Tool", "Tool", "1.0", "user")),
+        );
+    });
+    settle("the Flatpak rows", || flatpak_rows(&ui).len() == 2);
+
+    find_button(
+        ui.apps.list.upcast_ref(),
+        "remove-flatpak-org.localsend.localsend_app",
+    )
+    .unwrap()
+    .emit_clicked();
+    let form = ui.apps.flatpak_remove.borrow().clone().expect("the dialog");
+    assert!(!form.delete_data.is_active(), "files stay by default");
+    form.dialog.emit_by_name::<()>("response", &[&"remove"]);
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(*ui.apps.last_toast.borrow(), "LocalSend is removed.");
+    let log = calls(&f);
+    assert!(log.contains(
+        "uninstall --system --noninteractive -y app/org.localsend.localsend_app/x86_64/stable"
+    ));
+    assert!(!log.contains("--delete-data"));
+    assert!(log.contains("uninstall --system --noninteractive -y --unused"));
+    settle("the row to go", || flatpak_rows(&ui).len() == 1);
+
+    find_button(ui.apps.list.upcast_ref(), "remove-flatpak-org.example.Tool")
+        .unwrap()
+        .emit_clicked();
+    let form = ui.apps.flatpak_remove.borrow().clone().unwrap();
+    form.delete_data.set_active(true);
+    form.dialog.emit_by_name::<()>("response", &[&"remove"]);
+    assert!(finish(&ui).ok);
+    assert!(calls(&f).contains(
+        "uninstall --user --noninteractive -y --delete-data app/org.example.Tool/x86_64/stable"
+    ));
+    settle("the list to empty", || flatpak_rows(&ui).is_empty());
+    assert!(ui.apps.empty.is_visible());
+}
+
+#[gtk::test]
+fn flatpak_updates_are_offered_one_at_a_time_or_all_together() {
+    use gm_system::flatpak::testing::row;
+    let mut f = PathBuf::new();
+    let (ui, _, _) = window_with_apps_then("flatpak-update", "no-device\n", |dir| {
+        f = flatpak_fixture(
+            dir,
+            &(row(
+                "org.localsend.localsend_app",
+                "LocalSend",
+                "1.18.2",
+                "system",
+            ) + &row(
+                "com.moonlight_stream.Moonlight",
+                "Moonlight",
+                "6.1.0",
+                "system",
+            )),
+        );
+    });
+    settle("the Flatpak rows", || flatpak_rows(&ui).len() == 2);
+    settle("the first check", || !ui.apps.checking.get());
+    ui.apps.check_updates.emit_clicked();
+    settle("the check", || {
+        ui.apps.note.label() == "Your apps are up to date."
+    });
+    assert!(!ui.apps.update_all.is_visible());
+
+    std::fs::write(
+        f.join("updates.tsv"),
+        "org.localsend.localsend_app\t1.19.0\tstable\tx86_64\tflathub\tapp/org.localsend.localsend_app/x86_64/stable\ncom.moonlight_stream.Moonlight\t6.2.0\tstable\tx86_64\tflathub\tapp/com.moonlight_stream.Moonlight/x86_64/stable\n",
+    )
+    .unwrap();
+    ui.apps.check_updates.emit_clicked();
+    settle("the check", || {
+        ui.apps.note.label() == "2 updates are available."
+    });
+    assert!(ui.apps.update_all.is_visible());
+    assert!(flatpak_rows(&ui).iter().any(|(t, s)| t == "LocalSend"
+        && s == "Flatpak · version 1.18.2 · from Tien Do Nam · Update available: version 1.19.0"));
+
+    find_button(
+        ui.apps.list.upcast_ref(),
+        "update-flatpak-org.localsend.localsend_app",
+    )
+    .unwrap()
+    .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "LocalSend is updated to version 1.19.0."
+    );
+    assert!(calls(&f).contains(
+        "update --system --noninteractive -y app/org.localsend.localsend_app/x86_64/stable"
+    ));
+    settle("the new version", || {
+        flatpak_rows(&ui)
+            .iter()
+            .any(|(t, s)| t == "LocalSend" && s == "Flatpak · version 1.19.0 · from Tien Do Nam")
+    });
+    assert!(!ui.apps.update_all.is_visible(), "one update left");
+
+    ui.apps.check_updates.emit_clicked();
+    settle("the check", || {
+        ui.apps.note.label() == "An update is available."
+    });
+    // The remaining one, through "Update all" (shown from two updates on).
+    std::fs::write(
+        f.join("updates.tsv"),
+        std::fs::read_to_string(f.join("updates.tsv")).unwrap()
+            + "org.example.Other\t2.0\tstable\tx86_64\tflathub\tapp/org.example.Other/x86_64/stable\n",
+    )
+    .unwrap();
+    std::fs::write(
+        f.join("apps.tsv"),
+        std::fs::read_to_string(f.join("apps.tsv")).unwrap()
+            + &row("org.example.Other", "Other", "1.0", "system"),
+    )
+    .unwrap();
+    std::fs::write(f.join("system/.changed"), "x").unwrap();
+    settle("the third app", || flatpak_rows(&ui).len() == 3);
+    ui.apps.check_updates.emit_clicked();
+    settle("the check", || {
+        ui.apps.note.label() == "2 updates are available."
+    });
+    ui.apps.update_all.emit_clicked();
+    assert!(finish(&ui).ok);
+    assert_eq!(*ui.apps.last_toast.borrow(), "Your Flatpaks are updated.");
+    assert!(calls(&f).contains("update --system --noninteractive -y\n"));
+    settle("everything updated", || {
+        flatpak_rows(&ui)
+            .iter()
+            .all(|(_, s)| !s.contains("Update available"))
+    });
+}
+
+fn flathub_app(f: &std::path::Path, id: &str, name: &str, metadata: &str) {
+    use gm_system::flatpak::testing::row;
+    std::fs::create_dir_all(f.join("info")).unwrap();
+    std::fs::create_dir_all(f.join("meta")).unwrap();
+    std::fs::write(
+        f.join("info").join(id),
+        format!("        ID: {id}\n   Version: 6.2.0\nDownload Size: 41.0\u{a0}MB\n"),
+    )
+    .unwrap();
+    std::fs::write(f.join("meta").join(id), metadata).unwrap();
+    std::fs::write(
+        f.join("available.tsv"),
+        std::fs::read_to_string(f.join("available.tsv")).unwrap_or_default()
+            + &row(id, name, "6.2.0", "system"),
+    )
+    .unwrap();
+}
+
+fn flatpak_preview(ui: &Ui) -> Rc<crate::flatpak_ui::FlatpakForm> {
+    settle("the preview", || ui.apps.flatpak_preview.borrow().is_some());
+    ui.apps.flatpak_preview.borrow().clone().unwrap()
+}
+
+#[gtk::test]
+fn a_flatpakref_opens_the_preview_with_its_access_and_installs() {
+    let mut f = PathBuf::new();
+    let (ui, _, dir) = window_with_apps_then("flatpak-ref", "no-device\n", |dir| {
+        f = flatpak_fixture(dir, "");
+    });
+    settle("the catalog", || !ui.apps.catalog.borrow().is_empty());
+    flathub_app(
+        &f,
+        "com.moonlight_stream.Moonlight",
+        "Moonlight",
+        "[Context]\nshared=network;\nsockets=x11;\ndevices=all;\nfilesystems=home;\n",
+    );
+    let file = dir.join("com.moonlight_stream.Moonlight.flatpakref");
+    std::fs::write(
+        &file,
+        "[Flatpak Ref]\nName=com.moonlight_stream.Moonlight\nBranch=stable\nTitle=Moonlight\nUrl=https://dl.flathub.org/repo/\nIsRuntime=false\n",
+    )
+    .unwrap();
+    crate::apps_page::open_file(&ui.apps, &file);
+    let form = flatpak_preview(&ui);
+    assert_eq!(form.dialog.heading().unwrap(), "Install “Moonlight”?");
+    assert_eq!(
+        form.access,
+        [
+            "Can read and change everything in your home folder",
+            "Can use all devices (cameras, game controllers, USB devices)",
+            "Can use the internet",
+            "Uses the older X11 display system, where apps can see other windows",
+        ]
+    );
+    let shown: Vec<String> = rows_in(form.dialog.upcast_ref())
+        .iter()
+        .map(|r| format!("{}: {}", r.title(), r.subtitle().unwrap_or_default()))
+        .collect();
+    assert!(
+        shown.contains(
+            &"Developer: Moonlight Game Streaming Team · Verified by Flathub".to_string()
+        ),
+        "{shown:?}"
+    );
+    assert!(shown.contains(&"Licence: Open source".to_string()));
+    assert!(shown.contains(&"Download size: 41.0 MB".to_string()));
+    assert!(shown.contains(&"Version: 6.2.0".to_string()));
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(*ui.apps.last_toast.borrow(), "Moonlight is installed.");
+    assert!(calls(&f).contains(
+        "install --system --noninteractive -y flathub app/com.moonlight_stream.Moonlight/x86_64/stable"
+    ));
+    settle("the new row", || flatpak_rows(&ui).len() == 1);
+    crate::flatpak_ui::launch(&ui.apps, "com.moonlight_stream.Moonlight").unwrap();
+    assert_eq!(
+        read(dir.join("launched.log")),
+        "com.moonlight_stream.Moonlight\n"
+    );
+
+    // Opened again: already installed, nothing to do.
+    crate::apps_page::open_file(&ui.apps, &file);
+    let form = flatpak_preview(&ui);
+    assert_eq!(
+        form.dialog.heading().unwrap(),
+        "“Moonlight” is already installed"
+    );
+    assert!(!form.dialog.is_response_enabled("install"));
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+/// Every action row inside a widget.
+fn rows_in(w: &gtk::Widget) -> Vec<adw::ActionRow> {
+    let mut out = Vec::new();
+    if let Ok(r) = w.clone().downcast::<adw::ActionRow>() {
+        out.push(r);
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        out.extend(rows_in(&c));
+        child = c.next_sibling();
+    }
+    out
+}
+
+#[gtk::test]
+fn other_remotes_and_refusals_are_said_plainly() {
+    let mut f = PathBuf::new();
+    let (ui, _, dir) = window_with_apps_then("flatpak-refuse", "no-device\n", |dir| {
+        f = flatpak_fixture(dir, "");
+    });
+    let file = dir.join("other.flatpakref");
+    std::fs::write(
+        &file,
+        "[Flatpak Ref]\nName=org.example.App\nUrl=https://example.com/repo/\n",
+    )
+    .unwrap();
+    crate::apps_page::open_file(&ui.apps, &file);
+    settle("the note", || {
+        ui.apps.note.label() == "Gimbal only installs Flatpaks from Flathub."
+    });
+    assert!(ui.apps.flatpak_preview.borrow().is_none());
+
+    settle("the catalog", || !ui.apps.catalog.borrow().is_empty());
+    flathub_app(
+        &f,
+        "com.spotify.Client",
+        "Spotify",
+        "[Context]\nshared=network;\n",
+    );
+    std::fs::write(f.join("fail"), "").unwrap();
+    crate::flatpak_ui::open_flatpak(&ui.apps, "com.spotify.Client", "stable");
+    let form = flatpak_preview(&ui);
+    let shown: Vec<String> = rows_in(form.dialog.upcast_ref())
+        .iter()
+        .map(|r| format!("{}: {}", r.title(), r.subtitle().unwrap_or_default()))
+        .collect();
+    assert!(
+        shown.contains(&"Developer: Spotify AB".to_string()),
+        "{shown:?}"
+    );
+    assert!(shown.contains(&"Licence: Not open source".to_string()));
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    let outcome = finish(&ui);
+    assert!(!outcome.ok);
+    assert_eq!(
+        outcome.message,
+        "You didn't allow the change. Flatpak's output is under Details."
+    );
+    assert!(flatpak_rows(&ui).is_empty());
 }

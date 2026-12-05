@@ -7,5 +7,5 @@ Icon=preferences-system
 Terminal=false
 Categories=Settings;PackageManager;
 Keywords=settings;wifi;wi-fi;wireless;network;eduroam;apps;install;deb;appimage;package;software;
-MimeType=application/vnd.debian.binary-package;application/vnd.appimage;application/x-iso9660-appimage;
+MimeType=application/vnd.debian.binary-package;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak.ref;
 StartupNotify=true

@@ -138,6 +138,20 @@ pub struct AppsPage {
     pub found_group: adw::PreferencesGroup,
     pub found_list: gtk::ListBox,
     pub remove_home: RefCell<Option<adw::AlertDialog>>,
+    /// Flatpak (P5b): the command, what it says is installed, the updates
+    /// waiting, Flathub's catalog, and the monitors that keep the list current.
+    pub flatpak: gm_system::flatpak::Flatpak,
+    pub flatpaks: RefCell<Vec<gm_core::flatpak::Installed>>,
+    pub flatpak_updates: RefCell<Vec<gm_core::flatpak::Update>>,
+    pub catalog: RefCell<Rc<Vec<gm_core::catalog::CatalogApp>>>,
+    pub monitors: RefCell<Vec<gio::FileMonitor>>,
+    pub flatpak_pending: std::cell::Cell<bool>,
+    /// How many times the Flatpak list was read (for the tests).
+    pub flatpak_reads: std::cell::Cell<u32>,
+    /// "Update all Flatpaks" (F6), shown with two or more updates.
+    pub update_all: gtk::Button,
+    pub flatpak_preview: RefCell<Option<Rc<crate::flatpak_ui::FlatpakForm>>>,
+    pub flatpak_remove: RefCell<Option<Rc<crate::flatpak_ui::RemoveForm>>>,
 }
 
 pub fn build(source: Source) -> Rc<AppsPage> {
@@ -155,6 +169,12 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .valign(gtk::Align::Center)
         .visible(false)
         .build();
+    let update_all = gtk::Button::builder()
+        .label("Update all Flatpaks")
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .build();
+    update_all.set_widget_name("update-all-flatpaks");
     let from_command = gtk::Button::builder()
         .label("Install from a command…")
         .valign(gtk::Align::Center)
@@ -167,6 +187,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .halign(gtk::Align::End)
         .margin_bottom(6)
         .build();
+    buttons.append(&update_all);
     buttons.append(&check_updates);
     buttons.append(&from_command);
     buttons.append(&install_appimage);
@@ -179,7 +200,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .build();
     let empty = gtk::Label::builder()
         .label(
-            "Apps you install from .deb files and AppImages, their NixOS versions, and Gimbal recipes show here.",
+            "Apps you install from .deb files, AppImages and Flathub, their NixOS versions, and Gimbal recipes show here.",
         )
         .wrap(true)
         .xalign(0.0)
@@ -221,6 +242,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
 
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&root));
+    let flatpak = crate::flatpak_ui::flatpak_for(&source);
     let page = Rc::new(AppsPage {
         root,
         toasts,
@@ -251,6 +273,16 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         found_group,
         found_list,
         remove_home: RefCell::default(),
+        flatpak,
+        flatpaks: RefCell::default(),
+        flatpak_updates: RefCell::default(),
+        catalog: RefCell::default(),
+        monitors: RefCell::default(),
+        flatpak_pending: std::cell::Cell::new(false),
+        flatpak_reads: std::cell::Cell::new(0),
+        update_all,
+        flatpak_preview: RefCell::default(),
+        flatpak_remove: RefCell::default(),
     });
     let p = page.clone();
     page.install
@@ -263,6 +295,18 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     let p = page.clone();
     page.check_updates
         .connect_clicked(move |_| self::check_updates(&p, true));
+    let p = page.clone();
+    page.update_all.connect_clicked(move |_| {
+        run(
+            &p,
+            Job::UpdateFlatpak {
+                app: None,
+                name: "your Flatpaks".into(),
+                version: String::new(),
+            },
+        )
+    });
+    crate::flatpak_ui::start(&page);
     refresh(&page);
     page
 }
@@ -286,53 +330,72 @@ pub fn refresh(page: &Rc<AppsPage>) {
         Err(e) => set_note(page, &e, true),
     }
     draw(page);
+    crate::flatpak_ui::refresh_flatpaks(page);
     check_updates(page, false);
 }
 
-/// Checks the installed AppImages for updates, off the main thread, then
-/// redraws their rows. `force` ("Check for updates") ignores the day-old
-/// cache. The tests' stand-in reads `updates.json` (id -> available) in its
-/// folder instead of asking anyone.
+/// Checks the installed AppImages and Flatpaks for updates, off the main
+/// thread, then redraws their rows. `force` ("Check for updates") ignores
+/// the day-old caches. The tests' stand-in reads `updates.json` (id ->
+/// available) in its folder for AppImages; Flatpaks always ask the
+/// `flatpak` command (a stand-in in the tests).
 pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
     use gm_system::appimage_update as u;
     let apps = page.apps.borrow().appimages.clone();
-    page.check_updates.set_visible(!apps.is_empty());
-    if apps.is_empty() || page.checking.get() {
+    let any_flatpak = !page.flatpaks.borrow().is_empty();
+    page.check_updates
+        .set_visible(!apps.is_empty() || any_flatpak);
+    if (apps.is_empty() && !any_flatpak) || page.checking.get() {
         return;
     }
     page.checking.set(true);
     page.check_updates.set_sensitive(false);
     let source = page.source.clone();
+    let flatpak = page.flatpak.clone();
     let p = page.clone();
     glib::spawn_future_local(async move {
-        let result = gio::spawn_blocking(move || match source {
-            Source::Fake(dir) => fake_checks(&dir, &apps),
-            Source::System => {
-                let path = u::cache_path();
-                let checks = u::check_all(
-                    &apps,
-                    &u::read_cache(&path),
-                    force,
-                    Path::new("/nix/var/nix/gcroots/gimbal"),
-                );
-                u::write_cache(&path, &checks);
-                checks
-            }
+        let result = gio::spawn_blocking(move || {
+            let checks = match source {
+                Source::Fake(dir) => fake_checks(&dir, &apps),
+                Source::System if apps.is_empty() => Checks::new(),
+                Source::System => {
+                    let path = u::cache_path();
+                    let checks = u::check_all(
+                        &apps,
+                        &u::read_cache(&path),
+                        force,
+                        Path::new("/nix/var/nix/gcroots/gimbal"),
+                    );
+                    u::write_cache(&path, &checks);
+                    checks
+                }
+            };
+            let flatpaks = if any_flatpak {
+                crate::flatpak_ui::read_updates(&flatpak, force)
+            } else {
+                Some(Vec::new())
+            };
+            (checks, flatpaks)
         })
         .await
         .unwrap_or_default();
+        let (checks, flatpaks) = result;
         p.checking.set(false);
         p.check_updates.set_sensitive(true);
+        if let Some(f) = flatpaks {
+            p.flatpak_updates.replace(f);
+        }
         if force {
-            let n = result.values().filter(|c| c.available.is_some()).count();
+            let n = checks.values().filter(|c| c.available.is_some()).count()
+                + crate::flatpak_ui::pending_updates(&p).len();
             let text = match n {
-                0 => "Your AppImages are up to date.".to_string(),
+                0 => "Your apps are up to date.".to_string(),
                 1 => "An update is available.".to_string(),
                 n => format!("{n} updates are available."),
             };
             set_note(&p, &text, false);
         }
-        p.updates.replace(result);
+        p.updates.replace(checks);
         draw(&p);
     });
 }
@@ -364,7 +427,7 @@ fn fake_checks(dir: &Path, apps: &[AppImageApp]) -> Checks {
 }
 
 /// Redraws the list from what was read last.
-fn draw(page: &Rc<AppsPage>) {
+pub(crate) fn draw(page: &Rc<AppsPage>) {
     while let Some(child) = page.list.first_child() {
         page.list.remove(&child);
     }
@@ -384,7 +447,13 @@ fn draw(page: &Rc<AppsPage>) {
     for a in &apps.appimages {
         page.list.append(&appimage_row(page, a));
     }
+    for row in crate::flatpak_ui::rows(page) {
+        page.list.append(&row);
+    }
+    let flatpak_updates = crate::flatpak_ui::pending_updates(page).len();
+    page.update_all.set_visible(flatpak_updates >= 2);
     let any = !apps.debs.is_empty()
+        || !page.flatpaks.borrow().is_empty()
         || !apps.appimages.is_empty()
         || !apps.nixpkgs.is_empty()
         || !apps.recipes.is_empty()
@@ -575,6 +644,8 @@ fn choose_file(page: &Rc<AppsPage>, button: &gtk::Button, kind: Kind) {
 pub fn open_file(page: &Rc<AppsPage>, path: &Path) {
     if gm_system::is_appimage(path) {
         open_appimage(page, path);
+    } else if let Some(text) = crate::flatpak_ui::flatpakref_text(path) {
+        crate::flatpak_ui::open_flatpakref(page, &text);
     } else {
         open_deb(page, path);
     }
@@ -626,7 +697,7 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-fn detail_row(title: &str, value: &str) -> adw::ActionRow {
+pub(crate) fn detail_row(title: &str, value: &str) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
         .title(title)
         .subtitle(value)
@@ -925,7 +996,7 @@ fn run_once(page: &AppsPage, path: &Path) -> Result<(), String> {
     }
 }
 
-fn append_line(file: &Path, line: &str) -> Result<(), String> {
+pub(crate) fn append_line(file: &Path, line: &str) -> Result<(), String> {
     use std::io::Write;
     std::fs::OpenOptions::new()
         .create(true)
@@ -1062,6 +1133,24 @@ pub enum Job {
     /// the assistant's checked nixpkgs picks (P6c3).
     Translated(TranslatedApp),
     Remove(String),
+    /// A Flatpak from Flathub, through Flatpak itself (P5b, F7).
+    InstallFlatpak {
+        id: String,
+        name: String,
+        branch: String,
+    },
+    /// One Flatpak, or all of them (`app: None`), F6.
+    UpdateFlatpak {
+        app: Option<gm_core::flatpak::Installed>,
+        name: String,
+        version: String,
+    },
+    /// F5: keeps the app's files unless `delete_data`.
+    RemoveFlatpak {
+        app: gm_core::flatpak::Installed,
+        name: String,
+        delete_data: bool,
+    },
 }
 
 impl Job {
@@ -1079,7 +1168,19 @@ impl Job {
             Job::Recipe { name, .. } => format!("Setting up {name}"),
             Job::Translated(t) => format!("Installing the packages {} needs", t.name),
             Job::Remove(id) => format!("Removing {id}"),
+            Job::InstallFlatpak { name, .. } => format!("Installing {name}"),
+            Job::UpdateFlatpak { app: None, .. } => "Updating your Flatpaks".into(),
+            Job::UpdateFlatpak { name, .. } => format!("Updating {name}"),
+            Job::RemoveFlatpak { name, .. } => format!("Removing {name}"),
         }
+    }
+
+    /// Done by Flatpak itself, not gimbald (P5b).
+    pub(crate) fn is_flatpak(&self) -> bool {
+        matches!(
+            self,
+            Job::InstallFlatpak { .. } | Job::UpdateFlatpak { .. } | Job::RemoveFlatpak { .. }
+        )
     }
 
     /// What a finished change says, in plain words, once its dialog has
@@ -1105,6 +1206,15 @@ impl Job {
             Job::Recipe { name, .. } => Some(format!("{name} is set up.")),
             Job::Translated(t) => Some(format!("The packages {} needs are installed.", t.name)),
             Job::Remove(_) => None,
+            Job::InstallFlatpak { name, .. } => Some(format!("{name} is installed.")),
+            Job::UpdateFlatpak { app: None, .. } => Some("Your Flatpaks are updated.".into()),
+            Job::UpdateFlatpak { name, version, .. } if version.is_empty() => {
+                Some(format!("{name} is updated."))
+            }
+            Job::UpdateFlatpak { name, version, .. } => {
+                Some(format!("{name} is updated to version {version}."))
+            }
+            Job::RemoveFlatpak { name, .. } => Some(format!("{name} is removed.")),
         }
     }
 }
@@ -1124,7 +1234,15 @@ fn deb_name(job: &Job) -> Option<String> {
 /// the one in front (a rebuild takes minutes, people switch away), a
 /// desktop notification. The tests' stand-in never notifies.
 pub(crate) fn confirm(page: &AppsPage, text: &str) {
-    let toast = adw::Toast::builder().title(text).timeout(6).build();
+    confirm_toast(
+        page,
+        adw::Toast::builder().title(text).timeout(6).build(),
+        text,
+    );
+}
+
+/// `confirm` with a toast of the caller's own (one with a button).
+pub(crate) fn confirm_toast(page: &AppsPage, toast: adw::Toast, text: &str) {
     page.toasts.add_toast(toast);
     page.last_toast.replace(text.to_string());
     if page.source != Source::System {
@@ -1146,7 +1264,11 @@ pub(crate) fn confirm(page: &AppsPage, text: &str) {
 fn progress_dialog(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
     let dialog = adw::AlertDialog::builder()
         .heading(job.title())
-        .body("Gimbal rebuilds the system with the change. Your password may be asked for first.")
+        .body(if job.is_flatpak() {
+            "Flatpak downloads and sets up the change. Your password may be asked for first."
+        } else {
+            "Gimbal rebuilds the system with the change. Your password may be asked for first."
+        })
         .close_response("close")
         .build();
     let bar = gtk::ProgressBar::new();
@@ -1197,6 +1319,11 @@ fn progress_dialog(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
 
 fn show_event(form: &ProgressForm, event: Event) {
     match event {
+        // Flatpak says what it's doing but not how far along it is.
+        Event::Progress(f, stage) if f < 0.0 => {
+            form.bar.pulse();
+            form.stage.set_label(&stage);
+        }
         Event::Progress(f, stage) => {
             form.bar.set_fraction(f.clamp(0.0, 1.0));
             form.stage.set_label(&stage);
@@ -1239,6 +1366,7 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         let f = form.clone();
         let on = move |e: Event| show_event(&f, e);
         let result = match &p.source {
+            _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, &job, on).await,
             Source::System => run_system(&job, on).await,
             Source::Fake(dir) => run_fake(dir, &job, on).await,
         };
@@ -1261,7 +1389,9 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
                 .done(name.as_deref())
                 .unwrap_or_else(|| outcome.message.clone());
             set_note(&p, &text, false);
-            if then.is_none() {
+            if let Job::InstallFlatpak { id, .. } = &job {
+                crate::flatpak_ui::confirm_with_open(&p, &text, id);
+            } else if then.is_none() {
                 confirm(&p, &text);
             }
         } else {
@@ -1299,6 +1429,9 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::Recipe { id, instead_of, .. } => client.install_recipe(id, instead_of, on).await,
         Job::Translated(t) => client.install_translated(t, on).await,
         Job::Remove(id) => client.remove(id, on).await,
+        Job::InstallFlatpak { .. } | Job::UpdateFlatpak { .. } | Job::RemoveFlatpak { .. } => {
+            Err("Flatpak changes don't go through gimbald.".into())
+        }
     }
 }
 
@@ -1475,6 +1608,12 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                     ok: false,
                     message: format!("“{id}” isn't installed."),
                 }
+            }
+        }
+        Job::InstallFlatpak { .. } | Job::UpdateFlatpak { .. } | Job::RemoveFlatpak { .. } => {
+            Outcome {
+                ok: false,
+                message: "Flatpak changes don't go through gimbald.".into(),
             }
         }
     };

@@ -4,7 +4,9 @@
 
 mod apps_page;
 mod assistant_page;
+mod flatpak_ui;
 mod sandbox_ui;
+mod search_ui;
 mod wifi_page;
 mod window;
 

@@ -25,6 +25,9 @@ serde_json = "=1.0.151"
 # async-channel 2.5.0 (MIT/Apache-2.0), as in Gimbal Installer: gimbald's
 # job signals into the client's await loop (gm-system).
 async-channel = "=2.5.0"
+# quick-xml 0.42.0 (MIT): Flathub's AppStream catalog, about 50 MB, read in
+# one streaming pass (gm-core::catalog, P5b).
+quick-xml = "=0.42.0"
 gm-core = { path = "crates/gm-core" }
 gm-system = { path = "crates/gm-system" }
 gm-network = { path = "crates/gm-network" }

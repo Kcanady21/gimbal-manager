@@ -27,3 +27,7 @@ name = "gm-sandbox"
 # The assistant's lookup and request from a terminal, for the build VM.
 [[example]]
 name = "gm-assistant"
+
+# Flatpak from a terminal (P5b), for the build VM.
+[[example]]
+name = "gm-flatpak"
