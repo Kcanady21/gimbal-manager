@@ -164,6 +164,10 @@ pub struct Settings {
     pub endpoint: String,
     #[serde(default)]
     pub thinking: Thinking,
+    /// "Always allow": the assistant may search the web without asking each
+    /// time, where its provider can (P5d, U10).
+    #[serde(default)]
+    pub web: bool,
 }
 
 impl Settings {
@@ -687,8 +691,32 @@ fn takes_fallbacks(model: &str) -> bool {
         || model.starts_with("claude-fable-5")
 }
 
+/// What the model is asked to do: its instructions and the answer's shape.
+/// The install-command list (`translate_task`) and, since P5d, where an
+/// imported `.deb` publishes its updates (`source_task`).
+#[derive(Debug, Clone)]
+pub struct Task {
+    /// The JSON schema's name for the OpenAI-style APIs.
+    pub name: &'static str,
+    pub system: String,
+    pub schema: Value,
+}
+
+pub fn translate_task() -> Task {
+    Task {
+        name: "gimbal_translation",
+        system: SYSTEM_PROMPT.to_string(),
+        schema: schema(),
+    }
+}
+
 /// The HTTP request: extra headers (besides the key's) and the body.
 pub fn request(settings: &Settings, user: &str) -> (Vec<(String, String)>, Value) {
+    request_for(settings, &translate_task(), user)
+}
+
+/// `request`, for any task.
+pub fn request_for(settings: &Settings, task: &Task, user: &str) -> (Vec<(String, String)>, Value) {
     let model = settings.model();
     match settings.provider {
         Provider::Anthropic => {
@@ -696,9 +724,9 @@ pub fn request(settings: &Settings, user: &str) -> (Vec<(String, String)>, Value
             let mut body = json!({
                 "model": model,
                 "max_tokens": 16000,
-                "system": SYSTEM_PROMPT,
+                "system": task.system,
                 "messages": [{ "role": "user", "content": user }],
-                "output_config": { "format": { "type": "json_schema", "schema": schema() } }
+                "output_config": { "format": { "type": "json_schema", "schema": task.schema } }
             });
             // Claude's thinking can't be turned off; "low" is the least.
             if settings.thinking != Thinking::Auto {
@@ -718,12 +746,12 @@ pub fn request(settings: &Settings, user: &str) -> (Vec<(String, String)>, Value
             let mut body = json!({
                 "model": model,
                 "messages": [
-                    { "role": "system", "content": SYSTEM_PROMPT },
+                    { "role": "system", "content": task.system },
                     { "role": "user", "content": user }
                 ],
                 "response_format": {
                     "type": "json_schema",
-                    "json_schema": { "name": "gimbal_translation", "strict": true, "schema": schema() }
+                    "json_schema": { "name": task.name, "strict": true, "schema": task.schema }
                 }
             });
             match settings.thinking {
@@ -753,6 +781,11 @@ pub fn parse_reply(provider: Provider, body: &str) -> Result<Answer, String> {
         Provider::Opencode => return parse_opencode(body),
         Provider::Anthropic | Provider::Openai | Provider::Compatible => {}
     }
+    parse_answer(&reply_text(provider, body)?)
+}
+
+/// The answer's text from an HTTP provider's reply.
+pub fn reply_text(provider: Provider, body: &str) -> Result<String, String> {
     let v: Value = serde_json::from_str(body)
         .map_err(|_| "The assistant's reply wasn't readable.".to_string())?;
     if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
@@ -785,7 +818,75 @@ pub fn parse_reply(provider: Provider, body: &str) -> Result<Answer, String> {
             .map(str::to_string),
     }
     .ok_or("The assistant's reply had no answer in it.")?;
-    parse_answer(&text)
+    Ok(text)
+}
+
+/// Any answer object, from a reply in any provider's form (P5d's tasks).
+pub fn parse_value(provider: Provider, body: &str) -> Result<Value, String> {
+    let text = match provider {
+        Provider::ClaudeCode => {
+            let v: Value = serde_json::from_str(body.trim())
+                .map_err(|_| "Claude Code's reply wasn't readable.".to_string())?;
+            let said = v.get("result").and_then(Value::as_str).unwrap_or("").trim();
+            if v.get("is_error").and_then(Value::as_bool) == Some(true)
+                || v.get("subtype")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s != "success")
+            {
+                return Err(if said.is_empty() {
+                    "Claude Code couldn't answer.".into()
+                } else {
+                    format!("Claude Code said: {said}")
+                });
+            }
+            if let Some(o) = v.get("structured_output").filter(|s| s.is_object()) {
+                return Ok(o.clone());
+            }
+            said.to_string()
+        }
+        Provider::Opencode => {
+            let mut text = None;
+            for line in body.lines() {
+                let Ok(v) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                match v.get("type").and_then(Value::as_str) {
+                    Some("error") => {
+                        let msg = v
+                            .pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("it stopped with an error");
+                        return Err(format!("OpenCode said: {msg}"));
+                    }
+                    Some("text") => {
+                        if let Some(t) = v.pointer("/part/text").and_then(Value::as_str) {
+                            text = Some(t.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            text.ok_or("OpenCode's reply had no answer in it.")?
+        }
+        Provider::Anthropic | Provider::Openai | Provider::Compatible => {
+            reply_text(provider, body)?
+        }
+    };
+    let t = text.trim();
+    let t = t
+        .strip_prefix("```json")
+        .or_else(|| t.strip_prefix("```"))
+        .map(|r| r.trim_end().trim_end_matches("```"))
+        .unwrap_or(t);
+    serde_json::from_str(t.trim()).or_else(|_| {
+        let start = t.find('{');
+        let end = t.rfind('}');
+        match (start, end) {
+            (Some(a), Some(b)) if b > a => serde_json::from_str(&t[a..=b])
+                .map_err(|_| "The assistant didn't answer in the required form.".to_string()),
+            _ => Err("The assistant didn't answer in the required form.".into()),
+        }
+    })
 }
 
 /// The list itself, also from a model that wrapped it in a ``` block.
@@ -825,11 +926,19 @@ pub struct AgentRun {
 
 /// The system prompt plus the answer's shape, for OpenCode, which has no way
 /// to require it.
-fn prompt_with_shape() -> String {
+fn prompt_with_shape(task: &Task) -> String {
     format!(
-        "{SYSTEM_PROMPT}\n\nThe JSON object must match this JSON Schema exactly, with no other text around it:\n{}",
-        schema()
+        "{}\n\nThe JSON object must match this JSON Schema exactly, with no other text around it:\n{}",
+        task.system, task.schema
     )
+}
+
+/// Whether the provider can be given web search on its own (P5d, U10):
+/// Claude Code's `WebSearch` and `WebFetch` tools, checked with 2.1.325.
+/// The others answer from their training (not yet checked: the APIs' own
+/// web tools).
+pub fn can_search_web(provider: Provider) -> bool {
+    provider == Provider::ClaudeCode
 }
 
 /// The command for `Provider::ClaudeCode` and `Provider::Opencode`; `None`
@@ -845,13 +954,27 @@ fn prompt_with_shape() -> String {
 ///   private server, `--archived` keeps the run out of OpenCode's session
 ///   list.
 pub fn agent_run(settings: &Settings, user: &str) -> Option<AgentRun> {
+    agent_run_for(settings, &translate_task(), user, false)
+}
+
+/// `agent_run`, for any task. `web` gives Claude Code its web search and
+/// web fetch tools and nothing else (P5d, U10, only after the user agreed):
+/// `--restricted` still removes every tool that runs commands or code, the
+/// user's settings files and (with `--strict-mcp-config`) MCP servers, and
+/// `--permission-mode dontAsk` refuses any tool not allowed by name.
+pub fn agent_run_for(settings: &Settings, task: &Task, user: &str, web: bool) -> Option<AgentRun> {
     let model = settings.model();
+    let tools = if web && can_search_web(settings.provider) {
+        "WebSearch,WebFetch"
+    } else {
+        ""
+    };
     match settings.provider {
         Provider::ClaudeCode => {
             let mut args: Vec<String> = [
                 "-p",
                 "--tools",
-                "",
+                tools,
                 "--restricted",
                 "--strict-mcp-config",
                 "--disable-slash-commands",
@@ -863,11 +986,14 @@ pub fn agent_run(settings: &Settings, user: &str) -> Option<AgentRun> {
             ]
             .map(String::from)
             .to_vec();
+            if !tools.is_empty() {
+                args.extend(["--allowedTools".into(), tools.into()]);
+            }
             args.extend([
                 "--json-schema".into(),
-                schema().to_string(),
+                task.schema.to_string(),
                 "--system-prompt".into(),
-                SYSTEM_PROMPT.into(),
+                task.system.clone(),
             ]);
             if !model.is_empty() {
                 args.extend(["--model".into(), model]);
@@ -903,7 +1029,7 @@ pub fn agent_run(settings: &Settings, user: &str) -> Option<AgentRun> {
                     OPENCODE_AGENT: {
                         "mode": "primary",
                         "description": "Gimbal Manager: fills in a list for install commands, with no tools",
-                        "prompt": prompt_with_shape(),
+                        "prompt": prompt_with_shape(task),
                         "permission": { "*": "deny" }
                     },
                     "title": { "disable": true }
@@ -970,6 +1096,101 @@ pub fn parse_opencode(out: &str) -> Result<Answer, String> {
     parse_answer(&text.ok_or("OpenCode's reply had no answer in it.")?)
 }
 
+// ---- Where a .deb publishes its updates (P5d, U3) ------------------------
+
+pub const SOURCE_PROMPT: &str = "You help Gimbal OS, a desktop Linux built on NixOS, find where the developer of an app publishes new versions of its Debian package (.deb), so Gimbal can check for updates. You are given the app's name, its Debian package name, its maintainer, its version and where it was downloaded from, if known. Answer with exactly one source:\n\
+- apt: the developer's own apt repository (url: the repository's https base address, as in the developer's `deb https://… DIST COMPONENT` line; dist and component from that line).\n\
+- github: the app's GitHub releases (url: https://github.com/OWNER/REPO; asset: the .deb's file name with its version replaced by *, or empty if unsure).\n\
+- latest: an https download link that always gives the newest .deb.\n\
+- none: you don't know.\n\
+Only name addresses that belong to the app's own developer. Never invent an address: Gimbal checks every source before using it, and a wrong one is simply refused. Prefer none over guessing. Keep why to one short plain sentence that says where you found it. Answer only with the JSON object.";
+
+pub fn source_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": { "type": "string", "enum": ["apt", "github", "latest", "none"] },
+            "url": { "type": "string" },
+            "dist": { "type": "string" },
+            "component": { "type": "string" },
+            "asset": { "type": "string" },
+            "why": { "type": "string" }
+        },
+        "required": ["kind", "url", "dist", "component", "asset", "why"],
+        "additionalProperties": false
+    })
+}
+
+pub fn source_task() -> Task {
+    Task {
+        name: "gimbal_deb_source",
+        system: SOURCE_PROMPT.to_string(),
+        schema: source_schema(),
+    }
+}
+
+/// The question about one app.
+pub fn source_message(app: &crate::apps::DebApp, name: &str) -> String {
+    serde_json::to_string_pretty(&json!({
+        "app_name": name,
+        "debian_package": app.id,
+        "maintainer": app.maintainer,
+        "installed_version": app.version,
+        "downloaded_from": app.url.clone().unwrap_or_default(),
+    }))
+    .expect("plain data")
+}
+
+/// The assistant's suggestion: a source, or none, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceAnswer {
+    pub source: Option<crate::deb_update::Source>,
+    pub why: String,
+}
+
+/// Reads the answer object into a source (checked by gm-system before it's
+/// offered).
+pub fn source_answer(v: &Value) -> Result<SourceAnswer, String> {
+    use crate::deb_update::{AptSource, GitHubSource, Source};
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let why = s("why");
+    let url = s("url");
+    let source = match s("kind").as_str() {
+        "none" => None,
+        "apt" if url.starts_with("https://") && !s("dist").is_empty() => {
+            Some(Source::Apt(AptSource {
+                repo: url.trim_end_matches('/').to_string(),
+                dist: s("dist"),
+                component: if s("component").is_empty() {
+                    "main".into()
+                } else {
+                    s("component")
+                },
+            }))
+        }
+        "github" => match crate::deb_update::parse_source(&url)? {
+            Source::GitHub(g) => Some(Source::GitHub(GitHubSource {
+                asset: if s("asset").contains('*') {
+                    s("asset")
+                } else {
+                    g.asset
+                },
+                ..g
+            })),
+            _ => return Err("The assistant's GitHub address isn't a repository.".into()),
+        },
+        "latest" if url.starts_with("https://") => Some(Source::Latest(url)),
+        _ => return Err("The assistant's answer isn't a source Gimbal can use.".into()),
+    };
+    Ok(SourceAnswer { source, why })
+}
+
 /// The Nix expression `nix eval --apply` runs on a package: its name, and
 /// whether it's free software and not marked broken. Reading `meta` never
 /// builds anything. gm-system's lookup and gimbald's check both use it.
@@ -990,6 +1211,74 @@ pub fn plain_attr(attr: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_source_question_and_web_search_only_when_allowed() {
+        let settings = Settings {
+            enabled: true,
+            provider: Provider::ClaudeCode,
+            ..Settings::default()
+        };
+        let task = source_task();
+        let off = agent_run_for(&settings, &task, "{}", false).unwrap();
+        let at = off.args.iter().position(|a| a == "--tools").unwrap();
+        assert_eq!(off.args[at + 1], "", "no tools without the user's yes");
+        assert!(!off.args.contains(&"--allowedTools".to_string()));
+        let on = agent_run_for(&settings, &task, "{}", true).unwrap();
+        let at = on.args.iter().position(|a| a == "--tools").unwrap();
+        assert_eq!(on.args[at + 1], "WebSearch,WebFetch");
+        let at = on.args.iter().position(|a| a == "--allowedTools").unwrap();
+        assert_eq!(on.args[at + 1], "WebSearch,WebFetch");
+        for kept in ["--restricted", "--strict-mcp-config", "dontAsk"] {
+            assert!(on.args.iter().any(|a| a == kept), "{kept}");
+        }
+        assert!(on.args.iter().any(|a| a == SOURCE_PROMPT));
+        // The translation never gets tools.
+        let t = agent_run(&settings, "x").unwrap();
+        let at = t.args.iter().position(|a| a == "--tools").unwrap();
+        assert_eq!(t.args[at + 1], "");
+        // Only Claude Code can be given web search on its own here.
+        assert!(can_search_web(Provider::ClaudeCode));
+        assert!(!can_search_web(Provider::Anthropic));
+        assert!(!can_search_web(Provider::Opencode));
+        // An API request carries the task's own prompt and shape.
+        let api = Settings {
+            provider: Provider::Openai,
+            ..settings.clone()
+        };
+        let (_, body) = request_for(&api, &task, "{}");
+        assert_eq!(
+            body["response_format"]["json_schema"]["name"],
+            "gimbal_deb_source"
+        );
+    }
+
+    #[test]
+    fn source_answers_become_sources() {
+        use crate::deb_update::Source;
+        let a = source_answer(&json!({"kind":"apt","url":"https://packagecloud.io/slacktechnologies/slack/debian/","dist":"jessie","component":"main","asset":"","why":"Slack's install page lists it."})).unwrap();
+        assert!(matches!(a.source, Some(Source::Apt(ref s)) if s.dist == "jessie"));
+        assert_eq!(a.why, "Slack's install page lists it.");
+        let g = source_answer(&json!({"kind":"github","url":"https://github.com/rustdesk/rustdesk","dist":"","component":"","asset":"rustdesk-*-x86_64.deb","why":"x"})).unwrap();
+        assert!(
+            matches!(g.source, Some(Source::GitHub(ref s)) if s.asset == "rustdesk-*-x86_64.deb")
+        );
+        let n = source_answer(
+            &json!({"kind":"none","url":"","dist":"","component":"","asset":"","why":"Not sure."}),
+        )
+        .unwrap();
+        assert_eq!(n.source, None);
+        assert!(source_answer(&json!({"kind":"apt","url":"http://x","dist":"a","component":"b","asset":"","why":""})).is_err());
+        // Any provider's reply form.
+        let v = parse_value(Provider::ClaudeCode, r#"{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"kind":"none","url":"","dist":"","component":"","asset":"","why":"x"}}"#).unwrap();
+        assert_eq!(v["kind"], "none");
+        let v = parse_value(
+            Provider::Openai,
+            r#"{"choices":[{"message":{"content":"{\"kind\":\"none\",\"why\":\"y\"}"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(v["why"], "y");
+    }
+
     use super::*;
 
     #[test]
@@ -1006,6 +1295,7 @@ mod tests {
             model: "qwen3".into(),
             endpoint: "http://127.0.0.1:11434/v1/".into(),
             thinking: Thinking::Off,
+            web: false,
         };
         assert_eq!(local.url(), "http://127.0.0.1:11434/v1/chat/completions");
         assert!(local.is_local());

@@ -52,6 +52,9 @@ pub struct AssistantPage {
     pub key_state: adw::ActionRow,
     pub forget: gtk::Button,
     pub privacy: gtk::Label,
+    /// "Let the assistant search the web" (P5d, U10): the saved "Always
+    /// allow". Shown for providers that can.
+    pub web: adw::SwitchRow,
     pub source: Source,
 }
 
@@ -80,6 +83,7 @@ impl AssistantPage {
                 .get(self.thinking.selected() as usize)
                 .copied()
                 .unwrap_or_default(),
+            web: self.web.is_active(),
         }
     }
 }
@@ -87,8 +91,8 @@ impl AssistantPage {
 pub fn build(source: Source) -> Rc<AssistantPage> {
     let saved = asst::load_settings(&source.assistant_settings());
     let enabled = adw::SwitchRow::builder()
-        .title("Use an assistant for install commands")
-        .subtitle("When Gimbal can't translate a line of an install script, an AI model suggests what to do. Gimbal checks every suggestion, and you choose which to use.")
+        .title("Use an assistant")
+        .subtitle("An AI model suggests what to do with install-script lines Gimbal can't translate, and where an imported app publishes its updates. Gimbal checks every suggestion, and you choose which to use.")
         .active(saved.enabled)
         .build();
     let labels: Vec<&str> = Provider::ALL.iter().map(|p| p.label()).collect();
@@ -152,6 +156,12 @@ pub fn build(source: Source) -> Rc<AssistantPage> {
     group.add(&key);
     group.add(&key_state);
     group.add(&privacy);
+    let web = adw::SwitchRow::builder()
+        .title("Let the assistant search the web")
+        .subtitle("Without asking each time. It can search and read web pages, nothing else: no files, no programs. Off, it asks first, or answers from what it learned in training.")
+        .active(saved.web)
+        .build();
+    group.add(&web);
     let root = adw::PreferencesPage::new();
     root.add(&group);
 
@@ -166,6 +176,7 @@ pub fn build(source: Source) -> Rc<AssistantPage> {
         key_state,
         forget,
         privacy,
+        web,
         source,
     });
     // A new provider starts from its own default model.
@@ -179,6 +190,8 @@ pub fn build(source: Source) -> Rc<AssistantPage> {
     });
     let p = page.clone();
     page.enabled.connect_active_notify(move |_| changed(&p));
+    let p = page.clone();
+    page.web.connect_active_notify(move |_| changed(&p));
     let p = page.clone();
     page.thinking.connect_selected_notify(move |_| changed(&p));
     let p = page.clone();
@@ -228,6 +241,8 @@ fn refresh(page: &Rc<AssistantPage>) {
     page.key.set_visible(provider.takes_key());
     page.key_state.set_visible(provider.takes_key());
     page.thinking.set_visible(provider.has_thinking());
+    page.web
+        .set_visible(gm_core::assistant::can_search_web(provider));
     page.model.set_title(match provider {
         Provider::ClaudeCode => "Model, such as sonnet (blank: Claude Code's own choice)",
         Provider::Opencode => "Model as provider/model (blank: OpenCode's own choice)",

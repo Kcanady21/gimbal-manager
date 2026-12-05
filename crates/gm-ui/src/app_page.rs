@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gm_core::catalog::{Block, Span};
-use gm_core::page::{self as model, Button, Kind, KindRow, Page, State};
+use gm_core::page::{self as model, Button, DebCheck, Kind, KindRow, Page, State};
 use gm_core::search::{App, Category, Have, Installed};
 
 use crate::apps_page::{self, AppsPage, Job, Source};
@@ -238,6 +238,31 @@ fn appimage_versions(page: &AppsPage) -> std::collections::BTreeMap<String, Stri
         .collect()
 }
 
+/// What the page shows about each imported `.deb`'s updates (P5d): where
+/// it's checked (known even before the first check) and what was found.
+fn deb_infos(page: &AppsPage) -> std::collections::BTreeMap<String, model::DebInfo> {
+    let hand_list = page.source.index().deb_updates;
+    let saved = gm_system::deb_update::read_sources(&page.source.deb_sources());
+    let checks = page.deb_checks.borrow();
+    page.apps
+        .borrow()
+        .debs
+        .iter()
+        .map(|d| {
+            let q = gm_core::deb_update::query(d, &hand_list, &saved);
+            let info = model::DebInfo {
+                source: q.as_ref().map(|q| q.source.describe()),
+                weekly: q.as_ref().is_some_and(|q| q.source.is_fixed()),
+                available: checks
+                    .get(&d.id)
+                    .and_then(|c| c.available.as_ref())
+                    .map(|a| a.version.clone()),
+            };
+            (d.id.clone(), info)
+        })
+        .collect()
+}
+
 fn build_model(page: &AppsPage, ap: &AppPage) -> Page {
     let mut app = ap.app.borrow().clone();
     if let Some(index) = page.search.index.borrow().clone() {
@@ -246,6 +271,7 @@ fn build_model(page: &AppsPage, ap: &AppPage) -> Page {
     }
     let flatpak = crate::flatpak_ui::pending_updates(page);
     let appimage = appimage_versions(page);
+    let deb = deb_infos(page);
     with_have(page, |have| {
         model::build(
             &app,
@@ -253,6 +279,7 @@ fn build_model(page: &AppsPage, ap: &AppPage) -> Page {
             &model::Updates {
                 flatpak: &flatpak,
                 appimage: &appimage,
+                deb: &deb,
             },
         )
     })
@@ -365,8 +392,11 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
             });
             row.add_suffix(&b);
         }
+        if k.kind == Kind::Deb {
+            deb_buttons(page, ap, m, k, &row);
+        }
         if let State::UpdateAvailable(v) = &k.state
-            && matches!(k.kind, Kind::Flatpak | Kind::AppImage)
+            && matches!(k.kind, Kind::Flatpak | Kind::AppImage | Kind::Deb)
         {
             let b = button("Update", format!("update-{name}"), true);
             let (p, k2, v, app_name) = (page.clone(), k.clone(), v.clone(), m.name.clone());
@@ -615,6 +645,17 @@ fn update(page: &Rc<AppsPage>, k: &KindRow, version: &str, name: &str) {
                 );
             }
         }
+        Kind::Deb => {
+            let available = page
+                .deb_checks
+                .borrow()
+                .get(&k.id)
+                .and_then(|c| c.available.clone());
+            if let Some(available) = available {
+                let job = apps_page::update_deb_job(page, &k.id, name, available);
+                apps_page::run(page, job);
+            }
+        }
         Kind::AppImage => {
             let available = page
                 .updates
@@ -652,6 +693,364 @@ fn remove(page: &Rc<AppsPage>, k: &KindRow, name: &str) {
         Kind::Translated => apps_page::confirm_remove(page, &k.id, &format!("Packages for {name}")),
         _ => apps_page::confirm_remove(page, &k.id, name),
     }
+}
+
+// ---- Where a .deb is checked for updates (P5d, U3, U6, U10) -------------
+
+/// The `.deb` row's own buttons, added right to left like the others:
+/// "Check now" for a weekly app; "Set where to check…" and "Ask the
+/// assistant" when Gimbal doesn't know; "Forget" for a source the user set.
+fn deb_buttons(
+    page: &Rc<AppsPage>,
+    ap: &Rc<AppPage>,
+    m: &Page,
+    k: &KindRow,
+    row: &adw::ExpanderRow,
+) {
+    let Some(deb) = page.apps.borrow().deb(&k.id).cloned() else {
+        return;
+    };
+    let saved = gm_system::deb_update::read_sources(&page.source.deb_sources());
+    if saved.contains_key(&k.id) && !page.source.index().deb_updates.contains_key(&k.id) {
+        let b = button("Forget source", "forget-deb-source".into(), false);
+        let (p, id) = (page.clone(), k.id.clone());
+        b.connect_clicked(move |_| {
+            let _ = gm_system::deb_update::forget_source(&p.source.deb_sources(), &id);
+            apps_page::check_updates(&p, true);
+            redraw(&p);
+        });
+        row.add_suffix(&b);
+    }
+    match &k.deb_check {
+        DebCheck::Weekly(_) => {
+            if k.state == State::Installed {
+                let b = button("Check now", "check-deb-now".into(), false);
+                let url =
+                    gm_core::deb_update::query(&deb, &page.source.index().deb_updates, &saved)
+                        .and_then(|q| match q.source {
+                            gm_core::deb_update::Source::Fixed(u) => Some(u),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                let (p, name, id, installed) = (
+                    page.clone(),
+                    m.name.clone(),
+                    k.id.clone(),
+                    deb.version.clone(),
+                );
+                b.connect_clicked(move |_| {
+                    apps_page::run(
+                        &p,
+                        Job::CheckDebNow {
+                            id: id.clone(),
+                            name: name.clone(),
+                            installed: installed.clone(),
+                            url: url.clone(),
+                        },
+                    )
+                });
+                row.add_suffix(&b);
+            }
+        }
+        DebCheck::Unknown => {
+            let settings = gm_system::assistant::load_settings(&page.source.assistant_settings());
+            if settings.enabled {
+                let b = button("Ask the assistant", "ask-deb-source".into(), false);
+                let (p, a, d, name) = (page.clone(), ap.clone(), deb.clone(), m.name.clone());
+                b.connect_clicked(move |_| ask_assistant(&p, &a, &d, &name));
+                row.add_suffix(&b);
+            }
+            let b = button("Set where to check…", "set-deb-source".into(), false);
+            let (p, d, name) = (page.clone(), deb.clone(), m.name.clone());
+            b.connect_clicked(move |_| {
+                source_dialog(&p, &d, &name, "");
+            });
+            row.add_suffix(&b);
+        }
+        DebCheck::Known(_) | DebCheck::NotDeb => {}
+    }
+}
+
+/// The open "Where does NAME publish updates?" dialog, for the tests.
+pub struct SourceForm {
+    pub dialog: adw::AlertDialog,
+    pub entry: adw::EntryRow,
+    pub check: gtk::Button,
+    pub status: gtk::Label,
+    /// The checked source, ready to save.
+    pub verified: RefCell<Option<gm_core::deb_update::Source>>,
+}
+
+/// A source as text the dialog's field takes back (`parse_source`).
+fn source_text(s: &gm_core::deb_update::Source) -> String {
+    use gm_core::deb_update::Source;
+    match s {
+        Source::Apt(a) if a.component.is_empty() => format!("deb {}/ {}/", a.repo, a.dist),
+        Source::Apt(a) => format!("deb {} {} {}", a.repo, a.dist, a.component),
+        Source::GitHub(g) => format!("https://github.com/{}", g.repo),
+        Source::VsCode(p) => {
+            format!("https://update.code.visualstudio.com/api/update/{p}/stable/latest")
+        }
+        Source::Latest(u) | Source::Fixed(u) => u.clone(),
+    }
+}
+
+/// "Set where to check…" (U3): the link or apt line, checked for real
+/// before Save.
+pub fn source_dialog(
+    page: &Rc<AppsPage>,
+    deb: &gm_core::apps::DebApp,
+    name: &str,
+    text: &str,
+) -> Rc<SourceForm> {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Where does {name} publish updates?"))
+        .body("Paste what the developer's site shows: a GitHub link, the apt line (deb https://… stable main), or the download link. Gimbal checks it before saving it.")
+        .default_response("save")
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    let entry = adw::EntryRow::builder()
+        .title("Link or apt line")
+        .text(text)
+        .build();
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.append(&entry);
+    let check = gtk::Button::builder()
+        .label("Check")
+        .halign(gtk::Align::Start)
+        .build();
+    check.set_widget_name("check-deb-source");
+    let status = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .visible(false)
+        .build();
+    status.add_css_class("caption");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.append(&list);
+    content.append(&check);
+    content.append(&status);
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("save", "Save");
+    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("save", false);
+    let form = Rc::new(SourceForm {
+        dialog: dialog.clone(),
+        entry,
+        check,
+        status,
+        verified: RefCell::default(),
+    });
+    let f = form.clone();
+    form.entry.connect_changed(move |_| {
+        f.verified.replace(None);
+        f.dialog.set_response_enabled("save", false);
+    });
+    let (p, f, d, n) = (page.clone(), form.clone(), deb.clone(), name.to_string());
+    form.check
+        .connect_clicked(move |_| verify(&p, &f, &d, &n, ""));
+    let (p, f, id) = (page.clone(), form.clone(), deb.id.clone());
+    dialog.connect_response(None, move |_, response| {
+        p.source_form.replace(None);
+        if response != "save" {
+            return;
+        }
+        let Some(source) = f.verified.borrow().clone() else {
+            return;
+        };
+        match gm_system::deb_update::save_source(&p.source.deb_sources(), &id, &source) {
+            Ok(()) => {
+                apps_page::check_updates(&p, true);
+                redraw(&p);
+            }
+            Err(e) => apps_page::set_note(&p, &e, true),
+        }
+    });
+    page.source_form.replace(Some(form.clone()));
+    apps_page::present(page, &dialog);
+    form
+}
+
+/// Checks the field's source against the real web (the tests' stand-in in
+/// a fake), and says what it found. `said` comes first in the result (the
+/// assistant's reason and note).
+fn verify(
+    page: &Rc<AppsPage>,
+    form: &Rc<SourceForm>,
+    deb: &gm_core::apps::DebApp,
+    name: &str,
+    said: &str,
+) {
+    let show = |text: &str, css: &str| {
+        form.status.set_label(text);
+        form.status.set_visible(true);
+        for c in ["error", "dim-label", "success"] {
+            form.status.remove_css_class(c);
+        }
+        form.status.add_css_class(css);
+    };
+    let parsed = match gm_core::deb_update::parse_source(&form.entry.text()) {
+        Ok(s) => s,
+        Err(e) => {
+            show(&format!("{said}{e}"), "error");
+            return;
+        }
+    };
+    show(&format!("{said}Checking…"), "dim-label");
+    form.check.set_sensitive(false);
+    let (source, d, n) = (page.source.clone(), deb.clone(), name.to_string());
+    let (f, said) = (form.clone(), said.to_string());
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || match &source {
+            Source::System => gm_system::deb_update::verify_source(
+                parsed,
+                &d,
+                &n,
+                &gm_system::appimage_update::fetch,
+                &gm_system::deb_update::redirect,
+            ),
+            Source::Fake(dir) => {
+                let (fetch, redirect) = apps_page::fake_web(dir);
+                gm_system::deb_update::verify_source(parsed, &d, &n, &fetch, &redirect)
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err("The check stopped.".into()));
+        f.check.set_sensitive(true);
+        let set = |text: String, css: &str| {
+            f.status.set_label(&text);
+            f.status.set_visible(true);
+            for c in ["error", "dim-label", "success"] {
+                f.status.remove_css_class(c);
+            }
+            f.status.add_css_class(css);
+        };
+        match result {
+            Ok((s, Some(found))) => {
+                set(
+                    format!("{said}Found version {} at {}.", found.version, s.describe()),
+                    "success",
+                );
+                f.verified.replace(Some(s));
+                f.dialog.set_response_enabled("save", true);
+            }
+            Ok((s, None)) => {
+                set(
+                    format!(
+                        "{said}This link doesn't say which version it is, so Gimbal will check it once a week by downloading it, and you can check it any time with Check now."
+                    ),
+                    "success",
+                );
+                f.verified.replace(Some(s));
+                f.dialog.set_response_enabled("save", true);
+            }
+            Err(e) => set(format!("{said}{e}"), "error"),
+        }
+    });
+}
+
+/// U10: may the assistant search the web for this? `then` gets whether it
+/// may. "Always allow" is saved; providers that can't search never ask.
+pub fn web_question(page: &Rc<AppsPage>, name: &str, then: impl Fn(bool) + 'static) {
+    let path = page.source.assistant_settings();
+    let settings = gm_system::assistant::load_settings(&path);
+    if !gm_core::assistant::can_search_web(settings.provider) {
+        then(false);
+        return;
+    }
+    if settings.web {
+        then(true);
+        return;
+    }
+    let dialog = adw::AlertDialog::builder()
+        .heading("Let the assistant search the web?")
+        .body(format!("To find where {name} publishes its updates, the assistant can search the web and read the pages it finds. It can't open your files or run programs. Without the web it answers from what it learned in training, which may be out of date and is less likely to be right."))
+        .default_response("once")
+        .close_response("decline")
+        .build();
+    dialog.add_response("decline", "Decline");
+    dialog.add_response("once", "Allow this time");
+    dialog.add_response("always", "Always allow");
+    dialog.set_response_appearance("once", adw::ResponseAppearance::Suggested);
+    let p = page.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.web_dialog.replace(None);
+        if response == "always" {
+            let mut s = gm_system::assistant::load_settings(&path);
+            s.web = true;
+            let _ = gm_system::assistant::save_settings(&path, &s);
+        }
+        then(response == "once" || response == "always");
+    });
+    page.web_dialog.replace(Some(dialog.clone()));
+    apps_page::present(page, &dialog);
+}
+
+/// "Ask the assistant" (U3, U10): its suggestion goes into the source
+/// dialog and is checked like a typed one.
+fn ask_assistant(page: &Rc<AppsPage>, _ap: &Rc<AppPage>, deb: &gm_core::apps::DebApp, name: &str) {
+    let (p, d, n) = (page.clone(), deb.clone(), name.to_string());
+    web_question(page, name, move |web| {
+        let form = source_dialog(&p, &d, &n, "");
+        form.status.set_label("Asking the assistant…");
+        form.status.set_visible(true);
+        form.check.set_sensitive(false);
+        let (p, d, n) = (p.clone(), d.clone(), n.clone());
+        glib::spawn_future_local(async move {
+            let settings = gm_system::assistant::load_settings(&p.source.assistant_settings());
+            let message = gm_core::assistant::source_message(&d, &n);
+            let answer = match &p.source {
+                Source::System => {
+                    let key = p.source.keyring().load(settings.provider).await;
+                    gm_system::assistant::ask_value(
+                        &settings,
+                        key.as_deref(),
+                        &gm_core::assistant::source_task(),
+                        &message,
+                        &p.source.places().cache,
+                        web,
+                    )
+                    .await
+                }
+                Source::Fake(dir) => {
+                    let _ = std::fs::write(
+                        dir.join("assistant-fake/last-source-request.txt"),
+                        format!("web={web}\n{message}"),
+                    );
+                    std::fs::read_to_string(dir.join("assistant-fake/source.json"))
+                        .map_err(|e| e.to_string())
+                        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+                }
+            };
+            form.check.set_sensitive(true);
+            let parsed = answer.and_then(|v| gm_core::assistant::source_answer(&v));
+            let note = if web {
+                String::new()
+            } else {
+                "From the assistant's training, not the web: it may be out of date. ".into()
+            };
+            match parsed {
+                Ok(a) => match a.source {
+                    Some(s) => {
+                        form.entry.set_text(&source_text(&s));
+                        let said = format!("The assistant suggests this: {} {note}", a.why);
+                        verify(&p, &form, &d, &n, &said);
+                    }
+                    None => {
+                        form.status.set_label(&format!(
+                            "The assistant doesn't know where {n} publishes updates. {note}{}",
+                            a.why
+                        ));
+                    }
+                },
+                Err(e) => form.status.set_label(&e),
+            }
+        });
+    });
 }
 
 // ---- Open (G7) -----------------------------------------------------------

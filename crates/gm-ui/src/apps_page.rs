@@ -36,6 +36,22 @@ impl Source {
         }
     }
 
+    /// Sources the user set for `.deb` updates (P5d, U3).
+    pub(crate) fn deb_sources(&self) -> PathBuf {
+        match self {
+            Source::System => gm_system::deb_update::sources_path(),
+            Source::Fake(dir) => dir.join("deb-sources.json"),
+        }
+    }
+
+    /// The `.deb` checks' cache.
+    pub(crate) fn deb_cache(&self) -> PathBuf {
+        match self {
+            Source::System => gm_system::deb_update::cache_path(),
+            Source::Fake(dir) => dir.join("deb-updates.json"),
+        }
+    }
+
     pub(crate) fn index(&self) -> Index {
         let path = match self {
             Source::System => PathBuf::from(nixindex::PATH),
@@ -113,6 +129,8 @@ pub struct AppsPage {
     /// The AppImages' last update checks, by id.
     pub updates:
         RefCell<std::collections::BTreeMap<String, gm_system::appimage_update::UpdateCheck>>,
+    /// The imported `.deb`s' last update checks, by id (P5d).
+    pub deb_checks: RefCell<std::collections::BTreeMap<String, gm_system::deb_update::DebCheck>>,
     pub checking: std::cell::Cell<bool>,
     pub from_command: gtk::Button,
     pub command: RefCell<Option<Rc<CommandForm>>>,
@@ -165,6 +183,9 @@ pub struct AppsPage {
     pub category_page: RefCell<Option<Rc<crate::app_page::CategoryPage>>>,
     /// The open "Switch to …?" (G8), for the tests.
     pub switch_dialog: RefCell<Option<adw::AlertDialog>>,
+    /// P5d: the open "Where does … publish updates?" and the web question.
+    pub source_form: RefCell<Option<Rc<crate::app_page::SourceForm>>>,
+    pub web_dialog: RefCell<Option<adw::AlertDialog>>,
 }
 
 pub fn build(source: Source) -> Rc<AppsPage> {
@@ -289,6 +310,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         install_appimage,
         check_updates,
         updates: RefCell::default(),
+        deb_checks: RefCell::default(),
         checking: std::cell::Cell::new(false),
         from_command,
         command: RefCell::default(),
@@ -327,6 +349,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         app_page: RefCell::default(),
         category_page: RefCell::default(),
         switch_dialog: RefCell::default(),
+        source_form: RefCell::default(),
+        web_dialog: RefCell::default(),
     });
     let weak = Rc::downgrade(&page);
     page.nav.connect_popped(move |_, popped| {
@@ -394,21 +418,23 @@ pub fn refresh(page: &Rc<AppsPage>) {
 pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
     use gm_system::appimage_update as u;
     let apps = page.apps.borrow().appimages.clone();
+    let debs = page.apps.borrow().debs.clone();
     let any_flatpak = !page.flatpaks.borrow().is_empty();
     page.check_updates
-        .set_visible(!apps.is_empty() || any_flatpak);
-    if (apps.is_empty() && !any_flatpak) || page.checking.get() {
+        .set_visible(!apps.is_empty() || any_flatpak || !debs.is_empty());
+    if (apps.is_empty() && !any_flatpak && debs.is_empty()) || page.checking.get() {
         return;
     }
     page.checking.set(true);
     page.check_updates.set_sensitive(false);
     let source = page.source.clone();
     let flatpak = page.flatpak.clone();
+    let hand_list = page.source.index().deb_updates;
     let p = page.clone();
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(move || {
-            let checks = match source {
-                Source::Fake(dir) => fake_checks(&dir, &apps),
+            let checks = match &source {
+                Source::Fake(dir) => fake_checks(dir, &apps),
                 Source::System if apps.is_empty() => Checks::new(),
                 Source::System => {
                     let path = u::cache_path();
@@ -422,16 +448,17 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
                     checks
                 }
             };
+            let deb_checks = check_debs(&source, &debs, &hand_list, force);
             let flatpaks = if any_flatpak {
                 crate::flatpak_ui::read_updates(&flatpak, force)
             } else {
                 Some(Vec::new())
             };
-            (checks, flatpaks)
+            (checks, deb_checks, flatpaks)
         })
         .await
         .unwrap_or_default();
-        let (checks, flatpaks) = result;
+        let (checks, deb_checks, flatpaks) = result;
         p.checking.set(false);
         p.check_updates.set_sensitive(true);
         if let Some(f) = flatpaks {
@@ -439,6 +466,10 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
         }
         if force {
             let n = checks.values().filter(|c| c.available.is_some()).count()
+                + deb_checks
+                    .values()
+                    .filter(|c| c.available.is_some())
+                    .count()
                 + crate::flatpak_ui::pending_updates(&p).len();
             let text = match n {
                 0 => "Your apps are up to date.".to_string(),
@@ -448,8 +479,78 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
             set_note(&p, &text, false);
         }
         p.updates.replace(checks);
+        p.deb_checks.replace(deb_checks);
         draw(&p);
     });
+}
+
+type DebChecks = std::collections::BTreeMap<String, gm_system::deb_update::DebCheck>;
+
+/// The `.deb` checks (P5d), blocking. The tests' stand-in answers from
+/// `web.json` (URL -> body) and `redirects.json` (URL -> final URL) in its
+/// folder, through the same code.
+pub(crate) fn check_debs(
+    source: &Source,
+    debs: &[DebApp],
+    hand_list: &std::collections::BTreeMap<String, gm_core::deb_update::SourceEntry>,
+    force: bool,
+) -> DebChecks {
+    use gm_system::deb_update as d;
+    if debs.is_empty() {
+        return DebChecks::new();
+    }
+    let path = source.deb_cache();
+    let saved = d::read_sources(&source.deb_sources());
+    let cached = d::read_cache(&path);
+    let checks = match source {
+        Source::System => d::check_all(
+            debs,
+            hand_list,
+            &saved,
+            &cached,
+            force,
+            &gm_system::appimage_update::fetch,
+            &d::redirect,
+        ),
+        Source::Fake(dir) => {
+            let (fetch, redirect) = fake_web(dir);
+            d::check_all(debs, hand_list, &saved, &cached, force, &fetch, &redirect)
+        }
+    };
+    d::write_cache(&path, &checks);
+    checks
+}
+
+/// The tests' web: `web.json` (URL -> body) and `redirects.json` (URL ->
+/// where it ends).
+#[allow(clippy::type_complexity)]
+pub(crate) fn fake_web(
+    dir: &Path,
+) -> (
+    impl Fn(&str, Option<&str>) -> Result<String, String> + use<>,
+    impl Fn(&str) -> Result<String, String> + use<>,
+) {
+    let read = |name: &str| -> std::collections::BTreeMap<String, String> {
+        std::fs::read_to_string(dir.join(name))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    };
+    let web = read("web.json");
+    let redirects = read("redirects.json");
+    (
+        move |url: &str, _: Option<&str>| {
+            web.get(url)
+                .cloned()
+                .ok_or_else(|| "The update source wasn't found.".to_string())
+        },
+        move |url: &str| {
+            Ok(redirects
+                .get(url)
+                .cloned()
+                .unwrap_or_else(|| url.to_string()))
+        },
+    )
 }
 
 type Checks = std::collections::BTreeMap<String, gm_system::appimage_update::UpdateCheck>;
@@ -631,18 +732,69 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         gm_core::apps::Mode::Patch => "",
         gm_core::apps::Mode::Fhs => " · compatibility mode",
     };
+    let available = page
+        .deb_checks
+        .borrow()
+        .get(&d.id)
+        .and_then(|c| c.available.clone())
+        .filter(|a| gm_core::debver::is_newer(&a.version, &d.version));
+    let mut subtitle = format!(
+        "{} · from {} · .deb{mode}",
+        d.version,
+        publisher(&d.maintainer)
+    );
+    if let Some(a) = &available {
+        subtitle.push_str(&format!(" · Update available: version {}", a.version));
+    }
     let row = adw::ActionRow::builder()
         .title(title)
-        .subtitle(format!(
-            "{} · from {} · .deb{mode}",
-            d.version,
-            publisher(&d.maintainer)
-        ))
+        .subtitle(subtitle)
         .use_markup(false)
         .build();
     row.add_prefix(&gtk::Image::from_icon_name("package-x-generic-symbolic"));
+    if let Some(a) = available {
+        let button = gtk::Button::builder()
+            .label("Update")
+            .valign(gtk::Align::Center)
+            .build();
+        button.add_css_class("suggested-action");
+        button.set_widget_name(&format!("update-{}", d.id));
+        let p = page.clone();
+        let job = update_deb_job(page, &d.id, title, a);
+        button.connect_clicked(move |_| run(&p, job.clone()));
+        row.add_suffix(&button);
+    }
     row.add_suffix(&remove_button(page, &d.id, title));
     row
+}
+
+/// The job that updates an imported `.deb` (P5d), with the weekly run's
+/// download when it has one.
+pub(crate) fn update_deb_job(
+    page: &AppsPage,
+    id: &str,
+    name: &str,
+    available: gm_core::appimage_update::Available,
+) -> Job {
+    let downloaded = page
+        .deb_checks
+        .borrow()
+        .get(id)
+        .and_then(|c| c.downloaded.clone())
+        .filter(|p| p.is_file());
+    let installed = page
+        .apps
+        .borrow()
+        .deb(id)
+        .map(|d| d.version.clone())
+        .unwrap_or_default();
+    Job::UpdateDeb {
+        id: id.to_string(),
+        name: name.to_string(),
+        installed,
+        available,
+        downloaded,
+    }
 }
 
 fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
@@ -1288,6 +1440,24 @@ pub enum Job {
         name: String,
         delete_data: bool,
     },
+    /// A newer version of an imported `.deb` (P5d): downloaded as the user
+    /// (or the weekly run's download), checked, then installed like a new
+    /// file. The download is deleted after, never trashed.
+    UpdateDeb {
+        id: String,
+        name: String,
+        installed: String,
+        available: gm_core::appimage_update::Available,
+        downloaded: Option<PathBuf>,
+    },
+    /// "Check now" for a `.deb` whose link never names its version (U6):
+    /// download, read, install only if newer.
+    CheckDebNow {
+        id: String,
+        name: String,
+        installed: String,
+        url: String,
+    },
 }
 
 impl Job {
@@ -1309,6 +1479,10 @@ impl Job {
             Job::UpdateFlatpak { app: None, .. } => "Updating your Flatpaks".into(),
             Job::UpdateFlatpak { name, .. } => format!("Updating {name}"),
             Job::RemoveFlatpak { name, .. } => format!("Removing {name}"),
+            Job::UpdateDeb {
+                name, available, ..
+            } => format!("Updating {name} to version {}", available.version),
+            Job::CheckDebNow { name, .. } => format!("Getting the latest {name}"),
         }
     }
 
@@ -1352,6 +1526,14 @@ impl Job {
                 Some(format!("{name} is updated to version {version}."))
             }
             Job::RemoveFlatpak { name, .. } => Some(format!("{name} is removed.")),
+            Job::UpdateDeb {
+                name, available, ..
+            } => Some(format!(
+                "{name} is updated to version {}.",
+                available.version
+            )),
+            // Updated, or already the latest: the outcome says which.
+            Job::CheckDebNow { .. } => None,
         }
     }
 }
@@ -1632,7 +1814,164 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::InstallFlatpak { .. } | Job::UpdateFlatpak { .. } | Job::RemoveFlatpak { .. } => {
             Err("Flatpak changes don't go through gimbald.".into())
         }
+        Job::UpdateDeb {
+            id,
+            name,
+            installed,
+            available,
+            downloaded,
+        } => {
+            update_deb(
+                &client,
+                id,
+                name,
+                installed,
+                available,
+                downloaded.as_deref(),
+                on,
+            )
+            .await
+        }
+        Job::CheckDebNow {
+            id,
+            name,
+            installed,
+            url,
+        } => check_deb_now(&client, id, name, installed, url, on).await,
     }
+}
+
+/// The downloads folder (as the user).
+fn downloads_dir() -> PathBuf {
+    glib::user_cache_dir()
+        .join("gimbal-manager")
+        .join("downloads")
+}
+
+/// Checks a downloaded `.deb` is the update it should be (U7): this
+/// package, for amd64, newer than what's installed. Blocking.
+fn check_download(file: &Path, id: &str, installed: &str) -> Result<String, String> {
+    let preview = gm_system::inspect_deb(file, "dpkg-deb")?;
+    let c = &preview.control;
+    if c.package != id {
+        return Err(format!(
+            "The download wasn't what Gimbal expected (it's {}, not {id}), so nothing was installed.",
+            c.package
+        ));
+    }
+    if !matches!(c.architecture.as_str(), "amd64" | "all") {
+        return Err(format!(
+            "The download wasn't what Gimbal expected (it's for {}), so nothing was installed.",
+            c.architecture
+        ));
+    }
+    if !gm_core::debver::is_newer(&c.version, installed) {
+        return Err(format!(
+            "The download wasn't what Gimbal expected (version {} isn't newer than {installed}), so nothing was installed.",
+            c.version
+        ));
+    }
+    Ok(c.version.clone())
+}
+
+/// P5d, U1/U7: download (unless the weekly run did), check, install through
+/// gimbald, delete the file.
+async fn update_deb(
+    client: &gm_system::Client,
+    id: &str,
+    name: &str,
+    installed: &str,
+    available: &gm_core::appimage_update::Available,
+    downloaded: Option<&Path>,
+    mut on: impl FnMut(Event),
+) -> Result<Outcome, String> {
+    let file = match downloaded.filter(|p| p.is_file()) {
+        Some(f) => {
+            on(Event::Log(format!(
+                "Using the file downloaded earlier: {}",
+                f.display()
+            )));
+            f.to_path_buf()
+        }
+        None => {
+            let stage = format!("Downloading {name} {}", available.version);
+            on(Event::Progress(0.0, stage.clone()));
+            on(Event::Log(format!("Downloading {}", available.url)));
+            gm_system::appimage_update::download(available, &downloads_dir(), |f| {
+                on(Event::Progress(f * 0.5, stage.clone()))
+            })
+            .await?
+        }
+    };
+    let checked = {
+        let (f, id, installed) = (file.clone(), id.to_string(), installed.to_string());
+        gio::spawn_blocking(move || check_download(&f, &id, &installed))
+            .await
+            .unwrap_or_else(|_| Err("Reading the download failed.".into()))
+    };
+    let result = match checked {
+        Err(e) => Err(e),
+        Ok(version) => {
+            on(Event::Log(format!("Downloaded {id} {version} (checked)")));
+            client
+                .install_deb(&file, &available.url, on)
+                .await
+                .map(|o| Outcome {
+                    message: if o.ok {
+                        format!("{name} is updated to version {version}.")
+                    } else {
+                        o.message
+                    },
+                    ..o
+                })
+        }
+    };
+    // Gimbal's own cache file: deleted, not trashed.
+    let _ = std::fs::remove_file(&file);
+    result
+}
+
+/// U6's "Check now": download, read the version, install only if newer.
+async fn check_deb_now(
+    client: &gm_system::Client,
+    id: &str,
+    name: &str,
+    installed: &str,
+    url: &str,
+    mut on: impl FnMut(Event),
+) -> Result<Outcome, String> {
+    let app = DebApp {
+        id: id.to_string(),
+        version: installed.to_string(),
+        ..DebApp::default()
+    };
+    let stage = format!("Downloading the latest {name}");
+    on(Event::Progress(0.0, stage.clone()));
+    on(Event::Log(format!("Downloading {url}")));
+    let (found, file) =
+        gm_system::deb_update::download_check(&app, url, &downloads_dir(), "dpkg-deb", |f| {
+            on(Event::Progress(f * 0.5, stage.clone()))
+        })
+        .await?;
+    let Some(file) = file else {
+        return Ok(Outcome {
+            ok: true,
+            message: format!(
+                "You already have the latest version of {name} ({}).",
+                found.version
+            ),
+        });
+    };
+    let result = client.install_deb(&file, url, on).await.map(|o| Outcome {
+        message: if o.ok {
+            format!("{name} is updated to version {}.", found.version)
+        } else {
+            o.message
+        },
+        ..o
+    });
+    let _ = std::fs::remove_file(&file);
+    result
 }
 
 /// Downloads an update (as the user, into the cache), checks it's the same
@@ -1815,6 +2154,74 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
             Outcome {
                 ok: false,
                 message: "Flatpak changes don't go through gimbald.".into(),
+            }
+        }
+        // The stand-in "downloads": a file name with "wrong" in it is
+        // another package; `latest/<id>` holds what "Check now" finds.
+        Job::UpdateDeb {
+            id,
+            name,
+            available,
+            downloaded,
+            ..
+        } => {
+            let _ = append_line(
+                &dir.join("deb-jobs.log"),
+                &format!("update {id} {}", available.version),
+            );
+            if let Some(f) = downloaded {
+                // As on the system: the weekly download is deleted.
+                let _ = std::fs::remove_file(f);
+            }
+            match apps.deb(id).cloned() {
+                _ if available.file_name.contains("wrong") => Outcome {
+                    ok: false,
+                    message: format!(
+                        "The download wasn't what Gimbal expected (it's wrong-package, not {id}), so nothing was installed."
+                    ),
+                },
+                Some(mut d) => {
+                    d.version = available.version.clone();
+                    d.url = Some(available.url.clone());
+                    apps.upsert(d);
+                    Outcome {
+                        ok: true,
+                        message: format!("{name} is updated to version {}.", available.version),
+                    }
+                }
+                None => Outcome {
+                    ok: false,
+                    message: format!("“{id}” isn't installed."),
+                },
+            }
+        }
+        Job::CheckDebNow {
+            id,
+            name,
+            installed,
+            ..
+        } => {
+            let found = std::fs::read_to_string(dir.join("latest").join(id))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if !gm_core::debver::is_newer(&found, installed) {
+                Outcome {
+                    ok: true,
+                    message: format!("You already have the latest version of {name} ({found})."),
+                }
+            } else if let Some(mut d) = apps.deb(id).cloned() {
+                d.version = found.clone();
+                apps.upsert(d);
+                Outcome {
+                    ok: true,
+                    message: format!("{name} is updated to version {found}."),
+                }
+            } else {
+                Outcome {
+                    ok: false,
+                    message: format!("“{id}” isn't installed."),
+                }
             }
         }
     };

@@ -1,0 +1,35 @@
+# Fetched https://dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/Packages on 2026-12-05 in the build VM; fields Gimbal reads, all stanzas.
+Package: google-chrome-beta
+Version: 160.0.8195.7-1
+Architecture: amd64
+Filename: pool/main/g/google-chrome-beta/google-chrome-beta_160.0.8195.7-1_amd64.deb
+Size: 156968568
+SHA256: 0f0e1388aecca6bfca71623478cde069189c4b0f08badee0b25902cf9603494b
+
+Package: google-chrome-canary
+Version: 161.0.8202.0-1
+Architecture: amd64
+Filename: pool/main/g/google-chrome-canary/google-chrome-canary_161.0.8202.0-1_amd64.deb
+Size: 158019276
+SHA256: e946d26e734a5f630dc09971f2ddf7dc14c22eb32060487fb923638b995fa8c2
+
+Package: google-chrome-repo
+Version: 3
+Architecture: amd64
+Filename: pool/main/g/google-chrome-repo/google-chrome-repo_3_amd64.deb
+Size: 9512
+SHA256: 13508f6910eb82674149a318dc080c9c98b7a4ee237df5a30cb133d7ad930ab9
+
+Package: google-chrome-stable
+Version: 158.0.8127.107-1
+Architecture: amd64
+Filename: pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.107-1_amd64.deb
+Size: 152350628
+SHA256: fad824640cf22c30d0107952e4fa725da307e249e3401ffce67106e9229d6c78
+
+Package: google-chrome-unstable
+Version: 161.0.8198.0-1
+Architecture: amd64
+Filename: pool/main/g/google-chrome-unstable/google-chrome-unstable_161.0.8198.0-1_amd64.deb
+Size: 157550576
+SHA256: b3d6262148782fa7163a4213eb165d44a83c0d68f729f7f1ac8fc4bcecda399e

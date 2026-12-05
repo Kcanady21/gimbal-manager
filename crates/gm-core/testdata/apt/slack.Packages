@@ -1,0 +1,280 @@
+# Fetched https://packagecloud.io/slacktechnologies/slack/debian/dists/jessie/main/binary-amd64/Packages on 2026-12-05 in the build VM; fields Gimbal reads, all stanzas.
+Package: slack-desktop
+Architecture: amd64
+Version: 4.34.121
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.34.121_amd64.deb
+Size: 78112006
+SHA256: e5ef86c154e7859e3ff8dc9e20dff7e689db83a1aa4cda17f815de73754b2984
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.35.121
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.35.121_amd64.deb
+Size: 78549434
+SHA256: 8bc7cfd9f6373ed65cc9820c961d73ea6ce93605cd9559ca5e7bdf5764401e41
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.35.126
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.35.126_amd64.deb
+Size: 78399722
+SHA256: 95d1404a7b45f3282eeb9ed65f093f5e5a47cc1f92f71f128c03a38c32acbc2b
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.35.131
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.35.131_amd64.deb
+Size: 78415154
+SHA256: ebf2eb308e079cab949d51878a9929ff38c47c74656e2f8add4a99b1f61e6355
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.36.138
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.36.138_amd64.deb
+Size: 78691946
+SHA256: 4f5b1eb378d5a58a364f9dc70df5c0ccd9be0cedbab42df7193ddfbb1d2a021a
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.36.140
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.36.140_amd64.deb
+Size: 78738834
+SHA256: b90f363faf735987231b653756d7bffa0e5e328e6254551d6cbd85c52e84507d
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.37.94
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.37.94_amd64.deb
+Size: 78908138
+SHA256: 1d7c6fb7cf2aa31c1ea19da98e9610d95bd084cf5ee57e7756b9d1630ebd3ab8
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.37.101
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.37.101_amd64.deb
+Size: 78933422
+SHA256: c939120c8559f4077fd808b4f0406cd7341180ab32ff6151ad98e1a84055aa6e
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.38.121
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.38.121_amd64.deb
+Size: 79860470
+SHA256: 26c50796559f73c31f978e01d1b97d5bcae33a5e0fea77fada978ad76ae7e762
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.38.125
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.38.125_amd64.deb
+Size: 79860294
+SHA256: 0497855d9f124db302986bd846816c7ecc88a46ba4424bb0bf49b637313ef3d7
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.39.88
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.39.88_amd64.deb
+Size: 80733318
+SHA256: 3ebd2b321de79ee0ff3883f7a09a14d52e9db2ecda4b342b2efeea21e93b914a
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.39.90
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.39.90_amd64.deb
+Size: 80769062
+SHA256: 88d2fc96c2f8c8d90609b65a03a9137b36d96928109ea05382b61330d45ccf03
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.39.95
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.39.95_amd64.deb
+Size: 80122430
+SHA256: d6ac62065e06af008fd8cccf80b7248b839320b508b8e7153d45ba31b7ada419
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.40.133
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.40.133_amd64.deb
+Size: 81548882
+SHA256: 8212abcc820473c8d57124d5a1b585321bf2ffae02473156bd7a0e5c1b72838f
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.41.96
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.41.96_amd64.deb
+Size: 81808430
+SHA256: 85b5915d6230ad4f5686b857390bf086205a81ff9f7cc18415cec07156c738fe
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.41.97
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.41.97_amd64.deb
+Size: 81818486
+SHA256: 6d783da80f7297088abaa011f442e39ce5290279172baaface1ca8962213ca95
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.41.98
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.41.98_amd64.deb
+Size: 81826098
+SHA256: 987cb9b5ae57998139af0a4d6e3354edbcc95c52331d80ba5626b11deebbb63d
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.41.105
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.41.105_amd64.deb
+Size: 81830758
+SHA256: 47696e49067a427e2db9b25157519abe1f61711c61050756d3c6b1232687803d
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.43.43
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.43.43_amd64.deb
+Size: 83748810
+SHA256: 31d369031c25875bfe7ddbe71ea9be46a331eb48204eb523a9f870968e7f32e9
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.43.51
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.43.51_amd64.deb
+Size: 83760754
+SHA256: 538e5c75bcc692a90c4c42d5023af7421898174bf02a6a0b561fd0f89cc59326
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.43.52
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.43.52_amd64.deb
+Size: 83751766
+SHA256: 0f9c699919e02de8dcc890f4429c6e7203965205a99fac1e5449fb8df5640fef
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.45.64
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.45.64_amd64.deb
+Size: 86825762
+SHA256: 7c6af86ab1d5778aec930d4e7d77b9f9948a83a87e8458e821d6f9e8dfed180f
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.45.69
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.45.69_amd64.deb
+Size: 86725842
+SHA256: 0b033ca04c9106413915204ee6b978ca046e2ed69179f5556690041cac5729cc
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.46.96
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.46.96_amd64.deb
+Size: 87129746
+SHA256: 3c3528131efe6561b7f93fddfb3127dfdb0f17dc1807435bce584ac3a95797d8
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.46.99
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.46.99_amd64.deb
+Size: 87159234
+SHA256: 612f6380ec75431fb0aac06e97847645ddaf455e2a037959b94aa08439d89777
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.46.101
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.46.101_amd64.deb
+Size: 87149538
+SHA256: 1caf01f1a52ae85c5886f7df88eff278a714d262792201986081f748c1707935
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.47.69
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.47.69_amd64.deb
+Size: 86451210
+SHA256: 7bd5e3079ea968e765dcbb8872941d98f3ae1b953a3ebd947c98ef34e9906ba5
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.49.89
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.49.89_amd64.deb
+Size: 88500422
+SHA256: 4a17f8fe2813b9d030834bdef221a3a4b212f002ff93dd110cdf7627200c1b2f
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.50.136
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.50.136_amd64.deb
+Size: 93137332
+SHA256: 60ba516209527b66835874eff46d76953245f35f3a6416ea162e3f5b13ae7c74
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.50.143
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.50.143_amd64.deb
+Size: 93367806
+SHA256: 93ca12a293d4993ed52d280a3928bfa542d270befcdce3624366a019fbb59630
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.51.180
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.51.180_amd64.deb
+Size: 94403330
+SHA256: aa45e151794703377012a9ad78f0b2152c368852e085267ae689dafb5c308ea1
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.51.191
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.51.191_amd64.deb
+Size: 94954230
+SHA256: 572474596216b635b69c4a72b42176a1d4d66f99e49e6267861aecdf3f79c1ed
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.52.155
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.52.155_amd64.deb
+Size: 94856778
+SHA256: 966536026f5afcd1c75a395dddd87b9596580931f659b40cebb21ab3add71b2f
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.52.162
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.52.162_amd64.deb
+Size: 95172078
+SHA256: 5a1973ac9666889207787bf0e5330b62c6deddc3632ee6fcd3ece8c5eb823472
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.52.171
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.52.171_amd64.deb
+Size: 95293726
+SHA256: c6199816e6d842289869a9e84a05042af6e0de68959df7a15e7273873b86dc36
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.52.178
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.52.178_amd64.deb
+Size: 95292754
+SHA256: 1f110efeeb7d82e927fa209cd767278f27a4ddc7fed4a60c23fbc4ab374e1d3a
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.52.182
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.52.182_amd64.deb
+Size: 95363102
+SHA256: 568f9e76a143a5ead69645192e38131897f85af7645d7d81897f36fdaac8f700
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.53.276
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.53.276_amd64.deb
+Size: 96988654
+SHA256: 8974c6a9b3ffd4ef09ced4403acaa444d743d113a185504d5a1dc405be46e746
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.53.287
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.53.287_amd64.deb
+Size: 97157874
+SHA256: c2057f221e41275b7eadc5b658edc00289466b6fb55c912c5894831f6900f969
+
+Package: slack-desktop
+Architecture: amd64
+Version: 4.53.292
+Filename: pool/jessie/main/s/slack-desktop/slack-desktop_4.53.292_amd64.deb
+Size: 97046174
+SHA256: c6316a7d15ebc17527a287f88aa27bed89869b15f32c5abe610475c134c910fd

@@ -8,6 +8,7 @@ mod assistant_page;
 mod flatpak_ui;
 mod sandbox_ui;
 mod search_ui;
+mod weekly;
 mod wifi_page;
 mod window;
 
@@ -49,6 +50,11 @@ fn ui(app: &adw::Application) -> std::rc::Rc<window::Ui> {
 }
 
 fn main() -> glib::ExitCode {
+    // The weekly update check (P5d, U6): no window, no display needed.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--check-updates") {
+        return weekly::run(&args);
+    }
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)

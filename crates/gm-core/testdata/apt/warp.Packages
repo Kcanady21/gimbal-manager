@@ -1,0 +1,14 @@
+# Fetched https://releases.warp.dev/linux/deb/dists/stable/main/binary-amd64/Packages on 2026-12-05 in the build VM; fields Gimbal reads, all stanzas.
+Package: oz-stable
+Architecture: amd64
+Version: 0.2026.12.02.08.21.stable.02
+Filename: ../../stable/v0.2026.12.02.08.21.stable_02/oz-stable_0.2026.12.02.08.21.stable.02_amd64.deb
+Size: 44347980
+SHA256: 0e234649a57d71cab6cfbeaea273af0077cfe65c3ea4b0f675c4e392a536224f
+
+Package: warp-terminal
+Architecture: amd64
+Version: 0.2026.12.02.08.21.stable.02
+Filename: ../../stable/v0.2026.12.02.08.21.stable_02/warp-terminal_0.2026.12.02.08.21.stable.02_amd64.deb
+Size: 130473560
+SHA256: 1cf91cac211c3ea7772db15970b03eafddb4009776872125e568144fd2fe440e

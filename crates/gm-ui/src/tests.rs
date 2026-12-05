@@ -2437,3 +2437,315 @@ fn browsing_a_category_lists_each_app_once() {
     back(&ui);
     assert!(ui.apps.category_page.borrow().is_none());
 }
+
+// ---- Updates for imported .debs (P5d) ---------------------------------------
+
+/// An imported Slack and Webex in `apps.json`, Gimbal's hand list naming
+/// Slack's apt repository and Webex's fixed link, and the stand-in web
+/// with a newer Slack.
+fn deb_updates_fixture(dir: &std::path::Path, slack_file: &str) {
+    std::fs::write(
+        dir.join("apps.json"),
+        r#"{"version":1,"debs":[
+          {"id":"slack-desktop","version":"4.53.292","maintainer":"Slack <s@slack.com>","summary":"Slack","file":"slack-desktop-4.53.292-amd64.deb","sha256":"00","size":1,"depends":[],"mode":"patch"},
+          {"id":"webex","version":"46.10.0.36042","maintainer":"Cisco <w@webex.com>","summary":"Webex","file":"Webex.deb","sha256":"00","size":1,"depends":[],"mode":"patch"},
+          {"id":"mystery-app","version":"1.0","maintainer":"Someone <x@y.z>","summary":"Mystery","file":"mystery.deb","sha256":"00","size":1,"depends":[],"mode":"patch"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("nixpkgs-apps.json"),
+        r#"{"version":1,"debUpdates":{
+          "slack-desktop":{"apt":{"repo":"https://packagecloud.io/slacktechnologies/slack/debian","dist":"jessie","component":"main"}},
+          "webex":{"fixed":"https://binaries.webex.com/WebexDesktop-Ubuntu-Official-Package/Webex.deb"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("web.json"),
+        serde_json::json!({
+            "https://packagecloud.io/slacktechnologies/slack/debian/dists/jessie/main/binary-amd64/Packages":
+                format!("Package: slack-desktop\nVersion: 4.54.1\nArchitecture: amd64\nFilename: pool/s/{slack_file}\nSHA256: 4444444444444444444444444444444444444444444444444444444444444444\n"),
+            "https://example.com/mystery/dists/stable/main/binary-amd64/Packages":
+                "Package: mystery-app\nVersion: 1.2\nArchitecture: amd64\nFilename: pool/m/mystery-app_1.2_amd64.deb\n",
+            "https://example.com/other/dists/stable/main/binary-amd64/Packages":
+                "Package: something-else\nVersion: 9\nArchitecture: amd64\nFilename: pool/s/x.deb\n",
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn deb_subtitle(ui: &Ui, title: &str) -> String {
+    rows(&ui.apps.list)
+        .iter()
+        .find(|r| r.title() == title)
+        .map(|r| r.subtitle().unwrap_or_default().to_string())
+        .unwrap_or_default()
+}
+
+#[gtk::test]
+fn a_deb_update_is_offered_checked_and_installed() {
+    let (ui, _, dir) = window_with_apps_then("deb-update", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+    });
+    assert!(ui.apps.check_updates.is_visible(), ".debs can be checked");
+    // The window's own first check, then "Check for updates".
+    settle("the first check", || {
+        deb_subtitle(&ui, "Slack").ends_with("Update available: version 4.54.1")
+    });
+    settle("the button", || !ui.apps.checking.get());
+    ui.apps.check_updates.emit_clicked();
+    settle("the note", || {
+        ui.apps.note.label() == "An update is available."
+    });
+    let update = find_button(ui.apps.list.upcast_ref(), "update-slack-desktop").expect("Update");
+    update.emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "Slack is updated to version 4.54.1."
+    );
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    assert_eq!(apps.deb("slack-desktop").unwrap().version, "4.54.1");
+    // Webex isn't checked daily (weekly, by downloading); the unknown app
+    // isn't guessed at.
+    let cache = read(dir.join("deb-updates.json"));
+    let checks: std::collections::BTreeMap<String, gm_system::deb_update::DebCheck> =
+        serde_json::from_str(&cache).unwrap();
+    assert!(checks["webex"].weekly && checks["webex"].available.is_none());
+    assert_eq!(checks["mystery-app"].source, "");
+}
+
+#[gtk::test]
+fn a_download_that_isnt_this_app_installs_nothing() {
+    let (ui, _, dir) = window_with_apps_then("deb-wrong", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "wrong-package_4.54.1_amd64.deb");
+    });
+    settle("the check", || {
+        find_button(ui.apps.list.upcast_ref(), "update-slack-desktop").is_some()
+    });
+    find_button(ui.apps.list.upcast_ref(), "update-slack-desktop")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(!outcome.ok);
+    assert!(
+        outcome
+            .message
+            .starts_with("The download wasn't what Gimbal expected"),
+        "{}",
+        outcome.message
+    );
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    assert_eq!(apps.deb("slack-desktop").unwrap().version, "4.53.292");
+    let form = ui.apps.progress.borrow().clone();
+    if let Some(f) = form {
+        f.dialog.force_close();
+    }
+}
+
+/// The installed app's page.
+fn open_installed(ui: &Ui, title: &str) -> Rc<crate::app_page::AppPage> {
+    settle("the list", || {
+        rows(&ui.apps.list).iter().any(|r| r.title() == title)
+    });
+    rows(&ui.apps.list)
+        .into_iter()
+        .find(|r| r.title() == title)
+        .unwrap()
+        .emit_activate();
+    settle("the app page", || ui.apps.app_page.borrow().is_some());
+    ui.apps.app_page.borrow().clone().unwrap()
+}
+
+fn source_form(ui: &Ui) -> Rc<crate::app_page::SourceForm> {
+    settle("the source dialog", || {
+        ui.apps.source_form.borrow().is_some()
+    });
+    ui.apps.source_form.borrow().clone().unwrap()
+}
+
+#[gtk::test]
+fn a_source_the_user_sets_is_checked_saved_and_forgotten() {
+    use gm_core::page::DebCheck;
+    let (ui, _, dir) = window_with_apps_then("deb-source", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+    });
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    let ap = open_installed(&ui, "Mystery");
+    let deb_row = || {
+        ap.model
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .row(gm_core::page::Kind::Deb)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(deb_row().deb_check, DebCheck::Unknown);
+    assert!(
+        find_button(ap.kinds.upcast_ref(), "ask-deb-source").is_none(),
+        "assistant off"
+    );
+    find_button(ap.kinds.upcast_ref(), "set-deb-source")
+        .unwrap()
+        .emit_clicked();
+    let form = source_form(&ui);
+    // Another package's repository: refused.
+    form.entry
+        .set_text("deb https://example.com/other stable main");
+    form.check.emit_clicked();
+    settle("the check", || form.status.label().contains("doesn't list"));
+    assert!(!form.dialog.is_response_enabled("save"));
+    // Its own: found, then saved.
+    form.entry
+        .set_text("deb [signed-by=/x.gpg] https://example.com/mystery stable main");
+    form.check.emit_clicked();
+    settle("the check", || form.dialog.is_response_enabled("save"));
+    assert_eq!(
+        form.status.label(),
+        "Found version 1.2 at its apt repository at example.com."
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"save"]);
+    let saved = read(dir.join("deb-sources.json"));
+    assert!(saved.contains("https://example.com/mystery"), "{saved}");
+    settle("the page to follow", || {
+        matches!(deb_row().deb_check, DebCheck::Known(_))
+    });
+    settle("the update", || {
+        deb_row().state == gm_core::page::State::UpdateAvailable("1.2".into())
+    });
+    find_button(ap.kinds.upcast_ref(), "forget-deb-source")
+        .unwrap()
+        .emit_clicked();
+    assert!(!read(dir.join("deb-sources.json")).contains("mystery"));
+    settle("unknown again", || deb_row().deb_check == DebCheck::Unknown);
+}
+
+#[gtk::test]
+fn the_assistant_suggests_a_source_from_its_training_and_gimbal_checks_it() {
+    let (ui, _, dir) = window_with_apps_then("deb-assistant", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+        std::fs::write(
+            dir.join("assistant.json"),
+            r#"{"enabled":true,"provider":"compatible","model":"qwen3","endpoint":"http://127.0.0.1:11434/v1"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("assistant-fake")).unwrap();
+        std::fs::write(
+            dir.join("assistant-fake/source.json"),
+            r#"{"kind":"apt","url":"https://example.com/mystery","dist":"stable","component":"main","asset":"","why":"Its install page lists this repository."}"#,
+        )
+        .unwrap();
+    });
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    let ap = open_installed(&ui, "Mystery");
+    find_button(ap.kinds.upcast_ref(), "ask-deb-source")
+        .expect("Ask the assistant")
+        .emit_clicked();
+    // This provider can't search the web: no question, the training note.
+    assert!(ui.apps.web_dialog.borrow().is_none());
+    let form = source_form(&ui);
+    settle("the suggestion, checked", || {
+        form.dialog.is_response_enabled("save")
+    });
+    let said = form.status.label().to_string();
+    assert!(
+        said.starts_with("The assistant suggests this: Its install page lists this repository."),
+        "{said}"
+    );
+    assert!(said.contains("From the assistant's training, not the web: it may be out of date."));
+    assert!(
+        said.ends_with("Found version 1.2 at its apt repository at example.com."),
+        "{said}"
+    );
+    assert_eq!(
+        form.entry.text(),
+        "deb https://example.com/mystery stable main"
+    );
+    let asked = read(dir.join("assistant-fake/last-source-request.txt"));
+    assert!(
+        asked.starts_with("web=false\n") && asked.contains("\"debian_package\": \"mystery-app\"")
+    );
+}
+
+#[gtk::test]
+fn the_web_question_asks_once_or_always() {
+    let (ui, _, dir) = window_with_apps_then("deb-web", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("assistant.json"),
+            r#"{"enabled":true,"provider":"claude-code"}"#,
+        )
+        .unwrap();
+    });
+    let got: Rc<std::cell::Cell<Option<bool>>> = Rc::default();
+    let g = got.clone();
+    crate::app_page::web_question(&ui.apps, "Mystery", move |web| g.set(Some(web)));
+    let dialog = ui.apps.web_dialog.borrow().clone().expect("the question");
+    assert_eq!(
+        dialog.heading().unwrap(),
+        "Let the assistant search the web?"
+    );
+    assert!(dialog.body().contains("may be out of date"));
+    dialog.emit_by_name::<()>("response", &[&"decline"]);
+    assert_eq!(got.get(), Some(false));
+    assert!(!read(dir.join("assistant.json")).contains("\"web\": true"));
+
+    let g = got.clone();
+    crate::app_page::web_question(&ui.apps, "Mystery", move |web| g.set(Some(web)));
+    let dialog = ui.apps.web_dialog.borrow().clone().unwrap();
+    dialog.emit_by_name::<()>("response", &[&"always"]);
+    assert_eq!(got.get(), Some(true));
+    assert!(read(dir.join("assistant.json")).contains("\"web\": true"));
+    // Saved: not asked again.
+    got.set(None);
+    let g = got.clone();
+    crate::app_page::web_question(&ui.apps, "Mystery", move |web| g.set(Some(web)));
+    assert!(ui.apps.web_dialog.borrow().is_none());
+    assert_eq!(got.get(), Some(true));
+}
+
+#[gtk::test]
+fn check_now_installs_only_a_newer_weekly_app() {
+    let (ui, _, dir) = window_with_apps_then("deb-weekly", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+        std::fs::create_dir_all(dir.join("latest")).unwrap();
+        std::fs::write(dir.join("latest/webex"), "46.10.0.36042").unwrap();
+    });
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    let ap = open_installed(&ui, "Webex");
+    let row = ap
+        .model
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .row(gm_core::page::Kind::Deb)
+        .cloned()
+        .unwrap();
+    assert!(matches!(row.deb_check, gm_core::page::DebCheck::Weekly(_)));
+    assert!(
+        row.details
+            .iter()
+            .any(|d| d.contains("Checked once a week"))
+    );
+    find_button(ap.kinds.upcast_ref(), "check-deb-now")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok);
+    assert_eq!(
+        outcome.message,
+        "You already have the latest version of Webex (46.10.0.36042)."
+    );
+    std::fs::write(dir.join("latest/webex"), "46.11.0.1").unwrap();
+    settle("the button again", || {
+        find_button(ap.kinds.upcast_ref(), "check-deb-now").is_some()
+    });
+    find_button(ap.kinds.upcast_ref(), "check-deb-now")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert_eq!(outcome.message, "Webex is updated to version 46.11.0.1.");
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    assert_eq!(apps.deb("webex").unwrap().version, "46.11.0.1");
+}

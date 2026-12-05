@@ -1,0 +1,14 @@
+# Fetched https://repo.steampowered.com/steam/dists/stable/steam/binary-amd64/Packages on 2026-12-05 in the build VM; fields Gimbal reads, all stanzas.
+Package: steam-launcher
+Version: 1:1.0.0.87
+Architecture: amd64
+Filename: pool/steam/s/steam/steam-launcher_1.0.0.87_amd64.deb
+Size: 20379390
+SHA256: 765aba9a0ed339a50226ceb614fcc9879a991ba184098bc8de920efb12c714a4
+
+Package: steam-libs-amd64
+Version: 1:1.0.0.87
+Architecture: amd64
+Filename: pool/steam/s/steam/steam-libs-amd64_1.0.0.87_amd64.deb
+Size: 18138
+SHA256: 89a19f70808757c236376ec4bac7748b90a11efbe26def951c81d2b37079c56d

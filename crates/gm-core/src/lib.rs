@@ -9,6 +9,8 @@ pub mod assistant;
 pub mod catalog;
 pub mod command;
 pub mod deb;
+pub mod deb_update;
+pub mod debver;
 pub mod failure;
 pub mod flatpak;
 pub mod homeapps;

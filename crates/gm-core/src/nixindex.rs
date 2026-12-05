@@ -139,6 +139,10 @@ pub struct Index {
     /// module: never installed as a plain package (P5b).
     #[serde(default, rename = "needsSetup")]
     pub needs_setup: Vec<String>,
+    /// Where imported `.deb`s are checked for updates, by `Package:` name
+    /// (gimbal-nix `lib/deb-updates.nix`, P5d).
+    #[serde(default, rename = "debUpdates")]
+    pub deb_updates: BTreeMap<String, crate::deb_update::SourceEntry>,
 }
 
 impl Index {

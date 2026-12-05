@@ -247,6 +247,42 @@ pub async fn ask(
     user_message: &str,
     scratch: &Path,
 ) -> Result<Answer, String> {
+    let out = ask_raw(
+        settings,
+        key,
+        &assistant::translate_task(),
+        user_message,
+        scratch,
+        false,
+    )
+    .await?;
+    assistant::parse_reply(settings.provider, &out)
+}
+
+/// Any task's answer object (P5d's update-source question). `web` lets a
+/// provider that can search the web do so, and only after the user agreed
+/// (U10).
+pub async fn ask_value(
+    settings: &Settings,
+    key: Option<&str>,
+    task: &assistant::Task,
+    user_message: &str,
+    scratch: &Path,
+    web: bool,
+) -> Result<Value, String> {
+    let out = ask_raw(settings, key, task, user_message, scratch, web).await?;
+    assistant::parse_value(settings.provider, &out)
+}
+
+/// Sends a task and returns the provider's raw reply.
+async fn ask_raw(
+    settings: &Settings,
+    key: Option<&str>,
+    task: &assistant::Task,
+    user_message: &str,
+    scratch: &Path,
+    web: bool,
+) -> Result<String, String> {
     if let Some(problem) = settings.problem() {
         return Err(problem);
     }
@@ -257,12 +293,12 @@ pub async fn ask(
                 agent_name(settings.provider)
             )
         })?;
-        return ask_agent(settings, &program, user_message, scratch).await;
+        return agent_raw(settings, &program, task, user_message, scratch, web).await;
     }
     if settings.provider.needs_key() && key.is_none() {
         return Err("Save an API key on the Assistant page in Settings first.".into());
     }
-    let (extra, body) = assistant::request(settings, user_message);
+    let (extra, body) = assistant::request_for(settings, task, user_message);
     std::fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
     let body_path = scratch.join(format!("assistant-request-{}.json", std::process::id()));
     {
@@ -312,7 +348,7 @@ pub async fn ask(
             err.trim()
         ));
     }
-    assistant::parse_reply(settings.provider, &out)
+    Ok(out)
 }
 
 fn agent_name(provider: Provider) -> &'static str {
@@ -356,7 +392,28 @@ pub async fn ask_agent(
     user_message: &str,
     scratch: &Path,
 ) -> Result<Answer, String> {
-    let run = assistant::agent_run(settings, user_message)
+    let out = agent_raw(
+        settings,
+        program,
+        &assistant::translate_task(),
+        user_message,
+        scratch,
+        false,
+    )
+    .await?;
+    assistant::parse_reply(settings.provider, &out)
+}
+
+/// Runs an agent program once for any task; its raw output.
+async fn agent_raw(
+    settings: &Settings,
+    program: &Path,
+    task: &assistant::Task,
+    user_message: &str,
+    scratch: &Path,
+    web: bool,
+) -> Result<String, String> {
+    let run = assistant::agent_run_for(settings, task, user_message, web)
         .ok_or("This provider isn't a program Gimbal runs.")?;
     let name = agent_name(settings.provider);
     let dir = scratch.join(format!("assistant-agent-{}", std::process::id()));
@@ -415,7 +472,7 @@ pub async fn ask_agent(
                 format!("{name} stopped without an answer: {}", last.trim())
             });
         }
-        assistant::parse_reply(settings.provider, &out)
+        Ok(out)
     }
     .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -478,6 +535,7 @@ mod tests {
             model: "test-model".into(),
             endpoint: format!("http://127.0.0.1:{port}/v1"),
             thinking: Default::default(),
+            web: false,
         };
         let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/assistant-request");
@@ -665,6 +723,7 @@ mod tests {
             model: "nope".into(),
             endpoint: format!("http://127.0.0.1:{port}/v1"),
             thinking: Default::default(),
+            web: false,
         };
         let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/assistant-error");

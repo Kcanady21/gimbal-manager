@@ -31,3 +31,6 @@ name = "gm-assistant"
 # Flatpak from a terminal (P5b), for the build VM.
 [[example]]
 name = "gm-flatpak"
+
+[[example]]
+name = "gm-debupdates"

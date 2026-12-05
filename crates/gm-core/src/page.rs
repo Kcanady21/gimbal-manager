@@ -37,6 +37,31 @@ impl State {
     }
 }
 
+/// How an imported `.deb` is checked for updates (P5d).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DebCheck {
+    /// Not a `.deb` row.
+    #[default]
+    NotDeb,
+    /// Gimbal doesn't know where to check (U3): "Set where to check…".
+    Unknown,
+    /// Checked daily, at this source (in plain words).
+    Known(String),
+    /// Its link never names the version: weekly, and "Check now" (U6).
+    Weekly(String),
+}
+
+/// What the Apps tab knows about one `.deb`'s updates.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DebInfo {
+    /// Where it's checked, in plain words; `None` when Gimbal doesn't know.
+    pub source: Option<String>,
+    /// Checked weekly by downloading (U6).
+    pub weekly: bool,
+    /// A newer version that was found.
+    pub available: Option<String>,
+}
+
 /// The main button of a kind that isn't installed (G6, G8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -65,6 +90,8 @@ pub struct KindRow {
     pub comparison: String,
     /// The version installed, or the one that would be.
     pub version: String,
+    /// The `.deb` row's update source (P5d).
+    pub deb_check: DebCheck,
 }
 
 impl KindRow {
@@ -128,6 +155,8 @@ impl Page {
 pub struct Updates<'a> {
     pub flatpak: &'a [Update],
     pub appimage: &'a BTreeMap<String, String>,
+    /// Imported `.deb`s by id (P5d).
+    pub deb: &'a BTreeMap<String, DebInfo>,
 }
 
 /// "The Flatpak is newer" or "The NixOS version is as new or newer".
@@ -165,6 +194,7 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
         details: Vec::new(),
         comparison: String::new(),
         version: String::new(),
+        deb_check: DebCheck::NotDeb,
     };
 
     if let Some(r) = &app.recipe {
@@ -208,12 +238,43 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
         let mut k = row(Kind::Deb, &d.id);
         k.version = d.version.clone();
         k.title = ".deb from the developer".into();
-        k.subtitle = versioned(&d.version, "No automatic updates");
+        let info = updates.deb.get(&d.id).cloned().unwrap_or_default();
+        let how = if info.source.is_some() {
+            "Updates from the developer, through Gimbal"
+        } else {
+            "No automatic updates"
+        };
+        k.subtitle = versioned(&d.version, how);
         if d.mode == crate::apps::Mode::Fhs {
             k.subtitle.push_str(" · compatibility mode");
         }
-        k.details = vec![format!("From {}", d.url.clone().unwrap_or(d.file.clone()))];
-        k.state = State::Installed;
+        let from = d
+            .url
+            .clone()
+            .filter(|u| !u.is_empty())
+            .unwrap_or(d.file.clone());
+        k.details = vec![format!("From {from}")];
+        k.deb_check = match &info.source {
+            None => {
+                k.details
+                    .push("Gimbal doesn't know where to check this app for updates.".into());
+                DebCheck::Unknown
+            }
+            Some(s) if info.weekly => {
+                k.details.push(format!(
+                    "Checked once a week at {s}, by downloading it: its link never says which version it is."
+                ));
+                DebCheck::Weekly(s.clone())
+            }
+            Some(s) => {
+                k.details.push(format!("Checked at {s}"));
+                DebCheck::Known(s.clone())
+            }
+        };
+        k.state = match &info.available {
+            Some(v) if crate::debver::is_newer(v, &d.version) => State::UpdateAvailable(v.clone()),
+            _ => State::Installed,
+        };
         kinds.push(k);
     }
 
@@ -405,12 +466,14 @@ mod tests {
 
     fn build_with(app: &App, apps: &Apps, flatpaks: &[Installed], updates: &[Update]) -> Page {
         let appimage = BTreeMap::new();
+        let deb = BTreeMap::new();
         build(
             app,
             &Have { apps, flatpaks },
             &Updates {
                 flatpak: updates,
                 appimage: &appimage,
+                deb: &deb,
             },
         )
     }
@@ -552,7 +615,72 @@ mod tests {
         );
         let d = page.row(Kind::Deb).unwrap();
         assert_eq!(d.subtitle, "Version 6.4 · No automatic updates");
-        assert_eq!(d.details, ["From zoom_6.4_amd64.deb"]);
+        assert_eq!(
+            d.details,
+            [
+                "From zoom_6.4_amd64.deb",
+                "Gimbal doesn't know where to check this app for updates."
+            ]
+        );
+        assert_eq!(d.deb_check, DebCheck::Unknown);
+
+        // P5d: a source, and a newer version found.
+        let appimage = BTreeMap::new();
+        let mut deb = BTreeMap::new();
+        deb.insert(
+            "zoom".to_string(),
+            DebInfo {
+                source: Some("its download link at zoom.us".into()),
+                weekly: false,
+                available: Some("6.5".into()),
+            },
+        );
+        let page = build(
+            &zoom,
+            &Have {
+                apps: &apps,
+                flatpaks: &[],
+            },
+            &Updates {
+                flatpak: &[],
+                appimage: &appimage,
+                deb: &deb,
+            },
+        );
+        let d = page.row(Kind::Deb).unwrap();
+        assert_eq!(d.state, State::UpdateAvailable("6.5".into()));
+        assert_eq!(
+            d.subtitle,
+            "Version 6.4 · Updates from the developer, through Gimbal"
+        );
+        assert_eq!(
+            d.deb_check,
+            DebCheck::Known("its download link at zoom.us".into())
+        );
+        // An older one found is no update; a weekly source says so.
+        deb.insert(
+            "zoom".to_string(),
+            DebInfo {
+                source: Some("its download link at webex.com".into()),
+                weekly: true,
+                available: Some("6.3".into()),
+            },
+        );
+        let page = build(
+            &zoom,
+            &Have {
+                apps: &apps,
+                flatpaks: &[],
+            },
+            &Updates {
+                flatpak: &[],
+                appimage: &appimage,
+                deb: &deb,
+            },
+        );
+        let d = page.row(Kind::Deb).unwrap();
+        assert_eq!(d.state, State::Installed);
+        assert!(matches!(d.deb_check, DebCheck::Weekly(_)));
         assert_eq!(page.developer, "from KDE", "the catalog's developer first");
     }
 

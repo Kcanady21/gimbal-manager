@@ -11,7 +11,8 @@ Kyle owns it and approves every change.
 crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, failure messages,
                     apps.json (schema 1), .deb control parsing, install commands (command,
                     sandbox reports, homeapps = commands.json, translate = recorded lines
-                    -> recipes, assistant = the AI request and answer). No GTK, no D-Bus.
+                    -> recipes, assistant = the AI request and answer; deb_update + debver = .deb
+                    update checks, P5d). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver); sandbox.rs runs
                     install commands in bubblewrap as the user (examples/gm-sandbox);
@@ -23,7 +24,8 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
 crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs, Settings sidebar), wifi_page.rs,
                     apps_page.rs, sandbox_ui.rs (the sandbox run, review and home-folder lists),
                     assistant_page.rs (Settings → Assistant), app_page.rs (one page per app
-                    and browsing, P5c; its rules are gm-core's page.rs)
+                    and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
+                    (`gimbal-manager --check-updates`, P5d's weekly run, no window)
 nix/                gimbald's NixOS module and its NixOS VM test (checks.gimbald)
 packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions
 scripts/            check.sh, headless.sh
@@ -77,7 +79,14 @@ keyboard focus.
   model that loads into memory) needs Kyle's yes first.
 - **Agent programs as the assistant** (Claude Code, OpenCode, P6c3b) always
   run with every tool off, in an empty folder of their own, with the message
-  on standard input; Gimbal never stores their sign-in. Tests use stand-in
+  on standard input; Gimbal never stores their sign-in. **The one
+  exception** (P5d, U10, Kyle Dec 5): asking where an imported `.deb`
+  publishes its updates may give Claude Code its `WebSearch` and `WebFetch`
+  tools and nothing else (`--restricted`, `dontAsk`, no MCP), and only after
+  the user answered "Allow this time" or "Always allow" (`Settings.web`).
+- **Agent settings (D16):** every agentic function must be switchable from
+  Settings and leave no button or prompt behind when off. Off is a
+  first-class choice. Tests use stand-in
   programs; a real Claude Code run uses Kyle's subscription and needs his
   yes. Check any new flag against the installed version before using it.
 - **Certificates go to NetworkManager as data, not paths**: NixOS runs
