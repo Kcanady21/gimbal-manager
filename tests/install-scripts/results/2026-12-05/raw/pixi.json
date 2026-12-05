@@ -15,7 +15,7 @@
     "url": "https://pixi.sh/install.sh"
    },
    {
-    "to": "/tmp/.pixi_install.HxlSpCiA",
+    "to": "/tmp/.pixi_install.WnEhvBnG",
     "url": "https://github.com/prefix-dev/pixi/releases/latest/download/pixi-x86_64-unknown-linux-musl.tar.gz"
    }
   ],
@@ -37,7 +37,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 2.047199604,
+  "seconds": 1.86022489,
   "shell": [
    {
     "file": ".bashrc",
@@ -55,5 +55,5 @@
    "first": "pixi 0.86.0"
   }
  ],
- "seconds": 2.1
+ "seconds": 1.9
 }

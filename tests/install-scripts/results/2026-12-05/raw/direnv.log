@@ -2,5 +2,41 @@
   | [installer] bin_path is not set, you can set bin_path to specify the installation path
   | [installer] e.g. export bin_path=/path/to/installation before installing
   | [installer] looking for a writeable path from PATH environment variable
-  | [installer] did not find a writeable path in /run/gimbal-sandbox/bin:/nix/store/pf8mjkljzm75rwz1ypwj7nzzma989764-dpkg-1.23.7/bin:/nix/store/c1ppya716z9d1kmc4a5m9s4dz0whqzzx-squashfs-tools-4.7.5/bin:/nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin:/nix/store/bx3rs81wwi6r6q8ygvs9jwdd6q24j2vd-curl-8.23.0-bin/bin:/nix/store/84f51khcdyhm4774j8zpm92wbl9l80fw-wget-1.25.0/bin:/nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin:/nix/store/fd3vmv0y5rizw82kk97bamnszdxwxmld-libsecret-0.21.8.2/bin:/home/kyle/.local/share/flatpak/exports/bin:/var/lib/flatpak/exports/bin:/home/kyle/.nix-profile/bin:/nix/profile/bin:/home/kyle/.local/state/nix/profile/bin:/etc/profiles/per-user/kyle/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin
-  | [installer] the script failed with error 1.\n \n To report installation errors, submit an issue to\n     https://github.com/direnv/direnv/issues/new/choose
+  | bin_path=/home/kyle/p6c4-runs/direnv/home/.local/bin
+  | release=latest
+  | [installer] looking for a download URL
+  |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+  |                                  Dload  Upload  Total   Spent   Left   Speed
+  | 
+  0      0   0      0   0      0      0      0                              0
+100  49265   0  49265   0      0 129.0k      0                              0
+100  49265   0  49265   0      0 129.0k      0                              0
+100  49265   0  49265   0      0 128.9k      0                              0
+  | download_url=https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.linux-amd64
+  | [installer] downloading
+  |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+  |                                  Dload  Upload  Total   Spent   Left   Speed
+  | 
+  0      0   0      0   0      0      0      0                              0
+  0      0   0      0   0      0      0      0                              0
+  0      0   0      0   0      0      0      0                              0
+  | 
+  0      0   0      0   0      0      0      0                              0
+100  8.15M 100  8.15M   0      0 14.68M      0                              0
+100  8.15M 100  8.15M   0      0 14.68M      0                              0
+100  8.15M 100  8.15M   0      0 14.68M      0                              0
+  | 
+  | The direnv binary is now available in:
+  | 
+  |     /home/kyle/p6c4-runs/direnv/home/.local/bin/direnv
+  | 
+  | The last step is to configure your shell to use it. For example for bash, add
+  | the following lines at the end of your ~/.bashrc:
+  | 
+  |     eval "$(direnv hook bash)"
+  | 
+  | Then restart the shell.
+  | 
+  | For other shells, see https://direnv.net/docs/hook.html
+  | 
+  | Thanks!

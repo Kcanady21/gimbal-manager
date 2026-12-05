@@ -1,5 +1,3 @@
-  | ⚠️  [33mInstallation directory /home/kyle/p6c4-runs/oh-my-posh/home/.local/bin is not in your $PATH, add it using
-  | export PATH=$PATH:/home/kyle/p6c4-runs/oh-my-posh/home/.local/bin[0m
   | 
   | ℹ️  Installing oh-my-posh for linux-amd64 in /home/kyle/p6c4-runs/oh-my-posh/home/.local/bin
   | ⬇️  Downloading oh-my-posh from https://cdn.ohmyposh.dev/releases/latest/posh-linux-amd64

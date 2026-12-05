@@ -1,19 +1,19 @@
   | ==> Downloading pnpm 12.26.0
   | ==> openssl was not found — checking the download against its checksum only, not the npm signature
   | ==> openssl was not found — checking the download against its checksum only, not the npm signature
-  | Installing pnpm CLI globally from /tmp/tmp.VVEQYWPYv6
-  | .../global/v11/c8-18ee7c4730692b3c-0     | Progress: resolved 1, reused 0, downloaded 0, added 0
+  | Installing pnpm CLI globally from /tmp/tmp.4TwkceCtEb
+  | .../global/v11/c8-18ee7d4018a59cea-0     | Progress: resolved 1, reused 0, downloaded 0, added 0
   | Packages are copied from the content-addressable store to the virtual store.
   |   Content-addressable store is at: /home/kyle/p6c4-runs/pnpm/home/.local/share/pnpm/store/v11
   |   Virtual store is at:             .local/share/pnpm/store/v11/links
-  | .../global/v11/c8-18ee7c4730692b3c-0     | Progress: resolved 1, reused 0, downloaded 0, added 1, done
+  | .../global/v11/c8-18ee7d4018a59cea-0     | Progress: resolved 1, reused 0, downloaded 0, added 1, done
   | Packages: +1
   | +
   | 
   | dependencies:
-  | + pnpm file:../../../../../../../../../../../tmp/tmp.VVEQYWPYv6
+  | + pnpm file:../../../../../../../../../../../tmp/tmp.4TwkceCtEb
   | 
-  | Done in 143ms using pnpm v12.26.0
+  | Done in 147ms using pnpm v12.26.0
   | Created /home/kyle/p6c4-runs/pnpm/home/.bashrc
   | 
   | The following configuration changes were made:

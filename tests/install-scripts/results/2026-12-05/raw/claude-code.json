@@ -55,7 +55,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 4.509311375,
+  "seconds": 4.551529114,
   "shell": []
  },
  "error": "",
@@ -66,5 +66,5 @@
    "first": "2.1.337 (Claude Code)"
   }
  ],
- "seconds": 4.5
+ "seconds": 4.6
 }

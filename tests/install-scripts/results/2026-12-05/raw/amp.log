@@ -11,12 +11,6 @@
   | <--  Checksum verified
   | <--  Amp CLI binary installed to /home/kyle/p6c4-runs/amp/home/.amp/bin/amp
   | <--  Created symlink: /home/kyle/p6c4-runs/amp/home/.local/bin/amp -> /home/kyle/p6c4-runs/amp/home/.amp/bin/amp
-  | 
-  | -->  Adding ~/.local/bin to PATH in ~/.bashrc
-  | <--  Added ~/.local/bin to PATH in ~/.bashrc
-  | 
-  | -->  To use amp immediately, run:
-  |   export PATH="$HOME/.local/bin:$PATH"
   | <--  Amp CLI installed
   |       Run 'amp --help' to get started
   |       Docs: https://ampcode.com/docs

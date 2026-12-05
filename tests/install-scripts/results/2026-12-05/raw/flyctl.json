@@ -45,7 +45,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.402639056,
+  "seconds": 1.382426813,
   "shell": []
  },
  "error": "",
@@ -61,5 +61,5 @@
    "first": "flyctl version 0.5.27"
   }
  ],
- "seconds": 1.5
+ "seconds": 1.4
 }

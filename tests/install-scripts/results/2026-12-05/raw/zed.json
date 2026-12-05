@@ -47,7 +47,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 2.10095994,
+  "seconds": 2.394914308,
   "shell": []
  },
  "error": "",
@@ -63,5 +63,5 @@
    "first": "Zed 1.31.0 d62d34e7670e83f6972ce583a54530bab66e8d9e  \u2013 /home/kyle/p6c4-runs/zed/home/.local/zed.app/libexec/zed-editor"
   }
  ],
- "seconds": 2.2
+ "seconds": 2.5
 }

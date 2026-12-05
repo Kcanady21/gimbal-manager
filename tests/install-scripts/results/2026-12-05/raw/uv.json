@@ -19,13 +19,13 @@
     "url": "https://astral.sh/uv/install.sh"
    },
    {
-    "to": "/tmp/tmp.qnVxYwOdR1/input.tar.gz",
+    "to": "/tmp/tmp.95gAjaeUNi/input.tar.gz",
     "url": "https://releases.astral.sh/github/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz"
    }
   ],
   "ending": "finished",
   "installed": {
-   "files": 5,
+   "files": 3,
    "id": "uv"
   },
   "knownAs": "astral.sh/uv",
@@ -34,15 +34,6 @@
    "The processor and kernel (uname)",
    "Whether curl is installed",
    "The C library version (ldd)",
-   "Whether ~/.profile exists",
-   "Whether ~/.local/bin/env exists",
-   "Whether ~/.bashrc exists",
-   "Whether ~/.bash_profile exists",
-   "Whether ~/.bash_login exists",
-   "Whether ~/.zshrc exists",
-   "Whether ~/.zshenv exists",
-   "Whether ~/.config/fish/conf.d/uv.env.fish exists",
-   "Whether ~/.local/bin/env.fish exists",
    "Whether uv is installed",
    "Whether uvx is installed"
   ],
@@ -50,27 +41,8 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.981374729,
-  "shell": [
-   {
-    "file": ".config/fish/conf.d/uv.env.fish",
-    "lines": [
-     "source \"$HOME/.local/bin/env.fish\""
-    ]
-   },
-   {
-    "file": ".profile",
-    "lines": [
-     ". \"$HOME/.local/bin/env\""
-    ]
-   },
-   {
-    "file": ".zshrc",
-    "lines": [
-     ". \"$HOME/.local/bin/env\""
-    ]
-   }
-  ]
+  "seconds": 0.78879157,
+  "shell": []
  },
  "error": "",
  "versions": [
@@ -85,5 +57,5 @@
    "first": "uvx 0.13.13 (x86_64-unknown-linux-gnu)"
   }
  ],
- "seconds": 1.0
+ "seconds": 0.8
 }

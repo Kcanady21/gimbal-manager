@@ -20,13 +20,6 @@
   | 
   | Poetry (2.5.2) is installed now. Great!
   | 
-  | To get started you need Poetry's bin directory (/home/kyle/p6c4-runs/poetry/home/.local/bin) in your `PATH`
-  | environment variable.
-  | 
-  | Add `export PATH="/home/kyle/p6c4-runs/poetry/home/.local/bin:$PATH"` to your shell configuration file.
-  | 
-  | Alternatively, you can call Poetry explicitly with `/home/kyle/p6c4-runs/poetry/home/.local/bin/poetry`.
-  | 
   | You can test that everything is set up by executing:
   | 
   | `poetry --version`

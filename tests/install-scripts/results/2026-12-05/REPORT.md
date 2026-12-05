@@ -4,79 +4,79 @@
 
 ## aider: pass (6.4 s)
 
-## amp: pass (2.9 s)
+## amp: pass (2.3 s)
 
-## atuin: pass (2.0 s)
+## atuin: pass (1.8 s)
 
-## brave: pass (0.4 s)
+## brave: pass (0.5 s)
 
-## brave-origin: pass (0.2 s)
+## brave-origin: pass (0.3 s)
 
-## bun: pass (1.7 s)
+## bun: pass (2.0 s)
 
-## chezmoi: pass (1.8 s)
+## chezmoi: pass (1.6 s)
 
-## claude-code: pass (4.5 s)
+## claude-code: pass (4.6 s)
 
-## cursor-cli: pass (3.3 s)
+## cursor-cli: pass (2.4 s)
 
-## deno: pass (1.6 s)
+## deno: pass (1.9 s)
 
-## deno-old: pass (2.0 s)
+## deno-old: pass (6.9 s)
 
-## direnv: pass (0.2 s)
+## direnv: pass (1.1 s)
 
 ## docker: pass (0.3 s)
 
 ## elan: pass (0.6 s)
 
-## flyctl: pass (1.5 s)
+## flyctl: pass (1.4 s)
 
 ## fnm: pass (0.8 s)
 
 ## goose: pass (4.7 s)
 
-## homebrew: pass (0.2 s)
+## homebrew: pass (0.1 s)
 
 ## mise: pass (1.4 s)
 
 ## nodesource: pass (0.1 s)
 
-## nvm: pass (1.3 s)
+## nvm: pass (1.0 s)
 
-## oh-my-posh: pass (4.0 s)
+## oh-my-posh: pass (3.6 s)
 
-## oh-my-zsh: pass (0.2 s)
+## oh-my-zsh: pass (0.1 s)
 
-## ollama: pass (1.4 s)
+## ollama: pass (1.8 s)
 
-## opencode: pass (2.7 s)
+## opencode: pass (2.4 s)
 
-## pixi: pass (2.1 s)
+## pixi: pass (1.9 s)
 
-## pnpm: pass (2.6 s)
+## pnpm: pass (2.8 s)
 
-## poetry: pass (11.6 s)
+## poetry: pass (11.1 s)
 
-## railway: pass (1.5 s)
+## railway: pass (1.6 s)
 
-## railway-old: pass (1.1 s)
+## railway-old: pass (1.0 s)
 
-## rclone: pass (0.6 s)
+## rclone: pass (0.5 s)
 
 ## rustup: pass (1.0 s)
 
-## starship: pass (0.7 s)
+## starship: pass (0.5 s)
 
-## tailscale: pass (0.7 s)
+## tailscale: pass (0.6 s)
 
-## uv: pass (1.0 s)
+## uv: pass (0.8 s)
 
 ## volta: pass (1.2 s)
 
-## zed: pass (2.2 s)
+## zed: pass (2.5 s)
 
-## zoxide: pass (0.9 s)
+## zoxide: pass (0.8 s)
 
 ## Libraries: pass
 

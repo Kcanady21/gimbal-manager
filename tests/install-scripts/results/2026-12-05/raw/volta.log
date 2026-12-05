@@ -2,16 +2,16 @@
   |                                  Dload  Upload  Total   Spent   Left   Speed
   | 
   0      0   0      0   0      0      0      0                              0
-100  10460 100  10460   0      0  33899      0                              0
-100  10460 100  10460   0      0  33897      0                              0
-100  10460 100  10460   0      0  33896      0                              0
+100  10460   0  10460   0      0  41570      0                              0
+100  10460   0  10460   0      0  41568      0                              0
+100  10460   0  10460   0      0  41567      0                              0
   | [1;32m  Installing[0m latest version of Volta (2.0.2)
   | [1;32m    Checking[0m for existing Volta installation
   | [1;32m    Fetching[0m archive for Linux, version 2.0.2
   | 
 #=#=#                                                                          
-                                                                           0.5%
-####################                                                      27.9%
+                                                                           0.6%
+##############                                                            20.7%
 ######################################################################## 100.0%
   | [1;32m    Creating[0m directory layout
   | [1;32m  Extracting[0m Volta binaries and launchers

@@ -10,7 +10,7 @@
     "url": "https://sh.rustup.rs"
    },
    {
-    "to": "/tmp/tmp.xm6OIJoXSe/rustup-init",
+    "to": "/tmp/tmp.xLXjSFmfZ2/rustup-init",
     "url": "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init"
    }
   ],
@@ -30,7 +30,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.026097062,
+  "seconds": 0.973611037,
   "shell": []
  },
  "error": "",

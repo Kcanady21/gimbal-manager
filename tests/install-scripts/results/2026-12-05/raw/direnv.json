@@ -1,19 +1,32 @@
 {
  "id": "direnv",
  "result": {
-  "code": 1,
-  "commands": [],
+  "code": 0,
+  "commands": [
+   {
+    "name": "direnv",
+    "path": ".local/bin/direnv"
+   }
+  ],
   "distro": "this-system",
   "downloads": [
    {
     "to": "passed on",
     "url": "https://direnv.net/install.sh"
+   },
+   {
+    "to": "passed on",
+    "url": "https://api.github.com/repos/direnv/direnv/releases/latest"
+   },
+   {
+    "to": "/home/kyle/p6c4-runs/direnv/home/.local/bin/direnv",
+    "url": "https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.linux-amd64"
    }
   ],
-  "ending": "failed",
+  "ending": "finished",
   "installed": {
-   "files": 0,
-   "id": "direnv-net"
+   "files": 1,
+   "id": "direnv"
   },
   "knownAs": "direnv.net/install.sh",
   "lines": [],
@@ -24,10 +37,16 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.221480146,
+  "seconds": 1.076349896,
   "shell": []
  },
  "error": "",
- "versions": [],
- "seconds": 0.2
+ "versions": [
+  {
+   "name": "direnv",
+   "exit": 0,
+   "first": "2.38.2"
+  }
+ ],
+ "seconds": 1.1
 }

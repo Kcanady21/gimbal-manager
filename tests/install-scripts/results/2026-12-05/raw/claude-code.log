@@ -12,11 +12,5 @@
   | 
   |   Next: Run claude to get started
   | 
-  | ⚠ Setup notes:
-  |   ● Native installation exists but ~/.local/bin is not in your PATH. Run:
-  | 
-  |     echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
-  | 
-  | 
   | ✅ Installation complete!
   | 

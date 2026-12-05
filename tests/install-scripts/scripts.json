@@ -166,14 +166,17 @@
    "command": "curl -sfL https://direnv.net/install.sh | bash",
    "distro": "this-system",
    "install": true,
-   "note": "Stops: wants a writable folder on PATH; Gimbal OS doesn't put ~/.local/bin on PATH.",
    "expect": {
-    "ending": "failed",
+    "ending": "finished",
     "knownAs": "direnv.net/install.sh",
     "recipeFor": null,
-    "commands": [],
-    "installs": false,
-    "versions": [],
+    "commands": [
+     "direnv"
+    ],
+    "installs": true,
+    "versions": [
+     "direnv"
+    ],
     "lines": []
    }
   },

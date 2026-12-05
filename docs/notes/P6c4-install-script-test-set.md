@@ -81,11 +81,17 @@ writes `results/<date>/REPORT.md`. It exits non-zero on any fail.
   33.4.2 answer `--version`. fnm puts its program in `~/.local/share/fnm`
   and adds it to PATH in `.bashrc`, so the review shows the shell lines,
   not a command. The baseline was updated: 38 pass.
-- **Gimbal OS doesn't put `~/.local/bin` on PATH:** direnv's installer
-  stops (no writable folder on PATH). More widely, a command an installer
-  drops in `~/.local/bin` (Claude Code, uv, …) isn't found in a new
-  terminal unless the script also edits a shell file.
-  `environment.localBinInPath = true` is NixOS's switch for it.
+- **Gimbal OS didn't put `~/.local/bin` on PATH:** direnv's installer
+  stopped (no writable folder on PATH), and a command an installer drops
+  in `~/.local/bin` (Claude Code, uv, …) wasn't found in a new terminal
+  unless the script also edited a shell file. **Kyle: "Turn on
+  localBinInPath too"** → gimbal-nix `cddbb4a` (`base.nix`, local); a
+  login shell in the build VM has `/home/kyle/.local/bin` first on PATH.
+  The sandbox matches it (gimbal-manager 0.9.2, local): its home has an
+  empty `~/.local/bin` (not copied unless something lands in it) and it's
+  on the sandbox's PATH. **[observed]** the set run again: direnv now
+  installs and answers `--version` (2.38.2); nothing else changed; 38
+  pass.
 - **Questions the sandbox can't answer:** rustup, elan and Starship stop
   at their first question; goose installs, then stops at its setup
   question. There's no terminal in the sandbox. Each of these has a NixOS

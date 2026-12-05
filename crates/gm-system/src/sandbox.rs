@@ -251,7 +251,17 @@ pub fn prepare(places: &Places, command: &str, distro: Distro) -> Result<Work, S
         command: command.to_string(),
         distro,
     };
-    for d in [work.home(), work.record(), work.bin(), work.etc()] {
+    // ~/.local/bin exists and is on PATH, as on Gimbal OS
+    // (localBinInPath) and Ubuntu: direnv's installer, for one, needs a
+    // writable folder on PATH (install-script test set, P6c4). Left empty,
+    // it isn't copied.
+    for d in [
+        work.home(),
+        work.home().join(".local/bin"),
+        work.record(),
+        work.bin(),
+        work.etc(),
+    ] {
         fs::create_dir_all(&d).map_err(|e| err("couldn't make the sandbox", e))?;
     }
     for f in sandbox::SHELL_FILES {
@@ -447,9 +457,14 @@ pub fn argv(work: &Work, places: &Places) -> Result<Vec<String>, String> {
     let user = env("USER").unwrap_or_else(|| glib::user_name().to_string_lossy().into_owned());
     let host_path = env("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
     let own_bin = format!("{INSIDE}/bin");
-    let path: Vec<&str> = std::iter::once(own_bin.as_str())
+    let local_bin = s(&places.home.join(".local/bin"));
+    let path: Vec<&str> = [own_bin.as_str(), local_bin.as_str()]
+        .into_iter()
         .chain(host_path.split(':').filter(|d| {
-            !d.is_empty() && !d.starts_with("/run/wrappers") && !d.starts_with("/run/user")
+            !d.is_empty()
+                && !d.starts_with("/run/wrappers")
+                && !d.starts_with("/run/user")
+                && *d != local_bin
         }))
         .collect();
     let mut setenv = |k: &str, v: String| a.extend(["--setenv".into(), k.into(), v]);
@@ -1024,6 +1039,7 @@ command -v apt-get >/dev/null || echo "no apt-get"
 apt-get -v | head -1
 for i in 1 2 3 4 5 6 7 8; do curl -fsS file:///etc/hostname | sudo tee /etc/gimbal-race-$i >/dev/null & done; wait
 ls ~/secret.txt 2>/dev/null && echo LEAK || echo "home is empty"
+case ":$PATH:" in *":$HOME/.local/bin:"*) [ -d ~/.local/bin ] && [ -w ~/.local/bin ] && echo "local bin ready" ;; esac
 ls /home 2>/dev/null | grep -v "$(basename "$HOME")" | head -1
 sudo apt-get install -y fzf
 systemctl --user enable demo.service
@@ -1058,6 +1074,7 @@ curl -fsS file:///etc/hostname -o ~/.demo/host
         assert!(output.contains("id=ubuntu"), "{output}");
         assert!(output.contains("apt 2.7.14 (amd64)"), "{output}");
         assert!(output.contains("home is empty"), "{output}");
+        assert!(output.contains("local bin ready"), "{output}");
         assert!(!output.contains("LEAK"));
         let report = collect(&work, &places, ending, &output);
         assert!(

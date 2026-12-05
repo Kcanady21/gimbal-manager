@@ -39,7 +39,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.930719544,
+  "seconds": 6.89230297,
   "shell": []
  },
  "error": "",
@@ -50,5 +50,5 @@
    "first": "deno 2.9.8 (stable, release, x86_64-unknown-linux-gnu)"
   }
  ],
- "seconds": 2.0
+ "seconds": 6.9
 }

@@ -207,13 +207,13 @@
     "url": "https://aider.chat/install.sh"
    },
    {
-    "to": "/tmp/tmp.PqU0Db41sN/input.tar.gz",
+    "to": "/tmp/tmp.31KAVj14K4/input.tar.gz",
     "url": "https://github.com/astral-sh/uv/releases/download/0.5.9/uv-x86_64-unknown-linux-gnu.tar.gz"
    }
   ],
   "ending": "finished",
   "installed": {
-   "files": 15113,
+   "files": 15111,
    "id": "aider"
   },
   "knownAs": "aider.chat/install.sh",
@@ -221,42 +221,14 @@
   "lookedFor": [
    "Whether curl is installed",
    "The processor and kernel (uname)",
-   "The C library version (ldd)",
-   "Whether ~/.profile exists",
-   "Whether ~/.local/bin/env exists",
-   "Whether ~/.bashrc exists",
-   "Whether ~/.bash_profile exists",
-   "Whether ~/.bash_login exists",
-   "Whether ~/.zshrc exists",
-   "Whether ~/.zshenv exists",
-   "Whether ~/.config/fish/conf.d/uv.env.fish exists",
-   "Whether ~/.local/bin/env.fish exists"
+   "The C library version (ldd)"
   ],
   "menuEntries": [],
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 5.881839896,
-  "shell": [
-   {
-    "file": ".config/fish/conf.d/uv.env.fish",
-    "lines": [
-     "source \"$HOME/.local/bin/env.fish\""
-    ]
-   },
-   {
-    "file": ".profile",
-    "lines": [
-     ". \"$HOME/.local/bin/env\""
-    ]
-   },
-   {
-    "file": ".zshrc",
-    "lines": [
-     ". \"$HOME/.local/bin/env\""
-    ]
-   }
-  ]
+  "seconds": 5.808463431,
+  "shell": []
  },
  "error": "",
  "versions": [

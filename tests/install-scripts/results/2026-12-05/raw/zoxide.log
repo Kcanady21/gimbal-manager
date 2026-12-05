@@ -4,4 +4,3 @@
   | Installed manpages to /home/kyle/p6c4-runs/zoxide/home/.local/share/man
   | 
   | zoxide is installed!
-  | Note: /home/kyle/p6c4-runs/zoxide/home/.local/bin is not on your $PATH. zoxide will not work unless it is added to $PATH.

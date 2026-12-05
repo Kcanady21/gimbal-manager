@@ -21,23 +21,23 @@
    },
    {
     "name": "get-pnpm.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/9fb2a1c7d4834c3464c52f146ac69ff9c7a679dbe3c78ba835c32b3fd64f5f3d/node_modules/pnpm/dist/node_modules/get-pnpm/bin/get-pnpm.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/get-pnpm/bin/get-pnpm.js"
    },
    {
     "name": "node-gyp.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/9fb2a1c7d4834c3464c52f146ac69ff9c7a679dbe3c78ba835c32b3fd64f5f3d/node_modules/pnpm/dist/node_modules/node-gyp/bin/node-gyp.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/node-gyp/bin/node-gyp.js"
    },
    {
     "name": "nopt.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/9fb2a1c7d4834c3464c52f146ac69ff9c7a679dbe3c78ba835c32b3fd64f5f3d/node_modules/pnpm/dist/node_modules/nopt/bin/nopt.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/nopt/bin/nopt.js"
    },
    {
     "name": "semver.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/9fb2a1c7d4834c3464c52f146ac69ff9c7a679dbe3c78ba835c32b3fd64f5f3d/node_modules/pnpm/dist/node_modules/semver/bin/semver.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/semver/bin/semver.js"
    },
    {
     "name": "which.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/9fb2a1c7d4834c3464c52f146ac69ff9c7a679dbe3c78ba835c32b3fd64f5f3d/node_modules/pnpm/dist/node_modules/which/bin/which.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/which/bin/which.js"
    }
   ],
   "distro": "this-system",
@@ -47,23 +47,23 @@
     "url": "https://get.pnpm.io/install.sh"
    },
    {
-    "to": "/tmp/tmp.xsPUr1bxJ9",
+    "to": "/tmp/tmp.zNDJLXRWKR",
     "url": "https://registry.npmjs.org/pnpm"
    },
    {
-    "to": "/tmp/tmp.CvBzo1d7Xw",
+    "to": "/tmp/tmp.4CdFSqEmtu",
     "url": "https://registry.npmjs.org/@pnpm/exe.linux-x64/12.26.0"
    },
    {
-    "to": "/tmp/tmp.rf3zswpZ7N",
+    "to": "/tmp/tmp.7HMtz6sb4T",
     "url": "https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.26.0.tgz"
    },
    {
-    "to": "/tmp/tmp.mDpFNss1oR",
+    "to": "/tmp/tmp.aUvMCXma5z",
     "url": "https://registry.npmjs.org/pnpm/12.26.0"
    },
    {
-    "to": "/tmp/tmp.0xK1yB4xtU",
+    "to": "/tmp/tmp.4iz8Hi7nVo",
     "url": "https://registry.npmjs.org/pnpm/-/pnpm-12.26.0.tgz"
    }
   ],
@@ -81,6 +81,7 @@
    "Whether sha512sum is installed",
    "The processor and kernel (uname)",
    "Whether /system/bin/linker64 exists",
+   "Whether ~/.local/bin/pnpm exists",
    "Whether /nix/store/pf8mjkljzm75rwz1ypwj7nzzma989764-dpkg-1.23.7/bin/pnpm exists",
    "Whether /nix/store/c1ppya716z9d1kmc4a5m9s4dz0whqzzx-squashfs-tools-4.7.5/bin/pnpm exists",
    "Whether /nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin/pnpm exists",
@@ -88,6 +89,8 @@
    "Whether /nix/store/84f51khcdyhm4774j8zpm92wbl9l80fw-wget-1.25.0/bin/pnpm exists",
    "Whether /nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin/pnpm exists",
    "Whether /nix/store/fd3vmv0y5rizw82kk97bamnszdxwxmld-libsecret-0.21.8.2/bin/pnpm exists",
+   "Whether /home/kyle/.local/bin exists",
+   "Whether /home/kyle/.local/bin/pnpm exists",
    "Whether /home/kyle/.local/share/flatpak/exports/bin exists",
    "Whether /home/kyle/.local/share/flatpak/exports/bin/pnpm exists",
    "Whether /var/lib/flatpak/exports/bin exists",
@@ -107,7 +110,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 2.5675461029999997,
+  "seconds": 2.819986476,
   "shell": [
    {
     "file": ".bashrc",
@@ -171,5 +174,5 @@
    "first": "env: \u2018node\u2019: No such file or directory"
   }
  ],
- "seconds": 2.6
+ "seconds": 2.8
 }

@@ -3,7 +3,7 @@
   | 
 #=#=#                                                                          
 ##O#-#                                                                         
-                                                                           0.0%curl: (23) Failure writing output to destination, passed 16357 returned 1664
+                                                                           0.0%curl: (23) Failure writing output to destination, passed 16375 returned 1088
   | 
   | >>> Making ollama accessible in the PATH in /bin
   | >>> Creating ollama user...

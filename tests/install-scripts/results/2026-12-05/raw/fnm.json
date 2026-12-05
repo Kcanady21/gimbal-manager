@@ -10,7 +10,7 @@
     "url": "https://fnm.vercel.app/install"
    },
    {
-    "to": "/tmp/tmp.1otyDSX9D3/fnm-linux.zip",
+    "to": "/tmp/tmp.AjMDqStyu4/fnm-linux.zip",
     "url": "https://github.com/Schniz/fnm/releases/latest/download/fnm-linux.zip"
    }
   ],
@@ -31,7 +31,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.765651721,
+  "seconds": 0.815169936,
   "shell": [
    {
     "file": ".bashrc",
