@@ -18,7 +18,9 @@
           fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./packaging ];
         };
         cargoLock.lockFile = ./Cargo.lock;
-        cargoBuildFlags = [ "-p" "gm-ui" "-p" "gimbald" ];
+        # gimbal-client (gm-system) is what `gimbal update` and the nightly
+        # prepare use to ask gimbald (P5e).
+        cargoBuildFlags = [ "-p" "gm-ui" "-p" "gimbald" "-p" "gm-system" ];
         nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook4 ];
         buildInputs = [ pkgs.glib pkgs.gtk4 pkgs.libadwaita ];
         # The UI tests need a display; scripts/check.sh runs them.

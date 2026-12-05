@@ -25,6 +25,15 @@
 //!   nixpkgs app (by attribute), or a recipe (by id; the caller is taken
 //!   off it, and it goes with its last user);
 //! - `Apply() -> u job`: rebuild with no data change;
+//! - `Update(b keep_kernel) -> u job` (P5e): move the installed flake's
+//!   `gimbal` input to the followed branch's newest commit and switch, with
+//!   the kernel guard first (a kernel cache.nixos.org hasn't built stops the
+//!   update; `keep_kernel` keeps the running one instead). Any failure puts
+//!   `flake.lock` and `kernel-skip.json` back;
+//! - `Prepare() -> u job` (P5e): build that next system ahead of time, with
+//!   no switch, at low priority, when on AC, unmetered and with 10 GB free,
+//!   recording the result in `prepared/state.json`. Any other call cancels
+//!   a running prepare first;
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
 //!   `Finished(u job, b ok, s message)`;
 //! - property `Busy` (b).
@@ -119,6 +128,13 @@ const XML: &str = r#"
     <method name="Apply">
       <arg type="u" name="job" direction="out"/>
     </method>
+    <method name="Update">
+      <arg type="b" name="keep_kernel" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="Prepare">
+      <arg type="u" name="job" direction="out"/>
+    </method>
     <method name="Retire"/>
     <signal name="Progress">
       <arg type="u" name="job"/>
@@ -155,6 +171,8 @@ struct Daemon {
     /// since it was armed.
     idle_generation: Cell<u64>,
     main_loop: glib::MainLoop,
+    /// The running prepare's stop switch (P5e), while one runs.
+    preparing: std::cell::RefCell<Option<gio::Cancellable>>,
 }
 
 pub fn run(config: Config) -> Result<(), String> {
@@ -177,6 +195,7 @@ pub fn run(config: Config) -> Result<(), String> {
         closing: Cell::new(false),
         idle_generation: Cell::new(0),
         main_loop: glib::MainLoop::new(None, false),
+        preparing: std::cell::RefCell::default(),
     });
     let d = daemon.clone();
     let d2 = daemon.clone();
@@ -261,7 +280,7 @@ fn next_job_number(state_dir: &Path) -> u32 {
 }
 
 /// One running job: its id, its log file, and the signals it sends.
-struct Job {
+pub(crate) struct Job {
     d: Rc<Daemon>,
     id: u32,
     log: Option<File>,
@@ -269,15 +288,25 @@ struct Job {
 }
 
 impl Job {
+    pub(crate) fn config(&self) -> &Config {
+        &self.d.config
+    }
+
+    pub(crate) fn bus(&self) -> &gio::DBusConnection {
+        &self.d.bus
+    }
+}
+
+impl Job {
     fn signal(&self, name: &str, args: glib::Variant) {
         let _ = self.d.bus.emit_signal(None, PATH, NAME, name, Some(&args));
     }
 
-    fn progress(&self, fraction: f64, stage: &str) {
+    pub(crate) fn progress(&self, fraction: f64, stage: &str) {
         self.signal("Progress", (self.id, fraction, stage).to_variant());
     }
 
-    fn log(&mut self, line: &str) {
+    pub(crate) fn log(&mut self, line: &str) {
         if let Some(f) = self.log.as_mut() {
             let _ = writeln!(f, "{line}");
         }
@@ -286,6 +315,23 @@ impl Job {
 }
 
 impl Daemon {
+    /// Cancels a running prepare and waits (up to a minute) for it to let go
+    /// of the job lock.
+    async fn stop_prepare(&self) {
+        let cancel = self.preparing.borrow().clone();
+        let Some(cancel) = cancel else {
+            return;
+        };
+        eprintln!("gimbald: a call arrived; stopping the prepare");
+        cancel.cancel();
+        for _ in 0..600 {
+            if !self.busy.get() {
+                return;
+            }
+            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
     /// `Retire()`: exit once idle. Root only (the module's reload and stop
     /// commands); anyone in `--test-session`.
     async fn retire(self: &Rc<Self>, invocation: gio::DBusMethodInvocation, sender: &str) {
@@ -410,14 +456,18 @@ impl Daemon {
         sender: &str,
     ) {
         let busy = || "Gimbal is already making a change to this computer. Wait for it to finish, then try again.";
+        // A prepare steps aside for anything the user asks (S5).
+        if method != "Prepare" {
+            self.stop_prepare().await;
+        }
         if self.busy.get() {
             invocation.return_dbus_error(ERROR_BUSY, busy());
             return;
         }
-        let action = if method == "Apply" {
-            polkit::APPLY
-        } else {
-            polkit::MANAGE_APPS
+        let action = match method {
+            "Apply" => polkit::APPLY,
+            "Update" | "Prepare" => polkit::UPDATE,
+            _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
             Ok(true) => {}
@@ -514,6 +564,8 @@ impl Daemon {
                 caller_user(&self.bus, sender).await.ok(),
             ),
             "Apply" => Work::Apply,
+            "Update" => Work::Update(params.child_value(0).get::<bool>().unwrap_or(false)),
+            "Prepare" => Work::Prepare,
             other => {
                 invocation.return_dbus_error(
                     "org.freedesktop.DBus.Error.UnknownMethod",
@@ -546,6 +598,14 @@ impl Daemon {
             Work::InstallTranslated(app) => install_translated(&mut job, app).await,
             Work::Remove(app, user) => remove(&mut job, &app, user.as_deref()).await,
             Work::Apply => apply(&mut job).await,
+            Work::Update(keep_kernel) => crate::update::update(&mut job, keep_kernel).await,
+            Work::Prepare => {
+                let cancel = gio::Cancellable::new();
+                self.preparing.replace(Some(cancel.clone()));
+                let r = crate::update::prepare(&mut job, &cancel).await;
+                self.preparing.replace(None);
+                r
+            }
         };
         let (ok, message) = match result {
             Ok(m) => (true, m),
@@ -561,6 +621,8 @@ impl Daemon {
 }
 
 enum Work {
+    Update(bool),
+    Prepare,
     Install(OwnedFd, String),
     InstallAppImage(OwnedFd, String, String),
     InstallNix(String, String),
@@ -643,7 +705,7 @@ fn write_apps(config: &Config, text: Option<&str>) -> Result<(), String> {
 }
 
 /// Runs the rebuild, streaming its output to the job's log.
-async fn rebuild(job: &mut Job) -> Result<bool, String> {
+pub(crate) async fn rebuild(job: &mut Job) -> Result<bool, String> {
     job.progress(0.2, "Building the system. This can take a while.");
     let argv: Vec<String> = job.d.config.rebuild.clone();
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();

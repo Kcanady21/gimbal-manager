@@ -521,6 +521,10 @@ pub struct Moment {
     pub now: u64,
     /// When it last finished, or 0.
     pub last_run: u64,
+    /// The latest Saturday 01:00 (local) at or before `now`: the run is due
+    /// once a week from then (P5e, S6), so its results are fresh for the
+    /// Saturday 06:00 notification.
+    pub week_start: u64,
     /// Local hour, 0-23.
     pub hour: u8,
     pub on_ac: bool,
@@ -539,8 +543,8 @@ pub const IDLE_ENOUGH: u64 = 15 * 60;
 /// Whether the weekly run goes ahead now, or why not (in plain words, for
 /// its log). The timer starts it hourly; this decides.
 pub fn weekly_go(m: &Moment) -> Result<(), &'static str> {
-    if m.now.saturating_sub(m.last_run) < WEEK {
-        return Err("not due: it ran less than a week ago");
+    if m.last_run >= m.week_start {
+        return Err("not due: it already ran this week (it runs from Saturday 01:00)");
     }
     if !m.on_ac {
         return Err("not now: on battery");
@@ -565,6 +569,7 @@ mod tests {
         let ok = Moment {
             now: 10 * WEEK,
             last_run: 9 * WEEK - 1,
+            week_start: 10 * WEEK - 7200,
             hour: 3,
             on_ac: true,
             metered: false,
@@ -577,7 +582,16 @@ mod tests {
                 last_run: 10 * WEEK - 100,
                 ..ok
             })
-            .is_err()
+            .is_err(),
+            "ran since Saturday 01:00"
+        );
+        // Ran on Friday: due again from Saturday 01:00, not seven days later.
+        assert_eq!(
+            weekly_go(&Moment {
+                last_run: 10 * WEEK - 86_400,
+                ..ok
+            }),
+            Ok(())
         );
         assert!(weekly_go(&Moment { on_ac: false, ..ok }).is_err());
         assert!(

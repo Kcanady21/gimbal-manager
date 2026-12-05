@@ -582,13 +582,13 @@ fn removing_an_app_takes_it_off_the_list() {
 }
 
 #[gtk::test]
-fn the_window_has_settings_and_apps_tabs() {
+fn the_window_has_settings_store_and_library_tabs() {
     let (ui, _, _) = window_with_apps("tabs", "no-device\n");
     let names: Vec<String> = (0..ui.tabs.pages().n_items())
         .filter_map(|i| ui.tabs.pages().item(i).and_downcast::<adw::ViewStackPage>())
         .filter_map(|p| p.name().map(|n| n.to_string()))
         .collect();
-    assert_eq!(names, ["settings", "apps"]);
+    assert_eq!(names, ["settings", "store", "library"]);
 }
 
 // ---- Install commands (P6a) -----------------------------------------------
@@ -1452,6 +1452,286 @@ fn an_appimage_update_is_offered_and_installed() {
     );
 }
 
+// ---- The Library tab (P5e) -----------------------------------------------
+
+/// The Library tab's badge number.
+fn badge(ui: &Ui) -> u32 {
+    ui.apps
+        .library_tab
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .badge_number()
+}
+
+#[gtk::test]
+fn the_library_lists_updates_first_and_updates_all() {
+    let (ui, _, dir) = window_with_apps("library-update-all", "no-device\n");
+    // The list and its buttons are in the Library tab; the Store points there.
+    assert!(ui.apps.list.is_ancestor(&ui.apps.library_root));
+    assert!(ui.apps.check_updates.is_ancestor(&ui.apps.library_root));
+    assert!(!ui.apps.list.is_ancestor(&ui.apps.root));
+    assert!(ui.apps.install.is_ancestor(&ui.apps.root));
+    assert!(ui.apps.pointer.is_visible());
+    assert_eq!(
+        ui.apps.pointer.label(),
+        "Your installed apps and updates are in Library."
+    );
+    for (id, name) in [
+        ("org.example.Another", "Another App"),
+        ("org.example.Tool", "Example Tool"),
+        ("org.example.Zed", "Zed Tool"),
+    ] {
+        let file = appimage(&dir, id, name, "1.0", 2);
+        appimage_preview(&ui, &file)
+            .dialog
+            .emit_by_name::<()>("response", &[&"add"]);
+        assert!(finish(&ui).ok);
+    }
+    settle("the first check", || !ui.apps.checking.get());
+    assert_eq!(app_titles(&ui), ["Another App", "Example Tool", "Zed Tool"]);
+    assert_eq!(badge(&ui), 0);
+    assert!(!ui.apps.update_all.is_visible());
+
+    // One update: its app comes first, and the tab's badge says 1.
+    std::fs::write(
+        dir.join("updates.json"),
+        r#"{"org.example.Zed":{"version":"2.0","url":"https://example.com/Zed-2.0-x86_64.AppImage","file_name":"Zed-2.0-x86_64.AppImage"}}"#,
+    )
+    .unwrap();
+    ui.apps.check_updates.emit_clicked();
+    settle("the check", || {
+        ui.apps.note.label() == "An update is available."
+    });
+    assert_eq!(app_titles(&ui), ["Zed Tool", "Another App", "Example Tool"]);
+    assert_eq!(badge(&ui), 1);
+    assert!(!ui.apps.update_all.is_visible(), "shown from two updates");
+
+    // Two: "Update all" updates both, one after the other.
+    std::fs::write(
+        dir.join("updates.json"),
+        r#"{"org.example.Zed":{"version":"2.0","url":"https://example.com/Zed-2.0-x86_64.AppImage","file_name":"Zed-2.0-x86_64.AppImage"},
+            "org.example.Another":{"version":"1.5","url":"https://example.com/Another-1.5-x86_64.AppImage","file_name":"Another-1.5-x86_64.AppImage"}}"#,
+    )
+    .unwrap();
+    ui.apps.check_updates.emit_clicked();
+    settle("the check", || {
+        ui.apps.note.label() == "2 updates are available."
+    });
+    assert_eq!(app_titles(&ui), ["Another App", "Zed Tool", "Example Tool"]);
+    assert_eq!(badge(&ui), 2);
+    assert!(ui.apps.update_all.is_visible());
+    ui.apps.update_all.emit_clicked();
+    settle("both updates", || {
+        *ui.apps.last_toast.borrow() == "Your apps are updated."
+    });
+    let apps = gm_system::installed(&dir).unwrap();
+    assert_eq!(apps.appimage("org.example.Zed").unwrap().version, "2.0");
+    assert_eq!(apps.appimage("org.example.Another").unwrap().version, "1.5");
+
+    // A row opens its page in the Library's own pages.
+    rows(&ui.apps.list)[0].emit_activate();
+    let ap = page_open(&ui);
+    assert!(ap.nav == ui.apps.library_nav);
+    assert_eq!(
+        ui.apps.nav.visible_page().and_then(|p| p.tag()).as_deref(),
+        Some("store"),
+        "the Store stays where it was"
+    );
+    back(&ui);
+}
+
+const OLD_REV: &str = "aaaaaaa1111111111111111111111111111111111";
+const NEW_REV: &str = "bbbbbbb2222222222222222222222222222222222";
+
+/// An installed system's `flake.lock` at `rev`, following `stable`.
+fn lock_at(rev: &str) -> String {
+    format!(
+        r#"{{"nodes":{{"root":{{"inputs":{{"gimbal":"gimbal"}}}},
+  "gimbal":{{"inputs":{{"nixpkgs":"nixpkgs"}},
+    "locked":{{"type":"github","owner":"Kcanady21","repo":"gimbal-nix","rev":"{rev}","lastModified":1764892800}},
+    "original":{{"type":"github","owner":"Kcanady21","repo":"gimbal-nix","ref":"stable"}}}},
+  "nixpkgs":{{"locked":{{"rev":"nixpkgs-rev","narHash":"sha256-x"}}}}}},
+ "root":"root","version":7}}"#
+    )
+}
+
+fn system_fixture(dir: &std::path::Path, remote: &str) {
+    std::fs::write(dir.join("flake.lock"), lock_at(OLD_REV)).unwrap();
+    std::fs::write(dir.join("remote-rev"), remote).unwrap();
+}
+
+/// Waits for the newest version's answer, then returns the group's lines.
+fn system_lines(ui: &Ui) -> (String, String) {
+    settle("the newest version", || {
+        ui.apps.system.state.borrow().latest != crate::library_page::Latest::Checking
+    });
+    (
+        ui.apps.system.version.title().to_string(),
+        ui.apps
+            .system
+            .version
+            .subtitle()
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+#[gtk::test]
+fn the_library_shows_gimbal_os_up_to_date() {
+    let (ui, _, _) = window_with_apps_then("library-latest", "no-device\n", |dir| {
+        system_fixture(dir, OLD_REV);
+    });
+    let (title, subtitle) = system_lines(&ui);
+    assert!(title.starts_with("Gimbal OS aaaaaaa ("), "{title}");
+    assert_eq!(subtitle, "This is the latest version.");
+    assert!(!ui.apps.system.update.is_visible());
+    assert!(!ui.apps.system.prepared.is_visible());
+    assert!(!ui.apps.system.kernel.is_visible());
+    assert_eq!(badge(&ui), 0);
+    // "Apply my changes" is always there, under Advanced.
+    ui.apps.system.apply.emit_clicked();
+    assert!(finish(&ui).ok);
+    assert_eq!(*ui.apps.last_toast.borrow(), "Your changes are applied.");
+}
+
+#[gtk::test]
+fn the_library_offers_a_newer_gimbal_os_and_updates() {
+    let (ui, _, dir) = window_with_apps_then("library-newer", "no-device\n", |dir| {
+        system_fixture(dir, NEW_REV);
+    });
+    let (_, subtitle) = system_lines(&ui);
+    assert_eq!(subtitle, "A newer version is available: bbbbbbb.");
+    assert!(ui.apps.system.update.is_visible());
+    assert_eq!(
+        ui.apps.system.prepared.title(),
+        "It will be downloaded and built during the update. That can take a while; the computer stays usable."
+    );
+    assert_eq!(badge(&ui), 1);
+
+    // Prepared overnight.
+    std::fs::create_dir_all(dir.join("prepared")).unwrap();
+    let now = glib::DateTime::now_local().unwrap().to_unix();
+    std::fs::write(
+        dir.join("prepared/state.json"),
+        format!(r#"{{"rev":"{NEW_REV}","time":{},"ok":true,"message":"Gimbal OS bbbbbbb is prepared."}}"#, now - 4 * 3600),
+    )
+    .unwrap();
+    crate::library_page::refresh(&ui.apps);
+    system_lines(&ui);
+    assert_eq!(
+        ui.apps.system.prepared.title(),
+        "Ready to install: prepared last night."
+    );
+    assert!(!ui.apps.system.failed.is_visible());
+
+    ui.apps.system.update.emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "Gimbal OS is updated from aaaaaaa to bbbbbbb."
+    );
+    assert!(!ui.apps.note.is_visible(), "not a note in the apps list");
+    let (title, subtitle) = system_lines(&ui);
+    assert!(title.starts_with("Gimbal OS bbbbbbb"), "{title}");
+    assert_eq!(subtitle, "This is the latest version.");
+    assert!(!ui.apps.system.update.is_visible());
+    assert_eq!(badge(&ui), 0);
+}
+
+#[gtk::test]
+fn a_prepare_that_found_a_failed_import_says_so() {
+    let (ui, _, dir) = window_with_apps_then("library-failed", "no-device\n", |dir| {
+        system_fixture(dir, NEW_REV);
+    });
+    let file = appimage(&dir, "zoom", "Zoom Workplace", "6.0", 2);
+    appimage_preview(&ui, &file)
+        .dialog
+        .emit_by_name::<()>("response", &[&"add"]);
+    assert!(finish(&ui).ok);
+    std::fs::create_dir_all(dir.join("prepared")).unwrap();
+    std::fs::write(
+        dir.join("prepared/state.json"),
+        format!(r#"{{"rev":"{NEW_REV}","time":1,"ok":false,"failed":["zoom-6.0"],"message":"error: builder for '/nix/store/x-zoom-6.0.drv' failed with exit code 1"}}"#),
+    )
+    .unwrap();
+    crate::library_page::refresh(&ui.apps);
+    system_lines(&ui);
+    assert!(ui.apps.system.failed.is_visible());
+    assert_eq!(
+        ui.apps.system.failed.title(),
+        "Zoom Workplace doesn't build with this update yet. Updating anyway will try it in compatibility mode."
+    );
+    assert!(ui.apps.system.failed_log.label().contains("zoom-6.0.drv"));
+    assert_eq!(
+        ui.apps.system.prepared.title(),
+        "It will be downloaded and built during the update. That can take a while; the computer stays usable.",
+        "a failed prepare isn't ready"
+    );
+}
+
+#[gtk::test]
+fn the_kernel_guard_offers_to_keep_the_kernel() {
+    let (ui, _, dir) = window_with_apps_then("library-kernel", "no-device\n", |dir| {
+        system_fixture(dir, NEW_REV);
+        std::fs::write(dir.join("kernel-needed"), "7.4.2").unwrap();
+    });
+    system_lines(&ui);
+    ui.apps.system.update.emit_clicked();
+    let outcome = finish(&ui);
+    assert!(!outcome.ok);
+    assert!(
+        outcome
+            .message
+            .starts_with("This update needs Linux 7.4.2, which isn't built yet."),
+        "{}",
+        outcome.message
+    );
+    // Nothing changed, and the button is offered with the message.
+    assert!(read(dir.join("flake.lock")).contains(OLD_REV));
+    let form = ui.apps.progress.borrow().clone();
+    if let Some(form) = form {
+        form.dialog.force_close();
+    }
+    settle("the guard's row", || ui.apps.system.kernel.is_visible());
+    assert_eq!(ui.apps.system.kernel.title(), outcome.message);
+    assert!(ui.apps.system.keep.is_visible());
+
+    ui.apps.system.keep.emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert!(read(dir.join("flake.lock")).contains(NEW_REV));
+    assert!(read(dir.join("kernel-skip.json")).contains(r#""skip": "7.4.2""#));
+    let (_, subtitle) = system_lines(&ui);
+    assert_eq!(subtitle, "This is the latest version.");
+    assert!(!ui.apps.system.kernel.is_visible());
+}
+
+#[gtk::test]
+fn a_prepare_that_found_a_kernel_offers_to_keep_it() {
+    let (ui, _, _) = window_with_apps_then("library-prepared-kernel", "no-device\n", |dir| {
+        system_fixture(dir, NEW_REV);
+        std::fs::create_dir_all(dir.join("prepared")).unwrap();
+        std::fs::write(
+            dir.join("prepared/state.json"),
+            format!(r#"{{"rev":"{NEW_REV}","time":1,"ok":false,"kernel":"7.4.2","message":"Not prepared"}}"#),
+        )
+        .unwrap();
+        std::fs::write(dir.join("osrelease"), "7.3.6-gimbal\n").unwrap();
+    });
+    system_lines(&ui);
+    assert!(ui.apps.system.kernel.is_visible());
+    assert_eq!(
+        ui.apps.system.kernel.title(),
+        gm_core::sysupdate::kernel_message("7.4.2", "7.3.6")
+    );
+    assert!(
+        !ui.apps.system.prepared.is_visible(),
+        "no \"built during the update\" beside the guard"
+    );
+}
+
 // ---- Flatpaks (P5b) ------------------------------------------------------
 
 /// The Flatpak stand-in in the Apps tab's folder, with `apps` installed and
@@ -1958,7 +2238,7 @@ fn page_open(ui: &Ui) -> Rc<crate::app_page::AppPage> {
         *ap.remote.borrow() != crate::app_page::Remote::Checking
     });
     assert_eq!(
-        ui.apps.nav.visible_page().and_then(|p| p.tag()).as_deref(),
+        ap.nav.visible_page().and_then(|p| p.tag()).as_deref(),
         Some("app")
     );
     ap
@@ -1981,10 +2261,16 @@ fn click(ap: &crate::app_page::AppPage, name: &str) {
         .emit_clicked();
 }
 
+/// Closes the open app page, in whichever tab it is.
 fn back(ui: &Ui) {
-    ui.apps.nav.pop();
+    let open = ui.apps.app_page.borrow().clone();
+    let (nav, root) = match open {
+        Some(ap) if ap.nav == ui.apps.library_nav => (ui.apps.library_nav.clone(), "library"),
+        _ => (ui.apps.nav.clone(), "store"),
+    };
+    nav.pop();
     settle("the page to close", || {
-        ui.apps.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("apps")
+        nav.visible_page().and_then(|p| p.tag()).as_deref() == Some(root)
     });
 }
 
@@ -2003,7 +2289,8 @@ fn a_result_opens_its_page_and_installs_the_recommended_kind() {
             "NixOS · Flatpak · About Moonlight".to_string()
         )]
     );
-    assert!(!ui.apps.installed_group.is_visible());
+    // The list is in the Library tab now (S4): searching leaves it be.
+    assert!(ui.apps.installed_group.is_visible());
     assert!(
         !ui.apps.browse_group.is_visible(),
         "no browsing while searching"

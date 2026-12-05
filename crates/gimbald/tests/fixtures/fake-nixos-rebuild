@@ -7,6 +7,10 @@ apps="$GIMBALD_CONFIG_DIR/apps.json"
 { echo "--- rebuild"; cat "$apps" 2>/dev/null; } >> "$GIMBALD_STATE_DIR/rebuilds"
 echo "building '/nix/store/00000000000000000000000000000000-gimbal-system.drv'..."
 if [ -e "$GIMBALD_STATE_DIR/slow" ]; then sleep 2; fi
+if [ -e "$GIMBALD_STATE_DIR/switch-fails" ]; then
+  echo "error: activation failed"
+  exit 1
+fi
 if grep -q '"id": "broken"' "$apps" 2>/dev/null; then
   echo "error: builder for 'broken' failed with exit code 1"
   exit 1

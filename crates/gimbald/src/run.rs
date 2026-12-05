@@ -80,3 +80,63 @@ pub async fn streamed(argv: &[&str], mut line: impl FnMut(&str)) -> Result<bool,
         .map_err(|e| format!("{}: {e}", argv[0]))?;
     Ok(child.is_successful())
 }
+
+/// `streamed`, stopped when `cancel` is cancelled (P5e: a prepare steps
+/// aside for the user). Returns whether it exited 0; a cancelled run is an
+/// error.
+pub async fn streamed_cancellable(
+    argv: &[&str],
+    line: impl FnMut(&str),
+    cancel: &gio::Cancellable,
+) -> Result<bool, String> {
+    let child = spawn(
+        argv,
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
+    )?;
+    // By its PID: the subprocess object can't go to another thread.
+    let pid = child
+        .identifier()
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    let handler = cancel.connect_cancelled(move |_| {
+        if !pid.is_empty() {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid])
+                .status();
+        }
+    });
+    let result = follow(&child, argv[0], line).await;
+    if let Some(h) = handler {
+        cancel.disconnect_cancelled(h);
+    }
+    if cancel.is_cancelled() {
+        return Err("stopped".into());
+    }
+    result
+}
+
+async fn follow(
+    child: &gio::Subprocess,
+    name: &str,
+    mut line: impl FnMut(&str),
+) -> Result<bool, String> {
+    let stdout = child
+        .stdout_pipe()
+        .ok_or_else(|| format!("{name}: no output pipe"))?;
+    let lines = gio::DataInputStream::new(&stdout);
+    loop {
+        match lines.read_line_future(glib::Priority::DEFAULT).await {
+            Ok(Some(bytes)) => line(String::from_utf8_lossy(&bytes).trim_end()),
+            Ok(None) => break,
+            Err(e) => {
+                line(&format!("(reading the output failed: {e})"));
+                break;
+            }
+        }
+    }
+    child
+        .wait_future()
+        .await
+        .map_err(|e| format!("{name}: {e}"))?;
+    Ok(child.is_successful())
+}

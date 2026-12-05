@@ -100,8 +100,9 @@ in
       reloadIfChanged = true;
       restartIfChanged = false;
       # What the jobs run: the rebuild, Nix, dpkg-deb and unsquashfs to read
-      # packages and AppImages, and getent to name the account asking for a
-      # recipe.
+      # packages and AppImages, getent to name the account asking for a
+      # recipe, git to ask for Gimbal OS's newest commit, and nice/ionice
+      # for the nightly prepare.
       path = [
         config.system.build.nixos-rebuild
         config.nix.package
@@ -110,6 +111,8 @@ in
         pkgs.coreutils
         pkgs.git
         pkgs.getent
+        # ionice, for the nightly prepare (P5e).
+        pkgs.util-linux
       ];
       environment.HOME = "/root";
       environment.GIMBALD_IDLE_EXIT = toString cfg.idleExitSeconds;

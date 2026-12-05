@@ -183,6 +183,22 @@ impl Client {
         self.job("Apply", None, None, on).await
     }
 
+    /// Updates Gimbal OS (P5e). `keep_kernel` keeps the running kernel when
+    /// the update would otherwise have to compile a new one.
+    pub async fn update(
+        &self,
+        keep_kernel: bool,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job("Update", Some((keep_kernel,).to_variant()), None, on)
+            .await
+    }
+
+    /// Builds the next Gimbal OS ahead of time, without switching (P5e).
+    pub async fn prepare(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("Prepare", None, None, on).await
+    }
+
     /// Calls `method` (which may wait for the password), then follows the
     /// job's signals until it finishes. `file`, if any, goes as the call's
     /// one file descriptor (handle 0).

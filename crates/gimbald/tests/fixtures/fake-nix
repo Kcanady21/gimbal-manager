@@ -1,6 +1,40 @@
 #!/usr/bin/env bash
 # gimbald's tests: `nix eval --json nixpkgs#ATTR --apply EXPR` for a few
-# made-up packages, as the system's nixpkgs would answer.
+# made-up packages, as the system's nixpkgs would answer; and (P5e) `nix
+# flake update gimbal` (copies $GIMBALD_STATE_DIR/next-lock over the lock),
+# `nix build --dry-run` (prints $GIMBALD_STATE_DIR/dry-run, or a plain
+# system) and the prepare's `nix build --out-link` (slow-build: 3 s;
+# prepare-fails: an import fails).
+s=$GIMBALD_STATE_DIR
+args=" $* "
+echo "nix$args" >> "$s/nix-calls"
+case $args in
+  *" flake update gimbal "*)
+    dir=""; prev=""
+    for a in "$@"; do [ "$prev" = "--flake" ] && dir=$a; prev=$a; done
+    [ -e "$s/update-fails" ] && { echo "error: unable to download" >&2; exit 1; }
+    [ -e "$s/next-lock" ] && cp "$s/next-lock" "$dir/flake.lock"
+    echo "• Updated input 'gimbal'" >&2
+    exit 0 ;;
+  *" build --dry-run "*)
+    if [ -e "$s/dry-run" ] && ! grep -q '"skip"' "$GIMBALD_CONFIG_DIR/kernel-skip.json" 2>/dev/null; then
+      cat "$s/dry-run"
+    else
+      printf 'these 1 derivations will be built:\n  /nix/store/aaaa-nixos-system-gimbal.drv\n'
+    fi
+    exit 0 ;;
+  *" build "*"--out-link"*)
+    out=""; prev=""
+    for a in "$@"; do [ "$prev" = "--out-link" ] && out=$a; prev=$a; done
+    echo "building '/nix/store/bbbb-zoom-7.2.5.drv'..."
+    [ -e "$s/slow-build" ] && sleep 3
+    if [ -e "$s/prepare-fails" ]; then
+      echo "error: builder for '/nix/store/bbbb-zoom-7.2.5.drv' failed with exit code 1"
+      exit 1
+    fi
+    ln -sfn /tmp "$out"
+    exit 0 ;;
+esac
 for a in "$@"; do
   case $a in
     nixpkgs#nginx) echo '{"broken":false,"free":true,"name":"nginx-1.29.1"}'; exit 0 ;;

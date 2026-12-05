@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Gimbal Manager: Gimbal OS's settings and app manager (gimbal-manager-
-//! prompts/SCOPE.md). M1 has the Settings tab with the Wi-Fi page.
+//! prompts/SCOPE.md): the Settings, Store and Library tabs.
 
 mod app_page;
 mod apps_page;
 mod assistant_page;
 mod flatpak_ui;
+mod library_page;
 mod sandbox_ui;
 mod search_ui;
 mod weekly;
@@ -55,24 +56,56 @@ fn main() -> glib::ExitCode {
     if args.first().is_some_and(|a| a == "--check-updates") {
         return weekly::run(&args);
     }
+    if args.first().is_some_and(|a| a == "--notify-updates") {
+        return weekly::notify(&args);
+    }
+    // `--library` (the weekly notification's "Open Library", P5e S6) opens
+    // the window on the Library tab. `--updates` is the brief's old name.
+    let library = args.iter().any(|a| a == "--library" || a == "--updates");
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.connect_activate(|app| ui(app).window.present());
+    app.connect_activate(move |app| {
+        let ui = ui(app);
+        if library {
+            ui.tabs.set_visible_child_name("library");
+        }
+        ui.window.present();
+    });
+    // `app.library`: the Library tab, also in a Gimbal Manager that's
+    // already open (the notification's "Open Library" while it is).
+    let show_library = gio::SimpleAction::new("library", None);
+    let weak = app.downgrade();
+    show_library.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            ui.tabs.set_visible_child_name("library");
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_library);
+    if library && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("library", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
         let ui = ui(app);
         ui.window.present();
-        ui.tabs.set_visible_child_name("apps");
+        ui.tabs.set_visible_child_name("store");
         for file in files {
             if let Some(path) = file.path() {
                 apps_page::open_file(&ui.apps, &path);
             }
         }
     });
-    app.run()
+    // GApplication would refuse the flag as an unknown option.
+    let rest: Vec<String> = std::env::args()
+        .filter(|a| a != "--library" && a != "--updates")
+        .collect();
+    app.run_with_args(&rest)
 }
 
 #[cfg(test)]

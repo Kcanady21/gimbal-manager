@@ -16,6 +16,8 @@ use gio::prelude::*;
 pub const MANAGE_APPS: &str = "io.github.kcanady21.gimbal.manage-apps";
 /// Rebuild the system from its current configuration.
 pub const APPLY: &str = "io.github.kcanady21.gimbal.apply";
+/// Update Gimbal OS, or prepare its next update (P5e).
+pub const UPDATE: &str = "io.github.kcanady21.gimbal.update";
 
 /// `AllowUserInteraction`: polkit may show the password prompt.
 const ALLOW_USER_INTERACTION: u32 = 1;

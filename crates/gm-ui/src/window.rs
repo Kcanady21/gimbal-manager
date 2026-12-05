@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The main window: a tab switcher in the header (Settings and Apps) and, in
-//! Settings, a sidebar of pages (Wi-Fi, and the Assistant from P6c3).
+//! The main window: a tab switcher in the header (Settings, Store and
+//! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, and the
+//! Assistant from P6c3).
 
 use std::rc::Rc;
 
@@ -115,7 +116,17 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         "Settings",
         "preferences-system-symbolic",
     );
-    tabs.add_titled_with_icon(&apps.toasts, Some("apps"), "Apps", "view-app-grid-symbolic");
+    tabs.add_titled_with_icon(&apps.nav, Some("store"), "Store", "view-app-grid-symbolic");
+    let library = tabs.add_titled_with_icon(
+        &apps.library_nav,
+        Some("library"),
+        "Library",
+        "folder-download-symbolic",
+    );
+    apps.library_tab.replace(Some(library));
+    crate::apps_page::draw_badge(&apps);
+    // The toasts show over every tab.
+    apps.toasts.set_child(Some(&tabs));
     let switcher = adw::ViewSwitcher::builder()
         .stack(&tabs)
         .policy(adw::ViewSwitcherPolicy::Wide)
@@ -123,7 +134,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let header = adw::HeaderBar::builder().title_widget(&switcher).build();
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
-    view.set_content(Some(&tabs));
+    view.set_content(Some(&apps.toasts));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)

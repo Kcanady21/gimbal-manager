@@ -16,6 +16,7 @@
 mod polkit;
 mod run;
 mod service;
+mod update;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -56,6 +57,10 @@ pub struct Config {
     /// Tests only: answer the first call with `Error.Restarting` and exit
     /// (`GIMBALD_TEST_CLOSING`).
     pub test_closing: bool,
+    /// `git`, for asking which commit the followed branch has (P5e).
+    pub git: String,
+    /// The running kernel's release; `None` reads `/proc` (tests set it).
+    pub kernel_release: Option<String>,
 }
 
 /// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
@@ -91,6 +96,8 @@ impl Config {
             idle_exit: idle_exit_from_env(),
             test_auth_delay_ms: 0,
             test_closing: false,
+            git: "git".into(),
+            kernel_release: None,
         }
     }
 
@@ -120,6 +127,8 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
             test_closing: std::env::var("GIMBALD_TEST_CLOSING").is_ok_and(|v| v == "1"),
+            git: std::env::var("GIMBALD_GIT").unwrap_or_else(|_| "git".into()),
+            kernel_release: std::env::var("GIMBALD_KERNEL_RELEASE").ok(),
         })
     }
 }

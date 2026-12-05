@@ -116,7 +116,8 @@ pub struct CommandChoice {
 
 pub struct AppsPage {
     pub root: adw::PreferencesPage,
-    /// Wraps `root`: the tab's widget, where a finished install says so.
+    /// Wraps both tabs (the window puts its tabs in it), where a finished
+    /// change says so.
     pub toasts: adw::ToastOverlay,
     /// The last thing a toast said, for the tests.
     pub last_toast: RefCell<String>,
@@ -166,13 +167,15 @@ pub struct AppsPage {
     pub flatpak_pending: std::cell::Cell<bool>,
     /// How many times the Flatpak list was read (for the tests).
     pub flatpak_reads: std::cell::Cell<u32>,
-    /// "Update all Flatpaks" (F6), shown with two or more updates.
+    /// "Update all" (F6, then every kind in P5e), shown with two or more
+    /// updates.
     pub update_all: gtk::Button,
     pub flatpak_preview: RefCell<Option<Rc<crate::flatpak_ui::FlatpakForm>>>,
     pub flatpak_remove: RefCell<Option<Rc<crate::flatpak_ui::RemoveForm>>>,
     /// One search across NixOS and Flathub (P5b part 3): the box, the
     /// groups it swaps in for the lists, and the index it searches.
     pub search: crate::search_ui::SearchUi,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub installed_group: adw::PreferencesGroup,
     /// P5c: the tab's pages (G2), browsing (G13), and the open app or
     /// category page.
@@ -186,6 +189,16 @@ pub struct AppsPage {
     /// P5d: the open "Where does … publish updates?" and the web question.
     pub source_form: RefCell<Option<Rc<crate::app_page::SourceForm>>>,
     pub web_dialog: RefCell<Option<adw::AlertDialog>>,
+    /// P5e (S4): the Library tab: its own pages, its list page, its tab
+    /// (for the badge), and the Gimbal OS group. `root` is the Store's.
+    pub library_nav: adw::NavigationView,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub library_root: adw::PreferencesPage,
+    pub library_tab: RefCell<Option<adw::ViewStackPage>>,
+    pub system: crate::library_page::SystemUi,
+    /// "Your installed apps and updates are in Library."
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub pointer: gtk::Label,
 }
 
 pub fn build(source: Source) -> Rc<AppsPage> {
@@ -204,11 +217,11 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .visible(false)
         .build();
     let update_all = gtk::Button::builder()
-        .label("Update all Flatpaks")
+        .label("Update all")
         .valign(gtk::Align::Center)
         .visible(false)
         .build();
-    update_all.set_widget_name("update-all-flatpaks");
+    update_all.set_widget_name("update-all");
     let from_command = gtk::Button::builder()
         .label("Install from a command…")
         .valign(gtk::Align::Center)
@@ -223,9 +236,25 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .build();
     buttons.append(&update_all);
     buttons.append(&check_updates);
-    buttons.append(&from_command);
-    buttons.append(&install_appimage);
-    buttons.append(&install);
+    // The Store's install buttons (S4), on their own line too.
+    let install_buttons = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk::Align::End)
+        .build();
+    install_buttons.append(&from_command);
+    install_buttons.append(&install_appimage);
+    install_buttons.append(&install);
+    let pointer = gtk::Label::builder()
+        .label("Your installed apps and updates are in Library.")
+        .wrap(true)
+        .xalign(0.0)
+        .build();
+    pointer.add_css_class("dim-label");
+    let install_group = adw::PreferencesGroup::builder()
+        .title("Install from a file or a command")
+        .build();
+    install_group.add(&install_buttons);
     let note = gtk::Label::builder()
         .wrap(true)
         .xalign(0.0)
@@ -244,7 +273,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
     let group = adw::PreferencesGroup::builder()
-        .title("Installed by you")
+        .title("Installed apps")
         .description("Gimbal OS's own apps update with the system and aren't listed here.")
         .build();
     group.add(&buttons);
@@ -265,7 +294,14 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     root.add(&search.results_group);
     root.add(&search.more_group);
     root.add(&browse_group);
-    root.add(&group);
+    root.add(&install_group);
+    let pointer_group = adw::PreferencesGroup::new();
+    pointer_group.add(&pointer);
+    root.add(&pointer_group);
+    let library_root = adw::PreferencesPage::new();
+    let system = crate::library_page::SystemUi::new();
+    library_root.add(&system.group);
+    library_root.add(&group);
     let home_list = gtk::ListBox::new();
     home_list.add_css_class("boxed-list");
     home_list.set_selection_mode(gtk::SelectionMode::None);
@@ -275,7 +311,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .visible(false)
         .build();
     home_group.add(&home_list);
-    root.add(&home_group);
+    library_root.add(&home_group);
     let found_list = gtk::ListBox::new();
     found_list.add_css_class("boxed-list");
     found_list.set_selection_mode(gtk::SelectionMode::None);
@@ -285,20 +321,27 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .visible(false)
         .build();
     found_group.add(&found_list);
-    root.add(&found_group);
+    library_root.add(&found_group);
 
-    // The tab's own pages (G2): the list here, app and category pages
-    // pushed on top. The toasts cover them all.
+    // Each tab's own pages (G2, S4): its list, app and category pages
+    // pushed on top. The window puts the toasts around both tabs.
     let nav = adw::NavigationView::new();
     nav.add(
         &adw::NavigationPage::builder()
-            .title("Apps")
-            .tag("apps")
+            .title("Store")
+            .tag("store")
             .child(&root)
             .build(),
     );
+    let library_nav = adw::NavigationView::new();
+    library_nav.add(
+        &adw::NavigationPage::builder()
+            .title("Library")
+            .tag("library")
+            .child(&library_root)
+            .build(),
+    );
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&nav));
     let flatpak = crate::flatpak_ui::flatpak_for(&source);
     let page = Rc::new(AppsPage {
         root,
@@ -351,13 +394,21 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         switch_dialog: RefCell::default(),
         source_form: RefCell::default(),
         web_dialog: RefCell::default(),
+        library_nav,
+        library_root,
+        library_tab: RefCell::default(),
+        system,
+        pointer,
     });
-    let weak = Rc::downgrade(&page);
-    page.nav.connect_popped(move |_, popped| {
-        if let Some(p) = weak.upgrade() {
-            crate::app_page::popped(&p, popped);
-        }
-    });
+    for nav in [&page.nav, &page.library_nav] {
+        let weak = Rc::downgrade(&page);
+        nav.connect_popped(move |_, popped| {
+            if let Some(p) = weak.upgrade() {
+                crate::app_page::popped(&p, popped);
+            }
+        });
+    }
+    crate::library_page::connect(&page);
     crate::app_page::fill_browse(&page);
     let p = page.clone();
     page.install
@@ -371,16 +422,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     page.check_updates
         .connect_clicked(move |_| self::check_updates(&p, true));
     let p = page.clone();
-    page.update_all.connect_clicked(move |_| {
-        run(
-            &p,
-            Job::UpdateFlatpak {
-                app: None,
-                name: "your Flatpaks".into(),
-                version: String::new(),
-            },
-        )
-    });
+    page.update_all
+        .connect_clicked(move |_| self::update_all(&p));
     crate::flatpak_ui::start(&page);
     crate::search_ui::connect(&page);
     refresh(&page);
@@ -407,6 +450,7 @@ pub fn refresh(page: &Rc<AppsPage>) {
     }
     draw(page);
     crate::flatpak_ui::refresh_flatpaks(page);
+    crate::library_page::refresh(page);
     check_updates(page, false);
 }
 
@@ -422,6 +466,9 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
     let any_flatpak = !page.flatpaks.borrow().is_empty();
     page.check_updates
         .set_visible(!apps.is_empty() || any_flatpak || !debs.is_empty());
+    if force {
+        crate::library_page::refresh(page);
+    }
     if (apps.is_empty() && !any_flatpak && debs.is_empty()) || page.checking.get() {
         return;
     }
@@ -590,38 +637,53 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
     match &index {
         Some(index) => {
             let flatpaks = page.flatpaks.borrow().clone();
-            let items = index.installed_apps(&gm_core::search::Have {
+            let mut items = index.installed_apps(&gm_core::search::Have {
                 apps: &apps,
                 flatpaks: &flatpaks,
             });
+            // S4: apps with an update waiting first, then the rest A–Z (the
+            // sort keeps the index's order within each).
+            let waiting = waiting_things(page);
+            items.sort_by_key(|item| !item.things.iter().any(|t| waiting.contains(t)));
             for item in items {
                 page.list
                     .append(&installed_row(page, &apps, &flatpaks, &item));
             }
         }
         None => {
+            use gm_core::search::Thing;
+            let mut rows: Vec<(Thing, adw::ActionRow)> = Vec::new();
             for d in &apps.debs {
-                page.list.append(&deb_row(page, d));
+                rows.push((Thing::Deb(d.id.clone()), deb_row(page, d)));
             }
             for n in &apps.nixpkgs {
-                page.list.append(&nix_row(page, n));
+                rows.push((Thing::Nix(n.attr.clone()), nix_row(page, n)));
             }
             for r in &apps.recipes {
-                page.list.append(&recipe_row(page, r));
+                rows.push((Thing::Recipe(r.id.clone()), recipe_row(page, r)));
             }
             for t in &apps.translated {
-                page.list.append(&translated_row(page, t));
+                rows.push((Thing::Translated(t.id.clone()), translated_row(page, t)));
             }
             for a in &apps.appimages {
-                page.list.append(&appimage_row(page, a));
+                rows.push((Thing::AppImage(a.id.clone()), appimage_row(page, a)));
             }
             for f in page.flatpaks.borrow().clone().iter() {
-                page.list.append(&crate::flatpak_ui::row(page, f));
+                rows.push((
+                    Thing::Flatpak(f.id.clone()),
+                    crate::flatpak_ui::row(page, f),
+                ));
+            }
+            // Updates first here too (S4).
+            let waiting = waiting_things(page);
+            rows.sort_by_key(|(thing, _)| !waiting.contains(thing));
+            for (_, row) in rows {
+                page.list.append(&row);
             }
         }
     }
-    let flatpak_updates = crate::flatpak_ui::pending_updates(page).len();
-    page.update_all.set_visible(flatpak_updates >= 2);
+    page.update_all.set_visible(apps_waiting(page) >= 2);
+    draw_badge(page);
     let any = !apps.debs.is_empty()
         || !page.flatpaks.borrow().is_empty()
         || !apps.appimages.is_empty()
@@ -639,6 +701,145 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
         crate::search_ui::show_browse(page);
     }
     crate::app_page::redraw(page);
+}
+
+/// The installed things with an update waiting (S4's order).
+fn waiting_things(page: &AppsPage) -> Vec<gm_core::search::Thing> {
+    use gm_core::search::Thing;
+    let apps = page.apps.borrow();
+    let mut out: Vec<Thing> = Vec::new();
+    for a in &apps.appimages {
+        if page
+            .updates
+            .borrow()
+            .get(&a.id)
+            .is_some_and(|c| c.available.is_some())
+        {
+            out.push(Thing::AppImage(a.id.clone()));
+        }
+    }
+    for d in &apps.debs {
+        if deb_available(page, d).is_some() {
+            out.push(Thing::Deb(d.id.clone()));
+        }
+    }
+    for u in crate::flatpak_ui::pending_updates(page) {
+        out.push(Thing::Flatpak(u.id));
+    }
+    out
+}
+
+/// An imported `.deb`'s newer version, when the last check found one.
+fn deb_available(page: &AppsPage, d: &DebApp) -> Option<gm_core::appimage_update::Available> {
+    page.deb_checks
+        .borrow()
+        .get(&d.id)
+        .and_then(|c| c.available.clone())
+        .filter(|a| gm_core::debver::is_newer(&a.version, &d.version))
+}
+
+/// Every app update waiting, as jobs: "Update all" runs them in turn (all
+/// the Flatpaks are one job, as Flatpak does them together).
+fn update_jobs(page: &AppsPage) -> Vec<Job> {
+    let apps = page.apps.borrow().clone();
+    let mut jobs = Vec::new();
+    for a in &apps.appimages {
+        let available = page
+            .updates
+            .borrow()
+            .get(&a.id)
+            .and_then(|c| c.available.clone());
+        if let Some(available) = available {
+            jobs.push(Job::UpdateAppImage {
+                id: a.id.clone(),
+                name: a.name.clone(),
+                available,
+            });
+        }
+    }
+    for d in &apps.debs {
+        if let Some(a) = deb_available(page, d) {
+            let name = if d.summary.is_empty() {
+                &d.id
+            } else {
+                &d.summary
+            };
+            jobs.push(update_deb_job(page, &d.id, name, a));
+        }
+    }
+    let flatpaks = crate::flatpak_ui::pending_updates(page);
+    match flatpaks.as_slice() {
+        [] => {}
+        [one] => {
+            let installed = page
+                .flatpaks
+                .borrow()
+                .iter()
+                .find(|f| f.id == one.id)
+                .cloned();
+            let name = installed
+                .as_ref()
+                .map(|f| f.name.clone())
+                .unwrap_or_else(|| one.id.clone());
+            jobs.push(Job::UpdateFlatpak {
+                app: installed,
+                name,
+                version: one.version.clone(),
+            });
+        }
+        _ => jobs.push(Job::UpdateFlatpak {
+            app: None,
+            name: "your Flatpaks".into(),
+            version: String::new(),
+        }),
+    }
+    jobs
+}
+
+/// How many apps have an update waiting.
+fn apps_waiting(page: &AppsPage) -> usize {
+    waiting_things(page).len()
+}
+
+/// The Library tab's badge (S4): apps waiting, and Gimbal OS.
+pub(crate) fn draw_badge(page: &AppsPage) {
+    let n = apps_waiting(page) as u32 + crate::library_page::waiting(page);
+    if let Some(tab) = page.library_tab.borrow().as_ref() {
+        tab.set_badge_number(n);
+        tab.set_needs_attention(n > 0);
+    }
+}
+
+/// "Update all" (S4): every app update, one after another, stopping at
+/// the first that fails (its dialog stays open with the log).
+fn update_all(page: &Rc<AppsPage>) {
+    let mut jobs = update_jobs(page);
+    if jobs.len() == 1 {
+        // One job (all the Flatpaks together): its own toast says it.
+        return run(page, jobs.remove(0));
+    }
+    update_next(page, jobs);
+}
+
+fn update_next(page: &Rc<AppsPage>, mut jobs: Vec<Job>) {
+    if jobs.is_empty() {
+        return;
+    }
+    let job = jobs.remove(0);
+    run_then(
+        page,
+        job,
+        Some(Box::new(move |p, ok| {
+            if !ok {
+                return;
+            }
+            if jobs.is_empty() {
+                confirm(p, "Your apps are updated.");
+            } else {
+                update_next(p, jobs);
+            }
+        })),
+    );
 }
 
 /// "NixOS and Flatpak", in D13's order.
@@ -700,7 +901,7 @@ fn installed_row(
     row.set_activatable(true);
     let p = page.clone();
     let app = item.app.clone();
-    row.connect_activated(move |_| crate::app_page::open(&p, app.clone()));
+    row.connect_activated(move |_| crate::app_page::open_in(&p, app.clone(), &p.library_nav));
     row
 }
 
@@ -732,12 +933,7 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         gm_core::apps::Mode::Patch => "",
         gm_core::apps::Mode::Fhs => " · compatibility mode",
     };
-    let available = page
-        .deb_checks
-        .borrow()
-        .get(&d.id)
-        .and_then(|c| c.available.clone())
-        .filter(|a| gm_core::debver::is_newer(&a.version, &d.version));
+    let available = deb_available(page, d);
     let mut subtitle = format!(
         "{} · from {} · .deb{mode}",
         d.version,
@@ -1450,6 +1646,13 @@ pub enum Job {
         available: gm_core::appimage_update::Available,
         downloaded: Option<PathBuf>,
     },
+    /// Gimbal OS to the newest commit of the branch it follows (P5e, S1),
+    /// keeping the running kernel when asked (S3).
+    SystemUpdate {
+        keep_kernel: bool,
+    },
+    /// A rebuild with no data change, for hand edits (S4's "Advanced").
+    Apply,
     /// "Check now" for a `.deb` whose link never names its version (U6):
     /// download, read, install only if newer.
     CheckDebNow {
@@ -1483,6 +1686,23 @@ impl Job {
                 name, available, ..
             } => format!("Updating {name} to version {}", available.version),
             Job::CheckDebNow { name, .. } => format!("Getting the latest {name}"),
+            Job::SystemUpdate { .. } => "Updating Gimbal OS".into(),
+            Job::Apply => "Applying your changes".into(),
+        }
+    }
+
+    /// The progress dialog's line under the heading.
+    fn body(&self) -> &'static str {
+        match self {
+            _ if self.is_flatpak() => {
+                "Flatpak downloads and sets up the change. Your password may be asked for first."
+            }
+            Job::SystemUpdate { .. } => {
+                "Gimbal downloads and builds the new version, then switches to it. You can keep working meanwhile. Your password is asked for first."
+            }
+            _ => {
+                "Gimbal rebuilds the system with the change. Your password may be asked for first."
+            }
         }
     }
 
@@ -1534,6 +1754,9 @@ impl Job {
             )),
             // Updated, or already the latest: the outcome says which.
             Job::CheckDebNow { .. } => None,
+            // gimbald says which versions, or that it was already the latest.
+            Job::SystemUpdate { .. } => None,
+            Job::Apply => Some("Your changes are applied.".into()),
         }
     }
 }
@@ -1583,11 +1806,7 @@ pub(crate) fn confirm_toast(page: &AppsPage, toast: adw::Toast, text: &str) {
 fn progress_dialog(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
     let dialog = adw::AlertDialog::builder()
         .heading(job.title())
-        .body(if job.is_flatpak() {
-            "Flatpak downloads and sets up the change. Your password may be asked for first."
-        } else {
-            "Gimbal rebuilds the system with the change. Your password may be asked for first."
-        })
+        .body(job.body())
         .close_response("close")
         .build();
     let bar = gtk::ProgressBar::new();
@@ -1691,6 +1910,14 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
             outcome.message.clone()
         };
         finish_progress(&p, &form, &outcome, &text);
+        if let Job::SystemUpdate { .. } | Job::Apply = &job {
+            // The Gimbal OS rows and the toast say it; the note belongs to
+            // the apps list (seen in the build VM).
+            set_note(&p, "", false);
+        }
+        if let Job::SystemUpdate { .. } = &job {
+            crate::library_page::after_update(&p, outcome.ok, &outcome.message);
+        }
         if outcome.ok {
             if let Job::InstallFlatpak { id, .. } = &job {
                 crate::flatpak_ui::confirm_with_open(&p, &text, id);
@@ -1838,6 +2065,8 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
             installed,
             url,
         } => check_deb_now(&client, id, name, installed, url, on).await,
+        Job::SystemUpdate { keep_kernel } => client.update(*keep_kernel, on).await,
+        Job::Apply => client.apply(on).await,
     }
 }
 
@@ -2019,6 +2248,11 @@ async fn update_appimage(
 
 /// The tests' gimbald: changes apps.json directly, with a few events.
 async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Outcome, String> {
+    if let Job::SystemUpdate { keep_kernel } = job {
+        let outcome = fake_system_update(dir, *keep_kernel);
+        on(Event::Log(outcome.message.clone()));
+        return Ok(outcome);
+    }
     let path = dir.join(gm_core::apps::FILE_NAME);
     let mut apps = Apps::parse(std::fs::read_to_string(&path).ok().as_deref())?;
     on(Event::Progress(
@@ -2224,12 +2458,63 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 }
             }
         }
+        Job::Apply => Outcome {
+            ok: true,
+            message: "The system is rebuilt.".into(),
+        },
+        Job::SystemUpdate { .. } => unreachable!("handled above"),
     };
     if outcome.ok {
         std::fs::write(&path, apps.to_json()).map_err(|e| e.to_string())?;
     }
     on(Event::Log(outcome.message.clone()));
     Ok(outcome)
+}
+
+/// The tests' stand-in for gimbald's `Update` (P5e): `flake.lock` moves
+/// to `remote-rev`; a `kernel-needed` file (holding a version) is the
+/// kernel guard, passed by `keep_kernel`, which writes `kernel-skip.json`.
+/// The prepared record goes after an update, as gimbald's does.
+fn fake_system_update(dir: &Path, keep_kernel: bool) -> Outcome {
+    let fail = |message: String| Outcome { ok: false, message };
+    let lock_path = dir.join("flake.lock");
+    let Ok(lock) = std::fs::read_to_string(&lock_path) else {
+        return fail("The system's flake.lock is missing.".into());
+    };
+    let Some(current) = gm_core::sysupdate::parse_lock(&lock) else {
+        return fail("The system's flake.lock can't be read.".into());
+    };
+    let Ok(next) = std::fs::read_to_string(dir.join("remote-rev")) else {
+        return fail("Couldn't reach Gimbal OS's repository.".into());
+    };
+    let next = next.trim().to_string();
+    if next == current.rev {
+        return Outcome {
+            ok: true,
+            message: format!("Gimbal OS is already up to date ({}).", current.short()),
+        };
+    }
+    if let Ok(kernel) = std::fs::read_to_string(dir.join("kernel-needed")) {
+        if !keep_kernel {
+            return fail(gm_core::sysupdate::kernel_message(kernel.trim(), "7.3.6"));
+        }
+        let _ = std::fs::write(
+            dir.join("kernel-skip.json"),
+            gm_core::sysupdate::keep_kernel_json(kernel.trim(), "7.3.6", "nixpkgs-rev", "sha256-x"),
+        );
+    }
+    if std::fs::write(&lock_path, lock.replace(&current.rev, &next)).is_err() {
+        return fail("Couldn't write flake.lock.".into());
+    }
+    let _ = std::fs::remove_file(dir.join("prepared").join("state.json"));
+    Outcome {
+        ok: true,
+        message: format!(
+            "Gimbal OS is updated from {} to {}.",
+            current.short(),
+            next.get(..7).unwrap_or(&next)
+        ),
+    }
 }
 
 /// The account the tests' gimbald acts for.

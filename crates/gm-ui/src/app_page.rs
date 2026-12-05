@@ -37,6 +37,8 @@ pub enum Remote {
 #[cfg_attr(not(test), allow(dead_code))]
 pub struct AppPage {
     pub nav_page: adw::NavigationPage,
+    /// The tab it's pushed in: the Store's or the Library's (S4).
+    pub nav: adw::NavigationView,
     pub app: RefCell<App>,
     pub model: RefCell<Option<Page>>,
     pub icon: gtk::Image,
@@ -100,8 +102,21 @@ fn with_have<R>(page: &AppsPage, f: impl FnOnce(&Have<'_>) -> R) -> R {
     })
 }
 
-/// Opens an app's page.
+/// Opens an app's page in the Store.
 pub fn open(page: &Rc<AppsPage>, app: App) {
+    open_in(page, app, &page.nav);
+}
+
+/// Opens an app's page in a tab's own pages. One app page is open at a
+/// time: one left open in the other tab is closed.
+pub fn open_in(page: &Rc<AppsPage>, app: App, in_nav: &adw::NavigationView) {
+    let old = page.app_page.borrow().clone();
+    if let Some(old) = old
+        && old.nav != *in_nav
+        && old.nav.visible_page().as_ref() == Some(&old.nav_page)
+    {
+        old.nav.pop();
+    }
     let app = match page.search.index.borrow().clone() {
         Some(index) => with_have(page, |have| index.with_imports(app, have)),
         None => app,
@@ -175,6 +190,7 @@ pub fn open(page: &Rc<AppsPage>, app: App) {
     };
     let ap = Rc::new(AppPage {
         nav_page: nav,
+        nav: in_nav.clone(),
         app: RefCell::new(app),
         model: RefCell::default(),
         icon,
@@ -193,7 +209,7 @@ pub fn open(page: &Rc<AppsPage>, app: App) {
     draw(page, &ap);
     draw_about(page, &ap);
     set_icon(page, &ap);
-    page.nav.push(&ap.nav_page);
+    in_nav.push(&ap.nav_page);
     fetch_remote(page, &ap);
     fetch_shots(page, &ap);
 }

@@ -175,14 +175,8 @@ pub fn show(page: &Rc<AppsPage>) {
     let s = &page.search;
     let text = s.entry.text().to_string();
     let searching = !text.trim().is_empty();
-    page.installed_group.set_visible(!searching);
+    // The installed lists are in the Library tab (S4) and stay as they are.
     show_browse(page);
-    if searching {
-        page.home_group.set_visible(false);
-        page.found_group.set_visible(false);
-    } else {
-        crate::sandbox_ui::refresh_home(page);
-    }
     s.results_group.set_visible(searching);
     while let Some(child) = s.results.first_child() {
         s.results.remove(&child);

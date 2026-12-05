@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# gimbald's tests: `git ls-remote URL REF`, answering with the commit in
+# $GIMBALD_STATE_DIR/remote-rev.
+[ "$1" = "ls-remote" ] || exit 2
+rev=$(cat "$GIMBALD_STATE_DIR/remote-rev" 2>/dev/null) || exit 2
+printf '%s\trefs/heads/%s\n' "$rev" "$3"

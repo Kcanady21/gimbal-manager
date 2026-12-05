@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `gimbal-manager --check-updates`: the weekly update check, with no
 //! window (gimbal-manager-prompts/P5d-deb-updates.md, U6). A systemd user
-//! timer starts it every hour; it goes ahead only when a week has passed
-//! and the moment is right (`gm_core::deb_update::weekly_go`): on AC power,
-//! not metered, 2 GB free, and either the night window or a computer idle
-//! for 15 minutes. `--now` skips those conditions (for testing).
+//! timer starts it every hour; it goes ahead once a week, from Saturday
+//! 01:00 (P5e, S6), when the moment is right
+//! (`gm_core::deb_update::weekly_go`): on AC power, not metered, 2 GB free,
+//! and either the night window or a computer idle for 15 minutes. `--now`
+//! skips those conditions (for testing).
+//!
+//! `gimbal-manager --notify-updates` (P5e, S6), started hourly by its own
+//! user timer: from Saturday 06:00, once a week, when anything is waiting,
+//! one notification that stays until it's dismissed ("Updates are ready:
+//! Gimbal OS and 2 apps.", with "Open Library"). It uses only the standard
+//! notification hints (critical urgency, no expiry), nothing of Noctalia's
+//! own. The program waits for the answer, then exits.
 //!
 //! It checks every imported `.deb` and AppImage, and downloads the apps
 //! whose link never names their version, keeping a download only when it's
@@ -14,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gm_core::deb_update::{Moment, Source, weekly_go};
+use gm_core::deb_update::{Moment, Source, WEEK, weekly_go};
 
 fn now() -> u64 {
     SystemTime::now()
@@ -114,8 +122,31 @@ fn idle_seconds() -> Option<u64> {
     Some(now().saturating_sub(since_us / 1_000_000))
 }
 
+/// The latest Saturday `hour`:00 (local) at or before `now`, as Unix
+/// seconds.
+pub(crate) fn latest_saturday(now: &glib::DateTime, hour: i32) -> i64 {
+    // Monday is 1, Saturday 6.
+    let back = (now.day_of_week() - 6).rem_euclid(7);
+    let at = now.add_days(-back).and_then(|day| {
+        glib::DateTime::from_local(day.year(), day.month(), day.day_of_month(), hour, 0, 0.0)
+    });
+    let Ok(at) = at else {
+        return now.to_unix() - WEEK as i64;
+    };
+    if at.to_unix() > now.to_unix() {
+        at.add_days(-7).map(|d| d.to_unix()).unwrap_or(0)
+    } else {
+        at.to_unix()
+    }
+}
+
+fn now_local() -> glib::DateTime {
+    glib::DateTime::now_local().expect("the local time")
+}
+
 fn moment() -> Moment {
     Moment {
+        week_start: latest_saturday(&now_local(), 1).max(0) as u64,
         now: now(),
         last_run: std::fs::read_to_string(last_run_file())
             .ok()
@@ -222,4 +253,243 @@ pub fn run(args: &[String]) -> glib::ExitCode {
     let _ = std::fs::create_dir_all(cache_dir());
     let _ = std::fs::write(last_run_file(), now().to_string());
     glib::ExitCode::SUCCESS
+}
+
+fn notified_file() -> PathBuf {
+    cache_dir().join("weekly-notified")
+}
+
+/// How many installed apps have an update waiting, from the checks'
+/// caches (the weekly run and Gimbal Manager keep them), and Flatpak's.
+fn apps_waiting() -> usize {
+    let Ok(apps) = gm_system::installed(Path::new("/etc/nixos")) else {
+        return 0;
+    };
+    let debs = gm_system::deb_update::read_cache(&gm_system::deb_update::cache_path());
+    let mut n = apps
+        .debs
+        .iter()
+        .filter(|d| {
+            debs.get(&d.id)
+                .and_then(|c| c.available.as_ref())
+                .is_some_and(|a| gm_core::debver::is_newer(&a.version, &d.version))
+        })
+        .count();
+    let images = gm_system::appimage_update::read_cache(&gm_system::appimage_update::cache_path());
+    n += apps
+        .appimages
+        .iter()
+        .filter(|a| images.get(&a.id).is_some_and(|c| c.available.is_some()))
+        .count();
+    let flatpak = gm_system::flatpak::Flatpak::system();
+    if let Ok(installed) = flatpak.installed()
+        && !installed.is_empty()
+    {
+        n += flatpak
+            .updates_cached(false)
+            .unwrap_or_default()
+            .iter()
+            .filter(|u| {
+                installed
+                    .iter()
+                    .any(|a| a.id == u.id && a.version != u.version)
+            })
+            .count();
+    }
+    n
+}
+
+/// A newer Gimbal OS than the installed one (`git ls-remote`, as the
+/// Library tab asks).
+async fn system_waiting() -> bool {
+    let current = std::fs::read_to_string("/etc/nixos/flake.lock")
+        .ok()
+        .and_then(|t| gm_core::sysupdate::parse_lock(&t));
+    let Some(current) = current else {
+        return false;
+    };
+    match crate::library_page::latest(&crate::apps_page::Source::System, Some(&current)).await {
+        crate::library_page::Latest::Known(rev) => rev != current.rev,
+        _ => false,
+    }
+}
+
+/// The session is in use (logind's idle hint isn't set, or isn't known).
+fn active() -> bool {
+    idle_seconds().is_none_or(|s| s < gm_core::deb_update::IDLE_ENOUGH)
+}
+
+/// The notification (S6). Returns its id.
+fn send(bus: &gio::DBusConnection, summary: &str) -> Result<u32, String> {
+    use gio::prelude::*;
+    let hints = glib::VariantDict::new(None);
+    // Critical: it stays until it's dismissed (the spec says critical
+    // notifications shouldn't expire on their own).
+    hints.insert_value("urgency", &2u8.to_variant());
+    hints.insert_value("desktop-entry", &crate::APP_ID.to_variant());
+    let actions: Vec<&str> = vec!["default", "Open Library", "open-library", "Open Library"];
+    let params = glib::Variant::tuple_from_iter([
+        "Gimbal Manager".to_variant(),
+        0u32.to_variant(),
+        crate::APP_ID.to_variant(),
+        summary.to_variant(),
+        "Open Library to install them.".to_variant(),
+        actions.to_variant(),
+        hints.end(),
+        // Never expires.
+        0i32.to_variant(),
+    ]);
+    let reply = bus
+        .call_sync(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "Notify",
+            Some(&params),
+            Some(glib::VariantTy::new("(u)").expect("type")),
+            gio::DBusCallFlags::NONE,
+            10_000,
+            gio::Cancellable::NONE,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(reply.child_value(0).get::<u32>().unwrap_or(0))
+}
+
+/// Waits for the notification's answer: "Open Library" opens Gimbal
+/// Manager there. Gives up after six days (a server that never says).
+fn wait_for_answer(bus: &gio::DBusConnection, id: u32) {
+    let main = glib::MainLoop::new(None, false);
+    let (m1, m2) = (main.clone(), main.clone());
+    let _subscription = bus.subscribe_to_signal(
+        None,
+        Some("org.freedesktop.Notifications"),
+        None,
+        Some("/org/freedesktop/Notifications"),
+        None,
+        gio::DBusSignalFlags::NONE,
+        move |signal| {
+            let p = signal.parameters;
+            if p.child_value(0).get::<u32>() != Some(id) {
+                return;
+            }
+            match signal.signal_name {
+                "ActionInvoked" => {
+                    let action = p.child_value(1).get::<String>().unwrap_or_default();
+                    println!("gimbal-manager: notification answered: {action}");
+                    if action == "default" || action == "open-library" {
+                        open_library();
+                    }
+                    m1.quit();
+                }
+                "NotificationClosed" => {
+                    println!("gimbal-manager: notification closed");
+                    m1.quit();
+                }
+                _ => {}
+            }
+        },
+    );
+    glib::timeout_add_seconds_once(6 * 24 * 3600, move || m2.quit());
+    main.run();
+}
+
+/// Starts Gimbal Manager on the Library tab, as its own transient user
+/// service: a child of this run would be stopped with the timer's unit when
+/// the run ends (seen in the build VM). Falls back to a plain start.
+fn open_library() {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gimbal-manager"));
+    let detached = std::process::Command::new("systemd-run")
+        .args(["--user", "--collect", "--quiet", "--"])
+        .arg(&exe)
+        .arg("--library")
+        .status()
+        .is_ok_and(|s| s.success());
+    if detached {
+        return;
+    }
+    if let Err(e) = std::process::Command::new(exe).arg("--library").spawn() {
+        eprintln!("gimbal-manager: couldn't open Gimbal Manager: {e}");
+    }
+}
+
+/// `--notify-updates`. `--now` sends it whatever the day (for testing).
+pub fn notify(args: &[String]) -> glib::ExitCode {
+    let now_flag = args.iter().any(|a| a == "--now");
+    let now = now_local();
+    let saturday_6am = latest_saturday(&now, 6);
+    let last: i64 = std::fs::read_to_string(notified_file())
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+    let active = active();
+    // The timing first (no network asked when it isn't time).
+    if !now_flag && !gm_core::sysupdate::notify_due(now.to_unix(), saturday_6am, last, true, active)
+    {
+        println!("gimbal-manager: no notification due");
+        return glib::ExitCode::SUCCESS;
+    }
+    let ctx = glib::MainContext::new();
+    let system = ctx
+        .with_thread_default(|| ctx.block_on(system_waiting()))
+        .unwrap_or(false);
+    let apps = apps_waiting();
+    let Some(text) = gm_core::sysupdate::ready_text(system, apps) else {
+        println!("gimbal-manager: nothing is waiting; no notification");
+        return glib::ExitCode::SUCCESS;
+    };
+    let bus = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("gimbal-manager: no session bus: {e}");
+            return glib::ExitCode::FAILURE;
+        }
+    };
+    let id = match send(&bus, &text) {
+        Ok(id) => id,
+        Err(e) => {
+            eprintln!("gimbal-manager: the notification failed: {e}");
+            return glib::ExitCode::FAILURE;
+        }
+    };
+    println!("gimbal-manager: sent \"{text}\" (notification {id})");
+    let _ = std::fs::create_dir_all(cache_dir());
+    let _ = std::fs::write(notified_file(), now.to_unix().to_string());
+    wait_for_answer(&bus, id);
+    glib::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::latest_saturday;
+
+    fn at(y: i32, m: i32, d: i32, h: i32, min: i32) -> glib::DateTime {
+        glib::DateTime::from_local(y, m, d, h, min, 0.0).unwrap()
+    }
+
+    #[test]
+    fn the_week_starts_on_saturday() {
+        // Dec 5, 2026 is a Saturday.
+        let sat_6 = at(2026, 12, 5, 6, 0).to_unix();
+        assert_eq!(latest_saturday(&at(2026, 12, 5, 6, 0), 6), sat_6);
+        assert_eq!(latest_saturday(&at(2026, 12, 5, 9, 30), 6), sat_6);
+        assert_eq!(
+            latest_saturday(&at(2026, 12, 8, 12, 0), 6),
+            sat_6,
+            "Tuesday"
+        );
+        assert_eq!(
+            latest_saturday(&at(2026, 12, 11, 23, 59), 6),
+            sat_6,
+            "Friday"
+        );
+        // Saturday before 06:00 is still last week's.
+        assert_eq!(
+            latest_saturday(&at(2026, 12, 5, 5, 59), 6),
+            at(2026, 11, 28, 6, 0).to_unix()
+        );
+        assert_eq!(
+            latest_saturday(&at(2026, 12, 5, 3, 0), 1),
+            at(2026, 12, 5, 1, 0).to_unix()
+        );
+    }
 }

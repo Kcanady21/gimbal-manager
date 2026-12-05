@@ -12,20 +12,27 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, fa
                     apps.json (schema 1), .deb control parsing, install commands (command,
                     sandbox reports, homeapps = commands.json, translate = recorded lines
                     -> recipes, assistant = the AI request and answer; deb_update + debver = .deb
-                    update checks, P5d). No GTK, no D-Bus.
+                    update checks, P5d; sysupdate = flake.lock, the kernel guard, the prepare's
+                    record and the weekly notification's rules, P5e). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
-crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver); sandbox.rs runs
+crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), and
+                    src/bin/gimbal-client (`gimbal update|apply`, the nightly prepare, P5e); sandbox.rs runs
                     install commands in bubblewrap as the user (examples/gm-sandbox);
                     assistant.rs: keyring, nixpkgs lookup, the request (examples/gm-assistant)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
-                    D-Bus, polkit, jobs, rollback; exits when idle or retired (Retire, root only) so a
+                    D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
+                    updates, the kernel guard, the nightly prepare that steps aside for any other
+                    call); exits when idle or retired (Retire, root only) so a
                     new gimbald takes over after an update (P1b);
                     tests/ run it on a private dbus-daemon with fake nix-store and nixos-rebuild
-crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs, Settings sidebar), wifi_page.rs,
-                    apps_page.rs, sandbox_ui.rs (the sandbox run, review and home-folder lists),
+crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, Store, Library;
+                    Settings sidebar), wifi_page.rs, apps_page.rs (the Store's and the Library's
+                    lists, jobs, progress), library_page.rs (the Library's Gimbal OS group, P5e),
+                    sandbox_ui.rs (the sandbox run, review and home-folder lists),
                     assistant_page.rs (Settings → Assistant), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
-                    (`gimbal-manager --check-updates`, P5d's weekly run, no window)
+                    (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
+                    P5e's Saturday notification; no window). `--library` opens the Library tab.
 nix/                gimbald's NixOS module and its NixOS VM test (checks.gimbald)
 packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions
 scripts/            check.sh, headless.sh

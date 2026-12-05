@@ -96,6 +96,8 @@ impl Setup {
             .env("GIMBALD_NIX", fixture("fake-nix"))
             .env("GIMBALD_NIX_INDEX", fixture("nixpkgs-apps.json"))
             .env("GIMBALD_NIX_PACKAGES", fixture("nixpkgs-packages.json"))
+            .env("GIMBALD_GIT", fixture("fake-git"))
+            .env("GIMBALD_KERNEL_RELEASE", "7.3.6")
             .spawn()
             .expect("gimbald");
         Setup {
@@ -1057,4 +1059,206 @@ fn a_call_that_lands_as_gimbald_exits_is_sent_once_more() {
     // The first drains for a second before it exits.
     s.wait_exits(1, Duration::from_secs(3));
     assert_eq!(s.exits(), ["0"], "the first exited cleanly");
+}
+
+// ---- System updates (P5e) ---------------------------------------------------
+
+/// An installed machine's lock: Gimbal OS at `rev`, with its nixpkgs.
+fn lock(rev: &str, nixpkgs: &str) -> String {
+    format!(
+        r#"{{"nodes":{{"gimbal":{{"inputs":{{"nixpkgs":"nixpkgs"}},"locked":{{"lastModified":1796417288,"narHash":"sha256-g","owner":"Kcanady21","repo":"gimbal-nix","rev":"{rev}","type":"github"}},"original":{{"owner":"Kcanady21","ref":"stable","repo":"gimbal-nix","type":"github"}}}},"nixpkgs":{{"locked":{{"narHash":"sha256-n","rev":"{nixpkgs}","type":"github"}}}},"root":{{"inputs":{{"gimbal":"gimbal"}}}}}},"root":"root","version":7}}"#
+    )
+}
+
+const OLD: &str = "aaaaaaa1111111111111111111111111111111111";
+const NEW: &str = "bbbbbbb2222222222222222222222222222222222";
+const KERNEL_DRY_RUN: &str = "these 2 derivations will be built:\n  /nix/store/kkkk-linux-7.3.7.drv\n  /nix/store/ssss-nixos-system.drv\n";
+
+fn updating(name: &str) -> Setup {
+    let s = Setup::new(name);
+    std::fs::write(s.dir.join("config/flake.lock"), lock(OLD, "nixold")).unwrap();
+    std::fs::write(s.dir.join("state/next-lock"), lock(NEW, "nixnew")).unwrap();
+    s
+}
+
+fn locked_rev(s: &Setup) -> String {
+    gm_core::sysupdate::parse_lock(
+        &std::fs::read_to_string(s.dir.join("config/flake.lock")).unwrap(),
+    )
+    .unwrap()
+    .rev
+}
+
+#[test]
+fn an_update_moves_the_lock_and_switches() {
+    let s = updating("update");
+    let mut events = Vec::new();
+    let outcome = s.with(async |c| c.update(false, |e| events.push(e)).await.unwrap());
+    assert!(outcome.ok, "{}", outcome.message);
+    assert!(
+        outcome
+            .message
+            .starts_with("Gimbal OS is updated from aaaaaaa to bbbbbbb"),
+        "{}",
+        outcome.message
+    );
+    assert_eq!(locked_rev(&s), NEW);
+    assert!(s.dir.join("state/rebuilds").exists(), "it switched");
+    // Nothing newer: said, and no rebuild.
+    std::fs::remove_file(s.dir.join("state/rebuilds")).unwrap();
+    let again = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(again.ok);
+    assert!(
+        again
+            .message
+            .starts_with("Gimbal OS is already up to date (bbbbbbb"),
+        "{}",
+        again.message
+    );
+    assert!(!s.dir.join("state/rebuilds").exists());
+}
+
+#[test]
+fn the_kernel_guard_stops_and_keeping_the_kernel_goes_on() {
+    let s = updating("kernel");
+    std::fs::write(s.dir.join("state/dry-run"), KERNEL_DRY_RUN).unwrap();
+    let stopped = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(!stopped.ok);
+    assert_eq!(
+        stopped.message,
+        "This update needs Linux 7.3.7, which isn't built yet. Building it here would take hours, so nothing was changed. Try again tomorrow, or keep your current kernel (7.3.6) for now."
+    );
+    assert_eq!(locked_rev(&s), OLD, "the lock is put back");
+    assert!(!s.dir.join("config/kernel-skip.json").exists());
+    assert!(!s.dir.join("state/rebuilds").exists(), "nothing was built");
+
+    let kept = s.with(async |c| c.update(true, |_| {}).await.unwrap());
+    assert!(kept.ok, "{}", kept.message);
+    let skip: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(s.dir.join("config/kernel-skip.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(skip["skip"], "7.3.7");
+    assert_eq!(skip["keep"]["version"], "7.3.6");
+    assert_eq!(skip["keep"]["rev"], "nixold", "the nixpkgs the system ran");
+    assert_eq!(locked_rev(&s), NEW);
+}
+
+#[test]
+fn a_failed_switch_puts_the_lock_and_kernel_file_back() {
+    let s = updating("update-fails");
+    std::fs::write(s.dir.join("config/kernel-skip.json"), "{}\n").unwrap();
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let outcome = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(!outcome.ok);
+    assert!(
+        outcome.message.starts_with("The update failed."),
+        "{}",
+        outcome.message
+    );
+    assert_eq!(locked_rev(&s), OLD);
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("config/kernel-skip.json")).unwrap(),
+        "{}\n"
+    );
+}
+
+fn prepared(s: &Setup) -> gm_core::sysupdate::Prepared {
+    serde_json::from_str(&std::fs::read_to_string(s.dir.join("state/prepared/state.json")).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn a_prepare_builds_the_next_system_and_the_update_uses_it() {
+    let s = updating("prepare");
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    let outcome = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(outcome.message, "Gimbal OS bbbbbbb is prepared.");
+    let st = prepared(&s);
+    assert!(st.ok && st.rev == NEW);
+    assert!(s.dir.join("state/prepared/system").exists(), "a GC root");
+    assert_eq!(locked_rev(&s), OLD, "nothing switched");
+    assert!(!s.dir.join("state/rebuilds").exists());
+    let calls = std::fs::read_to_string(s.dir.join("state/nix-calls")).unwrap();
+    assert!(
+        calls.contains("--override-input gimbal github:Kcanady21/gimbal-nix/bbbbbbb"),
+        "{calls}"
+    );
+    assert!(calls.contains("--no-write-lock-file") && calls.contains("--max-jobs 1"));
+    // Twice: nothing to do.
+    let again = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(again.message, "Gimbal OS bbbbbbb is already prepared.");
+    // The update to it clears the prepared build.
+    assert!(s.with(async |c| c.update(false, |_| {}).await.unwrap()).ok);
+    assert!(!s.dir.join("state/prepared/state.json").exists());
+    assert!(!s.dir.join("state/prepared/system").exists());
+    // Up to date now: nothing to prepare.
+    let nothing = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(
+        nothing.message,
+        "Gimbal OS is up to date; there is nothing to prepare."
+    );
+}
+
+#[test]
+fn a_prepare_records_a_kernel_a_failed_import_and_the_wrong_moment() {
+    let s = updating("prepare-record");
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    std::fs::write(s.dir.join("state/not-now"), "").unwrap();
+    let later = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(
+        later.ok && later.message.starts_with("Not now:"),
+        "{}",
+        later.message
+    );
+    std::fs::remove_file(s.dir.join("state/not-now")).unwrap();
+
+    std::fs::write(s.dir.join("state/prepare-fails"), "").unwrap();
+    let failed = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(!failed.ok);
+    assert_eq!(
+        failed.message,
+        "These didn't build with the next Gimbal OS: zoom-7.2.5."
+    );
+    assert_eq!(prepared(&s).failed, ["zoom-7.2.5"]);
+    std::fs::remove_file(s.dir.join("state/prepare-fails")).unwrap();
+
+    std::fs::write(s.dir.join("state/dry-run"), KERNEL_DRY_RUN).unwrap();
+    let kernel = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(
+        kernel.ok
+            && kernel
+                .message
+                .starts_with("Not prepared: This update needs Linux 7.3.7"),
+        "{}",
+        kernel.message
+    );
+    assert_eq!(prepared(&s).kernel.as_deref(), Some("7.3.7"));
+}
+
+#[test]
+fn a_prepare_steps_aside_for_the_user() {
+    let s = updating("prepare-cancel");
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    std::fs::write(s.dir.join("state/slow-build"), "").unwrap();
+    let (prep, apply) = s.with(async |c| {
+        let c = std::rc::Rc::new(c);
+        let ctx = glib::MainContext::ref_thread_default();
+        let prep = {
+            let c = c.clone();
+            ctx.spawn_local(async move { c.prepare(|_| {}).await })
+        };
+        glib::timeout_future(Duration::from_millis(700)).await;
+        let apply = c.apply(|_| {}).await;
+        (prep.await.unwrap(), apply)
+    });
+    let apply = apply.unwrap();
+    assert!(apply.ok, "the user's job ran: {}", apply.message);
+    let prep = prep.unwrap();
+    assert!(!prep.ok);
+    assert_eq!(
+        prep.message,
+        "Stopped: someone needed Gimbal. It prepares again tomorrow night."
+    );
 }
