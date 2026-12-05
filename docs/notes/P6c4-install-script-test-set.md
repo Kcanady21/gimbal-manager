@@ -127,4 +127,6 @@ writes `results/<date>/REPORT.md`. It exits non-zero on any fail.
   deployed from `git archive HEAD` (`fdb36fe` + `8000941`), not
   `tools/deploy`, because gimbal-nix's working tree has someone else's
   uncommitted `mango-displays-monitor-identity.patch` edit.
-- **Version 0.9.1** for the three app fixes; nothing is released.
+- **Released as v0.9.1** (`d909d95`, Kyle: "Release 0.9.1") with gimbal-nix
+  main = stable = `444727c` (the library fix `8000941` and the input
+  bump); the package cache was refreshed (`publish-cache-444727c.log`).
