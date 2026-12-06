@@ -3843,3 +3843,232 @@ fn check_now_installs_only_a_newer_weekly_app() {
     let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
     assert_eq!(apps.deb("webex").unwrap().version, "46.11.0.1");
 }
+
+// ── Settings → Displays (M2), against the stand-in screens ────────────────
+
+fn displays_window(name: &str) -> (Rc<Ui>, Rc<crate::displays_page::DisplaysPage>) {
+    let (ui, _, _) = window_with_apps(name, "no-device\n");
+    window::show_displays(&ui);
+    let page = ui.displays.clone();
+    settle("the screens", || page.wanted.borrow().len() == 2);
+    (ui, page)
+}
+
+fn items(row: &adw::ComboRow) -> Vec<String> {
+    let model = row.model().unwrap();
+    (0..model.n_items())
+        .map(|i| {
+            model
+                .item(i)
+                .and_downcast::<gtk::StringObject>()
+                .unwrap()
+                .string()
+                .to_string()
+        })
+        .collect()
+}
+
+fn pick_item(row: &adw::ComboRow, label: &str) {
+    let i = items(row)
+        .iter()
+        .position(|l| l == label)
+        .unwrap_or_else(|| panic!("no {label} in {:?}", items(row)));
+    row.set_selected(i as u32);
+}
+
+fn lg(page: &crate::displays_page::DisplaysPage) -> gm_core::displays::Screen {
+    page.displays
+        .as_ref()
+        .unwrap()
+        .screens()
+        .into_iter()
+        .find(|s| s.connector == "DP-1")
+        .unwrap()
+}
+
+/// Answers "Keep these display settings?" as a click would.
+fn answer_keep(page: &crate::displays_page::DisplaysPage, response: &str) {
+    settle("the question", || page.keep.borrow().is_some());
+    let dialog = page.keep.borrow().clone().unwrap();
+    dialog.emit_by_name::<()>("response", &[&response]);
+    dialog.force_close();
+    settle("the answer", || page.keep.borrow().is_none());
+}
+
+#[gtk::test]
+fn the_displays_page_lists_the_screens() {
+    let (ui, page) = displays_window("displays-list");
+    assert_eq!(ui.pages.selected_row(), Some(ui.displays_row.clone()));
+    assert!(page.arrangement.is_visible());
+    assert_eq!(
+        items(&page.picker),
+        ["Built-in display", "LG Electronics LG ULTRAGEAR"]
+    );
+    // Left to right as on the desk, the laptop's panel selected first.
+    // (The desktop listed the monitor first.)
+    let d = page.displays.clone().unwrap();
+    let mut flipped = d.screens();
+    flipped.reverse();
+    d.fake_replace(flipped);
+    settle("the reorder", || {
+        page.wanted.borrow()[0].connector == "eDP-1"
+    });
+    assert_eq!(*page.selected.borrow(), "eDP-1");
+    assert_eq!(items(&page.resolution)[0], "2256 × 1504 (recommended)");
+    assert_eq!(items(&page.scale)[page.scale.selected() as usize], "150 %");
+    // Only refresh rate shown for it: one choice.
+    assert_eq!(items(&page.refresh), ["60 Hz"]);
+    assert!(!page.vrr.is_visible(), "the panel has no VRR");
+    // The monitor: its rates, VRR off, mirroring offered.
+    pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
+    assert_eq!(*page.selected.borrow(), "DP-1");
+    assert_eq!(items(&page.refresh), ["143.86 Hz", "59.95 Hz"]);
+    assert!(page.vrr.is_visible() && !page.vrr.is_active());
+    assert!(page.mirror.is_visible());
+    assert_eq!(items(&page.mirror), ["Nothing", "Built-in display"]);
+    assert!(!page.apply.is_sensitive(), "nothing changed yet");
+}
+
+#[gtk::test]
+fn a_dragged_screen_snaps_into_place() {
+    let (_ui, page) = displays_window("displays-drag");
+    // Dropped with a gap below and to the right of the panel (1504 × 1003
+    // at 150 %): it touches the panel's right edge, where it was dropped.
+    crate::displays_page::drop_screen(&page, "DP-1", 3000, 500);
+    let s = page
+        .wanted
+        .borrow()
+        .iter()
+        .find(|s| s.connector == "DP-1")
+        .cloned()
+        .unwrap();
+    assert_eq!((s.x, s.y), (1504, 500));
+    assert!(page.apply.is_sensitive());
+    // Dropped over the panel: pushed out, never overlapping.
+    crate::displays_page::drop_screen(&page, "DP-1", 100, 100);
+    assert!(gm_core::displays::layout_ok(&page.wanted.borrow()));
+}
+
+#[gtk::test]
+fn apply_asks_and_keep_saves() {
+    let (_ui, page) = displays_window("displays-keep");
+    pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
+    pick_item(&page.scale, "125 %");
+    page.apply.emit_clicked();
+    // Used straight away, saved only on Keep.
+    settle("the question", || page.keep.borrow().is_some());
+    assert!((lg(&page).scale - 1.25).abs() < 0.001);
+    assert!(!page.paths.monitors_conf.exists());
+    answer_keep(&page, "keep");
+    settle("saved", || page.paths.monitors_conf.exists());
+    let text = std::fs::read_to_string(&page.paths.monitors_conf).unwrap();
+    assert!(
+        text.contains("monitor_rule=make:LG Electronics,model:LG ULTRAGEAR,serial:123,disable:0,width:2560,height:1440,refresh:143.856,x:1504,y:0,scale:1.25"),
+        "{text}"
+    );
+    assert!(
+        text.contains("monitor_rule=make:BOE,model:NE135FBM-N41,"),
+        "{text}"
+    );
+    assert!(page.status.label().starts_with("Saved"));
+    assert!(!page.apply.is_sensitive());
+}
+
+#[gtk::test]
+fn go_back_and_the_timeout_put_the_old_settings_back() {
+    let (_ui, page) = displays_window("displays-back");
+    pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
+    pick_item(&page.rotation, "90°");
+    page.apply.emit_clicked();
+    settle("the question", || page.keep.borrow().is_some());
+    assert_eq!(lg(&page).transform, 1);
+    answer_keep(&page, "back");
+    settle("went back", || lg(&page).transform == 0);
+    assert!(!page.paths.monitors_conf.exists(), "nothing saved");
+    // Nobody answers: it goes back by itself.
+    page.keep_seconds.set(1);
+    pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
+    pick_item(&page.resolution, "1920 × 1080");
+    page.apply.emit_clicked();
+    settle("the question", || page.keep.borrow().is_some());
+    assert_eq!(lg(&page).current, Some((1920, 1080, 60000)));
+    settle("the timeout", || page.keep.borrow().is_none());
+    settle("went back", || {
+        lg(&page).current == Some((2560, 1440, 143_856))
+    });
+    assert!(!page.paths.monitors_conf.exists(), "nothing saved");
+    assert!(page.status.label().starts_with("Went back"));
+}
+
+#[gtk::test]
+fn a_layout_the_desktop_refuses_is_not_used() {
+    let (_ui, page) = displays_window("displays-refused");
+    page.displays.as_ref().unwrap().set_fake_refuse(true);
+    pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
+    page.vrr.set_active(true);
+    page.apply.emit_clicked();
+    settle("the answer", || !page.status.label().is_empty());
+    assert_eq!(
+        page.status.label(),
+        "These screens can't use those settings together."
+    );
+    assert!(page.keep.borrow().is_none());
+    assert!(!lg(&page).vrr);
+    assert!(
+        page.apply.is_sensitive(),
+        "the change is still there to try again"
+    );
+}
+
+#[gtk::test]
+fn the_last_screen_stays_on_and_one_screen_has_no_arrangement() {
+    let (_ui, page) = displays_window("displays-last");
+    pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
+    page.on.set_active(false);
+    pick_item(&page.picker, "Built-in display");
+    assert!(page.on.is_active());
+    assert!(!page.on.is_sensitive(), "the only screen that's on");
+    assert_eq!(
+        page.on.subtitle().as_deref(),
+        Some("The only screen that's on")
+    );
+    // The monitor unplugged (DS8): one screen, no arrangement.
+    let d = page.displays.clone().unwrap();
+    let only = d.screens().into_iter().filter(|s| s.is_builtin()).collect();
+    d.fake_replace(only);
+    settle("the unplug", || page.wanted.borrow().len() == 1);
+    assert!(!page.arrangement.is_visible());
+    assert!(!page.picker.is_visible());
+    assert!(!page.mirror.is_visible());
+    assert_eq!(
+        page.status.label(),
+        "The screens changed, so your changes were undone."
+    );
+}
+
+#[gtk::test]
+fn mirroring_is_saved_as_its_picked() {
+    let (_ui, page) = displays_window("displays-mirror");
+    pick_item(&page.picker, "Built-in display");
+    pick_item(&page.mirror, "LG Electronics LG ULTRAGEAR");
+    assert_eq!(
+        gm_system::displays::mirror(&page.paths),
+        Some(gm_core::displays::Mirror {
+            source: "eDP-1".into(),
+            target: "DP-1".into(),
+        })
+    );
+    assert_eq!(page.status.label(), "Mirroring is on.");
+    pick_item(&page.mirror, "Nothing");
+    assert_eq!(gm_system::displays::mirror(&page.paths), None);
+}
+
+#[gtk::test]
+fn a_desktop_without_output_management_says_so() {
+    let page = crate::displays_page::build(crate::displays_page::Source::Unsupported);
+    let status = page.root.clone().downcast::<adw::StatusPage>().unwrap();
+    assert_eq!(
+        status.title(),
+        "Gimbal can't change displays on this desktop"
+    );
+}

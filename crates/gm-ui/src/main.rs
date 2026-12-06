@@ -5,6 +5,7 @@
 mod agents_page;
 mod app_page;
 mod apps_page;
+mod displays_page;
 mod flatpak_ui;
 mod library_page;
 mod sandbox_ui;
@@ -62,6 +63,9 @@ fn main() -> glib::ExitCode {
     // `--library` (the weekly notification's "Open Library", P5e S6) opens
     // the window on the Library tab. `--updates` is the brief's old name.
     let library = args.iter().any(|a| a == "--library" || a == "--updates");
+    // `--displays`: Settings → Displays (the app menu's Displays entry and
+    // the bar's tile, M2).
+    let displays = args.iter().any(|a| a == "--displays");
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
@@ -71,8 +75,22 @@ fn main() -> glib::ExitCode {
         if library {
             ui.tabs.set_visible_child_name("library");
         }
+        if displays {
+            window::show_displays(&ui);
+        }
         ui.window.present();
     });
+    // `app.displays`: the same in a Gimbal Manager that's already open.
+    let show_displays = gio::SimpleAction::new("displays", None);
+    let weak = app.downgrade();
+    show_displays.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_displays(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_displays);
     // `app.library`: the Library tab, also in a Gimbal Manager that's
     // already open (the notification's "Open Library" while it is).
     let show_library = gio::SimpleAction::new("library", None);
@@ -89,6 +107,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("library", None);
         return glib::ExitCode::SUCCESS;
     }
+    if displays && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("displays", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -103,7 +125,7 @@ fn main() -> glib::ExitCode {
     });
     // GApplication would refuse the flag as an unknown option.
     let rest: Vec<String> = std::env::args()
-        .filter(|a| a != "--library" && a != "--updates")
+        .filter(|a| a != "--library" && a != "--updates" && a != "--displays")
         .collect();
     app.run_with_args(&rest)
 }

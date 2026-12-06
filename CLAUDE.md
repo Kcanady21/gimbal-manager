@@ -8,7 +8,8 @@ Kyle owns it and approves every change.
 ## Layout
 
 ```
-crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, failure messages,
+crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, displays (screens,
+                    snapping, monitors.conf rules, M2), failure messages,
                     apps.json (schema 1), .deb control parsing, install commands (command,
                     sandbox reports, homeapps = commands.json, translate = recorded lines
                     -> recipes, choices = the user's saved choices for lines, P6c3c, assistant = the AI request and answer; agents = D16's
@@ -16,7 +17,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, fa
                     update checks, P5d; sysupdate = flake.lock, the kernel guard, the prepare's
                     record and the weekly notification's rules, P5e). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
-crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), and
+crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
+                    (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
+                    examples/gm-displays), and
                     src/bin/gimbal-client (`gimbal update|apply`, the nightly prepare, P5e); sandbox.rs runs
                     install commands in bubblewrap as the user, under a terminal of their own so
                     their questions are answered in the run dialog, with `| sudo bash` scripts run
@@ -32,6 +35,7 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     Settings sidebar), wifi_page.rs, apps_page.rs (the Store's and the Library's
                     lists, jobs, progress), library_page.rs (the Library's Gimbal OS group, P5e),
                     sandbox_ui.rs (the sandbox run, review and home-folder lists),
+                    displays_page.rs (Settings → Displays, M2; `--displays`),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

@@ -9,6 +9,7 @@ pub mod appimage_update;
 pub mod assistant;
 pub mod deb_update;
 pub mod desktop;
+pub mod displays;
 pub mod flatpak;
 pub mod sandbox;
 pub mod screenshots;

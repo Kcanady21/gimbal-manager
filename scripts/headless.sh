@@ -109,7 +109,12 @@ start_broadway() {
 if start_mango; then
     echo "headless.sh: private headless Mango (pid ${server_pid}, ${socket})" >&2
     status=0
+    # The private Mango's IPC, for tests that add screens to it (M2); never
+    # MANGO_INSTANCE_SIGNATURE itself, so nothing reaches the desktop's.
+    mango_bin="${GIMBAL_MANAGER_TEST_MANGO:-$HOME/mango/build-local/mango}"
     env -u DISPLAY -u MANGO_INSTANCE_SIGNATURE WAYLAND_DISPLAY="$socket" GDK_BACKEND=wayland \
+        GIMBAL_TEST_MANGO_SIGNATURE="${runtime}/mango-${server_pid}.sock" \
+        GIMBAL_TEST_MMSG="$(dirname -- "$mango_bin")/mmsg" \
         "$@" || status=$?
     exit "$status"
 fi

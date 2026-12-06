@@ -15,6 +15,8 @@ gm-core.workspace = true
 gio.workspace = true
 glib.workspace = true
 async-channel.workspace = true
+wayland-client.workspace = true
+wayland-protocols-wlr.workspace = true
 
 # A terminal driver for gimbald, for the build VM.
 [[example]]
@@ -34,3 +36,7 @@ name = "gm-flatpak"
 
 [[example]]
 name = "gm-debupdates"
+
+# Screens from a terminal (M2), for the build VM.
+[[example]]
+name = "gm-displays"

@@ -37,6 +37,9 @@
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \
             "$out/share/applications/io.github.kcanady21.GimbalManager.desktop"
+          # Settings → Displays in the app menu (M2, DS1).
+          install -Dm644 packaging/io.github.kcanady21.GimbalManager.Displays.desktop \
+            "$out/share/applications/io.github.kcanady21.GimbalManager.Displays.desktop"
           install -Dm644 packaging/gimbald/io.github.kcanady21.Gimbal1.conf \
             "$out/share/dbus-1/system.d/io.github.kcanady21.Gimbal1.conf"
           install -Dm644 packaging/gimbald/io.github.kcanady21.gimbal.policy \

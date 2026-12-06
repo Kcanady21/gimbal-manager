@@ -4,7 +4,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -28,6 +28,11 @@ async-channel = "=2.5.0"
 # quick-xml 0.42.0 (MIT): Flathub's AppStream catalog, about 50 MB, read in
 # one streaming pass (gm-core::catalog, P5b).
 quick-xml = "=0.42.0"
+# wayland-client 0.31 and wayland-protocols-wlr 0.3 (MIT), pure Rust (no
+# libwayland): the Displays page's wlr-output-management client (gm-system,
+# M2).
+wayland-client = "=0.31.15"
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 gm-core = { path = "crates/gm-core" }
 gm-system = { path = "crates/gm-system" }
 gm-network = { path = "crates/gm-network" }

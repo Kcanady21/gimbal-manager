@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a tab switcher in the header (Settings, Store and
-//! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, and AI &
-//! Agents, D16).
+//! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, Displays, M2,
+//! and AI & Agents, D16).
 
 use std::rc::Rc;
 
@@ -10,6 +10,7 @@ use gm_network::Source;
 
 use crate::agents_page::{self, AgentsPage};
 use crate::apps_page::{self, AppsPage};
+use crate::displays_page::{self, DisplaysPage};
 use crate::wifi_page::{self, WifiPage};
 
 /// The see-through window that Mango blurs, as in Gimbal Files, Gimbal Text
@@ -30,6 +31,15 @@ pub struct Ui {
     pub wifi: Rc<WifiPage>,
     pub apps: Rc<AppsPage>,
     pub agents: Rc<AgentsPage>,
+    pub displays: Rc<DisplaysPage>,
+    pub pages: gtk::ListBox,
+    pub displays_row: gtk::ListBoxRow,
+}
+
+/// Settings → Displays (`gimbal-manager --displays`).
+pub fn show_displays(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.displays_row));
 }
 
 fn add_style() {
@@ -60,12 +70,22 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     add_style();
     let wifi = wifi_page::build(source);
     let agents = agents_page::build(apps_source.clone());
+    // The Apps tab's stand-in brings a stand-in for the screens too.
+    let displays = displays_page::build(match &apps_source {
+        apps_page::Source::Fake(dir) => displays_page::Source::Fake(
+            gm_system::displays::Displays::fake(displays_page::fake_screens()),
+            gm_system::displays::Paths::under(&dir.join("displays-config")),
+        ),
+        apps_page::Source::System => displays_page::Source::Desktop,
+    });
     let apps = apps_page::build(apps_source);
 
     let pages = gtk::ListBox::new();
     pages.add_css_class("navigation-sidebar");
     let wifi_row = sidebar_row("network-wireless-symbolic", "Wi-Fi");
     pages.append(&wifi_row);
+    let displays_row = sidebar_row("video-display-symbolic", "Displays");
+    pages.append(&displays_row);
     // D16: everything agentic, in one place.
     let agents_row = sidebar_row("dialog-information-symbolic", "AI & Agents");
     pages.append(&agents_row);
@@ -96,12 +116,20 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("agents")
         .child(&agents.root)
         .build();
+    let displays_content = adw::NavigationPage::builder()
+        .title("Displays")
+        .tag("displays")
+        .child(&displays.root)
+        .build();
     {
         let split = split.clone();
         let (wifi_row, content) = (wifi_row.clone(), content.clone());
+        let d_row = displays_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
+            } else if row == Some(&d_row) {
+                &displays_content
             } else {
                 &agents_content
             };
@@ -160,5 +188,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         wifi,
         apps,
         agents,
+        displays,
+        pages,
+        displays_row,
     })
 }

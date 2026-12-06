@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Displays
+Comment=Arrange your screens and set their resolution and scale
+Exec=gimbal-manager --displays
+Icon=video-display
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=display;displays;screen;monitor;resolution;refresh;scale;rotation;mirror;arrange;
+StartupNotify=true
