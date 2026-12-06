@@ -251,6 +251,18 @@ flake's `drivesFile` (local); the input bump comes at release.
   - QEMU's display crashed once during a guest reboot (the EGL crash seen
     before). Cold starts were used after that.
 
+## Release
+
+- **Released** as v0.13.0 (`c72b9b8`, Kyle: "Release 0.13.0").
+- **gimbal-nix:** main = stable = `df196ac` (`drives.nix`, the 30 s
+  password timeout and the input bump).
+- **Build VM** (`m3-logs/deploy-df196ac.log`): runs gimbal-manager-0.13.0,
+  with the `gimbal.drives` polkit action, gimbald's 26 methods (AddDrive
+  and RemoveDrive among them), and `cryptsetup` and `ntfs-3g` on its path.
+  With no drives listed, there's no crypttab.
+- **Package cache:** refreshed (`publish-cache-df196ac.log`). The signed
+  narinfo for `h9pn1fhq…-gimbal-manager-0.13.0` was checked.
+
 ## Real hardware (Kyle, on the laptop)
 
 1. **A drive at start.** A USB drive or expansion card: Mount at start,
