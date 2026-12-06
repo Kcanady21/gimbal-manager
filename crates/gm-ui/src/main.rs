@@ -14,6 +14,7 @@ mod keyboard_page;
 mod library_page;
 mod sandbox_ui;
 mod search_ui;
+mod shortcuts_page;
 mod sound_page;
 mod weekly;
 mod wifi_page;
@@ -65,6 +66,23 @@ fn main() -> glib::ExitCode {
     if args.first().is_some_and(|a| a == "--notify-updates") {
         return weekly::notify(&args);
     }
+    // M6b SK4: shortcuts.conf from Gimbal's defaults and the user's changes
+    // (home-manager runs it after each switch). No window, no display.
+    if args.first().is_some_and(|a| a == "--apply-shortcuts") {
+        let config = glib::user_config_dir();
+        let mango = config.join("mango");
+        return match gm_system::keyboard::apply_shortcuts(
+            &mango.join(gm_core::shortcuts::DEFAULTS_NAME),
+            &config.join("gimbal").join(gm_core::shortcuts::CHANGES_NAME),
+            &mango.join(gm_core::shortcuts::CONF_NAME),
+        ) {
+            Ok(()) => glib::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
     // H4: once per boot, if it was started on an older system.
     if args.first().is_some_and(|a| a == "--check-boot") {
         return history_page::check_boot(&apps_source_from_env());
@@ -85,6 +103,8 @@ fn main() -> glib::ExitCode {
     let bluetooth = args.iter().any(|a| a == "--bluetooth");
     // `--keyboard`: Settings → Keyboard (M6).
     let keyboard = args.iter().any(|a| a == "--keyboard");
+    // `--shortcuts`: Settings → Keyboard → Keyboard shortcuts (M6b, Super+/).
+    let shortcuts = args.iter().any(|a| a == "--shortcuts");
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
@@ -112,8 +132,21 @@ fn main() -> glib::ExitCode {
         if keyboard {
             window::show_keyboard(&ui);
         }
+        if shortcuts {
+            window::show_shortcuts(&ui);
+        }
         ui.window.present();
     });
+    let show_shortcuts = gio::SimpleAction::new("shortcuts", None);
+    let weak = app.downgrade();
+    show_shortcuts.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_shortcuts(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_shortcuts);
     let show_keyboard = gio::SimpleAction::new("keyboard", None);
     let weak = app.downgrade();
     show_keyboard.connect_activate(move |_, _| {
@@ -212,6 +245,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("bluetooth", None);
         return glib::ExitCode::SUCCESS;
     }
+    if shortcuts && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("shortcuts", None);
+        return glib::ExitCode::SUCCESS;
+    }
     if keyboard && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
         app.activate_action("keyboard", None);
         return glib::ExitCode::SUCCESS;
@@ -239,6 +276,7 @@ fn main() -> glib::ExitCode {
                 && a != "--sound"
                 && a != "--bluetooth"
                 && a != "--keyboard"
+                && a != "--shortcuts"
         })
         .collect();
     app.run_with_args(&rest)

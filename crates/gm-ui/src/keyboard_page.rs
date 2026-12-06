@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gm_core::accents::AccentsSettings;
 use gm_core::keyboard::{self as kb, CapsLock, Compose, KeyboardSettings, Layout, SwitchKey};
 use gm_system::keyboard::LayoutWatch;
 
@@ -73,6 +74,10 @@ fn layouts(source: &Source) -> Vec<Layout> {
 
 pub struct KeyboardPage {
     pub root: gtk::Widget,
+    /// The Keyboard page, then Keyboard shortcuts on top (M6b).
+    pub nav: adw::NavigationView,
+    pub shortcuts_row: adw::ActionRow,
+    pub shortcuts: RefCell<Option<Rc<crate::shortcuts_page::ShortcutsPage>>>,
     pub apps: Rc<AppsPage>,
     paths: Paths,
     pub list: Vec<Layout>,
@@ -95,6 +100,14 @@ pub struct KeyboardPage {
     pub numlock: adw::SwitchRow,
     #[cfg_attr(not(test), allow(dead_code))]
     pub try_it: gtk::Entry,
+    /// Hold a key for accents (M7).
+    pub accents: adw::SwitchRow,
+    pub accents_note: gtk::Label,
+    pub accents_apps: adw::ExpanderRow,
+    pub accents_rows: RefCell<Vec<adw::ActionRow>>,
+    pub accents_add: gtk::Button,
+    pub apps_dialog: RefCell<Option<adw::Dialog>>,
+    accents_file: PathBuf,
     /// "Add a layout", for the tests.
     pub add_dialog: RefCell<Option<AddDialog>>,
     /// Mango's name for the layout in use.
@@ -207,6 +220,37 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<KeyboardPage> {
     special.add(&compose);
     special.add(&numlock);
 
+    // M7: hold a key for accents.
+    let accents_group = adw::PreferencesGroup::builder().title("Accents").build();
+    let accents = adw::SwitchRow::builder()
+        .title("Hold a key for accents")
+        .subtitle("Hold a letter, then Tab and Space (or 1–9) to type é, ñ, ß… Always off in terminals and password fields.")
+        .build();
+    accents.set_widget_name("kb-accents");
+    let accents_note = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["dim-label"])
+        .margin_top(6)
+        .build();
+    accents_note.set_widget_name("kb-accents-note");
+    accents_note.set_visible(false);
+    let accents_apps = adw::ExpanderRow::builder()
+        .title("Off in these apps")
+        .subtitle("For a game or an app where it gets in the way")
+        .build();
+    accents_apps.set_widget_name("kb-accents-apps");
+    let accents_add = gtk::Button::builder()
+        .label("Add an open app…")
+        .valign(gtk::Align::Center)
+        .build();
+    accents_add.add_css_class("flat");
+    accents_add.set_widget_name("kb-accents-add");
+    accents_apps.add_suffix(&accents_add);
+    accents_group.add(&accents);
+    accents_group.add(&accents_apps);
+    accents_group.add(&accents_note);
+
     let try_group = adw::PreferencesGroup::builder().title("Try it").build();
     let try_it = gtk::Entry::builder()
         .placeholder_text("Type here to try your settings")
@@ -217,15 +261,37 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<KeyboardPage> {
     let top = adw::PreferencesGroup::new();
     top.add(&status);
     top.set_visible(false);
+    // M6b: what every key combination does, and changing them.
+    let shortcuts_row = adw::ActionRow::builder()
+        .title("Keyboard shortcuts")
+        .subtitle("What every key combination does, and changing them")
+        .activatable(true)
+        .build();
+    shortcuts_row.set_widget_name("kb-shortcuts");
+    shortcuts_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let shortcuts_group = adw::PreferencesGroup::new();
+    shortcuts_group.add(&shortcuts_row);
     prefs.add(&top);
+    prefs.add(&shortcuts_group);
     prefs.add(&layouts_group);
     prefs.add(&layouts_end);
     prefs.add(&repeat_group);
     prefs.add(&special);
+    prefs.add(&accents_group);
     prefs.add(&try_group);
 
+    let main = adw::NavigationPage::builder()
+        .title("Keyboard")
+        .tag("keyboard-main")
+        .child(&prefs)
+        .build();
+    let nav = adw::NavigationView::new();
+    nav.add(&main);
     let page = Rc::new(KeyboardPage {
-        root: prefs.upcast(),
+        root: nav.clone().upcast(),
+        nav,
+        shortcuts_row,
+        shortcuts: RefCell::default(),
         list: layouts(&source),
         apps,
         paths,
@@ -245,6 +311,18 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<KeyboardPage> {
         compose,
         numlock,
         try_it,
+        accents,
+        accents_note,
+        accents_apps,
+        accents_rows: RefCell::default(),
+        accents_add,
+        apps_dialog: RefCell::default(),
+        accents_file: match &source {
+            Source::System => glib::user_config_dir()
+                .join("gimbal")
+                .join(AccentsSettings::FILE_NAME),
+            Source::Fake(dir) => dir.join(AccentsSettings::FILE_NAME),
+        },
         add_dialog: RefCell::default(),
         active: RefCell::default(),
         watch: RefCell::default(),
@@ -256,6 +334,142 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<KeyboardPage> {
     page
 }
 
+fn accents_settings(page: &KeyboardPage) -> AccentsSettings {
+    AccentsSettings::parse(std::fs::read_to_string(&page.accents_file).ok().as_deref())
+}
+
+fn save_accents(page: &Rc<KeyboardPage>, s: &AccentsSettings) {
+    if let Some(dir) = page.accents_file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&page.accents_file, s.to_json()) {
+        say(
+            page,
+            &format!("couldn't save the accents setting: {e}"),
+            true,
+        );
+    }
+    fill_accents(page);
+}
+
+/// The accents switch, the per-app list and the note (HA6, HA8).
+pub fn fill_accents(page: &Rc<KeyboardPage>) {
+    let s = accents_settings(page);
+    page.filling.set(true);
+    page.accents.set_active(s.on);
+    page.filling.set(false);
+    page.accents_apps.set_sensitive(s.on);
+    for r in page.accents_rows.take() {
+        page.accents_apps.remove(&r);
+    }
+    let mut rows = Vec::new();
+    for (i, app) in s.off_in.iter().enumerate() {
+        let r = adw::ActionRow::builder()
+            .title(app.as_str())
+            .use_markup(false)
+            .build();
+        let rm = icon_button(
+            "list-remove-symbolic",
+            "Remove",
+            &format!("kb-accents-remove-{i}"),
+        );
+        let (p, a) = (page.clone(), app.clone());
+        rm.connect_clicked(move |_| {
+            let mut s = accents_settings(&p);
+            s.off_in.retain(|x| *x != a);
+            save_accents(&p, &s);
+        });
+        r.add_suffix(&rm);
+        page.accents_apps.add_row(&r);
+        rows.push(r);
+    }
+    page.accents_rows.replace(rows);
+    let status = match &page.apps.source {
+        Source::System => gm_system::keyboard::accents_status(),
+        Source::Fake(dir) => std::fs::read_to_string(dir.join("accents.status"))
+            .ok()
+            .map(|t| t.trim().to_string()),
+    };
+    let note = match (s.on, status.as_deref()) {
+        (false, _) => "",
+        (true, Some("unavailable")) => {
+            "Another input method is running (like Fcitx or IBus), so this can't work now."
+        }
+        (true, Some("unsupported")) => "This desktop doesn't support it.",
+        (true, Some("running")) => "",
+        (true, _) => "It isn't running right now. It starts at the next login.",
+    };
+    page.accents_note.set_label(note);
+    page.accents_note.set_visible(!note.is_empty());
+}
+
+/// "Add an open app…": the apps open now (from Mango), not the terminals.
+fn show_open_apps(page: &Rc<KeyboardPage>) {
+    let apps: Vec<(String, String)> = match &page.apps.source {
+        Source::System => gm_system::keyboard::open_apps(),
+        Source::Fake(dir) => std::fs::read_to_string(dir.join("clients.txt"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| (l.to_string(), l.to_string()))
+            .collect(),
+    };
+    let have = accents_settings(page).off_in;
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    let dialog = adw::Dialog::builder()
+        .title("Turn off accents in…")
+        .content_width(420)
+        .child(&view)
+        .build();
+    let mut any = false;
+    for (id, title) in apps {
+        let lower = id.to_lowercase();
+        if gm_core::accents::TERMINALS.contains(&lower.as_str()) || have.contains(&id) {
+            continue;
+        }
+        any = true;
+        let r = adw::ActionRow::builder()
+            .title(title.as_str())
+            .subtitle(id.as_str())
+            .use_markup(false)
+            .activatable(true)
+            .build();
+        r.set_widget_name(&format!("kb-accents-app-{id}"));
+        let (p, d, id) = (page.clone(), dialog.clone(), id.clone());
+        r.connect_activated(move |_| {
+            let mut s = accents_settings(&p);
+            if !s.off_in.contains(&id) {
+                s.off_in.push(id.clone());
+            }
+            save_accents(&p, &s);
+            d.close();
+        });
+        list.append(&r);
+    }
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(12);
+    content.set_margin_bottom(18);
+    content.set_margin_start(18);
+    content.set_margin_end(18);
+    if any {
+        content.append(&list);
+    } else {
+        content.append(&gtk::Label::new(Some(
+            "No other app is open. Open it, then come back here.",
+        )));
+    }
+    view.set_content(Some(&content));
+    let p = page.clone();
+    dialog.connect_closed(move |_| {
+        p.apps_dialog.replace(None);
+    });
+    page.apps_dialog.replace(Some(dialog.clone()));
+    dialog.present(Some(&page.root));
+}
+
 /// Reads Mango's config and the page's own file.
 pub fn load(page: &Rc<KeyboardPage>) {
     let main = std::fs::read_to_string(&page.paths.main_config).ok();
@@ -265,9 +479,48 @@ pub fn load(page: &Rc<KeyboardPage>) {
         own.as_deref(),
     ));
     fill(page);
+    fill_accents(page);
+}
+
+/// Keyboard shortcuts (M6b): read afresh each time it opens.
+pub fn show_shortcuts(page: &Rc<KeyboardPage>) {
+    if page.nav.visible_page().and_then(|v| v.tag()).as_deref() == Some("shortcuts") {
+        return;
+    }
+    let sp = crate::shortcuts_page::build(&page.apps.source);
+    let p = page.clone();
+    sp.nav_page.connect_hidden(move |_| {
+        p.shortcuts.replace(None);
+    });
+    page.nav.push(&sp.nav_page);
+    page.shortcuts.replace(Some(sp));
 }
 
 fn connect(page: &Rc<KeyboardPage>) {
+    let p = page.clone();
+    page.accents.connect_active_notify(move |sw| {
+        if p.filling.get() {
+            return;
+        }
+        let mut s = accents_settings(&p);
+        s.on = sw.is_active();
+        save_accents(&p, &s);
+        // Switched on: start it now (switched off, it ends by itself).
+        if s.on {
+            match &p.apps.source {
+                Source::System => gm_system::keyboard::start_accents(),
+                Source::Fake(dir) => {
+                    let _ = std::fs::write(dir.join("accents.started"), "");
+                }
+            }
+        }
+    });
+    let p = page.clone();
+    page.accents_add
+        .connect_clicked(move |_| show_open_apps(&p));
+    let p = page.clone();
+    page.shortcuts_row
+        .connect_activated(move |_| show_shortcuts(&p));
     let p = page.clone();
     page.add.connect_clicked(move |_| show_add(&p));
     let p = page.clone();

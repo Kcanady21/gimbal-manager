@@ -51,6 +51,13 @@ pub struct Ui {
     pub keyboard_row: gtk::ListBoxRow,
 }
 
+/// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
+/// Super+/, M6b).
+pub fn show_shortcuts(ui: &Ui) {
+    show_keyboard(ui);
+    keyboard_page::show_shortcuts(&ui.keyboard);
+}
+
 /// Settings → Keyboard (`gimbal-manager --keyboard`, M6).
 pub fn show_keyboard(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");

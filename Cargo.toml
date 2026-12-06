@@ -38,6 +38,18 @@ wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 # glib's main loop (gm-system, M4; Kyle chose libpulse, Dec 6).
 libpulse-binding = "=2.30.1"
 libpulse-glib-binding = "=2.29.0"
+# Hold a key for accents (gimbal-accents, M7): Wayland's input-method-v2 and
+# virtual-keyboard-v1 (wayland-protocols-misc, MIT), xkbcommon (MIT; links
+# libxkbcommon) for keys, cairo and pangocairo (MIT; the gtk-rs releases
+# above, already in the tree) for the popup, rustix (Apache-2.0 OR MIT) for
+# memfd and poll. (fontdue was tried first: it brings a Zlib-only crate and
+# the unmaintained ttf-parser, which cargo deny refuses.)
+wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }
+wayland-protocols = { version = "=0.32.13", features = ["client", "unstable"] }
+xkbcommon = { version = "=0.8.0", default-features = false }
+cairo-rs = { version = "=0.22.11", features = ["png"] }
+pangocairo = "=0.22.9"
+rustix = { version = "=1.1.6", features = ["fs", "event"] }
 gm-core = { path = "crates/gm-core" }
 gm-system = { path = "crates/gm-system" }
 gm-network = { path = "crates/gm-network" }

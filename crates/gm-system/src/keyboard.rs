@@ -70,6 +70,65 @@ pub fn write_conf(path: &Path, text: &str) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("couldn't save the keyboard settings: {e}"))
 }
 
+/// The apps open now, from Mango (M7's per-app list): `(app ID, title)`,
+/// each app once.
+pub fn open_apps() -> Vec<(String, String)> {
+    let Ok(out) = std::process::Command::new("mmsg")
+        .args(["get", "all-clients"])
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let mut apps: Vec<(String, String)> = Vec::new();
+    for c in v
+        .get("clients")
+        .and_then(|c| c.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let id = c.get("appid").and_then(|x| x.as_str()).unwrap_or("");
+        let title = c.get("title").and_then(|x| x.as_str()).unwrap_or("");
+        if !id.is_empty() && !apps.iter().any(|(a, _)| a == id) {
+            apps.push((id.to_string(), title.to_string()));
+        }
+    }
+    apps
+}
+
+/// What `gimbal-accents` said last (`running`, `unavailable`, `off`, …).
+pub fn accents_status() -> Option<String> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    std::fs::read_to_string(Path::new(&dir).join("gimbal-accents.status"))
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+/// Starts the user service again after it was switched on (it exits when
+/// switched off).
+pub fn start_accents() {
+    let _ = gio::Subprocess::newv(
+        &[
+            "systemctl".as_ref(),
+            "--user".as_ref(),
+            "start".as_ref(),
+            "gimbal-accents.service".as_ref(),
+        ],
+        gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
+    );
+}
+
+/// `gimbal-manager --apply-shortcuts` (M6b SK4): `shortcuts.conf` from
+/// Gimbal's defaults and the user's changes. No defaults: an error, so
+/// home-manager's step copies the defaults itself.
+pub fn apply_shortcuts(defaults: &Path, changes: &Path, out: &Path) -> Result<(), String> {
+    let d = std::fs::read_to_string(defaults)
+        .map_err(|e| format!("couldn't read {}: {e}", defaults.display()))?;
+    let c = gm_core::shortcuts::Changes::parse(std::fs::read_to_string(changes).ok().as_deref());
+    write_conf(out, &gm_core::shortcuts::to_conf(&d, &c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +149,23 @@ mod tests {
         write_conf(&p, "a=1\n").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a=1\n");
         assert!(!p.with_extension("conf.tmp").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shortcuts_applied() {
+        let dir = std::env::temp_dir().join(format!("gm-sc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.join("default-shortcuts.conf");
+        std::fs::write(&d, "bind=ALT,q,killclient,\n").unwrap();
+        let out = dir.join("shortcuts.conf");
+        apply_shortcuts(&d, &dir.join("none.json"), &out).unwrap();
+        assert!(
+            std::fs::read_to_string(&out)
+                .unwrap()
+                .contains("bind=ALT,q,killclient\n")
+        );
+        assert!(apply_shortcuts(&dir.join("missing"), &dir.join("none.json"), &out).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -2,6 +2,7 @@
 //! Gimbal Manager's settings logic: no toolkit, no D-Bus, all testable.
 #![forbid(unsafe_code)]
 
+pub mod accents;
 pub mod agents;
 pub mod appimage;
 pub mod appimage_update;
@@ -27,6 +28,7 @@ pub mod page;
 pub mod sandbox;
 pub mod search;
 pub mod settings;
+pub mod shortcuts;
 pub mod sound;
 pub mod switch;
 pub mod sysupdate;

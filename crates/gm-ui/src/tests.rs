@@ -5511,3 +5511,283 @@ fn the_layout_in_use_follows_mango() {
         Some("Main layout · In use now")
     );
 }
+
+// M6b: Settings → Keyboard → Keyboard shortcuts.
+
+const GIMBAL_SHORTCUTS: &str =
+    include_str!("../../gm-core/tests/fixtures/gimbal-default-shortcuts.conf");
+
+fn sc_window(name: &str) -> (Rc<Ui>, PathBuf, Rc<crate::shortcuts_page::ShortcutsPage>) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    std::fs::write(dir.join("default-shortcuts.conf"), GIMBAL_SHORTCUTS).unwrap();
+    window::show_shortcuts(&ui);
+    spin();
+    let page = ui.keyboard.shortcuts.borrow().clone().unwrap();
+    (ui, dir, page)
+}
+
+fn sc_row(page: &crate::shortcuts_page::ShortcutsPage, action: &str) -> gm_core::shortcuts::Row {
+    page.data
+        .borrow()
+        .iter()
+        .find(|r| r.action == action)
+        .cloned()
+        .unwrap_or_else(|| panic!("no row {action}"))
+}
+
+/// Any widget by name, under `w`.
+fn find_widget(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    if w.widget_name() == name {
+        return Some(w.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(x) = c {
+        if let Some(f) = find_widget(&x, name) {
+            return Some(f);
+        }
+        c = x.next_sibling();
+    }
+    None
+}
+
+fn sc_conf(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("shortcuts.conf")).unwrap_or_default()
+}
+
+fn combo(mods: &str, key: &str) -> gm_core::shortcuts::Combo {
+    gm_core::shortcuts::Combo::parse(mods, key).unwrap()
+}
+
+#[gtk::test]
+fn the_shortcuts_page_lists_everything_in_words_and_searches() {
+    let (ui, _, page) = sc_window("sc-list");
+    assert_eq!(ui.pages.selected_row(), Some(ui.keyboard_row.clone()));
+    let rows = page.rows.borrow().clone();
+    assert!(rows.len() > 100, "{}", rows.len());
+    let close = rows
+        .iter()
+        .find(|(r, _)| r.action == "killclient" && r.keys == Some(combo("ALT", "q")))
+        .unwrap();
+    assert_eq!(close.1.title(), "Close the window");
+    // Nothing without words.
+    assert!(!rows.iter().any(|(r, _)| r.words.starts_with("Mango:")));
+    // A potential one: no shortcut yet, can be set.
+    let wifi = rows
+        .iter()
+        .find(|(r, _)| r.action == "spawn,noctalia msg wifi-toggle")
+        .unwrap();
+    assert!(wifi.0.keys.is_none());
+    assert!(
+        find_button(
+            wifi.1.upcast_ref(),
+            "sc-edit-spawn,noctalia msg wifi-toggle@"
+        )
+        .is_some()
+    );
+    // Mouse and gestures: listed, not editable.
+    let gesture = rows
+        .iter()
+        .find(|(r, _)| r.action == "enteroverview")
+        .unwrap();
+    assert!(find_button(gesture.1.upcast_ref(), "sc-edit-enteroverview@NONE,4 up").is_none());
+    // Search by keys, then by words.
+    page.search.set_text("alt+q");
+    settle("the search", || page.rows.borrow().len() < 10);
+    let found: Vec<String> = page
+        .rows
+        .borrow()
+        .iter()
+        .map(|(r, _)| r.words.clone())
+        .collect();
+    assert!(found.contains(&"Close the window".to_string()), "{found:?}");
+    page.search.set_text("screenshot");
+    settle("the search", || {
+        page.rows
+            .borrow()
+            .iter()
+            .all(|(r, _)| r.words.contains("creenshot"))
+    });
+    assert!(page.rows.borrow().len() >= 4);
+    // Super+/ is the cheat sheet (SK8).
+    page.search.set_text("super+/");
+    settle("the search", || {
+        page.rows
+            .borrow()
+            .iter()
+            .any(|(r, _)| r.action == gm_core::shortcuts::SHOW_SHORTCUTS)
+    });
+}
+
+#[gtk::test]
+fn changing_a_shortcut_by_pressing_keys_with_a_conflict() {
+    let (_ui, dir, page) = sc_window("sc-change");
+    // Close the window: Alt+Q → Super+W (free).
+    find_button(page.nav_page.upcast_ref(), "sc-edit-killclient@ALT,q")
+        .unwrap()
+        .emit_clicked();
+    settle("the capture dialog", || page.capture.borrow().is_some());
+    let cap = page.capture.borrow().clone().unwrap();
+    crate::shortcuts_page::keys_pressed(&page, &cap, combo("SUPER", "w"));
+    settle("closed", || page.capture.borrow().is_none());
+    let conf = sc_conf(&dir);
+    assert!(conf.contains("bind=SUPER,w,killclient\n"), "{conf}");
+    assert!(!conf.contains("ALT,q,killclient"), "{conf}");
+    assert!(
+        page.data
+            .borrow()
+            .iter()
+            .any(|r| r.action == "killclient" && r.keys == Some(combo("SUPER", "w")))
+    );
+    let (_, row) = page
+        .rows
+        .borrow()
+        .iter()
+        .find(|(r, _)| r.action == "killclient" && r.keys == Some(combo("SUPER", "w")))
+        .cloned()
+        .unwrap();
+    assert_eq!(row.subtitle().as_deref(), Some("Changed. Gimbal's: Alt+Q"));
+    // Night light gets Super+W: it's taken, so it asks first.
+    find_button(
+        page.nav_page.upcast_ref(),
+        "sc-edit-spawn,noctalia msg nightlight-toggle@",
+    )
+    .unwrap()
+    .emit_clicked();
+    settle("the capture dialog", || page.capture.borrow().is_some());
+    let cap = page.capture.borrow().clone().unwrap();
+    crate::shortcuts_page::keys_pressed(&page, &cap, combo("SUPER", "w"));
+    assert!(cap.use_it.is_visible());
+    assert!(
+        cap.prompt
+            .label()
+            .starts_with("Super+W already does “Close the window”."),
+        "{}",
+        cap.prompt.label()
+    );
+    assert!(cap.prompt.label().contains("Gimbal relies on it"));
+    cap.use_it.emit_clicked();
+    settle("closed", || page.capture.borrow().is_none());
+    let conf = sc_conf(&dir);
+    assert!(
+        conf.contains("bind=SUPER,w,spawn,noctalia msg nightlight-toggle\n"),
+        "{conf}"
+    );
+    assert!(!conf.contains("SUPER,w,killclient"), "{conf}");
+    assert!(
+        sc_row(&page, "spawn,noctalia msg nightlight-toggle")
+            .keys
+            .is_some()
+    );
+    // Close the window back to default.
+    let close = page
+        .data
+        .borrow()
+        .iter()
+        .find(|r| r.action == "killclient" && r.default == Some(combo("ALT", "q")))
+        .cloned()
+        .unwrap();
+    crate::shortcuts_page::reset_row(&page, &close);
+    assert!(sc_conf(&dir).contains("bind=ALT,q,killclient\n"));
+    // Reset all: Gimbal's again.
+    let reset = find_widget(page.nav_page.upcast_ref(), "sc-reset-all").unwrap();
+    reset.emit_by_name::<()>("activated", &[]);
+    settle("the question", || page.reset_dialog.borrow().is_some());
+    let d = page.reset_dialog.borrow().clone().unwrap();
+    d.emit_by_name::<()>("response", &[&"reset"]);
+    spin();
+    let conf = sc_conf(&dir);
+    assert!(!conf.contains("nightlight"), "{conf}");
+    assert_eq!(
+        gm_core::shortcuts::Changes::parse(
+            std::fs::read_to_string(dir.join("shortcuts.json"))
+                .ok()
+                .as_deref()
+        )
+        .changes
+        .len(),
+        0
+    );
+}
+
+#[gtk::test]
+fn removing_a_shortcut_and_the_keyboard_page_row() {
+    let (ui, dir, page) = sc_window("sc-remove");
+    find_button(
+        page.nav_page.upcast_ref(),
+        "sc-edit-togglefloating@ALT,backslash",
+    )
+    .unwrap()
+    .emit_clicked();
+    settle("the capture dialog", || page.capture.borrow().is_some());
+    let cap = page.capture.borrow().clone().unwrap();
+    assert!(cap.remove.is_visible());
+    cap.remove.emit_clicked();
+    settle("closed", || page.capture.borrow().is_none());
+    assert!(!sc_conf(&dir).contains("togglefloating"));
+    let floating = sc_row(&page, "togglefloating");
+    assert!(floating.keys.is_none());
+    assert!(floating.changed());
+    // Back on the Keyboard page, the row opens the page again.
+    ui.keyboard.nav.pop();
+    settle("back", || ui.keyboard.shortcuts.borrow().is_none());
+    ui.keyboard
+        .shortcuts_row
+        .emit_by_name::<()>("activated", &[]);
+    settle("open again", || ui.keyboard.shortcuts.borrow().is_some());
+}
+
+// M7: hold a key for accents, on the Keyboard page.
+
+#[gtk::test]
+fn the_accents_switch_the_app_list_and_the_note() {
+    let (ui, dir) = kb_window("kb-accents");
+    let page = ui.keyboard.clone();
+    let saved = || {
+        gm_core::accents::AccentsSettings::parse(
+            std::fs::read_to_string(dir.join("accents.json"))
+                .ok()
+                .as_deref(),
+        )
+    };
+    assert!(page.accents.is_active(), "on by default (HA5)");
+    assert!(!page.accents_note.is_visible() || page.accents_note.label().contains("isn't running"));
+    // Off, then on again: on starts the service.
+    page.accents.set_active(false);
+    assert!(!saved().on);
+    assert!(!page.accents_apps.is_sensitive());
+    page.accents.set_active(true);
+    assert!(saved().on);
+    assert!(dir.join("accents.started").exists());
+    // Another input method has it: the note says so.
+    std::fs::write(dir.join("accents.status"), "unavailable\n").unwrap();
+    crate::keyboard_page::fill_accents(&page);
+    assert!(page.accents_note.is_visible());
+    assert!(
+        page.accents_note
+            .label()
+            .starts_with("Another input method is running")
+    );
+    std::fs::write(dir.join("accents.status"), "running\n").unwrap();
+    crate::keyboard_page::fill_accents(&page);
+    assert!(!page.accents_note.is_visible());
+    // Add an open app; terminals aren't offered (they're always off).
+    std::fs::write(
+        dir.join("clients.txt"),
+        "com.mitchellh.ghostty\nsteam_app_570\norg.mozilla.firefox\n",
+    )
+    .unwrap();
+    page.accents_add.emit_clicked();
+    settle("the apps dialog", || page.apps_dialog.borrow().is_some());
+    let d = page.apps_dialog.borrow().clone().unwrap();
+    assert!(find_widget(d.upcast_ref(), "kb-accents-app-com.mitchellh.ghostty").is_none());
+    let game = find_widget(d.upcast_ref(), "kb-accents-app-steam_app_570").unwrap();
+    game.downcast::<adw::ActionRow>()
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    settle("closed", || page.apps_dialog.borrow().is_none());
+    assert_eq!(saved().off_in, vec!["steam_app_570".to_string()]);
+    assert_eq!(page.accents_rows.borrow().len(), 1);
+    // And off the list again.
+    kb_button(&ui, "kb-accents-remove-0").emit_clicked();
+    assert!(saved().off_in.is_empty());
+}
