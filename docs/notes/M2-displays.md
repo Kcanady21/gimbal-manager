@@ -109,6 +109,10 @@ Logs are in `../gimbal-nix-prompts/m2-logs/`. Gimbal Manager 0.11.0
   in the VM screenshots comes from the VM-only automatic login (no
   password at login, so the keyring stays locked), not from the page.
 
+## Release
+
+Released as v0.11.0 (`87d0363`, Kyle: "Release 0.11.0") with gimbal-nix main = stable = `ff35c13` (the bar tile, the mirror service and the input bump); deployed to the build VM (`m2-logs/deploy-ff35c13.log`: gimbal-manager-0.11.0, both app-menu entries, the mirror unit, gimbald's methods) and the package cache refreshed (`publish-cache-ff35c13.log`, signed narinfo checked).
+
 ## Real hardware (Kyle, on the laptop)
 
 1. The built-in screen alone: change scale, Keep, reboot.
