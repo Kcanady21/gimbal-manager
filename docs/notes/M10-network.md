@@ -6,8 +6,9 @@ added for Mullvad through Tailscale. The brief is
 `../gimbal-manager-prompts/M10-network.md`. Logs and screenshots are in
 `../gimbal-nix-prompts/m10-logs/`.
 
-Version: Gimbal Manager 0.19.0, not released yet (NE9: with gimbal-nix's
-`network.nix`).
+Version: Gimbal Manager 0.19.0, released Dec 6 (Kyle: "Release 0.19.0"):
+tag `v0.19.0` at `8340fb7`; gimbal-nix main=stable=`2f5c7a9` with
+`network.nix` (`m10-logs/deploy-release.log`, `publish-cache-2f5c7a9.log`).
 
 ## What was built
 
