@@ -154,6 +154,7 @@ found.
 
 - `sudo sh -c '…'` isn't run (above), and full-screen screens are closed
   (new); both from the test set's findings.
+- **Released as v0.10.0** (`219eefe`, Kyle: "Release 0.10.0") with gimbal-nix main = stable = `1ae60e5` (`52cc780` the recipe, `cddbb4a` localBinInPath, the input bump); deployed to the build VM (`p6d-logs/deploy-1ae60e5.log`: gimbal-manager-0.10.0, gimbald answers, `~/.local/bin` first on PATH) and the package cache refreshed (`publish-cache-1ae60e5.log`, signed narinfo checked).
 - Real hardware (Kyle, on the laptop): an installer that asks (rustup's
   command) answered in the dialog; Ollama's command → the recipe →
   `ollama run` a small model. Not done here.
