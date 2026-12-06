@@ -22,7 +22,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     plain words, the order, types, services, pairing questions, M5; keyboard = the
                     layout list, keyboard.conf both ways, keyboard.json, M6; shortcuts = Mango's
                     bindings in words, the catalog, shortcuts.json over the defaults, M6b; accents =
-                    the hold-for-accents table, state machine and off rules, M7). No GTK, no D-Bus.
+                    the hold-for-accents table, state machine and off rules, M7; pointer =
+                    pointer.conf both ways, each mouse's device rule, Mango's device list, M8;
+                    shortcuts also keeps mouse, scroll and swipe changes, M8 MT4). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
                     (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
@@ -39,7 +41,8 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     BlueZ over D-Bus through GIO, and the pairing agent, registered only while
                     a dialog needs it (M5, D17; examples/gm-bluetooth); keyboard.rs: Mango's
                     layout in use (mmsg watch), keyboard.conf written whole (M6), --apply-shortcuts
-                    (M6b), the accents daemon's status and open apps (M7)
+                    (M6b), the accents daemon's status and open apps (M7); pointer.rs: Mango's
+                    device list (mmsg get all-devices) and pointer.conf written whole (M8)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -62,7 +65,10 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     bluetooth_page.rs (Settings → Bluetooth, M5; `--bluetooth`),
                     keyboard_page.rs (Settings → Keyboard, M6; `--keyboard`; its Accents section,
                     M7), shortcuts_page.rs (Keyboard shortcuts, M6b; `--shortcuts`, Super+/;
-                    `--apply-shortcuts` with no window),
+                    `--apply-shortcuts` with no window; mouse buttons and the scroll wheel are
+                    captured there too, M8), pointer_page.rs (Settings → Mouse & touchpad, M8;
+                    `--mouse`: the touchpad, its swipes, the mouse, each mouse, middle-click
+                    paste, Try it),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

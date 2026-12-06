@@ -25,6 +25,7 @@ pub mod keyboard;
 pub mod nixindex;
 pub mod packages;
 pub mod page;
+pub mod pointer;
 pub mod sandbox;
 pub mod search;
 pub mod settings;

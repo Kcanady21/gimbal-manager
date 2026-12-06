@@ -207,7 +207,7 @@ fn draw(page: &Rc<ShortcutsPage>) {
             .build();
         if group == Group::Mouse {
             g.set_description(Some(
-                "Listed so you know what they do; they can't be changed here yet.",
+                "Mouse buttons and the scroll wheel, with a key held. Touchpad gestures are changed in Mouse &amp; touchpad.",
             ));
         }
         for r in rows {
@@ -217,6 +217,12 @@ fn draw(page: &Rc<ShortcutsPage>) {
                 .build();
             row.set_widget_name(&format!("sc-row-{}", r.action));
             match &r.keys {
+                // A swipe in words: "Swipe four fingers up".
+                Some(k) if r.is_gesture() => {
+                    let l = gtk::Label::new(Some(&sc::gesture_words(k)));
+                    l.add_css_class("dim-label");
+                    row.add_suffix(&l);
+                }
                 Some(k) => row.add_suffix(&keycaps(k)),
                 None => {
                     let none = gtk::Label::new(Some("No shortcut"));
@@ -224,7 +230,9 @@ fn draw(page: &Rc<ShortcutsPage>) {
                     row.add_suffix(&none);
                 }
             }
-            if r.changed() {
+            if r.is_gesture() {
+                row.set_subtitle("Change it in Mouse & touchpad");
+            } else if r.changed() {
                 row.set_subtitle(&match &r.default {
                     Some(d) => format!("Changed. Gimbal's: {}", d.words()),
                     None => "Your own".to_string(),
@@ -309,20 +317,23 @@ fn draw(page: &Rc<ShortcutsPage>) {
 
 /// Saves a change: `shortcuts.json`, then `shortcuts.conf` (Mango reloads).
 fn save(page: &Rc<ShortcutsPage>, changes: &Changes) {
-    let result = (|| -> Result<(), String> {
-        if let Some(dir) = page.paths.changes.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&page.paths.changes, changes.to_json())
-            .map_err(|e| format!("couldn't save your shortcuts: {e}"))?;
-        let defaults = std::fs::read_to_string(&page.paths.defaults).unwrap_or_default();
-        gm_system::keyboard::write_conf(&page.paths.conf, &sc::to_conf(&defaults, changes))
-    })();
-    match result {
+    match write_changes(&page.paths, changes) {
         Ok(()) => say(page, ""),
         Err(e) => say(page, &e),
     }
     load(page);
+}
+
+/// `shortcuts.json`, then `shortcuts.conf` (Mango reloads). The Mouse &
+/// touchpad page's gestures save the same way (M8 MT4).
+pub fn write_changes(paths: &Paths, changes: &Changes) -> Result<(), String> {
+    if let Some(dir) = paths.changes.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&paths.changes, changes.to_json())
+        .map_err(|e| format!("couldn't save your shortcuts: {e}"))?;
+    let defaults = std::fs::read_to_string(&paths.defaults).unwrap_or_default();
+    gm_system::keyboard::write_conf(&paths.conf, &sc::to_conf(&defaults, changes))
 }
 
 fn changes(page: &ShortcutsPage) -> Changes {
@@ -334,21 +345,38 @@ fn changes(page: &ShortcutsPage) -> Changes {
 pub fn set_keys(page: &Rc<ShortcutsPage>, row: &Row, keys: Option<Combo>) {
     let mut c = changes(page);
     if let Some(k) = &keys {
-        let other = sc::who_uses(&page.data.borrow(), k)
+        let other = sc::who_uses(&page.data.borrow(), &row.kind, k)
             .filter(|o| !(o.action == row.action && o.keys == row.keys))
             .cloned();
         if let Some(o) = other {
-            c.set(&o.action, o.keys.as_ref(), o.default.as_ref(), None);
+            c.set(
+                &o.action,
+                &o.kind,
+                o.keys.as_ref(),
+                o.default.as_ref(),
+                None,
+            );
         }
     }
-    c.set(&row.action, row.keys.as_ref(), row.default.as_ref(), keys);
+    c.set(
+        &row.action,
+        &row.kind,
+        row.keys.as_ref(),
+        row.default.as_ref(),
+        keys,
+    );
     save(page, &c);
 }
 
 /// "Back to default" for one row.
 pub fn reset_row(page: &Rc<ShortcutsPage>, row: &Row) {
     let mut c = changes(page);
-    c.reset(&row.action, row.keys.as_ref(), row.default.as_ref());
+    c.reset(
+        &row.action,
+        &row.kind,
+        row.keys.as_ref(),
+        row.default.as_ref(),
+    );
     save(page, &c);
 }
 
@@ -390,10 +418,17 @@ fn inhibit(widget: &impl IsA<gtk::Widget>, on: bool) {
 
 fn show_capture(page: &Rc<ShortcutsPage>, row: &Row) {
     let prompt = gtk::Label::builder()
-        .label(format!(
-            "Press the new keys for “{}”. Esc cancels.",
-            row.words
-        ))
+        .label(match row.kind.as_str() {
+            sc::MOUSE => format!(
+                "Hold a key like Super or Alt and click the mouse button for “{}”. Esc cancels.",
+                row.words
+            ),
+            sc::AXIS => format!(
+                "Hold a key like Super or Alt and scroll for “{}”. Esc cancels.",
+                row.words
+            ),
+            _ => format!("Press the new keys for “{}”. Esc cancels.", row.words),
+        })
         .wrap(true)
         .justify(gtk::Justification::Center)
         .build();
@@ -446,28 +481,19 @@ fn show_capture(page: &Rc<ShortcutsPage>, row: &Row) {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let (p, c) = (page.clone(), cap.clone());
+    let kind = row.kind.clone();
     keys.connect_key_pressed(move |_, key, _, state| {
         let name = key.name().map(|n| n.to_string()).unwrap_or_default();
         if is_modifier(&name) {
             return glib::Propagation::Stop;
         }
-        let mut mods = Vec::new();
-        if state.contains(gtk::gdk::ModifierType::SUPER_MASK)
-            || state.contains(gtk::gdk::ModifierType::META_MASK)
-        {
-            mods.push(Mod::Super);
-        }
-        if state.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
-            mods.push(Mod::Ctrl);
-        }
-        if state.contains(gtk::gdk::ModifierType::ALT_MASK) {
-            mods.push(Mod::Alt);
-        }
-        if state.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
-            mods.push(Mod::Shift);
-        }
+        let mods = mods_of(state);
         if name == "Escape" && mods.is_empty() {
             c.dialog.close();
+            return glib::Propagation::Stop;
+        }
+        // A mouse or scroll binding waits for the click or the scroll.
+        if kind != sc::KEY {
             return glib::Propagation::Stop;
         }
         let key_name = key.to_lower().name().map(|n| n.to_string()).unwrap_or(name);
@@ -475,6 +501,36 @@ fn show_capture(page: &Rc<ShortcutsPage>, row: &Row) {
         glib::Propagation::Stop
     });
     dialog.add_controller(keys);
+    // M8 MT4: a modifier plus a mouse button, or plus the scroll wheel.
+    if row.kind == sc::MOUSE {
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (p, c) = (page.clone(), cap.clone());
+        click.connect_pressed(move |g, _, _, _| {
+            let mods = mods_of(g.current_event_state());
+            let button = match g.current_button() {
+                1 => "btn_left",
+                2 => "btn_middle",
+                3 => "btn_right",
+                _ => return,
+            };
+            mouse_pressed(&p, &c, Combo::new(&mods, button));
+        });
+        dialog.add_controller(click);
+    }
+    if row.kind == sc::AXIS {
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (p, c) = (page.clone(), cap.clone());
+        scroll.connect_scroll(move |e, _, dy| {
+            let mods = mods_of(e.current_event_state());
+            let dir = if dy < 0.0 { "UP" } else { "DOWN" };
+            mouse_pressed(&p, &c, Combo::new(&mods, dir));
+            glib::Propagation::Stop
+        });
+        dialog.add_controller(scroll);
+    }
     let (p, c) = (page.clone(), cap.clone());
     cap.use_it.connect_clicked(move |_| {
         if let Some(k) = c.pending.take() {
@@ -500,6 +556,37 @@ fn show_capture(page: &Rc<ShortcutsPage>, row: &Row) {
     page.capture.replace(Some(cap));
     dialog.present(Some(&page.nav_page));
     inhibit(&dialog, true);
+}
+
+fn mods_of(state: gtk::gdk::ModifierType) -> Vec<Mod> {
+    let mut mods = Vec::new();
+    if state.contains(gtk::gdk::ModifierType::SUPER_MASK)
+        || state.contains(gtk::gdk::ModifierType::META_MASK)
+    {
+        mods.push(Mod::Super);
+    }
+    if state.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+        mods.push(Mod::Ctrl);
+    }
+    if state.contains(gtk::gdk::ModifierType::ALT_MASK) {
+        mods.push(Mod::Alt);
+    }
+    if state.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+        mods.push(Mod::Shift);
+    }
+    mods
+}
+
+/// A click or a scroll in the capture dialog (M8 MT4). The left and right
+/// buttons and the wheel need a key held, or every click and scroll would
+/// be taken from the apps.
+pub fn mouse_pressed(page: &Rc<ShortcutsPage>, cap: &Rc<Capture>, combo: Combo) {
+    if combo.mods.is_empty() && combo.key != "btn_middle" {
+        cap.prompt
+            .set_label("Hold a key like Super or Alt while you click or scroll, so the click still works in apps.");
+        return;
+    }
+    keys_pressed(page, cap, combo);
 }
 
 fn is_modifier(name: &str) -> bool {
@@ -529,7 +616,7 @@ pub fn keys_pressed(page: &Rc<ShortcutsPage>, cap: &Rc<Capture>, keys: Combo) {
         cap.dialog.close();
         return;
     }
-    let other = sc::who_uses(&page.data.borrow(), &keys).cloned();
+    let other = sc::who_uses(&page.data.borrow(), &cap.row.kind, &keys).cloned();
     match other {
         Some(o) => {
             let mut text = format!(

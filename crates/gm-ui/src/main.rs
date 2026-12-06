@@ -12,6 +12,7 @@ mod flatpak_ui;
 mod history_page;
 mod keyboard_page;
 mod library_page;
+mod pointer_page;
 mod sandbox_ui;
 mod search_ui;
 mod shortcuts_page;
@@ -103,6 +104,8 @@ fn main() -> glib::ExitCode {
     let bluetooth = args.iter().any(|a| a == "--bluetooth");
     // `--keyboard`: Settings → Keyboard (M6).
     let keyboard = args.iter().any(|a| a == "--keyboard");
+    // `--mouse`: Settings → Mouse & touchpad (M8).
+    let mouse = args.iter().any(|a| a == "--mouse");
     // `--shortcuts`: Settings → Keyboard → Keyboard shortcuts (M6b, Super+/).
     let shortcuts = args.iter().any(|a| a == "--shortcuts");
     let app = adw::Application::builder()
@@ -135,6 +138,9 @@ fn main() -> glib::ExitCode {
         if shortcuts {
             window::show_shortcuts(&ui);
         }
+        if mouse {
+            window::show_mouse(&ui);
+        }
         ui.window.present();
     });
     let show_shortcuts = gio::SimpleAction::new("shortcuts", None);
@@ -157,6 +163,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_keyboard);
+    let show_mouse = gio::SimpleAction::new("mouse", None);
+    let weak = app.downgrade();
+    show_mouse.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_mouse(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_mouse);
     let show_bluetooth = gio::SimpleAction::new("bluetooth", None);
     let weak = app.downgrade();
     show_bluetooth.connect_activate(move |_, _| {
@@ -253,6 +269,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("keyboard", None);
         return glib::ExitCode::SUCCESS;
     }
+    if mouse && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("mouse", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -277,6 +297,7 @@ fn main() -> glib::ExitCode {
                 && a != "--bluetooth"
                 && a != "--keyboard"
                 && a != "--shortcuts"
+                && a != "--mouse"
         })
         .collect();
     app.run_with_args(&rest)

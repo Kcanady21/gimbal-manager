@@ -5791,3 +5791,324 @@ fn the_accents_switch_the_app_list_and_the_note() {
     kb_button(&ui, "kb-accents-remove-0").emit_clicked();
     assert!(saved().off_in.is_empty());
 }
+
+// M8: Settings → Mouse & touchpad.
+
+/// Mango's device list: a laptop's touchpad (with its "Mouse" twin) and a
+/// USB mouse.
+const PT_DEVICES: &str = r#"{"devices":[
+{"name":"PIXA3854:00 093A:0274 Touchpad","types":["pointer","trackpad"],"vendor":2362,"product":628},
+{"name":"PIXA3854:00 093A:0274 Mouse","types":["pointer"],"vendor":2362,"product":628},
+{"name":"Logitech USB Optical Mouse","types":["pointer"],"vendor":1133,"product":49228},
+{"name":"AT Translated Set 2 keyboard","types":["keyboard"],"vendor":1,"product":1}]}"#;
+
+fn pt_window(name: &str, devices: Option<&str>) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    std::fs::write(
+        dir.join("mango-config.conf"),
+        "disable_trackpad=0\ntap_to_click=1\ntap_and_drag=1\ndrag_lock=1\ntrackpad_natural_scrolling=0\ntrackpad_disable_while_typing=1\nmouse_natural_scrolling=0\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("default-shortcuts.conf"), GIMBAL_SHORTCUTS).unwrap();
+    if let Some(d) = devices {
+        std::fs::write(dir.join("devices.json"), d).unwrap();
+    }
+    window::show_mouse(&ui);
+    spin();
+    (ui, dir)
+}
+
+fn pt_conf(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("pointer.conf")).unwrap_or_default()
+}
+
+#[gtk::test]
+fn the_mouse_page_writes_each_setting_to_pointer_conf() {
+    let (ui, dir) = pt_window("pt-settings", Some(PT_DEVICES));
+    let page = ui.mouse.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.mouse_row.clone()));
+    // What's in effect: gimbal-nix's values, nothing written yet.
+    assert!(page.tap.is_active());
+    assert!(page.typing.is_active());
+    assert!(!page.tp_natural.is_active());
+    assert!(page.middle_paste.is_active());
+    assert!(!dir.join("pointer.conf").exists());
+    // Each setting.
+    page.tap.set_active(false);
+    assert!(pt_conf(&dir).contains("tap_to_click=0\n"));
+    page.tp_natural.set_active(true);
+    assert!(pt_conf(&dir).contains("trackpad_natural_scrolling=1\n"));
+    page.tp_mode.set_selected(2);
+    assert!(pt_conf(&dir).contains("trackpad_send_events_mode=2\n"));
+    page.tap_drag.set_active(false);
+    assert!(pt_conf(&dir).contains("tap_and_drag=0\n"));
+    assert!(!page.drag_lock.is_sensitive());
+    page.tap_drag.set_active(true);
+    page.drag_lock.set_active(false);
+    assert!(pt_conf(&dir).contains("drag_lock=0\n"));
+    page.tp_scroll.set_selected(1);
+    assert!(pt_conf(&dir).contains("trackpad_scroll_method=2\n"));
+    page.right_click.set_selected(1);
+    assert!(pt_conf(&dir).contains("trackpad_click_method=2\n"));
+    page.typing.set_active(false);
+    assert!(pt_conf(&dir).contains("trackpad_disable_while_typing=0\n"));
+    page.mouse_accel.set_active(false);
+    assert!(pt_conf(&dir).contains("mouse_accel_profile=1\n"));
+    page.mouse_natural.set_active(true);
+    assert!(pt_conf(&dir).contains("mouse_natural_scrolling=1\n"));
+    page.left_handed.set_active(true);
+    let conf = pt_conf(&dir);
+    assert!(conf.contains("mouse_left_handed=1\n") && conf.contains("trackpad_left_handed=1\n"));
+    page.middle_paste.set_active(false);
+    assert!(pt_conf(&dir).contains("disable_middle_paste=1\n"));
+    // Sliders write once they rest.
+    page.tp_speed.set_value(0.5);
+    page.mouse_speed.set_value(-0.25);
+    page.tp_scroll_speed.set_value(1.5);
+    page.mouse_scroll_speed.set_value(2.0);
+    crate::pointer_page::flush(&page);
+    let conf = pt_conf(&dir);
+    assert!(conf.contains("trackpad_accel_speed=0.50\n"), "{conf}");
+    assert!(conf.contains("mouse_accel_speed=-0.25\n"), "{conf}");
+    assert!(conf.contains("trackpad_scroll_factor=1.50\n"), "{conf}");
+    assert!(conf.contains("axis_scroll_factor=2.00\n"), "{conf}");
+    // Read back as the page shows it next time.
+    crate::pointer_page::load(&page);
+    assert!(!page.tap.is_active());
+    assert_eq!(page.tp_mode.selected(), 2);
+    assert!((page.tp_speed.value() - 0.5).abs() < 1e-9);
+    assert!(!page.middle_paste.is_active());
+}
+
+#[gtk::test]
+fn the_mouse_page_shows_only_what_is_plugged_in() {
+    let (ui, dir) = pt_window("pt-sections", Some(PT_DEVICES));
+    let page = ui.mouse.clone();
+    assert!(page.touchpad_group.is_visible());
+    assert!(page.gestures_group.is_visible());
+    assert!(page.mouse_group.is_visible());
+    // One mouse listed: the touchpad's twin and the keyboard aren't mice.
+    let names: Vec<String> = page.mice.borrow().iter().map(|m| m.name.clone()).collect();
+    assert_eq!(names, vec!["Logitech USB Optical Mouse".to_string()]);
+    // The mouse unplugged: no Mouse section.
+    let no_mouse = PT_DEVICES.replace(
+        "{\"name\":\"Logitech USB Optical Mouse\",\"types\":[\"pointer\"],\"vendor\":1133,\"product\":49228},\n",
+        "",
+    );
+    std::fs::write(dir.join("devices.json"), &no_mouse).unwrap();
+    crate::pointer_page::refresh_devices(&page);
+    assert!(page.touchpad_group.is_visible());
+    assert!(!page.mouse_group.is_visible());
+    assert!(!page.mice_group.is_visible());
+    // A desktop: a mouse, no touchpad.
+    std::fs::write(
+        dir.join("devices.json"),
+        r#"{"devices":[{"name":"Razer Naga","types":["pointer"],"vendor":5426,"product":1},{"name":"keyd virtual pointer","types":["pointer"],"vendor":4012,"product":4012}]}"#,
+    )
+    .unwrap();
+    crate::pointer_page::refresh_devices(&page);
+    assert!(!page.touchpad_group.is_visible());
+    assert!(!page.gestures_group.is_visible());
+    assert!(page.mouse_group.is_visible());
+    let titles: Vec<String> = page
+        .mice
+        .borrow()
+        .iter()
+        .map(|m| m.row.title().to_string())
+        .collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Razer Naga".to_string(),
+            "Mice that keyd handles (keyd virtual pointer)".to_string()
+        ]
+    );
+    // Nothing to point with.
+    std::fs::write(
+        dir.join("devices.json"),
+        r#"{"devices":[{"name":"kbd","types":["keyboard"]}]}"#,
+    )
+    .unwrap();
+    crate::pointer_page::refresh_devices(&page);
+    assert!(!page.touchpad_group.is_visible() && !page.mouse_group.is_visible());
+    assert_eq!(page.status.label(), "No mouse or touchpad is connected.");
+    // The list can't be read: everything shows.
+    std::fs::remove_file(dir.join("devices.json")).unwrap();
+    crate::pointer_page::refresh_devices(&page);
+    assert!(page.touchpad_group.is_visible() && page.mouse_group.is_visible());
+    assert!(!page.status.is_visible());
+}
+
+#[gtk::test]
+fn a_mouse_gets_its_own_speed_and_acceleration() {
+    let (ui, dir) = pt_window("pt-rule", Some(PT_DEVICES));
+    let page = ui.mouse.clone();
+    let row = page.mice.borrow()[0].row.clone();
+    assert!(!row.enables_expansion());
+    assert_eq!(row.subtitle(), "Follows the Mouse settings");
+    row.set_enable_expansion(true);
+    assert!(
+        pt_conf(&dir).contains(
+            "device_rule=name:Logitech USB Optical Mouse,accel_profile:2,accel_speed:0.00\n"
+        ),
+        "{}",
+        pt_conf(&dir)
+    );
+    let (speed, accel) = {
+        let m = &page.mice.borrow()[0];
+        (m.speed.clone(), m.accel.clone())
+    };
+    accel.set_active(false);
+    speed.set_value(-0.5);
+    crate::pointer_page::flush(&page);
+    assert!(
+        pt_conf(&dir).contains(
+            "device_rule=name:Logitech USB Optical Mouse,accel_profile:1,accel_speed:-0.50\n"
+        ),
+        "{}",
+        pt_conf(&dir)
+    );
+    // The Mouse settings stay as they were.
+    assert!(pt_conf(&dir).contains("mouse_accel_profile=2\n"));
+    // Read back, then back to the Mouse settings.
+    crate::pointer_page::load(&page);
+    let row = page.mice.borrow()[0].row.clone();
+    assert!(row.enables_expansion());
+    assert_eq!(row.subtitle(), "Its own speed and acceleration");
+    row.set_enable_expansion(false);
+    assert!(!pt_conf(&dir).contains("device_rule"));
+}
+
+#[gtk::test]
+fn a_swipe_changed_and_back() {
+    let (ui, dir) = pt_window("pt-swipe", Some(PT_DEVICES));
+    let page = ui.mouse.clone();
+    let swipes = page
+        .swipes
+        .borrow()
+        .iter()
+        .map(|s| s.row.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(swipes.len(), 8);
+    let up = page
+        .swipes
+        .borrow()
+        .iter()
+        .find(|s| s.swipe.key == "4 up")
+        .map(|s| (s.row.clone(), s.choices.clone()))
+        .unwrap();
+    assert_eq!(up.0.title(), "Swipe four fingers up");
+    assert_eq!(
+        up.1[up.0.selected() as usize].as_deref(),
+        Some("enteroverview")
+    );
+    // Nothing.
+    up.0.set_selected(0);
+    assert!(!sc_conf(&dir).contains(",up,4,"), "{}", sc_conf(&dir));
+    // The launcher.
+    let launcher =
+        up.1.iter()
+            .position(|c| c.as_deref() == Some("spawn,noctalia msg panel-toggle launcher"))
+            .unwrap();
+    up.0.set_selected(launcher as u32);
+    assert!(
+        sc_conf(&dir).contains("gesturebind=NONE,up,4,spawn,noctalia msg panel-toggle launcher\n"),
+        "{}",
+        sc_conf(&dir)
+    );
+    // Back to what it did: no changes left.
+    let back =
+        up.1.iter()
+            .position(|c| c.as_deref() == Some("enteroverview"))
+            .unwrap();
+    up.0.set_selected(back as u32);
+    assert!(sc_conf(&dir).contains("gesturebind=NONE,up,4,enteroverview\n"));
+    let changes = std::fs::read_to_string(dir.join("shortcuts.json")).unwrap();
+    assert!(!changes.contains("gesturebind"), "{changes}");
+}
+
+#[gtk::test]
+fn the_try_area_says_what_it_got() {
+    let (ui, _) = pt_window("pt-try", Some(PT_DEVICES));
+    let page = ui.mouse.clone();
+    crate::pointer_page::tried_click(&page, 1, 1);
+    assert_eq!(page.try_label.label(), "Left click");
+    crate::pointer_page::tried_click(&page, 1, 2);
+    assert_eq!(page.try_label.label(), "Double click");
+    crate::pointer_page::tried_click(&page, 3, 1);
+    assert_eq!(page.try_label.label(), "Right click");
+    crate::pointer_page::tried_click(&page, 2, 1);
+    assert_eq!(page.try_label.label(), "Middle click");
+    for _ in 0..3 {
+        crate::pointer_page::tried_scroll(&page, 0.0, 1.0, true);
+    }
+    assert_eq!(page.try_label.label(), "Scrolled down 3");
+    crate::pointer_page::tried_scroll(&page, 0.0, -1.0, true);
+    assert_eq!(page.try_label.label(), "Scrolled up 1");
+    crate::pointer_page::tried_scroll(&page, 0.0, 0.4, false);
+    assert_eq!(page.try_label.label(), "Scrolled down");
+}
+
+#[gtk::test]
+fn a_mouse_binding_is_changed_with_a_click_or_a_scroll() {
+    let (_ui, dir, page) = sc_window("sc-mouse");
+    // Move the window: Alt+drag → Super+drag.
+    find_button(
+        page.nav_page.upcast_ref(),
+        "sc-edit-moveresize,curmove@ALT,btn_left",
+    )
+    .unwrap()
+    .emit_clicked();
+    settle("the capture dialog", || page.capture.borrow().is_some());
+    let cap = page.capture.borrow().clone().unwrap();
+    assert!(
+        cap.prompt.label().contains("click the mouse button"),
+        "{}",
+        cap.prompt.label()
+    );
+    // A plain left click would be taken from every app: refused.
+    crate::shortcuts_page::mouse_pressed(&page, &cap, combo("", "btn_left"));
+    assert!(
+        cap.prompt
+            .label()
+            .starts_with("Hold a key like Super or Alt")
+    );
+    assert!(page.capture.borrow().is_some());
+    crate::shortcuts_page::mouse_pressed(&page, &cap, combo("SUPER", "btn_left"));
+    settle("closed", || page.capture.borrow().is_none());
+    let conf = sc_conf(&dir);
+    assert!(
+        conf.contains("mousebind=SUPER,btn_left,moveresize,curmove\n"),
+        "{conf}"
+    );
+    assert!(!conf.contains("mousebind=ALT,btn_left"), "{conf}");
+    // Super+scroll up → Alt+scroll up.
+    find_button(
+        page.nav_page.upcast_ref(),
+        "sc-edit-viewtoleft_have_client@SUPER,UP",
+    )
+    .unwrap()
+    .emit_clicked();
+    settle("the capture dialog", || page.capture.borrow().is_some());
+    let cap = page.capture.borrow().clone().unwrap();
+    assert!(cap.prompt.label().contains("and scroll"));
+    crate::shortcuts_page::mouse_pressed(&page, &cap, combo("ALT", "UP"));
+    settle("closed", || page.capture.borrow().is_none());
+    let conf = sc_conf(&dir);
+    assert!(
+        conf.contains("axisbind=ALT,UP,viewtoleft_have_client\n"),
+        "{conf}"
+    );
+    // A swipe: no edit button, and where to change it.
+    let (_, row) = page
+        .rows
+        .borrow()
+        .iter()
+        .find(|(r, _)| r.action == "enteroverview")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        row.subtitle().as_deref(),
+        Some("Change it in Mouse & touchpad")
+    );
+}

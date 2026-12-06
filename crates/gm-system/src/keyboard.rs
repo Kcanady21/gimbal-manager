@@ -19,6 +19,40 @@ pub fn layout_from_line(line: &str) -> Option<String> {
     v.get("layout")?.as_str().map(str::to_string)
 }
 
+/// Mango's IPC socket for `mmsg`: `MANGO_INSTANCE_SIGNATURE`, else the
+/// newest `mango-*.sock` in the runtime folder. Apps started by a systemd
+/// user service (and some launchers) don't get the variable (M7, M8).
+pub fn mango_socket() -> Option<String> {
+    if let Ok(s) = std::env::var("MANGO_INSTANCE_SIGNATURE") {
+        return Some(s);
+    }
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let mut socks: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with("mango-") && n.ends_with(".sock")
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    socks.sort();
+    socks.pop().map(|(_, p)| p.display().to_string())
+}
+
+/// Starts `mmsg` with Mango's socket set.
+pub(crate) fn mmsg(args: &[&str], flags: gio::SubprocessFlags) -> Option<gio::Subprocess> {
+    let launcher = gio::SubprocessLauncher::new(flags);
+    if let Some(sock) = mango_socket() {
+        launcher.setenv("MANGO_INSTANCE_SIGNATURE", sock, true);
+    }
+    let argv: Vec<&std::ffi::OsStr> = std::iter::once("mmsg")
+        .chain(args.iter().copied())
+        .map(std::ffi::OsStr::new)
+        .collect();
+    launcher.spawn(&argv).ok()
+}
+
 /// Follows the layout in use while it lives.
 pub struct LayoutWatch {
     process: gio::Subprocess,
@@ -35,11 +69,10 @@ impl Drop for LayoutWatch {
 /// Starts `mmsg watch keyboardlayout`; `f` gets each layout name. `None`
 /// when `mmsg` can't start (another compositor).
 pub fn watch_layout(f: impl Fn(String) + 'static) -> Option<LayoutWatch> {
-    let process = gio::Subprocess::newv(
-        &["mmsg".as_ref(), "watch".as_ref(), "keyboardlayout".as_ref()],
+    let process = mmsg(
+        &["watch", "keyboardlayout"],
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
-    )
-    .ok()?;
+    )?;
     let stdout = process.stdout_pipe()?;
     let lines = gio::DataInputStream::new(&stdout);
     let cancel = gio::Cancellable::new();
@@ -62,18 +95,28 @@ pub fn watch_layout(f: impl Fn(String) + 'static) -> Option<LayoutWatch> {
 /// Writes `keyboard.conf` beside Mango's config: a temporary file in the
 /// same folder, then a rename.
 pub fn write_conf(path: &Path, text: &str) -> Result<(), String> {
+    write_whole(path, text, "the keyboard settings")
+}
+
+/// A file for Mango written whole: a temporary file in the same folder,
+/// then a rename. `what` names it in the error.
+pub(crate) fn write_whole(path: &Path, text: &str, what: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("conf.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("couldn't save the keyboard settings: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("couldn't save the keyboard settings: {e}"))
+    std::fs::write(&tmp, text).map_err(|e| format!("couldn't save {what}: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("couldn't save {what}: {e}"))
 }
 
 /// The apps open now, from Mango (M7's per-app list): `(app ID, title)`,
 /// each app once.
 pub fn open_apps() -> Vec<(String, String)> {
-    let Ok(out) = std::process::Command::new("mmsg")
+    let mut cmd = std::process::Command::new("mmsg");
+    if let Some(sock) = mango_socket() {
+        cmd.env("MANGO_INSTANCE_SIGNATURE", sock);
+    }
+    let Ok(out) = cmd
         .args(["get", "all-clients"])
         .stderr(std::process::Stdio::null())
         .output()

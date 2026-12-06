@@ -766,12 +766,36 @@ pub fn describe(action: &str) -> (String, Group, bool) {
     )
 }
 
+/// A binding's kind as Mango's line names it: `bind` (keys; its flagged
+/// forms count as keys), `mousebind`, `axisbind`, `gesturebind`.
+pub const KEY: &str = "bind";
+pub const MOUSE: &str = "mousebind";
+pub const AXIS: &str = "axisbind";
+pub const GESTURE: &str = "gesturebind";
+
+/// Keys, mouse buttons, the scroll wheel and gestures don't clash with each
+/// other: "Alt + left button" isn't "Alt+L".
+pub fn family(kind: &str) -> &str {
+    if kind.starts_with("bind") { KEY } else { kind }
+}
+
+fn key_kind() -> String {
+    KEY.to_string()
+}
+
+fn is_key_kind(k: &String) -> bool {
+    k == KEY
+}
+
 /// One of the user's changes (SK4): `from` is the default binding it
 /// replaces or removes (`None`: a new one); `to` its keys now (`None`:
-/// removed).
+/// removed). `kind`: keys unless it says otherwise (M8: mouse buttons, the
+/// scroll wheel, gestures).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub action: String,
+    #[serde(default = "key_kind", skip_serializing_if = "is_key_kind")]
+    pub kind: String,
     pub from: Option<Combo>,
     pub to: Option<Combo>,
 }
@@ -812,15 +836,19 @@ impl Changes {
     pub fn set(
         &mut self,
         action: &str,
+        kind: &str,
         current: Option<&Combo>,
         default: Option<&Combo>,
         to: Option<Combo>,
     ) {
+        let fam = family(kind);
         // The change that made the binding what it is now, if any.
-        let at = self
-            .changes
-            .iter()
-            .position(|c| c.action == action && c.to.as_ref() == current && current.is_some());
+        let at = self.changes.iter().position(|c| {
+            c.action == action
+                && family(&c.kind) == fam
+                && c.to.as_ref() == current
+                && current.is_some()
+        });
         let from = match at {
             Some(i) => self.changes.remove(i).from,
             None => default.cloned(),
@@ -833,15 +861,24 @@ impl Changes {
         }
         self.changes.push(Change {
             action: action.to_string(),
+            kind: fam.to_string(),
             from,
             to,
         });
     }
 
     /// Back to the defaults for this binding.
-    pub fn reset(&mut self, action: &str, current: Option<&Combo>, default: Option<&Combo>) {
+    pub fn reset(
+        &mut self,
+        action: &str,
+        kind: &str,
+        current: Option<&Combo>,
+        default: Option<&Combo>,
+    ) {
+        let fam = family(kind);
         self.changes.retain(|c| {
             !(c.action == action
+                && family(&c.kind) == fam
                 && ((current.is_some() && c.to.as_ref() == current)
                     || (default.is_some() && c.from.as_ref() == default)))
         });
@@ -849,17 +886,18 @@ impl Changes {
 }
 
 /// Every binding in effect: the defaults' lines with the changes applied,
-/// and the new ones. A key the user gave to one action is taken from any
-/// default that had it (the first match wins in Mango, and the list should
-/// say what really happens).
+/// and the new ones. Keys (or a button, a scroll, a gesture) the user gave
+/// to one action are taken from any default that had them (the first match
+/// wins in Mango, and the list should say what really happens).
 pub fn effective(defaults: &str, changes: &Changes) -> Vec<Line> {
     let mut lines: Vec<Line> = defaults.lines().filter_map(Line::parse).collect();
     let mut added: Vec<Line> = Vec::new();
     for c in &changes.changes {
+        let fam = family(&c.kind);
         let at = c.from.as_ref().and_then(|f| {
             lines
                 .iter()
-                .position(|l| l.is_key() && l.action == c.action && &l.combo == f)
+                .position(|l| family(&l.kind) == fam && l.action == c.action && &l.combo == f)
         });
         match (at, &c.to) {
             (Some(i), Some(to)) => lines[i].combo = to.clone(),
@@ -869,7 +907,7 @@ pub fn effective(defaults: &str, changes: &Changes) -> Vec<Line> {
             // A new one, or the default it changed is gone upstream: kept as
             // the user's own.
             (None, Some(to)) => added.push(Line {
-                kind: "bind".into(),
+                kind: fam.to_string(),
                 combo: to.clone(),
                 action: c.action.clone(),
             }),
@@ -877,25 +915,25 @@ pub fn effective(defaults: &str, changes: &Changes) -> Vec<Line> {
         }
     }
     // The user's keys win over a default that had them.
-    let mine: Vec<Combo> = changes
+    let mine: Vec<(String, Combo)> = changes
         .changes
         .iter()
-        .filter_map(|c| c.to.clone())
+        .filter_map(|c| c.to.clone().map(|t| (family(&c.kind).to_string(), t)))
         .collect();
     let mut out: Vec<Line> = Vec::new();
     for l in added.into_iter().chain(lines) {
+        let fam = family(&l.kind);
         let taken = out
             .iter()
-            .any(|o| o.is_key() && l.is_key() && o.combo == l.combo);
+            .any(|o| family(&o.kind) == fam && o.combo == l.combo);
         if taken {
             continue;
         }
-        let user_key = mine.contains(&l.combo);
-        let from_user = changes
-            .changes
-            .iter()
-            .any(|c| c.action == l.action && c.to.as_ref() == Some(&l.combo));
-        if l.is_key() && user_key && !from_user {
+        let user_key = mine.iter().any(|(f, c)| f == fam && *c == l.combo);
+        let from_user = changes.changes.iter().any(|c| {
+            c.action == l.action && family(&c.kind) == fam && c.to.as_ref() == Some(&l.combo)
+        });
+        if user_key && !from_user {
             continue;
         }
         out.push(l);
@@ -919,6 +957,8 @@ pub fn to_conf(defaults: &str, changes: &Changes) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub action: String,
+    /// `bind`, `mousebind`, `axisbind` or `gesturebind`.
+    pub kind: String,
     pub words: String,
     pub group: Group,
     /// Its keys now (`None`: no shortcut).
@@ -926,13 +966,18 @@ pub struct Row {
     /// The default keys of this binding, if it is one.
     pub default: Option<Combo>,
     pub important: bool,
-    /// Keyboard: can be changed. Mouse and gestures: listed only.
+    /// Changeable on the shortcuts page: keys, mouse buttons and the scroll
+    /// wheel (M8 MT4). Gestures are changed on Mouse & touchpad.
     pub editable: bool,
 }
 
 impl Row {
     pub fn changed(&self) -> bool {
         self.keys != self.default
+    }
+
+    pub fn is_gesture(&self) -> bool {
+        self.kind == GESTURE
     }
 }
 
@@ -944,46 +989,48 @@ pub fn rows(defaults: &str, changes: &Changes) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
     for l in &now {
         let (words, group, important) = describe(&l.action);
+        let fam = family(&l.kind);
         let group = if l.is_key() { group } else { Group::Mouse };
         // Which default this is, if it's one (changed or not).
-        let default = if l.is_key() {
-            changes
-                .changes
-                .iter()
-                .find(|c| c.action == l.action && c.to.as_ref() == Some(&l.combo))
-                .map(|c| c.from.clone())
-                .unwrap_or_else(|| Some(l.combo.clone()))
-        } else {
-            Some(l.combo.clone())
-        };
+        let default = changes
+            .changes
+            .iter()
+            .find(|c| {
+                c.action == l.action && family(&c.kind) == fam && c.to.as_ref() == Some(&l.combo)
+            })
+            .map(|c| c.from.clone())
+            .unwrap_or_else(|| Some(l.combo.clone()));
         out.push(Row {
             action: l.action.clone(),
+            kind: fam.to_string(),
             words,
             group,
             keys: Some(l.combo.clone()),
             default,
             important,
-            editable: l.is_key(),
+            editable: fam != GESTURE,
         });
     }
     // Defaults with no key now.
-    for d in default_lines.iter().filter(|d| d.is_key()) {
+    for d in &default_lines {
+        let fam = family(&d.kind);
         let still = now
             .iter()
-            .any(|l| l.action == d.action && l.combo == d.combo)
-            || out
-                .iter()
-                .any(|r| r.action == d.action && r.default.as_ref() == Some(&d.combo));
+            .any(|l| family(&l.kind) == fam && l.action == d.action && l.combo == d.combo)
+            || out.iter().any(|r| {
+                r.kind == fam && r.action == d.action && r.default.as_ref() == Some(&d.combo)
+            });
         if !still {
             let (words, group, important) = describe(&d.action);
             out.push(Row {
                 action: d.action.clone(),
+                kind: fam.to_string(),
                 words,
-                group,
+                group: if d.is_key() { group } else { Group::Mouse },
                 keys: None,
                 default: Some(d.combo.clone()),
                 important,
-                editable: true,
+                editable: fam != GESTURE,
             });
         }
     }
@@ -992,6 +1039,7 @@ pub fn rows(defaults: &str, changes: &Changes) -> Vec<Row> {
         if !out.iter().any(|r| r.action == action) {
             out.push(Row {
                 action,
+                kind: KEY.to_string(),
                 words: words.to_string(),
                 group,
                 keys: None,
@@ -1004,10 +1052,102 @@ pub fn rows(defaults: &str, changes: &Changes) -> Vec<Row> {
     out
 }
 
-/// The row that uses these keys now, if any.
-pub fn who_uses<'a>(rows: &'a [Row], keys: &Combo) -> Option<&'a Row> {
+/// The row that uses these keys (of this kind) now, if any.
+pub fn who_uses<'a>(rows: &'a [Row], kind: &str, keys: &Combo) -> Option<&'a Row> {
+    let fam = family(kind);
     rows.iter()
-        .find(|r| r.editable && r.keys.as_ref() == Some(keys))
+        .find(|r| r.kind == fam && r.keys.as_ref() == Some(keys))
+}
+
+/// A gesture in words: "Swipe three fingers left".
+pub fn gesture_words(c: &Combo) -> String {
+    let (fingers, dir) = c.key.split_once(' ').unwrap_or(("3", ""));
+    let n = match fingers {
+        "3" => "three",
+        "4" => "four",
+        "5" => "five",
+        other => other,
+    };
+    format!("Swipe {n} fingers {dir}")
+}
+
+/// What a gesture can do (MT4): the moves that fit a swipe. "Nothing" is
+/// the page's own choice (no binding).
+pub const GESTURE_ACTIONS: &[&str] = &[
+    "focusdir,left",
+    "focusdir,right",
+    "focusdir,up",
+    "focusdir,down",
+    "viewprev_have_client",
+    "viewnext_have_client",
+    "viewtoleft,0",
+    "viewtoright,0",
+    "enteroverview",
+    "leaveoverview",
+    "toggleoverview",
+    "toggleworkspaceoverview,all",
+    "spawn,noctalia msg panel-toggle launcher",
+    "spawn,noctalia msg panel-toggle control-center",
+    "minimized",
+    "togglefullscreen",
+];
+
+/// The swipes on the Mouse & touchpad page (MT4): each default swipe and any
+/// the user gave an action, with what it does now (`None`: nothing).
+pub fn gestures(defaults: &str, changes: &Changes) -> Vec<(Combo, Option<String>)> {
+    let now = effective(defaults, changes);
+    let mut out: Vec<(Combo, Option<String>)> = Vec::new();
+    let all = defaults
+        .lines()
+        .filter_map(Line::parse)
+        .chain(now.iter().cloned())
+        .filter(|l| l.kind == GESTURE);
+    for l in all {
+        if out.iter().any(|(c, _)| *c == l.combo) {
+            continue;
+        }
+        let action = now
+            .iter()
+            .find(|n| n.kind == GESTURE && n.combo == l.combo)
+            .map(|n| n.action.clone());
+        out.push((l.combo, action));
+    }
+    out
+}
+
+impl Changes {
+    /// A swipe now does `action` (`None`: nothing). Its default action
+    /// again drops every change to that swipe.
+    pub fn set_gesture(&mut self, defaults: &str, swipe: &Combo, action: Option<&str>) {
+        self.changes.retain(|c| {
+            !(family(&c.kind) == GESTURE
+                && (c.from.as_ref() == Some(swipe) || c.to.as_ref() == Some(swipe)))
+        });
+        let default = defaults
+            .lines()
+            .filter_map(Line::parse)
+            .find(|l| l.kind == GESTURE && l.combo == *swipe)
+            .map(|l| l.action);
+        if default.as_deref() == action {
+            return;
+        }
+        if let Some(d) = default {
+            self.changes.push(Change {
+                action: d,
+                kind: GESTURE.into(),
+                from: Some(swipe.clone()),
+                to: None,
+            });
+        }
+        if let Some(a) = action {
+            self.changes.push(Change {
+                action: a.into(),
+                kind: GESTURE.into(),
+                from: None,
+                to: Some(swipe.clone()),
+            });
+        }
+    }
 }
 
 /// A search over words and keys: "close", "super+q", "screenshot".
@@ -1034,6 +1174,48 @@ mod tests {
     use super::*;
 
     const DEFAULTS: &str = "# windows\nbind=ALT,q,killclient,\nbind=SUPER,space,spawn,noctalia msg panel-toggle launcher\nbind=NONE,XF86Tools,spawn,noctalia msg panel-toggle launcher\nbind=SUPER+SHIFT,I,restore_minimized\nbind=Ctrl,1,view,1,0\nmousebind=ALT,btn_left,moveresize,curmove\ngesturebind=none,up,4,enteroverview\n";
+
+    #[test]
+    fn every_gesture_choice_has_words() {
+        for a in GESTURE_ACTIONS {
+            let (w, ..) = describe(a);
+            assert!(
+                !w.starts_with("Mango:") && !w.starts_with("Run "),
+                "{a}: {w}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_swipe_does_something_else_then_its_default_again() {
+        let swipe = Combo::parse("none", "4 up").unwrap();
+        let mut c = Changes::parse(None);
+        let g = gestures(DEFAULTS, &c);
+        assert_eq!(g, vec![(swipe.clone(), Some("enteroverview".into()))]);
+        c.set_gesture(DEFAULTS, &swipe, Some("toggleoverview"));
+        let conf = to_conf(DEFAULTS, &c);
+        assert!(
+            conf.contains("gesturebind=NONE,up,4,toggleoverview\n"),
+            "{conf}"
+        );
+        assert!(!conf.contains("enteroverview"), "{conf}");
+        assert_eq!(
+            gestures(DEFAULTS, &c)[0].1.as_deref(),
+            Some("toggleoverview")
+        );
+        // Nothing: no line for the swipe.
+        c.set_gesture(DEFAULTS, &swipe, None);
+        assert!(!to_conf(DEFAULTS, &c).contains("gesturebind"));
+        assert_eq!(gestures(DEFAULTS, &c), vec![(swipe.clone(), None)]);
+        // Back to its default: no changes left.
+        c.set_gesture(DEFAULTS, &swipe, Some("enteroverview"));
+        assert!(c.changes.is_empty());
+        // Saved and read back.
+        c.set_gesture(DEFAULTS, &swipe, Some("toggleoverview"));
+        let back = Changes::parse(Some(&c.to_json()));
+        assert_eq!(back, c);
+        assert!(c.to_json().contains("\"gesturebind\""));
+    }
 
     #[test]
     fn lines_and_keys() {
@@ -1082,17 +1264,18 @@ mod tests {
         let w = Combo::parse("SUPER", "w").unwrap();
         let mut c = Changes::parse(None);
         // Close the window: Alt+Q → Super+W.
-        c.set("killclient", Some(&q), Some(&q), Some(w.clone()));
+        c.set("killclient", KEY, Some(&q), Some(&q), Some(w.clone()));
         let conf = to_conf(DEFAULTS, &c);
         assert!(conf.contains("bind=SUPER,w,killclient\n"), "{conf}");
         assert!(!conf.contains("ALT,q"), "{conf}");
         // And back: the change goes.
-        c.set("killclient", Some(&w), Some(&q), Some(q.clone()));
+        c.set("killclient", KEY, Some(&w), Some(&q), Some(q.clone()));
         assert!(c.changes.is_empty(), "{c:?}");
         // Remove the Super+Space launcher; the tap stays.
         let sp = Combo::parse("SUPER", "space").unwrap();
         c.set(
             "spawn,noctalia msg panel-toggle launcher",
+            KEY,
             Some(&sp),
             Some(&sp),
             None,
@@ -1104,6 +1287,7 @@ mod tests {
         let n = Combo::parse("SUPER", "n").unwrap();
         c.set(
             "spawn,noctalia msg nightlight-toggle",
+            KEY,
             None,
             None,
             Some(n.clone()),
@@ -1119,7 +1303,7 @@ mod tests {
         // A default that changed upstream: the user's keys stay, as theirs.
         let upstream = DEFAULTS.replace("bind=ALT,q,killclient,", "bind=ALT,x,killclient,");
         let mut c2 = Changes::parse(None);
-        c2.set("killclient", Some(&q), Some(&q), Some(w.clone()));
+        c2.set("killclient", KEY, Some(&q), Some(&q), Some(w.clone()));
         let conf = to_conf(&upstream, &c2);
         assert!(conf.contains("bind=SUPER,w,killclient\n"), "{conf}");
         // Saved and read back.
@@ -1132,20 +1316,76 @@ mod tests {
         let mut c = Changes::parse(None);
         // Super+Space now switches the keyboard layout; the launcher keeps
         // its other keys.
-        c.set("switch_keyboard_layout", None, None, Some(sp.clone()));
+        c.set("switch_keyboard_layout", KEY, None, None, Some(sp.clone()));
         let lines = effective(DEFAULTS, &c);
         let on_space: Vec<&Line> = lines.iter().filter(|l| l.combo == sp).collect();
         assert_eq!(on_space.len(), 1);
         assert_eq!(on_space[0].action, "switch_keyboard_layout");
         let r = rows(DEFAULTS, &c);
-        assert_eq!(who_uses(&r, &sp).unwrap().words, "Next keyboard layout");
+        assert_eq!(
+            who_uses(&r, KEY, &sp).unwrap().words,
+            "Next keyboard layout"
+        );
+    }
+
+    #[test]
+    fn gestures_and_mouse_bindings_change_too() {
+        let up = Combo::parse("none", "4 up").unwrap();
+        let mut c = Changes::parse(None);
+        // A four-finger swipe up: the overview → the launcher.
+        c.set("enteroverview", GESTURE, Some(&up), Some(&up), None);
+        c.set(
+            "spawn,noctalia msg panel-toggle launcher",
+            GESTURE,
+            None,
+            None,
+            Some(up.clone()),
+        );
+        let conf = to_conf(DEFAULTS, &c);
+        assert!(
+            conf.contains("gesturebind=NONE,up,4,spawn,noctalia msg panel-toggle launcher\n"),
+            "{conf}"
+        );
+        assert!(!conf.contains("enteroverview"), "{conf}");
+        // A key with the same name as a gesture's direction doesn't clash.
+        assert!(conf.contains("bind=SUPER,space"), "{conf}");
+        // Alt + left button to move → Super + left button.
+        let alt = Combo::parse("ALT", "btn_left").unwrap();
+        let sup = Combo::parse("SUPER", "btn_left").unwrap();
+        c.set(
+            "moveresize,curmove",
+            MOUSE,
+            Some(&alt),
+            Some(&alt),
+            Some(sup.clone()),
+        );
+        let conf = to_conf(DEFAULTS, &c);
+        assert!(
+            conf.contains("mousebind=SUPER,btn_left,moveresize,curmove\n"),
+            "{conf}"
+        );
+        let r = rows(DEFAULTS, &c);
+        let mv = r.iter().find(|x| x.action == "moveresize,curmove").unwrap();
+        assert!(mv.editable && mv.changed());
+        assert_eq!(
+            who_uses(&r, MOUSE, &sup).unwrap().action,
+            "moveresize,curmove"
+        );
+        assert!(who_uses(&r, KEY, &sup).is_none());
+        let g = r.iter().find(|x| x.is_gesture()).unwrap();
+        assert!(!g.editable, "gestures are changed on Mouse & touchpad");
+        assert_eq!(gesture_words(&up), "Swipe four fingers up");
+        // Saved and read back; an M6b file with no kinds still reads.
+        assert_eq!(Changes::parse(Some(&c.to_json())), c);
+        let old = r#"{"version":1,"changes":[{"action":"killclient","from":{"mods":["ALT"],"key":"q"},"to":{"mods":["SUPER"],"key":"x"}}]}"#;
+        assert_eq!(Changes::parse(Some(old)).changes[0].kind, KEY);
     }
 
     #[test]
     fn rows_list_defaults_removed_ones_and_potential_ones() {
         let q = Combo::parse("ALT", "q").unwrap();
         let mut c = Changes::parse(None);
-        c.set("killclient", Some(&q), Some(&q), None);
+        c.set("killclient", KEY, Some(&q), Some(&q), None);
         let r = rows(DEFAULTS, &c);
         let close = r.iter().find(|x| x.action == "killclient").unwrap();
         assert_eq!(close.keys, None);

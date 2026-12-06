@@ -13,6 +13,7 @@ pub mod desktop;
 pub mod displays;
 pub mod flatpak;
 pub mod keyboard;
+pub mod pointer;
 pub mod sandbox;
 pub mod screenshots;
 pub mod sound;
