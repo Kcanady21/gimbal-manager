@@ -5,8 +5,9 @@ Built by Claude, Dec 6, 2026. Kyle: "Build as written". The brief is
 a full page that acts on BlueZ and never on Noctalia's settings. Logs and
 screenshots are in `../gimbal-nix-prompts/m5-logs/`.
 
-Version: Gimbal Manager 0.15.0 (local). gimbal-nix `7373484` (local): only
-`laptop.nix`'s comment (BT9).
+Version: Gimbal Manager 0.15.0, released Dec 6 (tag `v0.15.0` at `c2fde5a`;
+gimbal-nix `7373484` for `laptop.nix`'s comment (BT9) and `d07cda2` for the
+bump; `deploy-release.log`, `publish-cache-d07cda2.log`). Kyle: "Release 0.15.0".
 
 ## What was built
 
