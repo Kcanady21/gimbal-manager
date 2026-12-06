@@ -5,8 +5,9 @@ The brief is `../gimbal-manager-prompts/M6b-keyboard-shortcuts.md`. Logs and
 screenshots are in `../gimbal-nix-prompts/m7-logs/` (`vm-2-shortcuts.log`),
 since it was checked together with M7.
 
-Version: Gimbal Manager 0.16.0 (local), released together with M6 and M7
-(Kyle).
+Version: Gimbal Manager 0.16.0, released Dec 6 with M6 and M7 (tag `v0.16.0`
+at `80d6880`; gimbal-nix `0bbc7e6`, `m7-logs/deploy-release.log`,
+`publish-cache-0bbc7e6.log`).
 
 ## What was built
 

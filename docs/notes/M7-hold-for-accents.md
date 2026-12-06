@@ -5,8 +5,8 @@ written" (this and M6b). The brief is
 `../gimbal-manager-prompts/M7-hold-for-accents.md`. Logs and screenshots are
 in `../gimbal-nix-prompts/m7-logs/`.
 
-Version: Gimbal Manager 0.16.0 (local), released together with M6 and M6b
-(Kyle).
+Version: Gimbal Manager 0.16.0, released Dec 6 with M6 and M6b (tag `v0.16.0`
+at `80d6880`; gimbal-nix `0bbc7e6`).
 
 ## What was built
 

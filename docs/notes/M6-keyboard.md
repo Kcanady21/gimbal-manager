@@ -4,7 +4,7 @@ Built by Claude, Dec 6, 2026. Kyle: "Build Keyboard as written". The brief
 is `../gimbal-manager-prompts/M6-keyboard.md`. Logs and screenshots are in
 `../gimbal-nix-prompts/m6-logs/`.
 
-Version: Gimbal Manager 0.16.0 (local), with gimbal-nix changes (local).
+Version: Gimbal Manager 0.16.0, released Dec 6 with M6b and M7 (tag `v0.16.0` at `80d6880`; gimbal-nix `0bbc7e6`). Kyle: "Release 0.16.0".
 
 ## What was built
 
