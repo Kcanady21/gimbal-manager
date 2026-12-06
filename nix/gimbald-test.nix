@@ -81,6 +81,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.apply")
     machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.go-back")
     machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.history")
+    machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.drives")
 
     # P5a: an AppImage, made of a minimal ELF runtime (64-byte header, one
     # null section header) and a real SquashFS image. gimbald reads it with

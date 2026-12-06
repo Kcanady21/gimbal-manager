@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Stand-in for the disk tools in gimbald's tests (M3), by the name it's run
+# as (fake-mount, fake-umount, fake-findmnt, fake-blkid, fake-cryptsetup,
+# fake-ntfs-probe). State is in $GIMBALD_STATE_DIR/disk:
+#   UUID.TYPE / UUID.LABEL       blkid's answers for /dev/disk/by-uuid/UUID
+#   UUID.inner.TYPE              the filesystem inside an encrypted UUID
+#   mount-fails                  mount prints its text and fails
+#   open-fails                   nothing is mounted at the folder afterwards
+#   ntfs-status                  ntfs-3g.probe's exit status
+#   calls                        every call (never a password)
+d="$GIMBALD_STATE_DIR/disk"
+mkdir -p "$d"
+tool=$(basename "$0")
+log() { echo "$tool $*" >> "$d/calls"; }
+case $tool in
+  fake-blkid)
+    dev=${!#}; tag=$4
+    case $dev in
+      "$GIMBALD_MAPPER_DIR"/*) uuid=$(cat "$dev" 2>/dev/null); cat "$d/$uuid.inner.$tag" 2>/dev/null ;;
+      *) cat "$d/$(basename "$dev").$tag" 2>/dev/null ;;
+    esac
+    exit 0 ;;
+  fake-cryptsetup)
+    if [ "$1" = open ]; then
+      dev=${@: -2:1}; name=${!#}
+      read -r pw
+      log "open $dev $name"
+      [ "$pw" = "right password" ] || { echo "No key available with this passphrase." >&2; exit 2; }
+      mkdir -p "$GIMBALD_MAPPER_DIR"
+      basename "$dev" > "$GIMBALD_MAPPER_DIR/$name"
+    elif [ "$1" = close ]; then
+      log "close $2"; rm -f "$GIMBALD_MAPPER_DIR/$2"
+    fi ;;
+  fake-mount)
+    log "$*"
+    if [ -e "$d/mount-fails" ]; then cat "$d/mount-fails" >&2; exit 32; fi ;;
+  fake-umount) log "$*" ;;
+  fake-findmnt)
+    log "$*"
+    [ -e "$d/open-fails" ] || echo "/dev/fake ext4" ;;
+  fake-ntfs-probe)
+    log "$*"
+    exit "$(cat "$d/ntfs-status" 2>/dev/null || echo 0)" ;;
+esac

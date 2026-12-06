@@ -116,6 +116,11 @@ in
         # systemd-run, so going back runs switch-to-configuration outside
         # gimbald's unit as nixos-rebuild does (H1); nix-env is in Nix.
         config.systemd.package
+        # Drives (M3): cryptsetup unlocks an encrypted drive for its try,
+        # ntfs-3g.probe asks whether Windows left an NTFS drive hibernated;
+        # mount, findmnt and blkid are in util-linux above.
+        pkgs.cryptsetup
+        pkgs.ntfs3g
       ];
       environment.HOME = "/root";
       environment.GIMBALD_IDLE_EXIT = toString cfg.idleExitSeconds;

@@ -113,6 +113,18 @@ impl Setup {
             extra.push(("GIMBALD_BOOTED", dir.join("booted")));
             extra.push(("GIMBALD_NIX_ENV", fixture("fake-nix-env")));
         }
+        for (var, tool) in [
+            ("GIMBALD_MOUNT", "fake-mount"),
+            ("GIMBALD_UMOUNT", "fake-umount"),
+            ("GIMBALD_FINDMNT", "fake-findmnt"),
+            ("GIMBALD_BLKID", "fake-blkid"),
+            ("GIMBALD_CRYPTSETUP", "fake-cryptsetup"),
+            ("GIMBALD_NTFS_PROBE", "fake-ntfs-probe"),
+        ] {
+            extra.push((var, fixture(tool)));
+        }
+        extra.push(("GIMBALD_BY_UUID", dir.join("by-uuid")));
+        extra.push(("GIMBALD_MAPPER_DIR", dir.join("mapper")));
         let (bus, address) = start_bus(&["--session"]);
         let daemon = Command::new(env!("CARGO_BIN_EXE_gimbald"))
             .arg("--test-session")
@@ -1627,4 +1639,253 @@ fn without_a_profile_nothing_is_recorded() {
     assert!(!s.dir.join("state/generations").exists());
     let o = s.with(async |c| c.go_back(1, |_| {}).await.unwrap());
     assert!(!o.ok);
+}
+
+// M3: drives mounted at start.
+
+impl Setup {
+    /// A connected drive: `/dev/disk/by-uuid/UUID` and blkid's answers.
+    fn disk(&self, uuid: &str, fs: &str, label: &str) {
+        std::fs::create_dir_all(self.dir.join("by-uuid")).unwrap();
+        std::fs::write(self.dir.join("by-uuid").join(uuid), "").unwrap();
+        let d = self.dir.join("state/disk");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{uuid}.TYPE")), format!("{fs}\n")).unwrap();
+        std::fs::write(d.join(format!("{uuid}.LABEL")), format!("{label}\n")).unwrap();
+    }
+
+    fn disk_state(&self, name: &str) -> PathBuf {
+        self.dir.join("state/disk").join(name)
+    }
+
+    fn drives(&self) -> gm_core::drives::DrivesFile {
+        gm_core::drives::DrivesFile::parse(self.config_file("drives.json").as_deref()).unwrap()
+    }
+
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.disk_state("calls")).unwrap_or_default()
+    }
+
+    fn rebuild_count(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("state/rebuilds"))
+            .unwrap_or_default()
+            .matches("--- rebuild")
+            .count()
+    }
+}
+
+#[test]
+fn a_drive_is_tried_then_saved_and_rebuilt() {
+    let s = Setup::new("drive-add");
+    s.disk("AAAA-1111", "ntfs", "Games");
+    let o = s.with(async |c| {
+        c.add_drive("AAAA-1111", "/mnt/Games", false, "", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "Games is at /mnt/Games, now and every time the computer starts."
+    );
+    let f = s.drives();
+    let d = f.get("AAAA-1111").unwrap();
+    assert_eq!(d.fs_type, "ntfs");
+    assert_eq!(d.label, "Games");
+    assert!(!d.encrypted);
+    let me = std::fs::metadata(&s.dir)
+        .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+        .unwrap();
+    assert_eq!(d.uid, me, "for the caller, from the bus");
+    let calls = s.calls();
+    assert!(calls.contains("fake-ntfs-probe --readwrite"), "{calls}");
+    assert!(calls.contains("fake-mount -t ntfs3 -o ro"), "{calls}");
+    assert!(calls.contains("fake-umount"), "{calls}");
+    assert!(calls.contains("--mountpoint /mnt/Games"), "{calls}");
+    assert_eq!(s.rebuild_count(), 1);
+    // Removed: off the list, rebuilt.
+    let o = s.with(async |c| c.remove_drive("AAAA-1111", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.drives().drives.is_empty());
+    assert_eq!(s.rebuild_count(), 2);
+}
+
+#[test]
+fn a_failed_try_changes_nothing() {
+    let s = Setup::new("drive-try-fails");
+    s.disk("BBBB-2222", "ntfs", "Windows");
+    std::fs::write(s.disk_state("ntfs-status"), "15").unwrap();
+    let o = s.with(async |c| {
+        c.add_drive("BBBB-2222", "/mnt/Windows", false, "", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert!(o.message.contains("Fast Startup"), "{}", o.message);
+    assert!(s.config_file("drives.json").is_none());
+    assert_eq!(s.rebuild_count(), 0);
+    // A mount that fails, with its words.
+    s.disk("CCCC-3333", "ext4", "Data");
+    std::fs::write(s.disk_state("mount-fails"), "mount: /x: target is busy.\n").unwrap();
+    let o = s.with(async |c| {
+        c.add_drive("CCCC-3333", "/mnt/Data", false, "", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert!(o.message.contains("in use"), "{}", o.message);
+    assert_eq!(s.rebuild_count(), 0);
+    std::fs::remove_file(s.disk_state("mount-fails")).unwrap();
+    // Refused before any try: not connected, a bad folder, a bad UUID, an
+    // unsupported filesystem.
+    for (uuid, at, words) in [
+        ("DDDD-4444", "/mnt/X", "isn't connected"),
+        ("CCCC-3333", "/etc/x", "Choose a folder"),
+        ("../../x", "/mnt/X", "isn't a drive"),
+    ] {
+        let o = s.with(async |c| c.add_drive(uuid, at, false, "", |_| {}).await.unwrap());
+        assert!(!o.ok);
+        assert!(o.message.contains(words), "{uuid}: {}", o.message);
+    }
+    s.disk("EEEE-5555", "hfsplus", "Mac");
+    let o = s.with(async |c| {
+        c.add_drive("EEEE-5555", "/mnt/Mac", false, "", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert!(o.message.contains("doesn't mount hfsplus"), "{}", o.message);
+    assert_eq!(s.rebuild_count(), 0);
+}
+
+#[test]
+fn a_drive_that_wont_open_at_its_folder_is_set_back() {
+    let s = Setup::new("drive-open-fails");
+    s.disk("AAAA-1111", "exfat", "Stick");
+    std::fs::write(s.disk_state("open-fails"), "").unwrap();
+    let o = s.with(async |c| {
+        c.add_drive("AAAA-1111", "/mnt/Stick", false, "", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert!(o.message.contains("set back"), "{}", o.message);
+    assert!(s.config_file("drives.json").is_none(), "put back");
+    assert_eq!(s.rebuild_count(), 2, "rebuilt again without it");
+}
+
+#[test]
+fn an_encrypted_drive_needs_its_password_which_is_never_written() {
+    let s = Setup::new("drive-luks");
+    s.disk("5f3c2a10-1111-2222-3333-444455556666", "crypto_LUKS", "");
+    std::fs::write(
+        s.disk_state("5f3c2a10-1111-2222-3333-444455556666.inner.TYPE"),
+        "ext4\n",
+    )
+    .unwrap();
+    std::fs::write(
+        s.disk_state("5f3c2a10-1111-2222-3333-444455556666.inner.LABEL"),
+        "Vault\n",
+    )
+    .unwrap();
+    let uuid = "5f3c2a10-1111-2222-3333-444455556666";
+    let o = s.with(async |c| {
+        c.add_drive(uuid, "/mnt/Vault", false, "", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert!(o.message.contains("type its password"), "{}", o.message);
+    let o = s.with(async |c| {
+        c.add_drive(uuid, "/mnt/Vault", false, "wrong", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert!(
+        o.message
+            .starts_with("That password didn't unlock the drive"),
+        "{}",
+        o.message
+    );
+    assert!(s.config_file("drives.json").is_none());
+    let o = s.with(async |c| {
+        c.add_drive(uuid, "/mnt/Vault", false, "right password", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.ends_with("Its password is asked for at start."),
+        "{}",
+        o.message
+    );
+    assert!(
+        o.message.starts_with("Vault is at /mnt/Vault"),
+        "the label inside: {}",
+        o.message
+    );
+    let d = s.drives().get(uuid).cloned().unwrap();
+    assert!(d.encrypted);
+    assert_eq!(d.fs_type, "ext4");
+    let calls = s.calls();
+    assert!(calls.contains("open"), "{calls}");
+    assert!(calls.contains("close gimbal-trial"), "{calls}");
+    assert!(
+        calls.contains("open ") && calls.contains(" gimbal-5f3c2a10"),
+        "unlocked under its own name now: {calls}"
+    );
+    // The password is in no file gimbald wrote.
+    for entry in walk(&s.dir) {
+        if let Ok(text) = std::fs::read_to_string(&entry) {
+            assert!(!text.contains("right password"), "in {}", entry.display());
+        }
+    }
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn going_back_puts_drives_json_back() {
+    let s = Setup::with_profile("drive-go-back");
+    s.disk("AAAA-1111", "ext4", "Data");
+    let o = s.with(async |c| {
+        c.add_drive("AAAA-1111", "/mnt/Data", false, "", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    let n = s.generation();
+    assert!(n > 1);
+    assert!(s.record(n).files.iter().any(|f| f == "drives.json"));
+    // Back to before it: gone.
+    let o = s.with(async |c| c.go_back(n, |_| {}).await.unwrap());
+    assert!(!o.ok, "already in use");
+    let o = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(o.ok);
+    s.disk("BBBB-2222", "exfat", "Stick");
+    let o = s.with(async |c| {
+        c.add_drive("BBBB-2222", "/mnt/Stick", false, "", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.drives().drives.len(), 2);
+    let o = s.with(async |c| c.go_back(n, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.drives().drives.len(), 1);
+    assert!(s.drives().get("BBBB-2222").is_none());
 }

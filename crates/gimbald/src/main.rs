@@ -13,6 +13,7 @@
 //! `GIMBALD_*` variables (see `Config::from_env`).
 #![forbid(unsafe_code)]
 
+mod drives;
 mod history;
 mod polkit;
 mod run;
@@ -75,6 +76,18 @@ pub struct Config {
     /// `nixos-rebuild` does, so the switch runs outside gimbald's unit;
     /// nothing in tests.
     pub switch_prefix: Vec<String>,
+    /// Drives (M3): the tools, and where devices are found.
+    pub mount: String,
+    pub umount: String,
+    pub findmnt: String,
+    pub blkid: String,
+    pub cryptsetup: String,
+    /// `ntfs-3g.probe`: whether Windows left an NTFS drive hibernated.
+    pub ntfs_probe: String,
+    /// `/dev/disk/by-uuid`.
+    pub by_uuid: PathBuf,
+    /// `/dev/mapper`.
+    pub mapper_dir: PathBuf,
 }
 
 /// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
@@ -132,6 +145,14 @@ impl Config {
             ]
             .map(String::from)
             .to_vec(),
+            mount: "mount".into(),
+            umount: "umount".into(),
+            findmnt: "findmnt".into(),
+            blkid: "blkid".into(),
+            cryptsetup: "cryptsetup".into(),
+            ntfs_probe: "ntfs-3g.probe".into(),
+            by_uuid: PathBuf::from("/dev/disk/by-uuid"),
+            mapper_dir: PathBuf::from("/dev/mapper"),
         }
     }
 
@@ -167,8 +188,21 @@ impl Config {
             booted: std::env::var("GIMBALD_BOOTED").ok().map(PathBuf::from),
             nix_env: std::env::var("GIMBALD_NIX_ENV").unwrap_or_else(|_| "nix-env".into()),
             switch_prefix: Vec::new(),
+            mount: env_or("GIMBALD_MOUNT", "mount"),
+            umount: env_or("GIMBALD_UMOUNT", "umount"),
+            findmnt: env_or("GIMBALD_FINDMNT", "findmnt"),
+            blkid: env_or("GIMBALD_BLKID", "blkid"),
+            cryptsetup: env_or("GIMBALD_CRYPTSETUP", "cryptsetup"),
+            ntfs_probe: env_or("GIMBALD_NTFS_PROBE", "ntfs-3g.probe"),
+            by_uuid: env_or("GIMBALD_BY_UUID", "/dev/disk/by-uuid").into(),
+            mapper_dir: env_or("GIMBALD_MAPPER_DIR", "/dev/mapper").into(),
         })
     }
+}
+
+/// A `GIMBALD_*` setting, or its default (tests).
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.into())
 }
 
 /// The effective uid, from /proc (gimbald forbids unsafe code, and std has

@@ -14,6 +14,7 @@ pub mod deb;
 pub mod deb_update;
 pub mod debver;
 pub mod displays;
+pub mod drives;
 pub mod failure;
 pub mod flatpak;
 pub mod generations;

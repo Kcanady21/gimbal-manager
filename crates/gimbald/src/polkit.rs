@@ -20,6 +20,8 @@ pub const APPLY: &str = "io.github.kcanady21.gimbal.apply";
 pub const UPDATE: &str = "io.github.kcanady21.gimbal.update";
 /// Go back to an earlier system (H1, H3).
 pub const GO_BACK: &str = "io.github.kcanady21.gimbal.go-back";
+/// Mount a drive at start, or stop (M3).
+pub const DRIVES: &str = "io.github.kcanady21.gimbal.drives";
 /// Turn the history on or off, or delete it (H1, H8).
 pub const HISTORY: &str = "io.github.kcanady21.gimbal.history";
 

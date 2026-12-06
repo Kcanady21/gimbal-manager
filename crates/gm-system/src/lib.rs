@@ -13,6 +13,7 @@ pub mod displays;
 pub mod flatpak;
 pub mod sandbox;
 pub mod screenshots;
+pub mod udisks;
 
 pub use appimage::{AppImagePreview, inspect_appimage, is_appimage};
 
@@ -226,6 +227,32 @@ impl Client {
         events: impl FnMut(Event),
     ) -> Result<Outcome, String> {
         self.job("SetHistory", Some((on,).to_variant()), None, events)
+            .await
+    }
+
+    /// Mounts a drive at start (M3): tried first, then `drives.json` and a
+    /// rebuild. `password` is for an encrypted drive (empty otherwise); it
+    /// travels only inside this call.
+    pub async fn add_drive(
+        &self,
+        uuid: &str,
+        mount_point: &str,
+        read_only: bool,
+        password: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job(
+            "AddDrive",
+            Some((uuid, mount_point, read_only, password).to_variant()),
+            None,
+            on,
+        )
+        .await
+    }
+
+    /// Stops mounting a drive at start (M3).
+    pub async fn remove_drive(&self, uuid: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("RemoveDrive", Some((uuid,).to_variant()), None, on)
             .await
     }
 

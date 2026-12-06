@@ -4413,3 +4413,307 @@ fn check_boot_notifies_once_per_boot_and_only_for_an_older_system() {
     crate::history_page::check_boot(&source);
     assert!(dir.join("notification").exists(), "the next boot");
 }
+
+// M3: Settings → Drives.
+
+fn drives_fixture(dir: &std::path::Path) {
+    use gm_core::drives::Part;
+    let p = |object: &str, uuid: &str, fs: &str, label: &str, mounts: &[&str], drive: &str| Part {
+        object: object.into(),
+        device: format!("/dev/{object}"),
+        uuid: uuid.into(),
+        fs_type: fs.into(),
+        usage: match fs {
+            "crypto_LUKS" | "BitLocker" => "crypto".into(),
+            "swap" => "other".into(),
+            _ => "filesystem".into(),
+        },
+        label: label.into(),
+        size: 500_000_000_000,
+        mount_points: mounts.iter().map(|s| s.to_string()).collect(),
+        drive: drive.into(),
+        drive_name: match drive {
+            "d1" => "Samsung 980 PRO".into(),
+            _ => "SanDisk USB".into(),
+        },
+        ..Part::default()
+    };
+    let parts = vec![
+        p("sys", "SYS-1", "btrfs", "gimbal", &["/", "/home"], "d1"),
+        p("data", "DATA-1111", "ext4", "Data", &[], "d1"),
+        p(
+            "vault",
+            "5f3c2a10-1111-2222-3333-444455556666",
+            "crypto_LUKS",
+            "",
+            &[],
+            "d1",
+        ),
+        p("bitl", "BITL-1", "BitLocker", "", &[], "d1"),
+        p(
+            "theirs",
+            "THEIRS-1",
+            "btrfs",
+            "Storage",
+            &["/mnt/nvme-storage"],
+            "d1",
+        ),
+        Part {
+            removable: true,
+            ..p(
+                "stick",
+                "1A2B-3C4D",
+                "exfat",
+                "STICK",
+                &["/run/media/kyle/STICK"],
+                "d2",
+            )
+        },
+    ];
+    std::fs::write(
+        dir.join("udisks.json"),
+        serde_json::to_string(&parts).unwrap(),
+    )
+    .unwrap();
+}
+
+fn drives_window(name: &str, setup: impl FnOnce(&std::path::Path)) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps_then(name, "no-device\n", |dir| {
+        drives_fixture(dir);
+        setup(dir);
+    });
+    window::show_drives(&ui);
+    crate::drives_page::refresh(&ui.drives);
+    let page = ui.drives.clone();
+    settle("the drives", || !page.parts.borrow().is_empty());
+    for _ in 0..10 {
+        glib::MainContext::default().iteration(false);
+    }
+    (ui, dir)
+}
+
+fn drive_row(page: &crate::drives_page::DrivesPage, uuid: &str) -> adw::ActionRow {
+    let mut all = Vec::new();
+    all_widgets(page.prefs.upcast_ref(), &mut all);
+    all.into_iter()
+        .find(|w| w.widget_name() == format!("drive-{uuid}"))
+        .and_then(|w| w.downcast().ok())
+        .unwrap_or_else(|| panic!("no row for {uuid}"))
+}
+
+fn open_drive(
+    page: &Rc<crate::drives_page::DrivesPage>,
+    uuid: &str,
+) -> Rc<crate::drives_page::DriveForm> {
+    drive_row(page, uuid).emit_by_name::<()>("activated", &[]);
+    page.form.borrow().clone().unwrap()
+}
+
+fn after_refresh(page: &crate::drives_page::DrivesPage) {
+    for _ in 0..30 {
+        glib::MainContext::default().iteration(false);
+    }
+    let _ = page;
+}
+
+fn udisks_log(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("udisks.log")).unwrap_or_default()
+}
+
+fn saved_drives(dir: &std::path::Path) -> gm_core::drives::DrivesFile {
+    gm_core::drives::DrivesFile::parse(
+        std::fs::read_to_string(dir.join("drives.json"))
+            .ok()
+            .as_deref(),
+    )
+    .unwrap()
+}
+
+#[gtk::test]
+fn drives_lists_disks_without_the_system_and_mounts_one_at_start() {
+    let (ui, dir) = drives_window("drives-list", |_| {});
+    let page = ui.drives.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.drives_row.clone()));
+    let titles: Vec<String> = page
+        .groups
+        .borrow()
+        .iter()
+        .map(|g| g.title().to_string())
+        .collect();
+    assert_eq!(titles, vec!["Samsung 980 PRO", "SanDisk USB"]);
+    let mut names = Vec::new();
+    all_widgets(page.prefs.upcast_ref(), &mut names);
+    assert!(
+        !names.iter().any(|w| w.widget_name() == "drive-SYS-1"),
+        "the system is left out"
+    );
+    assert_eq!(
+        drive_row(&page, "DATA-1111").subtitle().as_deref(),
+        Some("500 GB, Linux (ext4). Opens when you click it in Files")
+    );
+    let f = open_drive(&page, "DATA-1111");
+    assert!(!f.at_start.is_active());
+    assert_eq!(f.folder.text(), "/mnt/Data");
+    assert!(!f.folder.is_sensitive());
+    assert!(!f.password.is_visible());
+    f.at_start.set_active(true);
+    assert!(f.folder.is_sensitive());
+    f.apply.emit_clicked();
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    after_refresh(&page);
+    let saved = saved_drives(&dir);
+    assert_eq!(
+        saved.get("DATA-1111").map(|d| d.mount_point.as_str()),
+        Some("/mnt/Data")
+    );
+    settle("the redraw", || {
+        f.note.label() == "Data is at /mnt/Data, now and every time the computer starts."
+    });
+    assert!(
+        drive_row(&page, "DATA-1111")
+            .subtitle()
+            .unwrap()
+            .ends_with("Mounted at start: /mnt/Data")
+    );
+    // Off again.
+    f.at_start.set_active(false);
+    f.apply.emit_clicked();
+    let o = finish(&ui);
+    assert!(o.ok);
+    assert!(saved_drives(&dir).drives.is_empty());
+    // Disks is one button away.
+    page.nav.pop();
+    find_button(page.prefs.upcast_ref(), "drives-open-disks")
+        .unwrap()
+        .emit_clicked();
+    assert!(udisks_log(&dir).contains("open gnome-disks"));
+}
+
+#[gtk::test]
+fn a_drive_open_in_files_is_closed_first_and_a_bad_folder_is_refused() {
+    let (ui, dir) = drives_window("drives-stick", |_| {});
+    let page = ui.drives.clone();
+    let f = open_drive(&page, "1A2B-3C4D");
+    assert!(
+        f.note.label().contains("can be unplugged"),
+        "{}",
+        f.note.label()
+    );
+    f.at_start.set_active(true);
+    f.folder.set_text("/etc/stick");
+    f.apply.emit_clicked();
+    after_refresh(&page);
+    assert!(
+        f.note.label().contains("Choose a folder"),
+        "{}",
+        f.note.label()
+    );
+    assert!(ui.apps.last_outcome.borrow().is_none(), "no job");
+    f.folder.set_text("/home/kyle/Stick");
+    f.folder
+        .set_text(&format!("{}/Stick", glib::home_dir().display()));
+    f.apply.emit_clicked();
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert!(udisks_log(&dir).contains("unmount 1A2B-3C4D"));
+}
+
+#[gtk::test]
+fn an_encrypted_drive_asks_its_password_once_and_clears_it() {
+    let (ui, dir) = drives_window("drives-luks", |_| {});
+    let page = ui.drives.clone();
+    let uuid = "5f3c2a10-1111-2222-3333-444455556666";
+    let f = open_drive(&page, uuid);
+    assert!(f.password.is_visible());
+    assert!(f.note.label().contains("asked for on the start screen"));
+    f.at_start.set_active(true);
+    f.apply.emit_clicked();
+    after_refresh(&page);
+    assert!(f.note.label().starts_with("Type the drive's password"));
+    f.password.set_text("wrong");
+    f.apply.emit_clicked();
+    let o = finish(&ui);
+    assert!(!o.ok);
+    assert_eq!(f.password.text(), "", "cleared after reading");
+    ui.apps.last_outcome.replace(None);
+    let open = ui.apps.progress.borrow().clone();
+    if let Some(form) = open {
+        form.dialog.force_close();
+    }
+    f.password.set_text("right password");
+    f.apply.emit_clicked();
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(f.password.text(), "");
+    let d = saved_drives(&dir).get(uuid).cloned().unwrap();
+    assert!(d.encrypted);
+    // Not unlocked now (the stand-in has no open copy): Locked, Unlock now.
+    after_refresh(&page);
+    assert!(
+        drive_row(&page, uuid)
+            .subtitle()
+            .unwrap()
+            .ends_with("Locked: the password wasn't given at start")
+    );
+    assert!(f.unlock.is_visible());
+    assert!(!f.password.is_visible());
+    f.unlock.emit_clicked();
+    assert!(f.password.is_visible());
+    f.password.set_text("right password");
+    f.unlock.emit_clicked();
+    settle("the unlock", || {
+        udisks_log(&dir).contains(&format!("unlock {uuid}"))
+    });
+    assert_eq!(f.password.text(), "");
+    // The password is in no file the page wrote.
+    for name in ["drives.json", "udisks.log"] {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        assert!(!text.contains("right password"), "{name}");
+    }
+}
+
+#[gtk::test]
+fn drives_gimbal_cant_or_shouldnt_mount_have_no_switch() {
+    let (ui, dir) = drives_window("drives-other", |dir| {
+        std::fs::write(
+            dir.join("drives.json"),
+            r#"{"version":1,"drives":[{"uuid":"GONE-1","fsType":"ext4","mountPoint":"/mnt/Old","label":"Old"}]}"#,
+        )
+        .unwrap();
+    });
+    let page = ui.drives.clone();
+    assert!(
+        drive_row(&page, "THEIRS-1")
+            .subtitle()
+            .unwrap()
+            .ends_with("by the system's configuration")
+    );
+    let f = open_drive(&page, "THEIRS-1");
+    assert!(!f.at_start.is_visible());
+    assert!(f.note.label().contains("Gimbal leaves it alone"));
+    page.nav.pop();
+    assert!(
+        drive_row(&page, "BITL-1")
+            .subtitle()
+            .unwrap()
+            .ends_with("not supported")
+    );
+    let f = open_drive(&page, "BITL-1");
+    assert!(!f.at_start.is_visible());
+    page.nav.pop();
+    // A drive that isn't connected can still be taken off the list.
+    let titles: Vec<String> = page
+        .groups
+        .borrow()
+        .iter()
+        .map(|g| g.title().to_string())
+        .collect();
+    assert!(titles.contains(&"Not connected".to_string()), "{titles:?}");
+    find_button(page.prefs.upcast_ref(), "drive-forget-GONE-1")
+        .unwrap()
+        .emit_clicked();
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert!(saved_drives(&dir).drives.is_empty());
+}

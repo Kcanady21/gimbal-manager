@@ -11,6 +11,8 @@ pub struct Output {
     pub ok: bool,
     pub stdout: String,
     pub stderr: String,
+    /// The exit status, when it exited (not killed).
+    pub code: Option<i32>,
 }
 
 fn spawn(argv: &[&str], flags: gio::SubprocessFlags) -> Result<gio::Subprocess, String> {
@@ -20,15 +22,27 @@ fn spawn(argv: &[&str], flags: gio::SubprocessFlags) -> Result<gio::Subprocess, 
 
 /// Runs to the end and collects the output.
 pub async fn output(argv: &[&str]) -> Result<Output, String> {
-    let child = spawn(
-        argv,
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
-    )?;
+    run_with(argv, None).await
+}
+
+/// `output`, with `input` on standard input (a drive's password, M3 DR9:
+/// never on the command line).
+pub async fn with_input(argv: &[&str], input: &str) -> Result<Output, String> {
+    run_with(argv, Some(input)).await
+}
+
+async fn run_with(argv: &[&str], input: Option<&str>) -> Result<Output, String> {
+    let mut flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE;
+    if input.is_some() {
+        flags |= gio::SubprocessFlags::STDIN_PIPE;
+    }
+    let child = spawn(argv, flags)?;
     let (stdout, stderr) = child
-        .communicate_utf8_future(None)
+        .communicate_utf8_future(input.map(str::to_string))
         .await
         .map_err(|e| format!("{}: {e}", argv[0]))?;
     Ok(Output {
+        code: child.has_exited().then(|| child.exit_status()),
         ok: child.is_successful(),
         stdout: stdout.map(|s| s.to_string()).unwrap_or_default(),
         stderr: stderr.map(|s| s.to_string()).unwrap_or_default(),

@@ -39,6 +39,10 @@
 //!   `apps.json` and `kernel-skip.json` put back (history.rs);
 //! - `SetHistory(b on) -> u job`, `DeleteHistory() -> u job` (H8): D2's
 //!   history of the config folder, kept in a bare repo outside it;
+//! - `AddDrive(s uuid, s mount_point, b read_only, s password) -> u job`,
+//!   `RemoveDrive(s uuid) -> u job` (M3): drives mounted at start, through
+//!   `drives.json` (drives.rs). The password (encrypted drives) only ever
+//!   reaches `cryptsetup`'s standard input;
 //! - after every job that switched, a record of the generation in use, and
 //!   with history on, a commit (H1, H6);
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
@@ -156,6 +160,17 @@ const XML: &str = r#"
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="DeleteHistory">
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="AddDrive">
+      <arg type="s" name="uuid" direction="in"/>
+      <arg type="s" name="mount_point" direction="in"/>
+      <arg type="b" name="read_only" direction="in"/>
+      <arg type="s" name="password" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="RemoveDrive">
+      <arg type="s" name="uuid" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Retire"/>
@@ -492,6 +507,7 @@ impl Daemon {
             "Update" | "Prepare" => polkit::UPDATE,
             "GoBack" => polkit::GO_BACK,
             "SetHistory" | "DeleteHistory" => polkit::HISTORY,
+            "AddDrive" | "RemoveDrive" => polkit::DRIVES,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -598,6 +614,33 @@ impl Daemon {
             "GoBack" => Work::GoBack(params.child_value(0).get::<u32>().unwrap_or(0)),
             "SetHistory" => Work::SetHistory(params.child_value(0).get::<bool>().unwrap_or(false)),
             "DeleteHistory" => Work::DeleteHistory,
+            "AddDrive" => {
+                let who = match caller_uid(&self.bus, sender).await {
+                    Some(uid) if uid != 0 => crate::drives::caller(uid).await,
+                    _ => Err(
+                        "Drives are mounted for a person's own account, not this one.".to_string(),
+                    ),
+                };
+                let who = match who {
+                    Ok(w) => w,
+                    Err(e) => {
+                        invocation.return_dbus_error(ERROR_FAILED, &e);
+                        return;
+                    }
+                };
+                Work::AddDrive(
+                    crate::drives::Wanted {
+                        uuid: params.child_value(0).str().unwrap_or_default().to_string(),
+                        mount_point: params.child_value(1).str().unwrap_or_default().to_string(),
+                        read_only: params.child_value(2).get::<bool>().unwrap_or(false),
+                        password: params.child_value(3).str().unwrap_or_default().to_string(),
+                    },
+                    who,
+                )
+            }
+            "RemoveDrive" => {
+                Work::RemoveDrive(params.child_value(0).str().unwrap_or_default().to_string())
+            }
             other => {
                 invocation.return_dbus_error(
                     "org.freedesktop.DBus.Error.UnknownMethod",
@@ -670,6 +713,8 @@ impl Daemon {
             },
             Work::SetHistory(on) => crate::history::set_history(&mut job, on).await,
             Work::DeleteHistory => crate::history::delete_history(&mut job).await,
+            Work::AddDrive(wanted, who) => crate::drives::add(&mut job, wanted, who).await,
+            Work::RemoveDrive(uuid) => crate::drives::remove(&mut job, &uuid).await,
         };
         if records && let Ok(message) = &result {
             let what = if applied {
@@ -706,6 +751,25 @@ enum Work {
     GoBack(u32),
     SetHistory(bool),
     DeleteHistory,
+    AddDrive(crate::drives::Wanted, crate::drives::Caller),
+    RemoveDrive(String),
+}
+
+/// The uid behind a bus name.
+async fn caller_uid(bus: &gio::DBusConnection, sender: &str) -> Option<u32> {
+    bus.call_future(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetConnectionUnixUser",
+        Some(&(sender,).to_variant()),
+        Some(glib::VariantTy::new("(u)").expect("type")),
+        gio::DBusCallFlags::NONE,
+        10_000,
+    )
+    .await
+    .ok()
+    .and_then(|r| r.child_value(0).get::<u32>())
 }
 
 /// The account behind a bus name, for records: its name, or "root".

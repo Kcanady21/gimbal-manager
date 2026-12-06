@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a tab switcher in the header (Settings, Store and
 //! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, Displays, M2,
-//! History, H1, and AI & Agents, D16).
+//! Drives, M3, History, H1, and AI & Agents, D16).
 
 use std::rc::Rc;
 
@@ -11,6 +11,7 @@ use gm_network::Source;
 use crate::agents_page::{self, AgentsPage};
 use crate::apps_page::{self, AppsPage};
 use crate::displays_page::{self, DisplaysPage};
+use crate::drives_page::{self, DrivesPage};
 use crate::history_page::{self, HistoryPage};
 use crate::wifi_page::{self, WifiPage};
 
@@ -37,6 +38,14 @@ pub struct Ui {
     pub displays_row: gtk::ListBoxRow,
     pub history: Rc<HistoryPage>,
     pub history_row: gtk::ListBoxRow,
+    pub drives: Rc<DrivesPage>,
+    pub drives_row: gtk::ListBoxRow,
+}
+
+/// Settings → Drives (`gimbal-manager --drives`, M3).
+pub fn show_drives(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.drives_row));
 }
 
 /// Settings → History (`gimbal-manager --history`, H1).
@@ -89,6 +98,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     });
     let apps = apps_page::build(apps_source);
     let history = history_page::build(apps.clone());
+    let drives = drives_page::build(apps.clone());
 
     let pages = gtk::ListBox::new();
     pages.add_css_class("navigation-sidebar");
@@ -96,6 +106,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&wifi_row);
     let displays_row = sidebar_row("video-display-symbolic", "Displays");
     pages.append(&displays_row);
+    let drives_row = sidebar_row("drive-harddisk-symbolic", "Drives");
+    pages.append(&drives_row);
     // H1: going back and the history, away from the Library (Kyle).
     let history_row = sidebar_row("document-open-recent-symbolic", "History");
     pages.append(&history_row);
@@ -134,6 +146,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("displays")
         .child(&displays.root)
         .build();
+    let drives_content = adw::NavigationPage::builder()
+        .title("Drives")
+        .tag("drives")
+        .child(&drives.root)
+        .build();
     let history_content = adw::NavigationPage::builder()
         .title("History")
         .tag("history")
@@ -144,11 +161,14 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let (wifi_row, content) = (wifi_row.clone(), content.clone());
         let d_row = displays_row.clone();
         let h_row = history_row.clone();
+        let dr_row = drives_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
             } else if row == Some(&d_row) {
                 &displays_content
+            } else if row == Some(&dr_row) {
+                &drives_content
             } else if row == Some(&h_row) {
                 &history_content
             } else {
@@ -214,5 +234,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         displays_row,
         history,
         history_row,
+        drives,
+        drives_row,
     })
 }

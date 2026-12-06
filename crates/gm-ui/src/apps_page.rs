@@ -1755,6 +1755,20 @@ pub(crate) fn confirm_remove(page: &Rc<AppsPage>, id: &str, label: &str) {
     present(page, &dialog);
 }
 
+/// A password that never shows in a debug print or a log (M3 DR9).
+#[derive(Clone, Default)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() {
+            "(none)"
+        } else {
+            "(hidden)"
+        })
+    }
+}
+
 /// A change for gimbald.
 #[derive(Debug, Clone)]
 pub enum Job {
@@ -1836,6 +1850,21 @@ pub enum Job {
     SetHistory(bool),
     /// Deletes the history (H8).
     DeleteHistory,
+    /// Settings → Drives (M3): mount a drive at start. `fs_type` and
+    /// `encrypted` are for the stand-in; gimbald reads the drive itself.
+    AddDrive {
+        uuid: String,
+        label: String,
+        mount_point: String,
+        read_only: bool,
+        password: Secret,
+        fs_type: String,
+        encrypted: bool,
+    },
+    RemoveDrive {
+        uuid: String,
+        label: String,
+    },
     /// "Check now" for a `.deb` whose link never names its version (U6):
     /// download, read, install only if newer.
     CheckDebNow {
@@ -1881,6 +1910,8 @@ impl Job {
             Job::SetHistory(true) => "Turning history on".into(),
             Job::SetHistory(false) => "Turning history off".into(),
             Job::DeleteHistory => "Deleting the history".into(),
+            Job::AddDrive { label, .. } => format!("Setting up {label}"),
+            Job::RemoveDrive { label, .. } => format!("Changing {label}"),
         }
     }
 
@@ -1897,6 +1928,9 @@ impl Job {
                 "Gimbal switches to the earlier system and puts back its settings. Your password is asked for first."
             }
             Job::SetHistory(_) | Job::DeleteHistory => "Your password may be asked for first.",
+            Job::AddDrive { .. } | Job::RemoveDrive { .. } => {
+                "Gimbal tries the drive, then rebuilds the system with it. Your password may be asked for first."
+            }
             _ => {
                 "Gimbal rebuilds the system with the change. Your password may be asked for first."
             }
@@ -1962,6 +1996,7 @@ impl Job {
             Job::SetDebMode { name, .. } => Some(format!("{name} runs in normal mode again.")),
             // gimbald's own words say what happened.
             Job::GoBack { .. } | Job::SetHistory(_) | Job::DeleteHistory => None,
+            Job::AddDrive { .. } | Job::RemoveDrive { .. } => None,
         }
     }
 }
@@ -2119,7 +2154,9 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::Apply
         | Job::GoBack { .. }
         | Job::SetHistory(_)
-        | Job::DeleteHistory = &job
+        | Job::DeleteHistory
+        | Job::AddDrive { .. }
+        | Job::RemoveDrive { .. } = &job
         {
             // The Gimbal OS rows, Settings → History and the toast say it;
             // the note belongs to the apps list (seen in the build VM).
@@ -2285,6 +2322,18 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::GoBack { generation, .. } => client.go_back(*generation, on).await,
         Job::SetHistory(on_off) => client.set_history(*on_off, on).await,
         Job::DeleteHistory => client.delete_history(on).await,
+        Job::AddDrive {
+            uuid,
+            mount_point,
+            read_only,
+            password,
+            ..
+        } => {
+            client
+                .add_drive(uuid, mount_point, *read_only, &password.0, on)
+                .await
+        }
+        Job::RemoveDrive { uuid, .. } => client.remove_drive(uuid, on).await,
     }
 }
 
@@ -2496,6 +2545,58 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
         Job::DeleteHistory => {
             let _ = std::fs::remove_dir_all(dir.join("history.git"));
             ok("The history was deleted.")
+        }
+        Job::AddDrive {
+            uuid,
+            label,
+            mount_point,
+            read_only,
+            password,
+            fs_type,
+            encrypted,
+        } => {
+            if *encrypted && password.0 != "right password" {
+                return Some(Outcome {
+                    ok: false,
+                    message: "That password didn't unlock the drive, so nothing was changed."
+                        .into(),
+                });
+            }
+            if let Ok(text) = std::fs::read_to_string(dir.join("drive-fails")) {
+                return Some(Outcome {
+                    ok: false,
+                    message: text.trim().to_string(),
+                });
+            }
+            let path = dir.join(gm_core::drives::FILE_NAME);
+            let mut f =
+                gm_core::drives::DrivesFile::parse(std::fs::read_to_string(&path).ok().as_deref())
+                    .unwrap_or_default();
+            f.upsert(gm_core::drives::Drive {
+                uuid: uuid.clone(),
+                fs_type: fs_type.clone(),
+                mount_point: mount_point.clone(),
+                label: label.clone(),
+                read_only: *read_only,
+                uid: 1000,
+                gid: 100,
+                encrypted: *encrypted,
+            });
+            let _ = std::fs::write(&path, f.to_json());
+            ok(&format!(
+                "{label} is at {mount_point}, now and every time the computer starts."
+            ))
+        }
+        Job::RemoveDrive { uuid, label } => {
+            let path = dir.join(gm_core::drives::FILE_NAME);
+            let mut f =
+                gm_core::drives::DrivesFile::parse(std::fs::read_to_string(&path).ok().as_deref())
+                    .unwrap_or_default();
+            f.remove(uuid);
+            let _ = std::fs::write(&path, f.to_json());
+            ok(&format!(
+                "{label} is no longer mounted at start. Nothing on it was changed; it opens in Files when you click it."
+            ))
         }
         _ => return None,
     })
@@ -2755,7 +2856,12 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: format!("“{id}” isn't an imported .deb."),
             },
         },
-        Job::SystemUpdate { .. } | Job::GoBack { .. } | Job::SetHistory(_) | Job::DeleteHistory => {
+        Job::SystemUpdate { .. }
+        | Job::GoBack { .. }
+        | Job::SetHistory(_)
+        | Job::DeleteHistory
+        | Job::AddDrive { .. }
+        | Job::RemoveDrive { .. } => {
             unreachable!("handled above")
         }
     };

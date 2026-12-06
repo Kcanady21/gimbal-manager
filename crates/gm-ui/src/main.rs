@@ -6,6 +6,7 @@ mod agents_page;
 mod app_page;
 mod apps_page;
 mod displays_page;
+mod drives_page;
 mod flatpak_ui;
 mod history_page;
 mod library_page;
@@ -73,6 +74,8 @@ fn main() -> glib::ExitCode {
     let displays = args.iter().any(|a| a == "--displays");
     // `--history`: Settings → History (H4's notification, H7).
     let history = args.iter().any(|a| a == "--history");
+    // `--drives`: Settings → Drives (M3).
+    let drives = args.iter().any(|a| a == "--drives");
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
@@ -88,8 +91,21 @@ fn main() -> glib::ExitCode {
         if history {
             window::show_history(&ui);
         }
+        if drives {
+            window::show_drives(&ui);
+        }
         ui.window.present();
     });
+    let show_drives = gio::SimpleAction::new("drives", None);
+    let weak = app.downgrade();
+    show_drives.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_drives(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_drives);
     // `app.history`: the same in a Gimbal Manager that's already open.
     let show_history = gio::SimpleAction::new("history", None);
     let weak = app.downgrade();
@@ -136,6 +152,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("history", None);
         return glib::ExitCode::SUCCESS;
     }
+    if drives && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("drives", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -150,7 +170,13 @@ fn main() -> glib::ExitCode {
     });
     // GApplication would refuse the flag as an unknown option.
     let rest: Vec<String> = std::env::args()
-        .filter(|a| a != "--library" && a != "--updates" && a != "--displays" && a != "--history")
+        .filter(|a| {
+            a != "--library"
+                && a != "--updates"
+                && a != "--displays"
+                && a != "--history"
+                && a != "--drives"
+        })
         .collect();
     app.run_with_args(&rest)
 }

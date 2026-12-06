@@ -16,7 +16,8 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     registry and settings; deb_update + debver = .deb
                     update checks, P5d; sysupdate = flake.lock, the kernel guard, the prepare's
                     record and the weekly notification's rules, P5e; generations = earlier systems,
-                    their records, "previous" and the boot-menu check, H1). No GTK, no D-Bus.
+                    their records, "previous" and the boot-menu check, H1; drives = drives.json, mount
+                    options, crypttab lines, folder rules, system partitions, M3). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
                     (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
@@ -25,14 +26,17 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     install commands in bubblewrap as the user, under a terminal of their own so
                     their questions are answered in the run dialog, with `| sudo bash` scripts run
                     as a fake root that records (P6d; examples/gm-sandbox);
-                    assistant.rs: keyring, nixpkgs lookup, the request (examples/gm-assistant)
+                    assistant.rs: keyring, nixpkgs lookup, the request (examples/gm-assistant);
+                    udisks.rs: the drives udisks2 sees, unmount/lock/unlock as the user
+                    (M3, examples/gm-drives)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
                     call); exits when idle or retired (Retire, root only) so a
                     new gimbald takes over after an update (P1b);
                     history.rs (H1: a record of each generation, GoBack, D2's history in a bare
-                    repo outside /etc/nixos, SetHistory/DeleteHistory);
+                    repo outside /etc/nixos, SetHistory/DeleteHistory); drives.rs (M3: AddDrive
+                    tries the drive first, then drives.json and a rebuild; RemoveDrive);
                     tests/ run it on a private dbus-daemon with fake nix-store, nixos-rebuild,
                     nix-env and system profile
 crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, Store, Library;
@@ -41,7 +45,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     sandbox_ui.rs (the sandbox run, review and home-folder lists),
                     displays_page.rs (Settings → Displays, M2; `--displays`),
                     history_page.rs (Settings → History, H1: going back, the history, the
-                    boot-menu case; `--history`, `--check-boot`),
+                    boot-menu case; `--history`, `--check-boot`), drives_page.rs (Settings →
+                    Drives, M3; `--drives`),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
