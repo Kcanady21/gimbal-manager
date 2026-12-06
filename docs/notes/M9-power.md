@@ -4,8 +4,9 @@ Built by Claude, Dec 6, 2026. Kyle: "Build as written". The brief is
 `../gimbal-manager-prompts/M9-power.md`. Logs and screenshots are in
 `../gimbal-nix-prompts/m9-logs/`.
 
-Version: Gimbal Manager 0.18.0, not released yet (PW9: with gimbal-nix's
-`power.nix`).
+Version: Gimbal Manager 0.18.0, released Dec 6 (Kyle: "Release 0.18.0"):
+tag `v0.18.0` at `6d066c9`; gimbal-nix main=stable=`3fa7f4f` with
+`power.nix` (`m9-logs/deploy-release.log`, `publish-cache-3fa7f4f.log`).
 
 ## What was built
 
