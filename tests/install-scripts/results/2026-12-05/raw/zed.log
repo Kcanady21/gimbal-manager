@@ -1,27 +1,12 @@
   |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
   |                                  Dload  Upload  Total   Spent   Left   Speed
-  | 
-  0      0   0      0   0      0      0      0                              0
-100   5368 100   5368   0      0  31829      0                              0
-100   5368 100   5368   0      0  31823      0                              0
-100   5368 100   5368   0      0  31819      0                              0
+  | 100   5368 100   5368   0      0  26194      0                              0
   | Downloading Zed version: latest
   |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
   |                                  Dload  Upload  Total   Spent   Left   Speed
-  | 
-  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0
-  | 
-  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0
-  | 
-  0      0   0      0   0      0      0      0                              0
- 86 89.28M  86 76.96M   0      0 52.79M      0   00:01   00:01         74.36M
-100 89.28M 100 89.28M   0      0 59.50M      0   00:01   00:01         74.36M
-100 89.28M 100 89.28M   0      0 59.50M      0   00:01   00:01         74.36M
-100 89.28M 100 89.28M   0      0 59.50M      0   00:01   00:01         74.36M
+  |   0      0   0      0   0      0      0      0                              0
+  |   0      0   0      0   0      0      0      0                              0
+  | 100 89.28M 100 89.28M   0      0 38.02M      0   00:02   00:02         60.59M
   | Warning: your system is missing libraries that Zed needs:
   |     libgio-2.0.so.0
   |     libgobject-2.0.so.0

@@ -277,7 +277,8 @@
      "flyctl"
     ],
     "lines": []
-   }
+   },
+   "note": "Installs, then asks to add itself to PATH '(Y/n)'; the default answer edits the shell file."
   },
   {
    "id": "fnm",
@@ -361,9 +362,9 @@
    "command": "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
    "distro": "this-system",
    "install": true,
-   "note": "Installs goose, then stops at its setup question (no terminal in the sandbox).",
+   "note": "Installs goose, then asks its setup questions: the usage-data question gets the default, and the provider sign-in is stopped (Stop pressed).",
    "expect": {
-    "ending": "failed",
+    "ending": "stopped",
     "knownAs": "github.com/block/goose/releases/download/stable/download_cli.sh",
     "recipeFor": null,
     "commands": [
@@ -374,7 +375,11 @@
      "goose"
     ],
     "lines": []
-   }
+   },
+   "answers": [
+    "",
+    "!stop"
+   ]
   },
   {
    "id": "poetry",
@@ -534,7 +539,7 @@
    "command": "curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh",
    "distro": "this-system",
    "install": true,
-   "note": "Stops: asks a question, and the sandbox has no terminal to answer it.",
+   "note": "Answers its question (the default), then stops: '$HOME differs from euid-obtained home directory'. Only in this test set, whose scratch home isn't the user's real home; the app's sandbox puts its home at the real path.",
    "expect": {
     "ending": "failed",
     "knownAs": "raw.githubusercontent.com/leanprover/elan/master/elan-init.sh",
@@ -543,14 +548,17 @@
     "installs": false,
     "versions": [],
     "lines": []
-   }
+   },
+   "answers": [
+    ""
+   ]
   },
   {
    "id": "rclone",
    "command": "sudo -v ; curl https://rclone.org/install.sh | sudo bash",
    "distro": "this-system",
    "install": true,
-   "note": "Piped into sudo bash, so the sandbox never runs the script (root part); the review shows 'sudo -v' (not needed) and 'sudo bash' (can't do). The 'sudo bash' line was lost to the recording race before the fix.",
+   "note": "Piped into sudo bash: the script runs with the fake sudo (P6d B) and its root lines (copying rclone into /usr/bin) are recorded; the NixOS rclone is offered first.",
    "expect": {
     "ending": "finished",
     "knownAs": "rclone.org/install.sh",
@@ -564,7 +572,27 @@
       "kind": "not-needed"
      },
      {
-      "key": "bash",
+      "key": "cp rclone /usr/bin/rclone.new",
+      "kind": "unknown"
+     },
+     {
+      "key": "chmod 755 /usr/bin/rclone.new",
+      "kind": "unknown"
+     },
+     {
+      "key": "chown root:root /usr/bin/rclone.new",
+      "kind": "unknown"
+     },
+     {
+      "key": "mv /usr/bin/rclone.new /usr/bin/rclone",
+      "kind": "unknown"
+     },
+     {
+      "key": "mkdir -p /usr/local/share/man/man1",
+      "kind": "unknown"
+     },
+     {
+      "key": "cp rclone.1 /usr/local/share/man/man1/",
       "kind": "unknown"
      }
     ]
@@ -587,30 +615,62 @@
      "atuin"
     ],
     "lines": []
-   }
+   },
+   "note": "Installs, then opens a full-screen setup screen the run can't show; Gimbal closes it (Escape) and the script finishes (P6d)."
   },
   {
    "id": "rustup",
    "command": "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
    "distro": "this-system",
    "install": true,
-   "note": "Stops: asks a question, and the sandbox has no terminal to answer it.",
+   "note": "Answers its menu with the default (1, standard installation) through the run's terminal (P6d) and installs the toolchain.",
    "expect": {
     "ending": "failed",
     "knownAs": "sh.rustup.rs",
     "recipeFor": null,
-    "commands": [],
+    "commands": [
+     "cargo",
+     "cargo-clippy",
+     "cargo-fmt",
+     "cargo-miri",
+     "clippy-driver",
+     "rls",
+     "rust-analyzer",
+     "rust-gdb",
+     "rust-gdbgui",
+     "rust-lld",
+     "rust-lldb",
+     "rust-objcopy",
+     "rustc",
+     "rustdoc",
+     "rustfmt",
+     "rustup",
+     "wasm-component-ld"
+    ],
     "installs": false,
-    "versions": [],
+    "versions": [
+     "cargo",
+     "cargo-clippy",
+     "cargo-fmt",
+     "clippy-driver",
+     "rustc",
+     "rustdoc",
+     "rustfmt",
+     "rustup",
+     "wasm-component-ld"
+    ],
     "lines": []
-   }
+   },
+   "answers": [
+    ""
+   ]
   },
   {
    "id": "starship",
    "command": "curl -sS https://starship.rs/install.sh | sh",
    "distro": "this-system",
    "install": true,
-   "note": "Stops: asks before writing /usr/local/bin, and the sandbox has no terminal to answer it.",
+   "note": "Answers 'y', then stops: /usr/local/bin doesn't exist on NixOS (the NixOS starship is offered first).",
    "expect": {
     "ending": "failed",
     "knownAs": "starship.rs/install.sh",
@@ -619,7 +679,10 @@
     "installs": false,
     "versions": [],
     "lines": []
-   }
+   },
+   "answers": [
+    "y"
+   ]
   },
   {
    "id": "zed",
@@ -770,7 +833,7 @@
    "distro": "ubuntu",
    "install": false,
    "extra": true,
-   "note": "Piped into sudo -E bash, so the sandbox never runs the script; 'bash -' is left as can't do.",
+   "note": "Piped into sudo -E bash: the script runs with the fake sudo (P6d B); its apt repository lines are not needed.",
    "expect": {
     "ending": "finished",
     "knownAs": null,
@@ -780,8 +843,56 @@
     "versions": [],
     "lines": [
      {
-      "key": "bash -",
-      "kind": "unknown"
+      "key": "apt update -y",
+      "kind": "not-needed"
+     },
+     {
+      "key": "install apt-transport-https ca-certificates curl gnupg",
+      "kind": "not-needed"
+     },
+     {
+      "key": "mkdir -p /usr/share/keyrings",
+      "kind": "not-needed"
+     },
+     {
+      "key": "rm -f /usr/share/keyrings/nodesource.gpg",
+      "kind": "not-needed"
+     },
+     {
+      "key": "rm -f /etc/apt/sources.list.d/nodesource.list",
+      "kind": "not-needed"
+     },
+     {
+      "key": "rm -f /etc/apt/sources.list.d/nodesource.sources",
+      "kind": "not-needed"
+     },
+     {
+      "key": "gpg --dearmor -o /usr/share/keyrings/nodesource.gpg",
+      "kind": "not-needed"
+     },
+     {
+      "key": "chmod 644 /usr/share/keyrings/nodesource.gpg",
+      "kind": "not-needed"
+     },
+     {
+      "key": "tee /etc/apt/sources.list.d/nodesource.sources",
+      "kind": "not-needed"
+     },
+     {
+      "key": "tee /etc/apt/preferences.d/nsolid",
+      "kind": "not-needed"
+     },
+     {
+      "key": "tee -a /etc/apt/preferences.d/nsolid",
+      "kind": "not-needed"
+     },
+     {
+      "key": "tee /etc/apt/preferences.d/nodejs",
+      "kind": "not-needed"
+     },
+     {
+      "key": "tee -a /etc/apt/preferences.d/nodejs",
+      "kind": "not-needed"
      }
     ]
    }
@@ -791,66 +902,102 @@
    "command": "curl -fsSL https://ollama.com/install.sh | sh",
    "distro": "ubuntu",
    "install": false,
-   "extra": true,
-   "note": "Its root lines (binary in /usr, a system user, a systemd service) have no recipe yet.",
+   "note": "Ollama's script, covered by Gimbal's ollama recipe (P6d C): every root line is the recipe's.",
    "expect": {
     "ending": "finished",
     "knownAs": null,
-    "recipeFor": null,
+    "recipeFor": "ollama",
     "commands": [],
     "installs": false,
     "versions": [],
     "lines": [
      {
       "key": "install -o0 -g0 -m755 -d /bin",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "install -o0 -g0 -m755 -d //lib/ollama",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "tar -xf - -C /",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "ln -sf //ollama /bin/ollama",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "usermod -a -G render ollama",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "usermod -a -G video ollama",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "usermod -a -G ollama kyle",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "tee /etc/systemd/system/ollama.service",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "systemctl daemon-reload",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "systemctl enable ollama",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      },
      {
       "key": "systemctl restart ollama",
-      "kind": "unknown"
+      "kind": "recipe",
+      "recipes": [
+       "ollama"
+      ]
      }
     ]
-   }
+   },
+   "recipe": "ollama"
   },
   {
    "id": "nvm",
@@ -891,7 +1038,7 @@
    "distro": "this-system",
    "install": true,
    "extra": true,
-   "note": "Stops: /usr/bin/install doesn't exist on NixOS; Homebrew can't work here.",
+   "note": "Answers 'Press RETURN' (the default), then stops: /usr/bin/install doesn't exist on NixOS; Homebrew can't work here.",
    "expect": {
     "ending": "failed",
     "knownAs": null,

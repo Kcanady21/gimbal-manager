@@ -1,6 +1,7 @@
 {
  "id": "opencode",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -23,7 +24,7 @@
     "url": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz"
    },
    {
-    "to": "/tmp/opencode_install_4/opencode-linux-x64.tar.gz",
+    "to": "/tmp/opencode_install_5/opencode-linux-x64.tar.gz",
     "url": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz"
    }
   ],
@@ -35,12 +36,6 @@
   "knownAs": "opencode.ai/install",
   "lines": [],
   "lookedFor": [
-   "The processor and kernel (uname)",
-   "Which Linux this is (/etc/alpine-release)",
-   "Whether ldd is installed",
-   "The C library version (ldd)",
-   "The processor (/proc/cpuinfo)",
-   "Whether opencode is installed",
    "Whether ~/.bashrc exists",
    "Whether ~/.bash_profile exists",
    "Whether ~/.profile exists",
@@ -51,7 +46,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 2.360681628,
+  "seconds": 25.510252655,
   "shell": []
  },
  "error": "",
@@ -62,5 +57,5 @@
    "first": "1.19.6"
   }
  ],
- "seconds": 2.4
+ "seconds": 25.6
 }

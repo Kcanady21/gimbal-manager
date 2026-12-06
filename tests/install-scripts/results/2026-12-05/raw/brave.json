@@ -1,6 +1,7 @@
 {
  "id": "brave",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [],
   "distro": "ubuntu",
@@ -79,10 +80,10 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.464115685,
+  "seconds": 0.41477516,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 0.5
+ "seconds": 0.4
 }

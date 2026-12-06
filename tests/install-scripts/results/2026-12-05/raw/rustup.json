@@ -1,8 +1,123 @@
 {
  "id": "rustup",
  "result": {
+  "answers": [
+   {
+    "answer": "the default",
+    "question": ">"
+   }
+  ],
   "code": 1,
-  "commands": [],
+  "commands": [
+   {
+    "name": "cargo",
+    "path": ".cargo/bin/cargo"
+   },
+   {
+    "name": "cargo-clippy",
+    "path": ".cargo/bin/cargo-clippy"
+   },
+   {
+    "name": "cargo-fmt",
+    "path": ".cargo/bin/cargo-fmt"
+   },
+   {
+    "name": "cargo-miri",
+    "path": ".cargo/bin/cargo-miri"
+   },
+   {
+    "name": "clippy-driver",
+    "path": ".cargo/bin/clippy-driver"
+   },
+   {
+    "name": "rls",
+    "path": ".cargo/bin/rls"
+   },
+   {
+    "name": "rust-analyzer",
+    "path": ".cargo/bin/rust-analyzer"
+   },
+   {
+    "name": "rust-gdb",
+    "path": ".cargo/bin/rust-gdb"
+   },
+   {
+    "name": "rust-gdbgui",
+    "path": ".cargo/bin/rust-gdbgui"
+   },
+   {
+    "name": "rust-lldb",
+    "path": ".cargo/bin/rust-lldb"
+   },
+   {
+    "name": "rustc",
+    "path": ".cargo/bin/rustc"
+   },
+   {
+    "name": "rustdoc",
+    "path": ".cargo/bin/rustdoc"
+   },
+   {
+    "name": "rustfmt",
+    "path": ".cargo/bin/rustfmt"
+   },
+   {
+    "name": "rustup",
+    "path": ".cargo/bin/rustup"
+   },
+   {
+    "name": "cargo",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo"
+   },
+   {
+    "name": "cargo-clippy",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo-clippy"
+   },
+   {
+    "name": "cargo-fmt",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo-fmt"
+   },
+   {
+    "name": "clippy-driver",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/clippy-driver"
+   },
+   {
+    "name": "rust-gdb",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rust-gdb"
+   },
+   {
+    "name": "rust-gdbgui",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rust-gdbgui"
+   },
+   {
+    "name": "rust-lldb",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rust-lldb"
+   },
+   {
+    "name": "rustc",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc"
+   },
+   {
+    "name": "rustdoc",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustdoc"
+   },
+   {
+    "name": "rustfmt",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustfmt"
+   },
+   {
+    "name": "rust-lld",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+   },
+   {
+    "name": "rust-objcopy",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-objcopy"
+   },
+   {
+    "name": "wasm-component-ld",
+    "path": ".rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/wasm-component-ld"
+   }
+  ],
   "distro": "this-system",
   "downloads": [
    {
@@ -10,14 +125,14 @@
     "url": "https://sh.rustup.rs"
    },
    {
-    "to": "/tmp/tmp.xLXjSFmfZ2/rustup-init",
+    "to": "/tmp/tmp.84mrs5UyAA/rustup-init",
     "url": "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init"
    }
   ],
   "ending": "failed",
   "installed": {
-   "files": 0,
-   "id": "sh-rustup-rs"
+   "files": 66117,
+   "id": "cargo"
   },
   "knownAs": "sh.rustup.rs",
   "lines": [],
@@ -30,10 +145,153 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.973611037,
-  "shell": []
+  "seconds": 17.235680149,
+  "shell": [
+   {
+    "file": ".profile",
+    "lines": [
+     ". \"$HOME/.cargo/env\""
+    ]
+   }
+  ]
  },
  "error": "",
- "versions": [],
- "seconds": 1.0
+ "versions": [
+  {
+   "name": "cargo",
+   "exit": 0,
+   "first": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
+  },
+  {
+   "name": "cargo-clippy",
+   "exit": 0,
+   "first": "clippy 0.1.100 (20ddd01716 2026-11-25)"
+  },
+  {
+   "name": "cargo-fmt",
+   "exit": 0,
+   "first": "rustfmt 1.11.0-stable (20ddd01716 2026-11-25)"
+  },
+  {
+   "name": "cargo-miri",
+   "exit": 1,
+   "first": "error: the 'miri' component which provides the command 'cargo-miri' is not available for the 'stable-x86_64-unknown-linux-gnu' toolchain"
+  },
+  {
+   "name": "clippy-driver",
+   "exit": 0,
+   "first": "clippy 0.1.100 (20ddd01716 2026-11-25)"
+  },
+  {
+   "name": "rls",
+   "exit": 1,
+   "first": "error: component rls should be in the manifest"
+  },
+  {
+   "name": "rust-analyzer",
+   "exit": 1,
+   "first": "error: Unknown binary 'rust-analyzer' in official toolchain 'stable-x86_64-unknown-linux-gnu'."
+  },
+  {
+   "name": "rust-gdb",
+   "exit": 127,
+   "first": "/home/kyle/p6c4-runs/rustup/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rust-gdb: line 39: exec: gdb: not found"
+  },
+  {
+   "name": "rust-gdbgui",
+   "exit": 127,
+   "first": "/home/kyle/p6c4-runs/rustup/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rust-gdbgui: line 63: exec: gdbgui: not found"
+  },
+  {
+   "name": "rust-lldb",
+   "exit": 1,
+   "first": "lldb not found! Please install it."
+  },
+  {
+   "name": "rustc",
+   "exit": 0,
+   "first": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+  },
+  {
+   "name": "rustdoc",
+   "exit": 0,
+   "first": "rustdoc 1.100.1 (20ddd0171 2026-11-25)"
+  },
+  {
+   "name": "rustfmt",
+   "exit": 0,
+   "first": "rustfmt 1.11.0-stable (20ddd01716 2026-11-25)"
+  },
+  {
+   "name": "rustup",
+   "exit": 0,
+   "first": "rustup 1.29.3 (edbc831ce 2026-11-02)"
+  },
+  {
+   "name": "cargo",
+   "exit": 0,
+   "first": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
+  },
+  {
+   "name": "cargo-clippy",
+   "exit": 0,
+   "first": "clippy 0.1.100 (20ddd01716 2026-11-25)"
+  },
+  {
+   "name": "cargo-fmt",
+   "exit": 0,
+   "first": "rustfmt 1.11.0-stable (20ddd01716 2026-11-25)"
+  },
+  {
+   "name": "clippy-driver",
+   "exit": 0,
+   "first": "clippy 0.1.100 (20ddd01716 2026-11-25)"
+  },
+  {
+   "name": "rust-gdb",
+   "exit": 127,
+   "first": "/home/kyle/p6c4-runs/rustup/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rust-gdb: line 39: exec: gdb: not found"
+  },
+  {
+   "name": "rust-gdbgui",
+   "exit": 127,
+   "first": "/home/kyle/p6c4-runs/rustup/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rust-gdbgui: line 63: exec: gdbgui: not found"
+  },
+  {
+   "name": "rust-lldb",
+   "exit": 1,
+   "first": "lldb not found! Please install it."
+  },
+  {
+   "name": "rustc",
+   "exit": 0,
+   "first": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+  },
+  {
+   "name": "rustdoc",
+   "exit": 0,
+   "first": "rustdoc 1.100.1 (20ddd0171 2026-11-25)"
+  },
+  {
+   "name": "rustfmt",
+   "exit": 0,
+   "first": "rustfmt 1.11.0-stable (20ddd01716 2026-11-25)"
+  },
+  {
+   "name": "rust-lld",
+   "exit": 1,
+   "first": "lld is a generic driver."
+  },
+  {
+   "name": "rust-objcopy",
+   "exit": 127,
+   "first": "/home/kyle/p6c4-runs/rustup/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-objcopy: error while loading shared libraries: libLLVM.so.23.1-rust-1."
+  },
+  {
+   "name": "wasm-component-ld",
+   "exit": 0,
+   "first": "wasm-component-ld 0.5.30"
+  }
+ ],
+ "seconds": 19.3
 }

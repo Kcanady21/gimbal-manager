@@ -2,12 +2,7 @@
   | Checking availability of curl... OK!
   | Checking availability of unzip... OK!
   | Downloading https://github.com/Schniz/fnm/releases/latest/download/fnm-linux.zip...
-  | 
-#=#=#                                                                          
-##O#-#                                                                         
-#                                                                          1.7%
-####################################################################      95.5%
-######################################################################## 100.0%
+  | ######################################################################## 100.0%
   | Installing for Bash. Appending the following to /home/kyle/p6c4-runs/fnm/home/.bashrc:
   | 
   | # fnm

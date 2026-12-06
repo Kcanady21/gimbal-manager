@@ -1,6 +1,7 @@
 {
  "id": "nodesource",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [],
   "distro": "ubuntu",
@@ -8,28 +9,134 @@
    {
     "to": "passed on",
     "url": "https://deb.nodesource.com/setup_22.x"
+   },
+   {
+    "to": "passed on",
+    "url": "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
    }
   ],
   "ending": "finished",
   "knownAs": null,
   "lines": [
    {
-    "key": "bash -",
-    "line": "sudo -E bash -",
+    "key": "apt update -y",
+    "line": "apt update -y",
     "verdict": {
-     "kind": "unknown"
+     "kind": "not-needed",
+     "why": "package-list refresh: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "install apt-transport-https ca-certificates curl gnupg",
+    "line": "apt install -y apt-transport-https ca-certificates curl gnupg",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "base tools Gimbal OS already has"
+    }
+   },
+   {
+    "key": "mkdir -p /usr/share/keyrings",
+    "line": "mkdir -p /usr/share/keyrings",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "rm -f /usr/share/keyrings/nodesource.gpg",
+    "line": "rm -f /usr/share/keyrings/nodesource.gpg",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "rm -f /etc/apt/sources.list.d/nodesource.list",
+    "line": "rm -f /etc/apt/sources.list.d/nodesource.list",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "rm -f /etc/apt/sources.list.d/nodesource.sources",
+    "line": "rm -f /etc/apt/sources.list.d/nodesource.sources",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "gpg --dearmor -o /usr/share/keyrings/nodesource.gpg",
+    "line": "gpg --dearmor -o /usr/share/keyrings/nodesource.gpg",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "chmod 644 /usr/share/keyrings/nodesource.gpg",
+    "line": "chmod 644 /usr/share/keyrings/nodesource.gpg",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "tee /etc/apt/sources.list.d/nodesource.sources",
+    "line": "tee /etc/apt/sources.list.d/nodesource.sources",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "tee /etc/apt/preferences.d/nsolid",
+    "line": "tee /etc/apt/preferences.d/nsolid",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "tee -a /etc/apt/preferences.d/nsolid",
+    "line": "tee -a /etc/apt/preferences.d/nsolid",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "tee /etc/apt/preferences.d/nodejs",
+    "line": "tee /etc/apt/preferences.d/nodejs",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
+    }
+   },
+   {
+    "key": "tee -a /etc/apt/preferences.d/nodejs",
+    "line": "tee -a /etc/apt/preferences.d/nodejs",
+    "verdict": {
+     "kind": "not-needed",
+     "why": "package repository setup: Gimbal OS doesn't use apt"
     }
    }
   ],
-  "lookedFor": [],
+  "lookedFor": [
+   "Which Linux this is (/etc/debian_version)",
+   "Whether /usr/share/keyrings/nodesource.gpg exists",
+   "Whether /etc/apt/sources.list.d/nodesource.list exists",
+   "Whether /etc/apt/sources.list.d/nodesource.sources exists"
+  ],
   "menuEntries": [],
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.105230449,
+  "seconds": 0.317634869,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 0.1
+ "seconds": 0.3
 }

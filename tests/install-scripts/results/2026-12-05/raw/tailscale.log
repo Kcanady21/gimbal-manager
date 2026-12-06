@@ -1,4 +1,6 @@
   | Installing Tailscale for ubuntu noble, using method apt
+  | # Tailscale packages for ubuntu noble
+  | deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu noble main
   | Installation complete! Log in to start using Tailscale by running:
   | 
   | sudo tailscale up

@@ -1,7 +1,165 @@
   |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
   |                                  Dload  Upload  Total   Spent   Left   Speed
+  | 100   4734 100   4734   0      0   9650      0                              0
+  | Archive:  rclone-current-linux-amd64.zip
+  |    creating: tmp_unzip_dir_for_rclone/rclone-v1.76.0-linux-amd64/
+  |   inflating: tmp_unzip_dir_for_rclone/rclone-v1.76.0-linux-amd64/README.txt  [text]
+  |   inflating: tmp_unzip_dir_for_rclone/rclone-v1.76.0-linux-amd64/rclone.1  [text]
+  |   inflating: tmp_unzip_dir_for_rclone/rclone-v1.76.0-linux-amd64/rclone  [binary]
+  |   inflating: tmp_unzip_dir_for_rclone/rclone-v1.76.0-linux-amd64/git-log.txt  [text]
+  |   inflating: tmp_unzip_dir_for_rclone/rclone-v1.76.0-linux-amd64/README.html  [text]
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: no MANDB_MAP directives in /nix/store/x2wp08r224rkxjpv6nqrj6l76v9r099d-man-db-2.13.1/etc/man_db.conf, using your manpath
+  | Processing manual pages under /nix/store/pf8mjkljzm75rwz1ypwj7nzzma989764-dpkg-1.23.7/share/man...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /nix/store/pf8mjkljzm75rwz1ypwj7nzzma989764-dpkg-1.23.7/share/man/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /nix/store/pf8mjkljzm75rwz1ypwj7nzzma989764-dpkg-1.23.7/share/man/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /nix/store/pf8mjkljzm75rwz1ypwj7nzzma989764-dpkg-1.23.7/share/man/cat7
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /nix/store/pf8mjkljzm75rwz1ypwj7nzzma989764-dpkg-1.23.7/share/man/cat8
+  | Processing manual pages under /nix/store/c1ppya716z9d1kmc4a5m9s4dz0whqzzx-squashfs-tools-4.7.5/share/man...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /nix/store/c1ppya716z9d1kmc4a5m9s4dz0whqzzx-squashfs-tools-4.7.5/share/man/cat1
+  | Processing manual pages under /nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/share/man...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/share/man/cat1
+  | Processing manual pages under /nix/store/fd3vmv0y5rizw82kk97bamnszdxwxmld-libsecret-0.21.8.2/share/man...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /nix/store/fd3vmv0y5rizw82kk97bamnszdxwxmld-libsecret-0.21.8.2/share/man/cat1
+  | Processing manual pages under /etc/profiles/per-user/kyle/share/man...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /etc/profiles/per-user/kyle/share/man/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /etc/profiles/per-user/kyle/share/man/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /etc/profiles/per-user/kyle/share/man/cat8
+  | Processing manual pages under /etc/profiles/per-user/kyle/share/man/it...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /etc/profiles/per-user/kyle/share/man/it/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /etc/profiles/per-user/kyle/share/man/it/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /etc/profiles/per-user/kyle/share/man/it/cat8
+  | Processing manual pages under /run/current-system/sw/share/man...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cat2
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cat4
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cat7
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/da...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/da/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/da/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/da/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/de...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/de/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/de/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/de/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/de/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/fr...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/fr/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/fr/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/fr/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/fr/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/fr.ISO8859-1...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/fr.ISO8859-1/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/fr.UTF-8...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/fr.UTF-8/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/it...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/it/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/it/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/it/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/it/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/it.ISO8859-1...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/it.ISO8859-1/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/it.UTF-8...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/it.UTF-8/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/ja...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ja/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ja/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ja/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/ko...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ko/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ko/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ko/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/pl...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pl/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pl/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pl/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pl/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/pl.ISO8859-2...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pl.ISO8859-2/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/pl.UTF-8...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pl.UTF-8/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/pt_BR...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pt_BR/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pt_BR/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pt_BR/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/pt_BR/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/ro...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ro/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ro/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ro/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ro/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/ru.KOI8-R...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ru.KOI8-R/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/ru.UTF-8...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ru.UTF-8/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/sv...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/sv/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/sv/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/sv/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/sv/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/sv.ISO8859-1...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/sv.ISO8859-1/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/sv.UTF-8...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/sv.UTF-8/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/tr...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/tr/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/tr/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/tr/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/uk...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/uk/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/uk/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/uk/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/uk/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/zh_CN...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/zh_CN/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/zh_CN/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/zh_CN/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/zh_CN/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/ar...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ar/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/cs...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cs/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cs/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/cs/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/da.ISO8859-1...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/da.ISO8859-1/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/da.UTF-8...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/da.UTF-8/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/de.ISO8859-1...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/de.ISO8859-1/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/de.UTF-8...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/de.UTF-8/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/fi...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/fi/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/hu...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/hu/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/hu/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/hu/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/id...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/id/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/id/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/ru...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ru/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ru/cat3
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ru/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/ru/cat8
+  | Processing manual pages under /run/current-system/sw/share/man/sr...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/sr/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/tr.ISO8859-9...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/tr.ISO8859-9/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/tr.UTF-8...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/tr.UTF-8/cat1
+  | Processing manual pages under /run/current-system/sw/share/man/zh_TW...
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/zh_TW/cat1
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/zh_TW/cat5
+  | /etc/profiles/per-user/kyle/bin/mandb: warning: cannot create catdir /run/current-system/sw/share/man/zh_TW/cat8
+  | 0 man subdirectories contained newer manual pages.
+  | 0 manual pages were added.
+  | 0 stray cats were added.
+  | 0 old database entries were purged.
   | 
-  0      0   0      0   0      0      0      0                              0
-100   4734 100   4734   0      0  10357      0                              0
-100   4734 100   4734   0      0  10356      0                              0
-100   4734 100   4734   0      0  10356      0                              0
+  |  has successfully installed.
+  | Now run "rclone config" for setup. Check https://rclone.org/docs/ for more details.
+  | 

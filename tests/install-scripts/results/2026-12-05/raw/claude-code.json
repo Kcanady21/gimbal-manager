@@ -1,6 +1,7 @@
 {
  "id": "claude-code",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -33,7 +34,7 @@
   ],
   "ending": "finished",
   "installed": {
-   "files": 4,
+   "files": 5,
    "id": "claude"
   },
   "knownAs": "claude.ai/install.sh",
@@ -55,7 +56,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 4.551529114,
+  "seconds": 4.690514085,
   "shell": []
  },
  "error": "",
@@ -66,5 +67,5 @@
    "first": "2.1.337 (Claude Code)"
   }
  ],
- "seconds": 4.6
+ "seconds": 4.7
 }

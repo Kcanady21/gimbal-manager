@@ -18,7 +18,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, fa
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), and
                     src/bin/gimbal-client (`gimbal update|apply`, the nightly prepare, P5e); sandbox.rs runs
-                    install commands in bubblewrap as the user (examples/gm-sandbox);
+                    install commands in bubblewrap as the user, under a terminal of their own so
+                    their questions are answered in the run dialog, with `| sudo bash` scripts run
+                    as a fake root that records (P6d; examples/gm-sandbox);
                     assistant.rs: keyring, nixpkgs lookup, the request (examples/gm-assistant)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS

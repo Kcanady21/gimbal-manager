@@ -1,6 +1,7 @@
 {
  "id": "oh-my-posh",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -44,7 +45,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 3.614489053,
+  "seconds": 4.974366022,
   "shell": []
  },
  "error": "",
@@ -55,5 +56,5 @@
    "first": "33.4.2"
   }
  ],
- "seconds": 3.6
+ "seconds": 5.0
 }

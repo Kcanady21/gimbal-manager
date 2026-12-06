@@ -29,6 +29,10 @@ def run_one(script, gm, out):
         cmd += ["--distro", "ubuntu"]
     if script.get("install"):
         cmd += ["--install"]
+    # Answers to the installer's questions, in order; any question left
+    # gets the default (Enter alone) (P6d A7).
+    for a in script.get("answers", []):
+        cmd += ["--answer", a]
     cmd.append(script["command"])
     env = dict(os.environ, GM_SANDBOX_ROOT=root)
     record = {"id": script["id"], "result": None, "error": "", "versions": []}

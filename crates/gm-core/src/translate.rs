@@ -197,7 +197,7 @@ fn covers(entry: &str, words: &[String]) -> bool {
         .all(|needle| words.iter().any(|w| w.contains(needle)))
 }
 
-fn judge(line: &str, index: &Index) -> Verdict {
+fn judge(line: &str, index: &Index, own: Option<&str>) -> Verdict {
     let w = words(line);
     let recipes: Vec<(&String, &Recipe)> = index.recipes.iter().collect();
 
@@ -240,6 +240,12 @@ fn judge(line: &str, index: &Index) -> Verdict {
             return Verdict::Recipe((*id).clone());
         }
     }
+    // The recipe's own script: its general lines too (P6d, C3).
+    if let Some((id, r)) = own.and_then(|id| index.recipes.get_key_value(id))
+        && r.own_covers.iter().any(|c| covers(c, &w))
+    {
+        return Verdict::Recipe(id.clone());
+    }
     // Package-manager housekeeping and repository setup.
     if has_tool(&w, PACKAGE_TOOLS)
         && w.iter().any(|x| {
@@ -274,18 +280,24 @@ fn judge(line: &str, index: &Index) -> Verdict {
 }
 
 pub fn translate(lines: &[String], index: &Index) -> Translation {
-    translate_with(lines, index, &Choices::default())
+    translate_with(lines, index, &Choices::default(), None)
 }
 
 /// Like `translate`, with the user's saved choices (P6c3c) for lines
-/// nothing of Gimbal's covers. Gimbal's own recipes and packages always
-/// win (C3).
-pub fn translate_with(lines: &[String], index: &Index, choices: &Choices) -> Translation {
+/// nothing of Gimbal's covers (Gimbal's own recipes and packages always
+/// win, C3), and the recipe whose own script this is (`own`, the command's
+/// `Index::recipe_for_command`), whose `ownCovers` then count (P6d).
+pub fn translate_with(
+    lines: &[String],
+    index: &Index,
+    choices: &Choices,
+    own: Option<&str>,
+) -> Translation {
     Translation {
         lines: lines
             .iter()
             .map(|l| {
-                let v = match judge(l, index) {
+                let v = match judge(l, index, own) {
                     Verdict::Unknown => choices
                         .find(l)
                         .map_or(Verdict::Unknown, |c| Verdict::Saved(c.clone())),
@@ -339,6 +351,7 @@ pub fn report_json(report: &crate::sandbox::Report, t: &Translation) -> serde_js
         "lookedFor": report.looked_for,
         "missing": report.missing,
         "outside": report.outside,
+        "answers": report.answers.iter().map(|a| json!({ "question": a.question, "answer": a.shown() })).collect::<Vec<_>>(),
         "lines": lines,
     })
 }
@@ -522,6 +535,36 @@ mod tests {
     }
 
     #[test]
+    fn own_covers_count_only_in_the_recipes_own_script() {
+        let i = Index::parse(Some(
+            r#"{"version":1,"recipes":{
+              "ollama":{"name":"Ollama","links":["ollama.com/install.sh"],
+                "covers":["useradd ollama","systemctl ollama"],
+                "ownCovers":["install -d /bin","tar -C /","systemctl daemon-reload"]}}}"#,
+        ));
+        let lines: Vec<String> = [
+            "sudo install -o0 -g0 -m755 -d /bin",
+            "sudo tar -xf - -C /",
+            "sudo systemctl daemon-reload",
+            "sudo useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let own = i
+            .recipe_for_command("curl -fsSL https://ollama.com/install.sh | sh")
+            .map(|(id, _)| id);
+        assert_eq!(own, Some("ollama"));
+        let t = translate_with(&lines, &i, &Choices::default(), own);
+        assert_eq!(t.unknown().len(), 0);
+        assert_eq!(t.recipes(), ["ollama"]);
+        // Another script: only the ordinary covers.
+        let t = translate(&lines, &i);
+        assert_eq!(t.unknown().len(), 3);
+        assert_eq!(t.lines[3].1, Verdict::Recipe("ollama".into()));
+    }
+
+    #[test]
     fn a_saved_choice_settles_only_what_gimbal_doesnt() {
         use crate::choices::{Choice, Choices, Kind, Pick};
         let i = index();
@@ -552,7 +595,7 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let t = translate_with(&lines, &i, &c);
+        let t = translate_with(&lines, &i, &c, None);
         assert!(matches!(&t.lines[0].1, Verdict::Saved(ch) if ch.picks[0].value == "vendor"));
         assert_eq!(t.lines[1].1, Verdict::Recipe("tailscale".into()));
         assert_eq!(t.lines[2].1, Verdict::Unknown);
@@ -583,6 +626,7 @@ mod tests {
             system_lines: DOCKER[6..8].iter().map(|s| s.to_string()).collect(),
             missing: vec![],
             outside: vec![],
+            answers: vec![],
         };
         let t = translate(&report.system_lines, &index());
         let v = report_json(&report, &t);

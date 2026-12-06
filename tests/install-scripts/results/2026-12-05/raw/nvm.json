@@ -1,6 +1,7 @@
 {
  "id": "nvm",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [],
   "distro": "this-system",
@@ -42,10 +43,10 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.0097417,
+  "seconds": 1.096309043,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 1.0
+ "seconds": 1.1
 }

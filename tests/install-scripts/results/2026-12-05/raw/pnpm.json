@@ -1,6 +1,7 @@
 {
  "id": "pnpm",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -21,23 +22,23 @@
    },
    {
     "name": "get-pnpm.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/get-pnpm/bin/get-pnpm.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/2d09332054de2c9ea7d1c6d84eea40e33af336dc7e472bc7706708f44ec87bd4/node_modules/pnpm/dist/node_modules/get-pnpm/bin/get-pnpm.js"
    },
    {
     "name": "node-gyp.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/node-gyp/bin/node-gyp.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/2d09332054de2c9ea7d1c6d84eea40e33af336dc7e472bc7706708f44ec87bd4/node_modules/pnpm/dist/node_modules/node-gyp/bin/node-gyp.js"
    },
    {
     "name": "nopt.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/nopt/bin/nopt.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/2d09332054de2c9ea7d1c6d84eea40e33af336dc7e472bc7706708f44ec87bd4/node_modules/pnpm/dist/node_modules/nopt/bin/nopt.js"
    },
    {
     "name": "semver.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/semver/bin/semver.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/2d09332054de2c9ea7d1c6d84eea40e33af336dc7e472bc7706708f44ec87bd4/node_modules/pnpm/dist/node_modules/semver/bin/semver.js"
    },
    {
     "name": "which.js",
-    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/ec741e0883a87741e92b058807b098c1beb0b44ec0e5142efe3d63ff4b79fa18/node_modules/pnpm/dist/node_modules/which/bin/which.js"
+    "path": ".local/share/pnpm/store/v11/links/@/pnpm/directory/2d09332054de2c9ea7d1c6d84eea40e33af336dc7e472bc7706708f44ec87bd4/node_modules/pnpm/dist/node_modules/which/bin/which.js"
    }
   ],
   "distro": "this-system",
@@ -47,23 +48,23 @@
     "url": "https://get.pnpm.io/install.sh"
    },
    {
-    "to": "/tmp/tmp.zNDJLXRWKR",
+    "to": "/tmp/tmp.WjDJxwbCpz",
     "url": "https://registry.npmjs.org/pnpm"
    },
    {
-    "to": "/tmp/tmp.4CdFSqEmtu",
+    "to": "/tmp/tmp.sEISPOj0Xp",
     "url": "https://registry.npmjs.org/@pnpm/exe.linux-x64/12.26.0"
    },
    {
-    "to": "/tmp/tmp.7HMtz6sb4T",
+    "to": "/tmp/tmp.HwyrS0XtTU",
     "url": "https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.26.0.tgz"
    },
    {
-    "to": "/tmp/tmp.aUvMCXma5z",
+    "to": "/tmp/tmp.IiXsjlpXFg",
     "url": "https://registry.npmjs.org/pnpm/12.26.0"
    },
    {
-    "to": "/tmp/tmp.4iz8Hi7nVo",
+    "to": "/tmp/tmp.XoPDQne1o0",
     "url": "https://registry.npmjs.org/pnpm/-/pnpm-12.26.0.tgz"
    }
   ],
@@ -110,7 +111,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 2.819986476,
+  "seconds": 2.611736572,
   "shell": [
    {
     "file": ".bashrc",
@@ -174,5 +175,5 @@
    "first": "env: \u2018node\u2019: No such file or directory"
   }
  ],
- "seconds": 2.8
+ "seconds": 2.6
 }

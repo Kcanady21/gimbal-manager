@@ -5,6 +5,10 @@
 //! gm-sandbox [--distro ubuntu] [--install] [--json] COMMAND
 //!   --json prints the run and each line's verdict as one JSON object on
 //!   standard output (P6c4); the script's own output goes to standard error.
+//! gm-sandbox --answer TEXT ... COMMAND
+//!   answers the installer's questions in order (repeat it); a question with
+//!   no answer left gets the default (Enter alone) (P6d A7). The answer
+//!   `!stop` presses Stop instead (goose's sign-in question).
 //! gm-sandbox list
 //! gm-sandbox remove ID
 //! gm-sandbox choose LINE KIND=VALUE...   (save a choice, P6c3c; KIND is
@@ -138,6 +142,7 @@ fn main() -> ExitCode {
     let mut distro = Distro::ThisSystem;
     let mut install = false;
     let mut as_json = false;
+    let mut answers: std::collections::VecDeque<String> = Default::default();
     while let Some(a) = args.first().cloned() {
         match a.as_str() {
             "--distro" if args.len() > 1 => {
@@ -155,6 +160,10 @@ fn main() -> ExitCode {
                 as_json = true;
                 args.remove(0);
             }
+            "--answer" if args.len() > 1 => {
+                answers.push_back(args[1].clone());
+                args.drain(..2);
+            }
             _ => break,
         }
     }
@@ -171,7 +180,45 @@ fn main() -> ExitCode {
     };
     let ctx = glib::MainContext::default();
     let started = std::time::Instant::now();
-    let result = ctx.block_on(sb::run(&work, &places, Rc::default(), |l| {
+    let control: Rc<sb::Control> = Rc::default();
+    {
+        let c = Rc::downgrade(&control);
+        let answers = std::cell::RefCell::new(answers);
+        let last = std::cell::RefCell::new((String::new(), 0u32));
+        control.on_question(move |q| {
+            let (Some(q), Some(c)) = (q, c.upgrade()) else {
+                return;
+            };
+            // The same question again and again: it isn't taking the
+            // answer, so stop rather than wait for the time limit.
+            {
+                let mut last = last.borrow_mut();
+                if last.0 == q.text {
+                    last.1 += 1;
+                } else {
+                    *last = (q.text.clone(), 1);
+                }
+                if last.1 > 8 {
+                    eprintln!("  ? {} asked {} times: stopping", q.text, last.1);
+                    c.stop();
+                    return;
+                }
+            }
+            let reply = answers.borrow_mut().pop_front().unwrap_or_default();
+            if reply == "!stop" {
+                eprintln!("  ? {} -> Stop", q.text);
+                c.stop();
+                return;
+            }
+            eprintln!(
+                "  ? {} -> {:?}",
+                q.text,
+                if q.secret { "(secret)" } else { &reply }
+            );
+            c.answer(&reply);
+        });
+    }
+    let result = ctx.block_on(sb::run(&work, &places, control.clone(), |l| {
         if as_json {
             eprintln!("  | {l}")
         } else {
@@ -186,13 +233,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let r = sb::collect(&work, &places, ending, &output);
+    let mut r = sb::collect(&work, &places, ending, &output);
+    r.answers = control.answers();
     let index_path =
         std::env::var("GM_SANDBOX_INDEX").unwrap_or_else(|_| gm_core::nixindex::PATH.to_string());
     let index =
         gm_core::nixindex::Index::parse(std::fs::read_to_string(index_path).ok().as_deref());
     let choices = sb::read_choices(&places).unwrap_or_default();
-    let translation = gm_core::translate::translate_with(&r.system_lines, &index, &choices);
+    let own = index.recipe_for_command(command).map(|(id, _)| id);
+    let translation = gm_core::translate::translate_with(&r.system_lines, &index, &choices, own);
     if as_json {
         let mut v = gm_core::translate::report_json(&r, &translation);
         v["seconds"] = started.elapsed().as_secs_f64().into();

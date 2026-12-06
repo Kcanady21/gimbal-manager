@@ -10,7 +10,10 @@ Real scripts never run on Kyle's desktop: `run.sh` only drives the VM.
 - `scripts.json`: the set. Each script has the vendor's documented
   command, the Linux it's shown (`this-system`, or `ubuntu` where Gimbal's
   entry or recipe says so), whether to install it into a scratch home, and
-  its `expect` block.
+  its `expect` block. `answers` (P6d) are typed into the installer's
+  questions in order (`""` = the default, Enter; `"!stop"` presses Stop);
+  a question with none left gets the default. A script that `recipe`
+  names is covered by that Gimbal recipe (Ollama's).
 - `libraries.json`: Debian library names whose file doesn't follow Debian's
   naming (`files`), or that hold no library (`skip`).
 - `run.sh`: copies this repo to the VM, builds `gm-sandbox`, runs

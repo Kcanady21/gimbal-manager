@@ -1,6 +1,12 @@
 {
  "id": "starship",
  "result": {
+  "answers": [
+   {
+    "answer": "y",
+    "question": "? Install Starship latest to /usr/local/bin? [y/N]"
+   }
+  ],
   "code": 1,
   "commands": [],
   "distro": "this-system",
@@ -18,16 +24,17 @@
   "knownAs": "starship.rs/install.sh",
   "lines": [],
   "lookedFor": [
-   "The processor and kernel (uname)"
+   "The processor and kernel (uname)",
+   "Whether /usr/local/bin exists"
   ],
   "menuEntries": [],
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.53381316,
+  "seconds": 1.765436733,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 0.5
+ "seconds": 1.8
 }

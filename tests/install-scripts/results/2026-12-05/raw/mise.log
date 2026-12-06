@@ -1,21 +1,10 @@
   |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
   |                                  Dload  Upload  Total   Spent   Left   Speed
-  | 
-  0      0   0      0   0      0      0      0                              0
-100  18609 100  18609   0      0 129.4k      0                              0
-100  18609 100  18609   0      0 129.4k      0                              0
-100  18609 100  18609   0      0 129.4k      0                              0
+  | 100  18609 100  18609   0      0  62234      0                              0
   | mise: selected 2026.12.3 (minimum release age: 24h)
   | ldd: /bin/ls: No such file or directory
   | mise: installing mise...
-  | 
-                                                                           0.4%
-##                                                                         3.9%
-#################                                                         24.9%
-########################                                                  34.6%
-######################################                                    54.1%
-##############################################################            86.2%
-######################################################################## 100.0%
+  | ######################################################################## 100.0%
   | mise: installed successfully to /home/kyle/p6c4-runs/mise/home/.local/bin/mise
   | mise: run the following to activate mise in your shell:
   | echo "eval \"\$(/home/kyle/p6c4-runs/mise/home/.local/bin/mise activate bash)\"" >> ~/.bashrc

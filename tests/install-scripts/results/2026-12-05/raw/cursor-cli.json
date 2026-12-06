@@ -1,6 +1,7 @@
 {
  "id": "cursor-cli",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -40,7 +41,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 2.222222083,
+  "seconds": 2.03391362,
   "shell": []
  },
  "error": "",
@@ -56,5 +57,5 @@
    "first": "2026.12.04-3564be9"
   }
  ],
- "seconds": 2.4
+ "seconds": 2.2
 }

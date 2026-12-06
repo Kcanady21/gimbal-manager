@@ -1,6 +1,7 @@
 {
  "id": "uv",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -19,7 +20,7 @@
     "url": "https://astral.sh/uv/install.sh"
    },
    {
-    "to": "/tmp/tmp.95gAjaeUNi/input.tar.gz",
+    "to": "/tmp/tmp.43PWi1Czyg/input.tar.gz",
     "url": "https://releases.astral.sh/github/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz"
    }
   ],
@@ -41,7 +42,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.78879157,
+  "seconds": 1.009216913,
   "shell": []
  },
  "error": "",
@@ -57,5 +58,5 @@
    "first": "uvx 0.13.13 (x86_64-unknown-linux-gnu)"
   }
  ],
- "seconds": 0.8
+ "seconds": 1.0
 }

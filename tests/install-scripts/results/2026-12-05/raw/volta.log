@@ -1,18 +1,14 @@
   |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
   |                                  Dload  Upload  Total   Spent   Left   Speed
-  | 
-  0      0   0      0   0      0      0      0                              0
-100  10460   0  10460   0      0  41570      0                              0
-100  10460   0  10460   0      0  41568      0                              0
-100  10460   0  10460   0      0  41567      0                              0
-  | [1;32m  Installing[0m latest version of Volta (2.0.2)
-  | [1;32m    Checking[0m for existing Volta installation
-  | [1;32m    Fetching[0m archive for Linux, version 2.0.2
-  | 
-#=#=#                                                                          
-                                                                           0.6%
-##############                                                            20.7%
-######################################################################## 100.0%
-  | [1;32m    Creating[0m directory layout
-  | [1;32m  Extracting[0m Volta binaries and launchers
-  | [1;32m    Finished[0m installation. Updating user profile settings.
+  | 100  10460   0  10460   0      0  37048      0                              0
+  |   Installing latest version of Volta (2.0.2)
+  |     Checking for existing Volta installation
+  |     Fetching archive for Linux, version 2.0.2
+  | ######################################################################## 100.0%
+  |     Creating directory layout
+  |   Extracting Volta binaries and launchers
+  |     Finished installation. Updating user profile settings.
+  | Updating your Volta directory. This may take a few moments...
+  | warning:  We detected that you are using bash, however we couldn't find any bash profile scripts.
+  | If you run into problems running Volta, create ~/.bashrc and run `volta setup` again.
+  | success: Setup complete. Open a new terminal to start using Volta!

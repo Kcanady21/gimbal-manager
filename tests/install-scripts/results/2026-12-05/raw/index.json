@@ -38,6 +38,9 @@
    "test.docker.com"
   ],
   "mullvad-vpn": [],
+  "ollama": [
+   "ollama.com/install.sh"
+  ],
   "proton-vpn": [],
   "steam": [],
   "tailscale": [

@@ -1266,6 +1266,101 @@ fn with_ai_off_the_review_says_nothing_about_it() {
     form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
 
+// ---- Installer questions (P6d A) -----------------------------------------
+
+fn run_form(ui: &Ui) -> Rc<crate::sandbox_ui::RunForm> {
+    settle("the run", || ui.apps.run.borrow().is_some());
+    ui.apps.run.borrow().clone().unwrap()
+}
+
+/// Every label's text under a widget (labels, rows' titles and subtitles).
+fn shown_text(w: &gtk::Widget) -> String {
+    let mut all = Vec::new();
+    all_widgets(w, &mut all);
+    let mut out = String::new();
+    for w in all {
+        if let Some(l) = w.downcast_ref::<gtk::Label>() {
+            out.push_str(&l.label());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[gtk::test]
+fn a_yes_no_question_is_answered_in_the_run_dialog() {
+    let (ui, _, dir) = window_with_apps("question-yn", "no-device\n");
+    sandbox_fixture(&dir);
+    std::fs::write(
+        dir.join("sandbox-fixture/question"),
+        "Install demo to ~/.demo? [y/N] ",
+    )
+    .unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = run_form(&ui);
+    settle("the question", || form.question.is_visible());
+    assert!(
+        form.question_label
+            .label()
+            .contains("Install demo to ~/.demo? [y/N]")
+    );
+    assert!(form.yes.is_visible() && form.no.is_visible());
+    assert!(!WidgetExt::is_visible(&form.entry) && !form.send.is_visible());
+    assert_eq!(form.default.label().unwrap(), "Use the default (No)");
+    form.yes.emit_clicked();
+    assert!(!form.question.is_visible());
+    let review = review(&ui);
+    assert_eq!(review.report.answers.len(), 1);
+    assert_eq!(review.report.answers[0].answer, "y");
+    let text = shown_text(review.dialog.upcast_ref());
+    assert!(text.contains("Your answers to the installer"), "{text}");
+    assert!(text.contains("You answered: y"), "{text}");
+    assert_vanilla(&ui, "the review with an answer");
+    review.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn a_secret_answer_is_hidden_and_never_shown_again() {
+    let (ui, _, dir) = window_with_apps("question-secret", "no-device\n");
+    sandbox_fixture(&dir);
+    std::fs::write(
+        dir.join("sandbox-fixture/question"),
+        "Enter your API token: ",
+    )
+    .unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = run_form(&ui);
+    settle("the question", || form.question.is_visible());
+    assert!(form.password.is_visible() && !WidgetExt::is_visible(&form.entry));
+    assert!(!form.yes.is_visible());
+    form.password.set_text("s3cret-token");
+    form.send.emit_clicked();
+    assert_eq!(form.password.text(), "", "the field is emptied");
+    let review = review(&ui);
+    let a = &review.report.answers[0];
+    assert!(a.secret && a.answer.is_empty());
+    let text = shown_text(review.dialog.upcast_ref());
+    assert!(text.contains("an answer was typed (not shown)"), "{text}");
+    assert!(!text.contains("s3cret-token"), "{text}");
+    review.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn a_typed_answer_and_the_default() {
+    let (ui, _, dir) = window_with_apps("question-text", "no-device\n");
+    sandbox_fixture(&dir);
+    std::fs::write(dir.join("sandbox-fixture/question"), "Where should it go? ").unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = run_form(&ui);
+    settle("the question", || form.question.is_visible());
+    assert!(WidgetExt::is_visible(&form.entry) && form.send.is_visible());
+    assert_eq!(form.default.label().unwrap(), "Use the default");
+    form.default.emit_clicked();
+    let review = review(&ui);
+    assert_eq!(review.report.answers[0].shown(), "the default");
+    review.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
 // ---- Saved choices (P6c3c) ------------------------------------------------
 
 const DEMO_COMMAND: &str = "curl -fsSL https://demo.example/install.sh | bash";

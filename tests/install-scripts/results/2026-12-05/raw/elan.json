@@ -1,6 +1,7 @@
 {
  "id": "elan",
  "result": {
+  "answers": [],
   "code": 1,
   "commands": [],
   "distro": "this-system",
@@ -30,10 +31,10 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.577369976,
+  "seconds": 0.952551018,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 0.6
+ "seconds": 1.0
 }

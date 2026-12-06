@@ -99,6 +99,11 @@ pub struct Recipe {
     /// What the vendor's `.deb` lacks without the recipe (P5f, F2).
     #[serde(default, rename = "debNote")]
     pub deb_note: String,
+    /// Like `covers`, but only in the recipe's own install script (the
+    /// command is one of its links): lines too general to claim in other
+    /// scripts (P6d, C3).
+    #[serde(default, rename = "ownCovers")]
+    pub own_covers: Vec<String>,
 }
 
 /// A Debian package name Gimbal can translate (gimbal-nix

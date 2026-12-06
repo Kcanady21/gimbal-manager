@@ -1,6 +1,7 @@
 {
  "id": "rclone",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [],
   "distro": "this-system",
@@ -8,6 +9,14 @@
    {
     "to": "passed on",
     "url": "https://rclone.org/install.sh"
+   },
+   {
+    "to": "passed on",
+    "url": "https://downloads.rclone.org/version.txt"
+   },
+   {
+    "to": "a file named like the link",
+    "url": "https://downloads.rclone.org/rclone-current-linux-amd64.zip"
    }
   ],
   "ending": "finished",
@@ -26,22 +35,63 @@
     }
    },
    {
-    "key": "bash",
-    "line": "sudo bash",
+    "key": "cp rclone /usr/bin/rclone.new",
+    "line": "cp rclone /usr/bin/rclone.new",
+    "verdict": {
+     "kind": "unknown"
+    }
+   },
+   {
+    "key": "chmod 755 /usr/bin/rclone.new",
+    "line": "chmod 755 /usr/bin/rclone.new",
+    "verdict": {
+     "kind": "unknown"
+    }
+   },
+   {
+    "key": "chown root:root /usr/bin/rclone.new",
+    "line": "chown root:root /usr/bin/rclone.new",
+    "verdict": {
+     "kind": "unknown"
+    }
+   },
+   {
+    "key": "mv /usr/bin/rclone.new /usr/bin/rclone",
+    "line": "mv /usr/bin/rclone.new /usr/bin/rclone",
+    "verdict": {
+     "kind": "unknown"
+    }
+   },
+   {
+    "key": "mkdir -p /usr/local/share/man/man1",
+    "line": "mkdir -p /usr/local/share/man/man1",
+    "verdict": {
+     "kind": "unknown"
+    }
+   },
+   {
+    "key": "cp rclone.1 /usr/local/share/man/man1/",
+    "line": "cp rclone.1 /usr/local/share/man/man1/",
     "verdict": {
      "kind": "unknown"
     }
    }
   ],
-  "lookedFor": [],
+  "lookedFor": [
+   "The processor and kernel (uname)",
+   "Whether mandb is installed",
+   "Whether /etc/profiles/per-user/kyle/bin/mandb exists"
+  ],
   "menuEntries": [],
-  "missing": [],
+  "missing": [
+   "rclone"
+  ],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.475010791,
+  "seconds": 1.6971149570000001,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 0.5
+ "seconds": 1.7
 }

@@ -7,24 +7,13 @@
   | [installer] looking for a download URL
   |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
   |                                  Dload  Upload  Total   Spent   Left   Speed
-  | 
-  0      0   0      0   0      0      0      0                              0
-100  49265   0  49265   0      0 129.0k      0                              0
-100  49265   0  49265   0      0 129.0k      0                              0
-100  49265   0  49265   0      0 128.9k      0                              0
+  | 100  49265   0  49265   0      0 142.2k      0                              0
   | download_url=https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.linux-amd64
   | [installer] downloading
   |   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
   |                                  Dload  Upload  Total   Spent   Left   Speed
-  | 
-  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0
-  0      0   0      0   0      0      0      0                              0
-  | 
-  0      0   0      0   0      0      0      0                              0
-100  8.15M 100  8.15M   0      0 14.68M      0                              0
-100  8.15M 100  8.15M   0      0 14.68M      0                              0
-100  8.15M 100  8.15M   0      0 14.68M      0                              0
+  |   0      0   0      0   0      0      0      0                              0
+  | 100  8.15M 100  8.15M   0      0 13.93M      0                              0
   | 
   | The direnv binary is now available in:
   | 

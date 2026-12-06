@@ -1,7 +1,13 @@
 {
  "id": "goose",
  "result": {
-  "code": 1,
+  "answers": [
+   {
+    "answer": "the default",
+    "question": "\u25c6  Share anonymous usage data to help improve goose?"
+   }
+  ],
+  "code": -1,
   "commands": [
    {
     "name": "goose",
@@ -19,9 +25,9 @@
     "url": "https://github.com/aaif-goose/goose/releases/download/stable/goose-x86_64-unknown-linux-gnu.tar.bz2"
    }
   ],
-  "ending": "failed",
+  "ending": "stopped",
   "installed": {
-   "files": 1,
+   "files": 5,
    "id": "goose"
   },
   "knownAs": "github.com/block/goose/releases/download/stable/download_cli.sh",
@@ -38,7 +44,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 4.662117157,
+  "seconds": 7.010440566,
   "shell": []
  },
  "error": "",
@@ -49,5 +55,5 @@
    "first": "1.61.1"
   }
  ],
- "seconds": 4.7
+ "seconds": 7.1
 }

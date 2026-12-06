@@ -1,20 +1,4 @@
   | 
-  |   Installing Atuin...
   |   ✓ Installed Atuin 18.26.0
-  | 
-  |   atuin is ready
-  | 
-  |   ✓ Hooked into zsh and bash
-  |   ✓ Started the daemon
-  |   ✓ No shell history to import
-  | 
-  |   Open a new terminal, then try
-  |     ctrl-r         search your shell history
-  |     up arrow       search it from what you've typed
-  | 
-  |   Thanks for using Atuin, we hope you love it ♥
-  |     Star us on GitHub  https://github.com/atuinsh/atuin
-  |     Say hi on Discord  https://discord.gg/jR3tfchVvW
-  |     Ask on the forum   https://forum.atuin.sh
-  |     Read the docs      https://docs.atuin.sh
-  | 
+  | (Gimbal Manager can't show the installer's full-screen screen, so it was closed.)
+  | Setup cancelled, nothing changed. Run `atuin setup` any time.

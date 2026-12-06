@@ -129,9 +129,58 @@ rec() {{
   printf '%s\n' "$line" >> "$R/events"
 }}
 name=${{0##*/}}
+# Inside a script run by the fake sudo (P6d B): is any target of this file
+# command outside the home folder and /tmp? Targets: every path for mkdir,
+# rm, tee, chmod and chown (after the mode or owner); for install -d every
+# path; for install, cp, mv and ln the last one or -t's; for tar, -C's when
+# extracting.
+outside() {{
+  local cmd=$1 a seen=0 extract=0 dir_mode=0 next=""
+  shift
+  local paths=() targets=()
+  for a in "$@"; do
+    if [ -n "$next" ]; then
+      case $next in t|C) targets+=("$a") ;; esac
+      next=""; continue
+    fi
+    case $cmd:$a in
+      install:-d|install:--directory) dir_mode=1 ;;
+      install:-m|install:-o|install:-g|install:-S) next=v ;;
+      gpg:-o|gpg:--output) next=t ;;
+      gpg:--output=*) targets+=("${{a#*=}}") ;;
+      *:-t) next=t ;;
+      *:--target-directory=*) targets+=("${{a#*=}}") ;;
+      tar:-C|tar:--directory) next=C ;;
+      tar:--directory=*) targets+=("${{a#*=}}") ;;
+      tar:--extract|tar:--get) extract=1 ;;
+      tar:-*x*) extract=1; [[ $a == *f ]] && next=v ;;
+      tar:-*f) next=v ;;
+      tar:x*) [ $seen = 0 ] && extract=1 ;;
+      *:--) ;;
+      *:-*) ;;
+      chmod:*|chown:*) [ $seen = 0 ] && seen=1 || paths+=("$a") ;;
+      *) paths+=("$a"); seen=1 ;;
+    esac
+  done
+  case $cmd in
+    mkdir|rm|tee|chmod|chown) targets+=("${{paths[@]}}") ;;
+    install) if [ $dir_mode = 1 ]; then targets+=("${{paths[@]}}");
+             elif [ ${{#targets[@]}} -eq 0 ] && [ ${{#paths[@]}} -gt 0 ]; then targets+=("${{paths[-1]}}"); fi ;;
+    cp|mv|ln) [ ${{#targets[@]}} -eq 0 ] && [ ${{#paths[@]}} -gt 1 ] && targets+=("${{paths[-1]}}") ;;
+    tar) [ $extract = 1 ] || targets=() ;;
+  esac
+  for a in "${{targets[@]}}"; do
+    [[ $a == /* ]] || a=$PWD/$a
+    case $a/ in
+      "$HOME"/*|/tmp/*|/dev/*|/proc/*|{INSIDE}/*) ;;
+      *) return 0 ;;
+    esac
+  done
+  return 1
+}}
 case $name in
   sudo|doas|pkexec)
-    rec root "$name" "$@"
+    orig=("$@")
     while [ $# -gt 0 ]; do
       case $1 in
         -u|-g|-p|-C|-h|-U|-D|-r|-t|--user|--group|--prompt) shift 2 ;;
@@ -140,14 +189,79 @@ case $name in
         *) break ;;
       esac
     done
+    inner=${{1:-}}
+    inner=${{inner##*/}}
+    # `sudo sh -c '…'` gives its commands on the line: they stay one root
+    # line, as before, since a redirection in them (`echo … >
+    # /etc/apt/…`, Docker's) can't be recorded (found by the test set).
+    with_c=0
+    for a in "${{@:2}}"; do
+      case $a in --) break ;; --*) ;; -*c*) with_c=1 ;; esac
+    done
+    case $inner:$with_c in
+      bash:0|sh:0|dash:0|zsh:0)
+        # A script for root (`curl … | sudo bash`): run it here, as the
+        # user, where what needs root is recorded instead (P6d B). The
+        # `sudo bash` itself isn't a change, so it isn't recorded.
+        shift
+        sh_path={INSIDE}/bin/$inner
+        [ -x "$sh_path" ] || sh_path={INSIDE}/bin/bash
+        GIMBAL_SANDBOX_ROOTSHELL=1 exec "$sh_path" "$@" ;;
+    esac
+    # `sudo id -u` only asks who it would be: not a change.
+    case $inner in id|whoami) ;; *) rec root "$name" "${{orig[@]}}" ;; esac
     [ $# -eq 0 ] && exit 0
-    inner=${{1##*/}}
-    case $inner in bash|sh|curl|wget) exit 0 ;; esac
+    case $inner in
+      curl|wget|bash|sh|dash|zsh) exit 0 ;;
+      # A file command or `id` for root: as in a root script (outside the
+      # home folder it acts as if it worked; recorded above, once).
+      id|whoami|install|cp|mv|ln|mkdir|rm|tee|chmod|chown|tar|gpg)
+        shift
+        GIMBAL_SANDBOX_ROOTSHELL=1 GIMBAL_SANDBOX_SUDO=1 exec "{INSIDE}/bin/$inner" "$@" ;;
+    esac
     if [ -x "{INSIDE}/bin/$inner" ]; then
       shift
       GIMBAL_SANDBOX_SUDO=1 exec "{INSIDE}/bin/$inner" "$@"
     fi
     exit 0 ;;
+  id|whoami|install|cp|mv|ln|mkdir|rm|tee|chmod|chown|tar)
+    # `exec -a`: NixOS's coreutils is one program that is whichever tool
+    # it's started as (found in the build VM).
+    case $name in
+{reals}    esac
+    [ -z "${{GIMBAL_SANDBOX_ROOTSHELL:-}}" ] && exec -a "$name" "$REAL" "$@"
+    case $name in
+      whoami) echo root; exit 0 ;;
+      id)
+        case " $* " in
+          *" -un "*|*" -nu "*|*" -gn "*|*" -ng "*|*" -u\ -n "*|*" -n\ -u "*) echo root; exit 0 ;;
+          *" -u "*|*" -g "*|*" -ur "*|*" -gr "*) echo 0; exit 0 ;;
+        esac
+        [ $# -eq 0 ] && {{ echo "uid=0(root) gid=0(root) groups=0(root)"; exit 0; }}
+        exec -a "$name" "$REAL" "$@" ;;
+    esac
+    if outside "$name" "$@"; then
+      [ "${{GIMBAL_SANDBOX_SUDO:-0}}" = 1 ] || rec root "$name" "$@"
+      # tee still passes its input on.
+      [ "$name" = tee ] && exec cat
+      # tar reading its archive from the pipe: let the writer finish.
+      [ "$name" = tar ] && case " $* " in *" - "*) cat >/dev/null ;; esac
+      exit 0
+    fi
+    exec -a "$name" "$REAL" "$@" ;;
+  gpg)
+    case $name in
+{reals}    esac
+    if [ -n "${{GIMBAL_SANDBOX_ROOTSHELL:-}}" ] && outside gpg "$@"; then
+      [ "${{GIMBAL_SANDBOX_SUDO:-0}}" = 1 ] || rec root gpg "$@"
+      # The key comes down a pipe: let the writer finish.
+      [ -t 0 ] || cat >/dev/null
+      exit 0
+    fi
+    [ -n "${{REAL:-}}" ] && exec -a gpg "$REAL" "$@"
+    printf 'missing\037gpg\n' >> "$R/events"
+    echo "gpg: command not found" >&2
+    exit 127 ;;
   curl|wget)
     case $name in
 {reals}    esac
@@ -207,7 +321,12 @@ case $name in
       -v|--version) echo "apt 2.7.14 (amd64)"; exit 0 ;;
     esac ;;
 esac
-rec tool "${{GIMBAL_SANDBOX_SUDO:-0}}" "$name" "$@"
+# Inside a script run by the fake sudo, a fake tool needs root as it is.
+if [ -n "${{GIMBAL_SANDBOX_ROOTSHELL:-}}" ] && [ "${{GIMBAL_SANDBOX_SUDO:-0}}" != 1 ]; then
+  rec root "$name" "$@"
+else
+  rec tool "${{GIMBAL_SANDBOX_SUDO:-0}}" "$name" "$@"
+fi
 exit 0
 "#
     )
@@ -278,6 +397,8 @@ pub fn prepare(places: &Places, command: &str, distro: Distro) -> Result<Work, S
 
     let real: Vec<(&str, PathBuf)> = sandbox::DOWNLOAD_TOOLS
         .iter()
+        .chain(sandbox::ROOT_AWARE_TOOLS)
+        .chain(sandbox::KEY_TOOLS)
         .filter_map(|t| system_program(t).map(|p| (*t, p)))
         .collect();
     let tool = work.bin().join("tool");
@@ -285,7 +406,12 @@ pub fn prepare(places: &Places, command: &str, distro: Distro) -> Result<Work, S
     let names = sandbox::FAKE_TOOLS
         .iter()
         .chain(distro.package_tools())
-        .chain(real.iter().map(|(n, _)| n));
+        .chain(real.iter().map(|(n, _)| n))
+        .chain(
+            sandbox::KEY_TOOLS
+                .iter()
+                .filter(|t| !real.iter().any(|(n, _)| n == *t)),
+        );
     for name in names {
         std::os::unix::fs::symlink("tool", work.bin().join(name))
             .map_err(|e| err("couldn't write the sandbox's tools", e))?;
@@ -493,27 +619,150 @@ pub fn argv(work: &Work, places: &Places) -> Result<Vec<String>, String> {
             "() {{ printf 'missing\\037%s\\n' \"$1\" >> {INSIDE}/record/events; printf '%s: command not found\\n' \"$1\" >&2; return 127; }}"
         ),
     );
-    a.extend([
-        format!("{INSIDE}/bin/bash"),
-        "-c".into(),
-        work.command.clone(),
-    ]);
+    // A terminal of its own (P6d A1): util-linux `script` gives the command
+    // a pseudo-terminal made here, so an installer's question reaches
+    // Gimbal Manager instead of failing on /dev/tty. `--new-session` stays,
+    // so it never reaches a real terminal. `-E never`: answers aren't
+    // copied into the output (a password stays out of the log). Without
+    // `script`, the command runs as before.
+    let inner = format!(
+        "exec env SHELL={} {INSIDE}/bin/bash -c {}",
+        sandbox::shell_words(&[env("SHELL").unwrap_or_else(|| "/bin/bash".into())]),
+        sandbox::shell_words(std::slice::from_ref(&work.command))
+    );
+    match system_program("script") {
+        Some(script) => {
+            a.extend([
+                "--setenv".into(),
+                "SHELL".into(),
+                format!("{INSIDE}/real-bash"),
+            ]);
+            a.extend([
+                s(&script),
+                "-q".into(),
+                "-e".into(),
+                "-f".into(),
+                "-E".into(),
+                "never".into(),
+                "-c".into(),
+                inner,
+                "/dev/null".into(),
+            ]);
+        }
+        None => a.extend([
+            format!("{INSIDE}/bin/bash"),
+            "-c".into(),
+            work.command.clone(),
+        ]),
+    }
     Ok(a)
 }
 
-/// Stops a run from the page (Stop, or the time limit).
+/// What a run calls with each question (`None`: the question went away).
+type QuestionHandler = Box<dyn Fn(Option<&sandbox::Question>)>;
+
+/// Stops a run from the page (Stop, or the time limit), and carries the
+/// installer's questions and their answers (P6d A).
 #[derive(Default)]
 pub struct Control {
     child: RefCell<Option<gio::Subprocess>>,
     stopped: Cell<bool>,
     timed_out: Cell<bool>,
+    /// Waiting for an answer: the time limit doesn't count it (A5).
+    waiting: Cell<bool>,
+    asked: RefCell<Option<sandbox::Question>>,
+    on_question: RefCell<Option<QuestionHandler>>,
+    answers: RefCell<Vec<sandbox::Answer>>,
+    /// `TIME_LIMIT` unless a test sets a shorter one.
+    limit: Cell<Option<Duration>>,
+    /// A full-screen screen the installer opened (atuin's setup): since
+    /// when, and how many of `CLOSE_KEYS` were sent to close it.
+    full_screen: Cell<Option<(std::time::Instant, usize)>>,
+    /// Lines Gimbal Manager adds to the log, shown with the next output.
+    notes: RefCell<Vec<String>>,
 }
+
+/// What closes a full-screen screen the run dialog can't show, one after
+/// another, three seconds apart: Escape, `q`, Ctrl+C; then the run stops
+/// (found by the install-script test set: atuin's setup, P6d).
+const CLOSE_KEYS: [&[u8]; 3] = [b"\x1b", b"q", b"\x03"];
 
 impl Control {
     pub fn stop(&self) {
         self.stopped.set(true);
         if let Some(c) = self.child.borrow().as_ref() {
             c.force_exit();
+        }
+    }
+
+    /// A shorter time limit, for tests.
+    pub fn set_time_limit(&self, limit: Duration) {
+        self.limit.set(Some(limit));
+    }
+
+    /// Called with each question the installer waits on, and with `None`
+    /// when it went on without one (it wasn't a question after all).
+    pub fn on_question(&self, f: impl Fn(Option<&sandbox::Question>) + 'static) {
+        self.on_question.replace(Some(Box::new(f)));
+    }
+
+    /// The question being waited on, if any.
+    pub fn question(&self) -> Option<sandbox::Question> {
+        self.asked.borrow().clone()
+    }
+
+    /// Sends an answer (`""` = the default, Enter alone) to the question
+    /// being waited on. A secret's answer is sent but never kept (A4).
+    pub fn answer(&self, text: &str) {
+        let Some(q) = self.asked.take() else {
+            return;
+        };
+        self.waiting.set(false);
+        // Enter is a carriage return: programs reading keys (Deno's
+        // prompt) want `\r`, and the terminal turns it into a newline for
+        // those reading lines (found in the build VM).
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(b'\r');
+        self.send(&bytes);
+        self.answers.borrow_mut().push(sandbox::Answer {
+            question: q.text,
+            answer: if q.secret {
+                String::new()
+            } else {
+                text.to_string()
+            },
+            secret: q.secret,
+        });
+    }
+
+    /// The questions answered so far, for the review (A3).
+    pub fn answers(&self) -> Vec<sandbox::Answer> {
+        self.answers.borrow().clone()
+    }
+
+    fn send(&self, bytes: &[u8]) {
+        if let Some(stdin) = self.child.borrow().as_ref().and_then(|c| c.stdin_pipe()) {
+            let _ = stdin.write_all(bytes, gio::Cancellable::NONE);
+            let _ = stdin.flush(gio::Cancellable::NONE);
+        }
+    }
+
+    /// Waits on a question: the run does this itself; stand-in runs (the
+    /// UI tests' fake) call it to ask one.
+    pub fn ask(&self, q: sandbox::Question) {
+        self.waiting.set(true);
+        self.asked.replace(Some(q.clone()));
+        if let Some(f) = self.on_question.borrow().as_ref() {
+            f(Some(&q));
+        }
+    }
+
+    fn moved_on(&self) {
+        if self.asked.take().is_some() {
+            self.waiting.set(false);
+            if let Some(f) = self.on_question.borrow().as_ref() {
+                f(None);
+            }
         }
     }
 }
@@ -530,30 +779,156 @@ pub async fn run(
     let args: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
     let child = gio::Subprocess::newv(
         &args,
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
+        gio::SubprocessFlags::STDIN_PIPE
+            | gio::SubprocessFlags::STDOUT_PIPE
+            | gio::SubprocessFlags::STDERR_MERGE,
     )
     .map_err(|e| err("couldn't start the sandbox", e))?;
     control.child.replace(Some(child.clone()));
     let done = Rc::new(Cell::new(false));
+    // The unfinished last line, when output last arrived, and the finished
+    // lines since the last question (a prompt can end its line, P6d).
+    let pending: Rc<RefCell<(String, std::time::Instant, Vec<String>)>> = Rc::new(RefCell::new((
+        String::new(),
+        std::time::Instant::now(),
+        Vec::new(),
+    )));
+    // The ticker's source, removed when the run ends (or by itself at the
+    // time limit), so nothing of the run is left on the main context.
+    let ticker: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     {
+        // Every quarter second: the time limit, counting only time not spent
+        // waiting for an answer (A5), and an unfinished line that has been
+        // quiet for a second and reads as a question (A2).
         let control = control.clone();
         let done = done.clone();
-        glib::timeout_add_local_once(TIME_LIMIT, move || {
-            if !done.get() {
+        let pending = pending.clone();
+        let mut active = Duration::ZERO;
+        let me = ticker.clone();
+        let id = glib::timeout_add_local(Duration::from_millis(250), move || {
+            if done.get() {
+                me.replace(None);
+                return glib::ControlFlow::Break;
+            }
+            if !control.waiting.get() {
+                active += Duration::from_millis(250);
+            }
+            if active >= control.limit.get().unwrap_or(TIME_LIMIT) {
                 control.timed_out.set(true);
                 control.stop();
+                me.replace(None);
+                return glib::ControlFlow::Break;
             }
+            if let Some((since, sent)) = control.full_screen.get() {
+                let wait = if sent == 0 { 1 } else { 3 };
+                if since.elapsed() >= Duration::from_secs(wait) {
+                    if sent == 0 {
+                        control.notes.borrow_mut().push(
+                            "(Gimbal Manager can't show the installer's full-screen screen, \
+                             so it was closed.)"
+                                .to_string(),
+                        );
+                    }
+                    match CLOSE_KEYS.get(sent) {
+                        Some(key) => {
+                            control.send(key);
+                            control
+                                .full_screen
+                                .set(Some((std::time::Instant::now(), sent + 1)));
+                        }
+                        None => {
+                            control.full_screen.set(None);
+                            control.stop();
+                        }
+                    }
+                }
+            } else if control.asked.borrow().is_none() {
+                let q = {
+                    let p = pending.borrow();
+                    (p.1.elapsed() >= Duration::from_secs(1))
+                        .then(|| {
+                            sandbox::question(&p.0).or_else(|| {
+                                let mut lines = p.2.clone();
+                                lines.push(p.0.clone());
+                                sandbox::question_in_lines(&lines)
+                            })
+                        })
+                        .flatten()
+                };
+                if let Some(q) = q {
+                    let mut p = pending.borrow_mut();
+                    p.0.clear();
+                    p.2.clear();
+                    drop(p);
+                    control.ask(q);
+                }
+            }
+            glib::ControlFlow::Continue
         });
+        ticker.replace(Some(id));
     }
     let mut output = String::new();
     if let Some(stdout) = child.stdout_pipe() {
-        let lines = gio::DataInputStream::new(&stdout);
-        while let Ok(Some(bytes)) = lines.read_line_future(glib::Priority::DEFAULT).await {
-            let text = String::from_utf8_lossy(&bytes);
-            let text = text.trim_end();
-            line(text);
-            output.push_str(text);
-            output.push('\n');
+        loop {
+            let bytes = match stdout
+                .read_bytes_future(8192, glib::Priority::DEFAULT)
+                .await
+            {
+                Ok(b) if !b.is_empty() => b,
+                _ => break,
+            };
+            let mut text = {
+                let mut p = pending.borrow_mut();
+                p.1 = std::time::Instant::now();
+                std::mem::take(&mut p.0)
+            };
+            let chunk = String::from_utf8_lossy(&bytes);
+            // A full-screen screen opened or closed (the last one counts).
+            let opened = ["\x1b[?1049h", "\x1b[?1047h", "\x1b[?47h"]
+                .iter()
+                .filter_map(|c| chunk.rfind(c))
+                .max();
+            let closed = ["\x1b[?1049l", "\x1b[?1047l", "\x1b[?47l"]
+                .iter()
+                .filter_map(|c| chunk.rfind(c))
+                .max();
+            let open = match (opened, closed) {
+                (Some(o), c) => Some(c.is_none_or(|c| o > c)),
+                (None, Some(_)) => Some(false),
+                (None, None) => None,
+            };
+            match open {
+                Some(true) if control.full_screen.get().is_none() => control
+                    .full_screen
+                    .set(Some((std::time::Instant::now(), 0))),
+                Some(false) => control.full_screen.set(None),
+                _ => {}
+            }
+            text.push_str(&chunk);
+            for note in control.notes.take() {
+                line(&note);
+                output.push_str(&note);
+                output.push('\n');
+            }
+            // New output while a question waits: the installer went on.
+            control.moved_on();
+            let mut rest = text.as_str();
+            while let Some(i) = rest.find('\n') {
+                let plain = sandbox::clean_terminal(rest[..i].trim_end_matches('\r'));
+                let plain = plain.trim_end();
+                line(plain);
+                {
+                    let recent = &mut pending.borrow_mut().2;
+                    recent.push(plain.to_string());
+                    if recent.len() > 16 {
+                        recent.remove(0);
+                    }
+                }
+                output.push_str(plain);
+                output.push('\n');
+                rest = &rest[i + 1..];
+            }
+            pending.borrow_mut().0 = rest.to_string();
             if output.len() > 2_000_000 {
                 let cut = output.len() - 1_500_000;
                 let cut = (cut..output.len())
@@ -562,9 +937,24 @@ pub async fn run(
                 output.drain(..cut);
             }
         }
+        for note in control.notes.take() {
+            line(&note);
+            output.push_str(&note);
+            output.push('\n');
+        }
+        // What was left unfinished at the end.
+        let last = sandbox::clean_terminal(&pending.borrow().0);
+        if !last.trim().is_empty() {
+            line(last.trim_end());
+            output.push_str(last.trim_end());
+            output.push('\n');
+        }
     }
     let _ = child.wait_future().await;
     done.set(true);
+    if let Some(id) = ticker.take() {
+        id.remove();
+    }
     control.child.replace(None);
     let ending = if control.timed_out.get() {
         Ending::TimedOut
@@ -981,6 +1371,20 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// The real-sandbox tests take turns on GLib's default main context:
+    /// one thread at a time may run it, and the subprocess and its
+    /// questions' timers need it.
+    static REAL_RUNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn run_here(
+        work: &Work,
+        places: &Places,
+        control: Rc<Control>,
+    ) -> Result<(Ending, String), String> {
+        let _turn = REAL_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+        glib::MainContext::default().block_on(run(work, places, control, |_| {}))
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let d = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch")
@@ -1019,6 +1423,249 @@ mod tests {
         assert_eq!(today().len(), 10);
         fs::write(p.choices_path(), "{").unwrap();
         assert!(read_choices(&p).unwrap_err().contains("can't be read"));
+        let _ = discard_dir(&root);
+    }
+
+    /// An installer's questions reach the caller and its answers reach the
+    /// installer through the sandbox's own terminal (P6d A1-A4).
+    #[test]
+    fn an_installers_questions_are_answered_through_its_own_terminal() {
+        let root = scratch("questions");
+        let places = places(&root);
+        let script = r#"
+printf 'Install demo to ~/.demo? [y/N] '
+read -r yn </dev/tty
+echo "got $yn"
+read -r -s -p "Enter your password: " pw </dev/tty
+echo
+[ "$pw" = hunter2 ] && echo "password ok"
+printf 'Pick one:\n1) small\n2) big\n>'
+read -r n </dev/tty
+echo "picked $n"
+echo "demo is not in your PATH. Add it automatically? (Y/n)"
+read -r add </dev/tty
+echo "add=$add"
+echo done
+"#;
+        let command = format!("bash -c {}", sandbox::shell_words(&[script.to_string()]));
+        let work = prepare(&places, &command, Distro::ThisSystem).unwrap();
+        let probe = std::process::Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status();
+        if !probe.is_ok_and(|s| s.success()) || system_program("script").is_none() {
+            eprintln!("skipped: bubblewrap or script can't run here");
+            return;
+        }
+        let control: Rc<Control> = Rc::default();
+        let asked: Rc<RefCell<Vec<sandbox::Question>>> = Rc::default();
+        {
+            let c = Rc::downgrade(&control);
+            let asked = asked.clone();
+            control.on_question(move |q| {
+                let (Some(q), Some(c)) = (q, c.upgrade()) else {
+                    return;
+                };
+                asked.borrow_mut().push(q.clone());
+                let reply = if q.yes_no.is_some() {
+                    "y"
+                } else if q.secret {
+                    "hunter2"
+                } else {
+                    "2"
+                };
+                // Answer later, as a person would.
+                let reply = reply.to_string();
+                glib::timeout_add_local_once(Duration::from_millis(1500), move || c.answer(&reply));
+            });
+        }
+        let started = std::time::Instant::now();
+        let (ending, output) = run_here(&work, &places, control.clone()).unwrap();
+        assert_eq!(ending, Ending::Finished, "{output}");
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(output.contains("got y"), "{output}");
+        assert!(output.contains("password ok"), "{output}");
+        assert!(output.contains("picked 2"), "{output}");
+        // A prompt that ended its line (flyctl's) is still asked.
+        assert!(output.contains("add=y"), "{output}");
+        assert!(
+            !output.contains("hunter2"),
+            "the password never shows: {output}"
+        );
+        let asked = asked.borrow();
+        assert_eq!(asked.len(), 4, "{asked:?}");
+        assert_eq!(asked[0].yes_no, Some(Some(false)));
+        assert!(asked[1].secret);
+        assert_eq!(asked[2].text, ">");
+        assert_eq!(asked[3].yes_no, Some(Some(true)));
+        let answers = control.answers();
+        assert_eq!(answers.len(), 4);
+        assert_eq!(answers[0].answer, "y");
+        assert!(answers[1].secret && answers[1].answer.is_empty());
+        assert_eq!(answers[2].answer, "2");
+        discard(&places, &work);
+        let _ = discard_dir(&root);
+    }
+
+    /// Time spent waiting for an answer doesn't count toward the time
+    /// limit; time spent working does (P6d A5).
+    #[test]
+    fn waiting_for_an_answer_doesnt_count_toward_the_time_limit() {
+        if !std::process::Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status()
+            .is_ok_and(|s| s.success())
+            || system_program("script").is_none()
+        {
+            eprintln!("skipped: bubblewrap or script can't run here");
+            return;
+        }
+        let go = |script: &str, wait_ms: u64| {
+            let root = scratch(&format!("limit-{wait_ms}"));
+            let places = places(&root);
+            let command = format!("bash -c {}", sandbox::shell_words(&[script.to_string()]));
+            let work = prepare(&places, &command, Distro::ThisSystem).unwrap();
+            let control: Rc<Control> = Rc::default();
+            control.set_time_limit(Duration::from_secs(3));
+            let c = Rc::downgrade(&control);
+            control.on_question(move |q| {
+                if q.is_some() {
+                    let c = c.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(wait_ms), move || {
+                        if let Some(c) = c.upgrade() {
+                            c.answer("y");
+                        }
+                    });
+                }
+            });
+            let (ending, _) = run_here(&work, &places, control).unwrap();
+            discard(&places, &work);
+            let _ = discard_dir(&root);
+            ending
+        };
+        // A 5-second wait for the answer, with a 3-second limit: finishes.
+        assert_eq!(
+            go("printf 'Go on? [y/N] '; read -r a </dev/tty; echo $a", 5000),
+            Ending::Finished
+        );
+        // 5 seconds of work: stopped by the limit.
+        assert_eq!(go("sleep 5; echo late", 0), Ending::TimedOut);
+    }
+
+    /// A script piped into `sudo bash` runs with the fake sudo (P6d B):
+    /// what needs root is recorded and acts as if it worked; the rest runs.
+    #[test]
+    fn a_full_screen_screen_is_closed() {
+        let root = scratch("full-screen");
+        let places = places(&root);
+        // Like atuin's setup: a full-screen screen waiting for keys. The
+        // second ignores Escape and `q`.
+        let script = r#"
+printf '\033[?1049hsetup screen'
+IFS= read -rsn1 k </dev/tty
+printf '\033[?1049l'
+[ "$k" = $'\033' ] && echo "closed with escape"
+printf '\033[?1049hstubborn'
+while :; do IFS= read -rsn1 k </dev/tty; [ "$k" = $'\003' ] && break; done
+printf '\033[?1049l'
+echo "closed with ctrl-c"
+"#;
+        let command = format!("bash -c {}", sandbox::shell_words(&[script.to_string()]));
+        let work = prepare(&places, &command, Distro::ThisSystem).unwrap();
+        let probe = std::process::Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status();
+        if !probe.is_ok_and(|s| s.success()) || system_program("script").is_none() {
+            eprintln!("skipped: bubblewrap or script can't run here");
+            return;
+        }
+        let (ending, output) = run_here(&work, &places, Rc::default()).unwrap();
+        assert!(output.contains("closed with escape"), "{output}");
+        assert!(
+            output.contains("can't show the installer's full-screen screen"),
+            "{output}"
+        );
+        // Ctrl+C reaches the read as a key here (raw read); either way
+        // the run ends without waiting out the time limit.
+        assert_ne!(ending, Ending::TimedOut, "{output}");
+        discard(&places, &work);
+        let _ = discard_dir(&root);
+    }
+
+    #[test]
+    fn a_script_piped_into_sudo_bash_runs_as_fake_root() {
+        let root = scratch("sudo-bash");
+        let places = places(&root);
+        let inner = r#"set -e
+echo "inside uid=$(id -u) user=$(whoami) id=$(id -un)"
+apt-get install -y nodejs
+install -m755 /etc/hostname /usr/local/bin/demo
+install -d /opt/demo
+mkdir -p /etc/demo.d
+printf 'deb x\n' | tee /etc/apt/sources.list.d/demo.list >/dev/null
+printf 'data' | tar -xf - -C /
+printf 'key' | gpg --dearmor -o /usr/share/keyrings/demo.gpg
+systemctl enable demo
+cp /etc/hostname /tmp/ok-tmp
+mkdir -p "$HOME/.demo-root"
+echo inside-home > "$HOME/.demo-root/f"
+echo "root script done"
+"#;
+        // Outside it: plain `sudo` file commands for root act as if they
+        // worked (Tailscale's, Ollama's), and `sudo sh -c '…'` stays one
+        // line (Docker's redirection).
+        let script = format!(
+            "set -e\nprintf '%s' {} | sudo -E bash -\necho \"outside uid=$(id -u)\"\n\
+             sudo mkdir -p --mode=0755 /usr/share/keyrings\n\
+             sudo install -o0 -g0 -m755 -d /bin\n\
+             echo k | sudo tee /usr/share/keyrings/k.gpg >/dev/null\n\
+             sudo sh -c 'echo deb y > /etc/apt/sources.list.d/y.list'\n\
+             [ \"$(sudo id -u)\" = 0 ] && echo \"sudo id ok\"\n\
+             echo \"outside done\"\n",
+            sandbox::shell_words(&[inner.to_string()])
+        );
+        let command = format!("bash -c {}", sandbox::shell_words(&[script]));
+        let work = prepare(&places, &command, Distro::Ubuntu).unwrap();
+        let probe = std::process::Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status();
+        if !probe.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: bubblewrap can't run here");
+            return;
+        }
+        let (ending, output) = run_here(&work, &places, Rc::default()).unwrap();
+        assert_eq!(ending, Ending::Finished, "{output}");
+        assert!(
+            output.contains("inside uid=0 user=root id=root"),
+            "{output}"
+        );
+        assert!(output.contains("root script done"), "{output}");
+        assert!(!output.contains("outside uid=0"), "{output}");
+        assert!(output.contains("sudo id ok"), "{output}");
+        assert!(output.contains("outside done"), "{output}");
+        let report = collect(&work, &places, ending, &output);
+        assert_eq!(
+            report.system_lines,
+            [
+                "apt-get install -y nodejs",
+                "install -m755 /etc/hostname /usr/local/bin/demo",
+                "install -d /opt/demo",
+                "mkdir -p /etc/demo.d",
+                "tee /etc/apt/sources.list.d/demo.list",
+                "tar -xf - -C /",
+                "gpg --dearmor -o /usr/share/keyrings/demo.gpg",
+                "systemctl enable demo",
+                "sudo mkdir -p --mode=0755 /usr/share/keyrings",
+                "sudo install -o0 -g0 -m755 -d /bin",
+                "sudo tee /usr/share/keyrings/k.gpg",
+                "sudo sh -c 'echo deb y > /etc/apt/sources.list.d/y.list'",
+            ],
+            "{output}"
+        );
+        assert!(
+            report.copy.iter().any(|e| e.path == ".demo-root/f"),
+            "a write inside the home folder really happened"
+        );
+        discard(&places, &work);
         let _ = discard_dir(&root);
     }
 
@@ -1066,10 +1713,7 @@ curl -fsS file:///etc/hostname -o ~/.demo/host
             eprintln!("skipped: bubblewrap can't run here");
             return;
         }
-        let ctx = glib::MainContext::new();
-        let (ending, output) = ctx
-            .block_on(run(&work, &places, Rc::default(), |_| {}))
-            .unwrap();
+        let (ending, output) = run_here(&work, &places, Rc::default()).unwrap();
         assert_eq!(ending, Ending::Finished, "{output}");
         assert!(output.contains("id=ubuntu"), "{output}");
         assert!(output.contains("apt 2.7.14 (amd64)"), "{output}");

@@ -1,6 +1,7 @@
 {
  "id": "tailscale",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [],
   "distro": "ubuntu",
@@ -106,10 +107,10 @@
   "missing": [],
   "outside": [],
   "recipeFor": "tailscale",
-  "seconds": 0.641167517,
+  "seconds": 1.049912076,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 0.6
+ "seconds": 1.1
 }

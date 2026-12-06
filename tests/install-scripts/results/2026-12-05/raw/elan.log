@@ -1,2 +1,3 @@
   | info: downloading installer
-  | elan: Unable to run interactively. Run with -y to accept defaults, --help for additional options
+  | error: $HOME differs from euid-obtained home directory: you may be using sudo
+  | error: if this is what you want, restart the installation with `-y'

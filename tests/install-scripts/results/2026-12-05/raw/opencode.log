@@ -1,30 +1,20 @@
-  | [0m
-  | [0;2mInstalling [0mopencode [0;2mversion: [0m1.19.6[0m
   | 
-#=#=#                                                                          
-                                                                           0.0%
-#                                                                          2.2%
-#############                                                             18.5%
-#######################                                                   32.3%
-#####################################                                     52.6%
-###############################################                           66.4%
-########################################################                  78.8%
-#####################################################################     96.4%
-######################################################################## 100.0%
-  | [0mNo config file found for bash. You may need to manually add to PATH:[0m
-  | [0m  export PATH=/home/kyle/p6c4-runs/opencode/home/.opencode/bin:$PATH[0m
+  | Installing opencode version: 1.19.6
+  | ■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■ 100%
+  | No config file found for bash. You may need to manually add to PATH:
+  |   export PATH=/home/kyle/p6c4-runs/opencode/home/.opencode/bin:$PATH
   | 
-  | [0;2m                    [0m             ▄
-  | [0;2m█▀▀█ █▀▀█ █▀▀█ █▀▀▄ [0m█▀▀▀ █▀▀█ █▀▀█ █▀▀█
-  | [0;2m█░░█ █░░█ █▀▀▀ █░░█ [0m█░░░ █░░█ █░░█ █▀▀▀
-  | [0;2m▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀  ▀ [0m▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+  |                                  ▄
+  | █▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█
+  | █░░█ █░░█ █▀▀▀ █░░█ █░░░ █░░█ █░░█ █▀▀▀
+  | ▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
   | 
   | 
-  | [0;2mOpenCode includes free models, to start:[0m
+  | OpenCode includes free models, to start:
   | 
-  | cd <project>  [0;2m# Open directory[0m
-  | opencode      [0;2m# Run command[0m
+  | cd <project>  # Open directory
+  | opencode      # Run command
   | 
-  | [0;2mFor more information visit [0mhttps://opencode.ai/docs
+  | For more information visit https://opencode.ai/docs
   | 
   | 

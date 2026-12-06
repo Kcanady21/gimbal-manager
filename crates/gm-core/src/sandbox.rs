@@ -112,6 +112,20 @@ pub const FAKE_TOOLS: &[&str] = &[
 /// Real tools wrapped so their links are recorded.
 pub const DOWNLOAD_TOOLS: &[&str] = &["curl", "wget"];
 
+/// Real tools wrapped for scripts run by the fake sudo (`curl … | sudo
+/// bash`, P6d B): there, `id` and `whoami` answer root, and these file
+/// commands aimed outside the home folder are recorded as root lines and
+/// act as if they worked. Everywhere else they're the real thing.
+pub const ROOT_AWARE_TOOLS: &[&str] = &[
+    "id", "whoami", "install", "cp", "mv", "ln", "mkdir", "rm", "tee", "chmod", "chown", "tar",
+];
+
+/// `gpg`, for apt scripts' `curl … | gpg --dearmor -o /usr/share/keyrings/…`
+/// run for root (NodeSource's): its `-o` outside the home folder is
+/// recorded like the file commands. In the sandbox even where the system
+/// has no gpg (Gimbal OS doesn't); elsewhere it's the real one, or missing.
+pub const KEY_TOOLS: &[&str] = &["gpg"];
+
 /// One line of the `events` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
@@ -444,6 +458,163 @@ pub struct Report {
     pub missing: Vec<String>,
     /// Writes outside the home folder that failed.
     pub outside: Vec<String>,
+    /// The installer's questions and what was answered (P6d A3), set by
+    /// the caller after the run; a secret's answer is never kept.
+    pub answers: Vec<Answer>,
+}
+
+/// One question the installer asked during the run, and its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub question: String,
+    /// What was sent, `""` for the default (Enter alone); empty and
+    /// `secret` for a secret.
+    pub answer: String,
+    pub secret: bool,
+}
+
+impl Answer {
+    /// "y", "the default", or "an answer was typed" (a secret).
+    pub fn shown(&self) -> String {
+        if self.secret {
+            "an answer was typed (not shown)".to_string()
+        } else if self.answer.is_empty() {
+            "the default".to_string()
+        } else {
+            self.answer.clone()
+        }
+    }
+}
+
+/// A question an installer is waiting on (P6d A2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// The question as printed, cleaned.
+    pub text: String,
+    /// For `[y/N]`-style questions: `Some(default)`, where the default is
+    /// `None` when there isn't one (`(y/n)`).
+    pub yes_no: Option<Option<bool>>,
+    /// It asks for a password, passphrase, token or key (A4).
+    pub secret: bool,
+}
+
+/// Terminal output made plain (P6d A6): colour and cursor codes taken out,
+/// and of text rewritten with carriage returns only what's left on screen
+/// (after the last `\r`).
+pub fn clean_terminal(text: &str) -> String {
+    let after_cr = text.rsplit('\r').next().unwrap_or(text);
+    let mut out = String::with_capacity(after_cr.len());
+    let mut chars = after_cr.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.peek() {
+                // CSI: ESC [ … final byte in @..~
+                Some('[') => {
+                    chars.next();
+                    for d in chars.by_ref() {
+                        if ('@'..='~').contains(&d) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: ESC ] … BEL or ESC \
+                Some(']') => {
+                    chars.next();
+                    while let Some(d) = chars.next() {
+                        if d == '\u{7}' || (d == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    chars.next();
+                }
+            }
+        } else if c != '\u{7}' && (c == '\t' || !c.is_control()) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether an unfinished line of output, after a second of silence, is a
+/// question (P6d A2): it ends like one (`?`, `:`, `]`, `)`, `>`) or offers
+/// a yes/no choice. Progress text (`45%`, `Downloading...`) isn't.
+pub fn question(partial: &str) -> Option<Question> {
+    // A cursor some prompts draw themselves (Deno's `(Y/n) █`).
+    let text = clean_terminal(partial)
+        .trim()
+        .trim_end_matches(['█', '▌', '▏', '_'])
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    let yes_no = if lower.contains("[y/n]")
+        || lower.contains("(y/n)")
+        || lower.contains("[yes/no]")
+        || lower.contains("(yes/no)")
+    {
+        if text.contains("[Y/n]") || text.contains("(Y/n)") {
+            Some(Some(true))
+        } else if text.contains("[y/N]") || text.contains("(y/N)") {
+            Some(Some(false))
+        } else {
+            Some(None)
+        }
+    } else {
+        None
+    };
+    let ends_like_one = text.ends_with(['?', ':', ']', ')', '>']);
+    if yes_no.is_none() && !ends_like_one {
+        return None;
+    }
+    let secret = [
+        "password",
+        "passphrase",
+        "token",
+        "api key",
+        "secret",
+        "private key",
+    ]
+    .iter()
+    .any(|w| lower.contains(w));
+    Some(Question {
+        text,
+        yes_no,
+        secret,
+    })
+}
+
+/// A question whose prompt ended its line (flyctl's `(Y/n)`, Homebrew's
+/// "Press RETURN/ENTER to continue …:", a menu drawn below its question,
+/// goose's): `lines` are the finished lines since the last question,
+/// oldest first. Only the last eight that aren't blank are read (a menu's
+/// choices are drawn below its question, goose's), and a
+/// finished line counts only when it reads clearly as one: a yes/no
+/// choice, a `?` at its end, or a `:` after words that ask for a key or
+/// an answer (found by the install-script test set, P6d).
+pub fn question_in_lines(lines: &[String]) -> Option<Question> {
+    lines
+        .iter()
+        .rev()
+        .map(|l| clean_terminal(l))
+        .filter(|l| !l.trim().is_empty())
+        .take(8)
+        .find_map(|l| {
+            let q = question(&l)?;
+            let lower = q.text.to_lowercase();
+            let asks = q.yes_no.is_some()
+                || q.text.ends_with('?')
+                || (q.text.ends_with(':')
+                    && [
+                        "press", "enter", "type", "choose", "select", "input", "answer",
+                    ]
+                    .iter()
+                    .any(|w| lower.contains(w)));
+            asks.then_some(q)
+        })
 }
 
 impl Report {
@@ -483,6 +654,7 @@ pub fn report(found: Found) -> Report {
         system_lines: Vec::new(),
         missing: Vec::new(),
         outside: Vec::new(),
+        answers: Vec::new(),
     };
     let mut entries = found.entries;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -671,6 +843,95 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn questions_are_told_from_progress() {
+        let q = question("Install Starship latest to /usr/local/bin? [y/N] ").unwrap();
+        assert_eq!(q.yes_no, Some(Some(false)));
+        assert!(!q.secret);
+        assert_eq!(
+            question("Continue? [Y/n]").unwrap().yes_no,
+            Some(Some(true))
+        );
+        assert_eq!(question("Proceed (y/n)?").unwrap().yes_no, Some(None));
+        // Deno draws its own cursor.
+        let q = question("Edit shell configs to add deno to the PATH? (Y/n) █").unwrap();
+        assert_eq!(q.text, "Edit shell configs to add deno to the PATH? (Y/n)");
+        // rustup's menu ends with its prompt.
+        let q = question("1) Proceed with standard installation\r\n>").unwrap();
+        assert_eq!((q.text.as_str(), q.yes_no), (">", None));
+        let q = question("\u{1b}[1mEnter your API token:\u{1b}[0m ").unwrap();
+        assert_eq!(q.text, "Enter your API token:");
+        assert!(q.secret);
+        assert!(question("Password: ").unwrap().secret);
+        // Progress and plain unfinished lines aren't questions.
+        assert!(question("Downloading... 45%").is_none());
+        assert!(question("#######        \r##########     ").is_none());
+        assert!(question("   ").is_none());
+    }
+
+    #[test]
+    fn a_question_can_end_its_line() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let q = question_in_lines(&l(&[
+            "flyctl was installed successfully",
+            "flyctl is not in your PATH. Would you like to add it automatically? (Y/n)",
+        ]))
+        .unwrap();
+        assert_eq!(q.yes_no, Some(Some(true)));
+        // A menu drawn below its question.
+        let q = question_in_lines(&l(&[
+            "◆  Share anonymous usage data to help improve goose?",
+            "│  ● Yes  / ○ No",
+            "└",
+        ]))
+        .unwrap();
+        assert!(q.text.ends_with("goose?"));
+        assert!(
+            question_in_lines(&l(&[
+                "Press RETURN/ENTER to continue or any other key to abort:"
+            ]))
+            .is_some()
+        );
+        // Lines that only end like a question don't count once finished.
+        assert!(question_in_lines(&l(&["Downloading release:"])).is_none());
+        assert!(question_in_lines(&l(&["Installed tools (3)"])).is_none());
+        assert!(question_in_lines(&l(&["✓ Installed Atuin 18.26.0", ""])).is_none());
+        // A menu below its question, goose's provider choice.
+        let q = question_in_lines(&l(&[
+            "◆  How would you like to set up your provider?",
+            "│  ● OpenRouter Login (Recommended) (Sign in with OpenRouter)",
+            "│  ○ Tetrate Agent Router Service Login",
+            "│  ○ Manual Configuration",
+            "└",
+        ]))
+        .unwrap();
+        assert!(q.text.ends_with("provider?"));
+        // Only the last eight lines that aren't blank.
+        let mut old = l(&["Continue? [y/N]"]);
+        old.extend(l(&["a", "b", "c", "d", "e", "f", "g", "h"]));
+        assert!(question_in_lines(&old).is_none());
+    }
+
+    #[test]
+    fn terminal_output_is_made_plain() {
+        assert_eq!(clean_terminal("\u{1b}[32mok\u{1b}[0m done"), "ok done");
+        assert_eq!(clean_terminal("10%\r50%\r100% done"), "100% done");
+        assert_eq!(clean_terminal("\u{1b}]0;title\u{7}text\u{7}"), "text");
+        assert_eq!(clean_terminal("a\tb"), "a\tb");
+    }
+
+    #[test]
+    fn answers_read_plainly() {
+        let a = |answer: &str, secret| Answer {
+            question: "q".into(),
+            answer: answer.into(),
+            secret,
+        };
+        assert_eq!(a("y", false).shown(), "y");
+        assert_eq!(a("", false).shown(), "the default");
+        assert_eq!(a("", true).shown(), "an answer was typed (not shown)");
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

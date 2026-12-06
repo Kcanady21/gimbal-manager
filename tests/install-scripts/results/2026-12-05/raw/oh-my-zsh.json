@@ -1,6 +1,7 @@
 {
  "id": "oh-my-zsh",
  "result": {
+  "answers": [],
   "code": 1,
   "commands": [],
   "distro": "this-system",
@@ -29,10 +30,10 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.105108407,
+  "seconds": 0.218456594,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 0.1
+ "seconds": 0.2
 }

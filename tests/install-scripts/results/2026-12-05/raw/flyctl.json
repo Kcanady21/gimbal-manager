@@ -1,6 +1,12 @@
 {
  "id": "flyctl",
  "result": {
+  "answers": [
+   {
+    "answer": "the default",
+    "question": "flyctl is not in your PATH. Would you like to add it automatically? (Y/n)"
+   }
+  ],
   "code": 0,
   "commands": [
    {
@@ -45,7 +51,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.382426813,
+  "seconds": 2.7656858570000002,
   "shell": []
  },
  "error": "",
@@ -61,5 +67,5 @@
    "first": "flyctl version 0.5.27"
   }
  ],
- "seconds": 1.4
+ "seconds": 2.8
 }

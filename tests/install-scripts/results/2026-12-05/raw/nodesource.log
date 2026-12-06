@@ -1,0 +1,6 @@
+  | 2026-12-05 20:27:37 - Installing pre-requisites
+  | 2026-12-05 20:27:37 - Repository configured successfully.
+  | 2026-12-05 20:27:37 - To install Node.js, run: apt install nodejs -y
+  | 2026-12-05 20:27:37 - You can use N|solid Runtime as a node.js alternative
+  | 2026-12-05 20:27:37 - To install N|solid Runtime, run: apt install nsolid -y
+  | 

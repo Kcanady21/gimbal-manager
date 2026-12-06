@@ -1,6 +1,7 @@
 {
  "id": "direnv",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -37,7 +38,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.076349896,
+  "seconds": 1.215815873,
   "shell": []
  },
  "error": "",
@@ -48,5 +49,5 @@
    "first": "2.38.2"
   }
  ],
- "seconds": 1.1
+ "seconds": 1.2
 }

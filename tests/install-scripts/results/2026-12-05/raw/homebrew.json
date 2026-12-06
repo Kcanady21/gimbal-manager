@@ -1,6 +1,12 @@
 {
  "id": "homebrew",
  "result": {
+  "answers": [
+   {
+    "answer": "the default",
+    "question": "Press RETURN/ENTER to continue or any other key to abort:"
+   }
+  ],
   "code": 1,
   "commands": [],
   "distro": "this-system",
@@ -63,10 +69,10 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 0.123824408,
+  "seconds": 1.267909041,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 0.1
+ "seconds": 1.3
 }

@@ -28,6 +28,68 @@ use crate::apps_page::{AppsPage, Source, present, set_note, small};
 pub struct RunForm {
     pub dialog: adw::AlertDialog,
     pub log: gtk::TextBuffer,
+    pub control: Rc<Control>,
+    /// The installer's question and the ways to answer it (P6d A2): Yes and
+    /// No for a yes/no question, a text field (or a hidden one for a
+    /// secret) with Send otherwise, and Use the default always.
+    pub question: gtk::Box,
+    pub question_label: gtk::Label,
+    pub yes: gtk::Button,
+    pub no: gtk::Button,
+    pub entry: gtk::Entry,
+    pub password: gtk::PasswordEntry,
+    pub send: gtk::Button,
+    pub default: gtk::Button,
+}
+
+impl RunForm {
+    fn answer(&self, text: &str) {
+        self.control.answer(text);
+        self.entry.set_text("");
+        self.password.set_text("");
+        self.question.set_visible(false);
+    }
+}
+
+/// Shows the question the installer waits on, or hides it (`None`).
+fn show_question(form: &RunForm, q: Option<&gm_core::sandbox::Question>) {
+    let Some(q) = q else {
+        form.question.set_visible(false);
+        return;
+    };
+    // A bare prompt (`>`) goes with the line above it.
+    let text = if q.text.chars().count() <= 3 {
+        let all = form
+            .log
+            .text(&form.log.start_iter(), &form.log.end_iter(), false);
+        let before = all
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
+        format!("{before}\n{}", q.text)
+    } else {
+        q.text.clone()
+    };
+    form.question_label
+        .set_label(&format!("The installer asks:\n{}", text.trim()));
+    let yes_no = q.yes_no.is_some();
+    form.yes.set_visible(yes_no);
+    form.no.set_visible(yes_no);
+    form.entry.set_visible(!yes_no && !q.secret);
+    form.password.set_visible(!yes_no && q.secret);
+    form.send.set_visible(!yes_no);
+    form.default.set_label(match q.yes_no {
+        Some(Some(true)) => "Use the default (Yes)",
+        Some(Some(false)) => "Use the default (No)",
+        _ => "Use the default",
+    });
+    form.question.set_visible(true);
+    if q.secret {
+        form.password.grab_focus();
+    } else if !yes_no {
+        form.entry.grab_focus();
+    }
 }
 
 /// The review of a finished run.
@@ -208,6 +270,45 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     content.append(&bar);
     content.append(&output_view(&log, false));
+    // The installer's question (P6d A2), hidden until it asks one.
+    let question = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    question.set_visible(false);
+    question.set_widget_name("installer-question");
+    let question_label = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .selectable(true)
+        .build();
+    question_label.add_css_class("heading");
+    question.append(&question_label);
+    let entry = gtk::Entry::builder()
+        .placeholder_text("Your answer")
+        .hexpand(true)
+        .build();
+    let password = gtk::PasswordEntry::builder()
+        .placeholder_text("Your answer (not shown or saved)")
+        .show_peek_icon(true)
+        .hexpand(true)
+        .build();
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let yes = gtk::Button::with_label("Yes");
+    yes.add_css_class("suggested-action");
+    let no = gtk::Button::with_label("No");
+    let send = gtk::Button::with_label("Send");
+    send.add_css_class("suggested-action");
+    let default = gtk::Button::with_label("Use the default");
+    for w in [entry.upcast_ref::<gtk::Widget>(), password.upcast_ref()] {
+        buttons.append(w);
+    }
+    for b in [&yes, &no, &send, &default] {
+        buttons.append(b);
+    }
+    question.append(&buttons);
+    question.append(&small(
+        "The installer is waiting for an answer. It goes only to the installer in the sandbox.",
+        "dim-label",
+    ));
+    content.append(&question);
     dialog.set_extra_child(Some(&content));
     dialog.add_response("stop", "Stop");
     dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
@@ -215,7 +316,57 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
     let form = Rc::new(RunForm {
         dialog: dialog.clone(),
         log: log.clone(),
+        control: control.clone(),
+        question,
+        question_label,
+        yes,
+        no,
+        entry,
+        password,
+        send,
+        default,
     });
+    {
+        let f = Rc::downgrade(&form);
+        control.on_question(move |q| {
+            if let Some(f) = f.upgrade() {
+                show_question(&f, q);
+            }
+        });
+        let wire = |b: &gtk::Button, what: fn(&RunForm) -> String| {
+            let f = Rc::downgrade(&form);
+            b.connect_clicked(move |_| {
+                if let Some(f) = f.upgrade() {
+                    let text = what(&f);
+                    f.answer(&text);
+                }
+            });
+        };
+        wire(&form.yes, |_| "y".into());
+        wire(&form.no, |_| "n".into());
+        wire(&form.default, |_| String::new());
+        wire(&form.send, |f| {
+            if f.password.is_visible() {
+                f.password.text().to_string()
+            } else {
+                f.entry.text().to_string()
+            }
+        });
+        let f = Rc::downgrade(&form);
+        form.entry.connect_activate(move |e| {
+            if let Some(f) = f.upgrade() {
+                let text = e.text().to_string();
+                f.answer(&text);
+            }
+        });
+        let f = Rc::downgrade(&form);
+        form.password.connect_activate(move |e| {
+            if let Some(f) = f.upgrade() {
+                let text = e.text().to_string();
+                f.answer(&text);
+            }
+        });
+    }
     let c = control.clone();
     dialog.connect_response(Some("stop"), move |_, _| c.stop());
     page.run.replace(Some(form.clone()));
@@ -230,8 +381,8 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
         let l = form.log.clone();
         let on_line = move |line: &str| append(&l, line);
         let result = match &p.source {
-            Source::System => sb::run(&work, &places, control, on_line).await,
-            Source::Fake(dir) => fake(&work, &dir.join("sandbox-fixture"), on_line).await,
+            Source::System => sb::run(&work, &places, control.clone(), on_line).await,
+            Source::Fake(dir) => fake(&work, &dir.join("sandbox-fixture"), &control, on_line).await,
         };
         pulse.remove();
         p.run.replace(None);
@@ -246,7 +397,8 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
                 })
                 .await;
                 match report {
-                    Ok(report) => {
+                    Ok(mut report) => {
+                        report.answers = control.answers();
                         let saved = check_saved(&p, &report.system_lines).await;
                         show_review(&p, work, report, saved)
                     }
@@ -267,10 +419,22 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
 async fn fake(
     work: &Work,
     fixture: &std::path::Path,
+    control: &Control,
     mut on_line: impl FnMut(&str),
 ) -> Result<(Ending, String), String> {
     on_line("Downloading the installer...");
     glib::timeout_future(Duration::from_millis(20)).await;
+    // `question`: one question the stand-in installer asks, waiting for the
+    // answer like a real one.
+    if let Ok(text) = std::fs::read_to_string(fixture.join("question"))
+        && let Some(q) = gm_core::sandbox::question(&text)
+    {
+        on_line("Checking...");
+        control.ask(q);
+        while control.question().is_some() {
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+    }
     let output = sb::fake_run(work, fixture)?;
     for line in output.lines() {
         on_line(line);
@@ -388,7 +552,8 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
     let name = gm_core::sandbox::app_name(&report, &link);
     let places = page.source.places();
     let index = page.source.index();
-    let translation = translate::translate_with(&report.system_lines, &index, &saved.usable);
+    let own = index.recipe_for_command(&work.command).map(|(id, _)| id);
+    let translation = translate::translate_with(&report.system_lines, &index, &saved.usable, own);
     let saved_lines: Vec<Choice> = translation
         .saved()
         .iter()
@@ -499,6 +664,19 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
             "Gimbal adds these lines at the end of the file in a marked block, and Remove takes them out again.",
             "dim-label",
         ));
+    }
+
+    // What was answered during the run (P6d A3). Install copies this run's
+    // results; nothing is asked again.
+    if !report.answers.is_empty() {
+        content.append(&heading("Your answers to the installer"));
+        let list = boxed();
+        for a in &report.answers {
+            let r = row(&a.question, &format!("You answered: {}", a.shown()));
+            r.set_widget_name("installer-answer");
+            list.append(&r);
+        }
+        content.append(&list);
     }
 
     if !report.downloads.is_empty() {

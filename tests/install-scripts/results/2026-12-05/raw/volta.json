@@ -1,6 +1,7 @@
 {
  "id": "volta",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -51,7 +52,7 @@
     "url": "https://volta.sh/latest-version"
    },
    {
-    "to": "/tmp/tmp.TwzxDqaoWv/volta-2.0.2-linux.tar.gz",
+    "to": "/tmp/tmp.IxPNmrWXhI/volta-2.0.2-linux.tar.gz",
     "url": "https://github.com/volta-cli/volta/releases/download/v2.0.2/volta-2.0.2-linux.tar.gz"
    }
   ],
@@ -71,7 +72,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.162710693,
+  "seconds": 1.168019379,
   "shell": [
    {
     "file": ".profile",

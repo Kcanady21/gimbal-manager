@@ -1,6 +1,7 @@
 {
  "id": "chezmoi",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -11,15 +12,15 @@
   "distro": "this-system",
   "downloads": [
    {
-    "to": "/tmp/tmp.ZPpbM9oABd",
+    "to": "/tmp/tmp.jtPFdLKNOf",
     "url": "https://github.com/twpayne/chezmoi/releases/latest"
    },
    {
-    "to": "/tmp/tmp.jh7Aiey9pQ/chezmoi_2.74.2_linux-glibc_amd64.tar.gz",
+    "to": "/tmp/tmp.0T9hcUL9Sz/chezmoi_2.74.2_linux-glibc_amd64.tar.gz",
     "url": "https://github.com/twpayne/chezmoi/releases/download/v2.74.2/chezmoi_2.74.2_linux-glibc_amd64.tar.gz"
    },
    {
-    "to": "/tmp/tmp.jh7Aiey9pQ/chezmoi_2.74.2_checksums.txt",
+    "to": "/tmp/tmp.0T9hcUL9Sz/chezmoi_2.74.2_checksums.txt",
     "url": "https://github.com/twpayne/chezmoi/releases/download/v2.74.2/chezmoi_2.74.2_checksums.txt"
    }
   ],
@@ -42,7 +43,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 1.582729209,
+  "seconds": 2.12520212,
   "shell": []
  },
  "error": "",
@@ -53,5 +54,5 @@
    "first": "chezmoi version v2.74.2, commit 5ce0079b6764d60ebd33da086be76570f0aee29f, built at 2026-11-22T23:31:44Z, built by goreleaser"
   }
  ],
- "seconds": 1.6
+ "seconds": 2.1
 }

@@ -1,6 +1,7 @@
 {
  "id": "amp",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -19,15 +20,15 @@
     "url": "https://ampcode.com/install.sh"
    },
    {
-    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.EvpwCy",
+    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.OrFIO7",
     "url": "https://static.ampcode.com/cli/cli-version.txt"
    },
    {
-    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.GNTOuo",
+    "to": "/home/kyle/p6c4-runs/amp/home/.amp/tmp.7rZvjO",
     "url": "https://static.ampcode.com/cli/0.0.1796500835-g20916d/linux-x64-amp.sha256"
    },
    {
-    "to": "/home/kyle/p6c4-runs/amp/home/.amp/bin/tmp.u9CTyi.gz",
+    "to": "/home/kyle/p6c4-runs/amp/home/.amp/bin/tmp.CyECbL.gz",
     "url": "https://static.ampcode.com/cli/0.0.1796500835-g20916d/amp-linux-x64.gz"
    }
   ],
@@ -39,10 +40,11 @@
   "knownAs": "ampcode.com/install.sh",
   "lines": [],
   "lookedFor": [
+   "Whether tput is installed",
    "The processor and kernel (uname)",
    "Whether curl is installed",
    "Whether ~/.amp/amp-install-version.txt exists",
-   "Whether ~/.amp/bin/tmp.u9CTyi.gz exists",
+   "Whether ~/.amp/bin/tmp.CyECbL.gz exists",
    "Whether ~/.amp/amp-install-checksum.txt exists",
    "Whether ~/.local/bin exists",
    "Whether ~/.local/bin/amp exists"
@@ -51,7 +53,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 2.249355926,
+  "seconds": 3.651560259,
   "shell": []
  },
  "error": "",
@@ -59,13 +61,13 @@
   {
    "name": "amp",
    "exit": 0,
-   "first": "0.0.1796500835-g20916d (released 2026-12-05T20:00:35.000Z, 2h ago)"
+   "first": "0.0.1796500835-g20916d (released 2026-12-05T20:00:35.000Z, 5h ago)"
   },
   {
    "name": "amp",
    "exit": 0,
-   "first": "0.0.1796500835-g20916d (released 2026-12-05T20:00:35.000Z, 2h ago)"
+   "first": "0.0.1796500835-g20916d (released 2026-12-05T20:00:35.000Z, 5h ago)"
   }
  ],
- "seconds": 2.3
+ "seconds": 3.7
 }

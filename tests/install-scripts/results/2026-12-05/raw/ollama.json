@@ -1,6 +1,7 @@
 {
  "id": "ollama",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [],
   "distro": "ubuntu",
@@ -25,84 +26,120 @@
     "key": "install -o0 -g0 -m755 -d /bin",
     "line": "sudo install -o0 -g0 -m755 -d /bin",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "install -o0 -g0 -m755 -d //lib/ollama",
     "line": "sudo install -o0 -g0 -m755 -d //lib/ollama",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "tar -xf - -C /",
     "line": "sudo tar -xf - -C /",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "ln -sf //ollama /bin/ollama",
     "line": "sudo ln -sf //ollama /bin/ollama",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama",
     "line": "sudo useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "usermod -a -G render ollama",
     "line": "sudo usermod -a -G render ollama",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "usermod -a -G video ollama",
     "line": "sudo usermod -a -G video ollama",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "usermod -a -G ollama kyle",
     "line": "sudo usermod -a -G ollama kyle",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "tee /etc/systemd/system/ollama.service",
     "line": "sudo tee /etc/systemd/system/ollama.service",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "systemctl daemon-reload",
     "line": "sudo systemctl daemon-reload",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "systemctl enable ollama",
     "line": "sudo systemctl enable ollama",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    },
    {
     "key": "systemctl restart ollama",
     "line": "sudo systemctl restart ollama",
     "verdict": {
-     "kind": "unknown"
+     "kind": "recipe",
+     "recipes": [
+      "ollama"
+     ]
     }
    }
   ],
@@ -124,11 +161,11 @@
   "menuEntries": [],
   "missing": [],
   "outside": [],
-  "recipeFor": null,
-  "seconds": 1.799270216,
+  "recipeFor": "ollama",
+  "seconds": 21.02937411,
   "shell": []
  },
  "error": "",
  "versions": [],
- "seconds": 1.8
+ "seconds": 21.0
 }

@@ -1,17 +1,16 @@
-  | 
-                                                                           0.4%
-#####                                                                      7.9%
-###############                                                           22.2%
-##############################                                            42.3%
-##############################################                            64.1%
-####################################################                      72.6%
-########################################################                  78.6%
-##############################################################            87.2%
-####################################################################      95.5%
-######################################################################## 100.0%
+  | ######################################################################## 100.0%
   | Archive:  /home/kyle/p6c4-runs/deno/home/.deno/bin/deno.zip
   |   inflating: /home/kyle/p6c4-runs/deno/home/.deno/bin/deno
   | Deno was installed successfully to /home/kyle/p6c4-runs/deno/home/.deno/bin/deno
+  | Download https://jsr.io/@deno/installer-shell-setup/meta.json
+  | Download https://jsr.io/@deno/installer-shell-setup/0.3.4_meta.json
+  | Download https://jsr.io/@deno/installer-shell-setup/0.3.4/bundled.esm.js
+  ? Edit shell configs to add deno to the PATH? (Y/n) █ -> ""
+  | 
+  | Deno was added to the PATH.
+  | You may need to restart your shell for it to become available.
+  | 
+  ? Set up completions? -> ""
   | Run '/home/kyle/p6c4-runs/deno/home/.deno/bin/deno --help' to get started
   | 
   | Stuck? Join our Discord https://discord.gg/deno

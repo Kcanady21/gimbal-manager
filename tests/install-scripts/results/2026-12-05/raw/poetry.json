@@ -1,6 +1,7 @@
 {
  "id": "poetry",
  "result": {
+  "answers": [],
   "code": 0,
   "commands": [
    {
@@ -119,7 +120,7 @@
   "missing": [],
   "outside": [],
   "recipeFor": null,
-  "seconds": 10.92133877,
+  "seconds": 11.529249760999999,
   "shell": []
  },
  "error": "",
@@ -245,5 +246,5 @@
    "first": "Python 3.14.10"
   }
  ],
- "seconds": 11.1
+ "seconds": 11.7
 }
