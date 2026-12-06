@@ -6112,3 +6112,240 @@ fn a_mouse_binding_is_changed_with_a_click_or_a_scroll() {
         Some("Change it in Mouse & touchpad")
     );
 }
+
+// M9: Settings → Power.
+
+fn pw_window(
+    name: &str,
+    state: &gm_core::power::PowerState,
+    idle: Option<&gm_core::power::Idle>,
+) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    std::fs::write(
+        dir.join("power-state.json"),
+        serde_json::to_string(state).unwrap(),
+    )
+    .unwrap();
+    if let Some(i) = idle {
+        std::fs::write(
+            dir.join("noctalia-idle.json"),
+            serde_json::to_string(i).unwrap(),
+        )
+        .unwrap();
+    }
+    window::show_power(&ui);
+    spin();
+    crate::power_page::refresh(&ui.power);
+    (ui, dir)
+}
+
+fn pw_state(dir: &std::path::Path) -> gm_core::power::PowerState {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("power-state.json")).unwrap()).unwrap()
+}
+
+fn combo_words(c: &adw::ComboRow) -> Vec<String> {
+    let m = c.model().unwrap();
+    (0..m.n_items())
+        .map(|i| {
+            m.item(i)
+                .and_downcast::<gtk::StringObject>()
+                .unwrap()
+                .string()
+                .to_string()
+        })
+        .collect()
+}
+
+fn combo_now(c: &adw::ComboRow) -> String {
+    combo_words(c)[c.selected() as usize].clone()
+}
+
+fn pick_words(c: &adw::ComboRow, words: &str) {
+    let i = combo_words(c)
+        .iter()
+        .position(|w| w == words)
+        .unwrap_or_else(|| panic!("no {words}"));
+    c.set_selected(i as u32);
+}
+
+#[gtk::test]
+fn the_power_page_on_a_laptop() {
+    let idle = gm_core::power::Idle {
+        screen_off: Some(270),
+        lock: Some(301),
+        sleep: None,
+    };
+    let (ui, dir) = pw_window("pw-laptop", &gm_core::power::testing::laptop(), Some(&idle));
+    let page = ui.power.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.power_row.clone()));
+    // The battery.
+    assert!(page.battery_group.is_visible());
+    assert_eq!(
+        page.level_row.subtitle().as_deref(),
+        Some("On battery, 4 hours 50 minutes left")
+    );
+    assert_eq!(
+        page.health_row.subtitle().as_deref(),
+        Some("Holds 85 % of the charge it held when new, after 148 charge cycles")
+    );
+    assert!(page.limit.is_visible());
+    assert_eq!(
+        page.limit.subtitle().as_deref(),
+        Some("Stop charging at 80 %, start again below 75 %")
+    );
+    assert!(!page.limit.is_active());
+    // The charge limit, at once.
+    page.limit.set_active(true);
+    assert!(pw_state(&dir).battery.unwrap().limit_on);
+    assert!(page.limit.is_active());
+    // The power modes, in their order; the one in use checked.
+    let modes: Vec<String> = page
+        .mode_rows
+        .borrow()
+        .iter()
+        .map(|(m, ..)| m.clone())
+        .collect();
+    assert_eq!(modes, vec!["power-saver", "balanced", "performance"]);
+    let check = |m: &str| {
+        page.mode_rows
+            .borrow()
+            .iter()
+            .find(|(x, ..)| x == m)
+            .map(|(_, _, c)| c.clone())
+            .unwrap()
+    };
+    assert!(check("power-saver").is_active());
+    check("balanced").set_active(true);
+    assert_eq!(pw_state(&dir).active_mode, "balanced");
+    assert!(check("balanced").is_active() && !check("power-saver").is_active());
+    // Changed elsewhere (Noctalia's bar): the page follows when it reads again.
+    let mut s = pw_state(&dir);
+    s.active_mode = "performance".into();
+    s.degraded = "high-operating-temperature".into();
+    std::fs::write(
+        dir.join("power-state.json"),
+        serde_json::to_string(&s).unwrap(),
+    )
+    .unwrap();
+    crate::power_page::refresh(&page);
+    assert!(check("performance").is_active());
+    assert_eq!(
+        page.mode_group.description().as_deref(),
+        Some("Performance is held back while the computer is hot.")
+    );
+    // The lid and the power button: what logind says.
+    assert!(page.lid_group.is_visible());
+    assert_eq!(combo_now(&page.lid_battery), "Sleep, then hibernate");
+    assert_eq!(combo_now(&page.lid_plugged), "Sleep, then hibernate");
+    assert!(page.delay.is_visible());
+    assert_eq!(combo_now(&page.delay), "90 minutes");
+    assert_eq!(combo_now(&page.key), "Power off");
+    assert_eq!(combo_words(&page.key).len(), 5);
+    // Idle: Noctalia's, shown in words, with its settings a click away.
+    let subs: Vec<String> = page
+        .idle_rows
+        .iter()
+        .map(|r| r.subtitle().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        subs,
+        vec![
+            "After 4 minutes 30 seconds",
+            "After 5 minutes 1 second",
+            "Off"
+        ]
+    );
+    page.idle_open.emit_by_name::<()>("activated", &[]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("noctalia-opened")).unwrap(),
+        "power"
+    );
+    // Nothing went to gimbald.
+    assert!(ui.apps.last_outcome.borrow().is_none());
+    assert!(!dir.join("power.json").exists());
+}
+
+#[gtk::test]
+fn the_lid_and_the_power_button_go_to_gimbald() {
+    let (ui, dir) = pw_window("pw-gimbald", &gm_core::power::testing::laptop(), None);
+    let page = ui.power.clone();
+    let read = || {
+        gm_core::power::PowerFile::parse(&std::fs::read_to_string(dir.join("power.json")).unwrap())
+            .unwrap()
+    };
+    // The lid on battery: sleep only.
+    pick_words(&page.lid_battery, "Sleep");
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(read().lid, gm_core::power::LidAction::Suspend);
+    assert_eq!(
+        read().lid_plugged_in,
+        gm_core::power::LidAction::SuspendThenHibernate
+    );
+    assert_eq!(pw_state(&dir).lid, "suspend");
+    assert_eq!(combo_now(&page.lid_battery), "Sleep");
+    assert!(page.delay.is_visible(), "plugged in still hibernates");
+    // The delay.
+    ui.apps.last_outcome.replace(None);
+    pick_words(&page.delay, "3 hours");
+    assert!(finish(&ui).ok);
+    assert_eq!(read().hibernate_delay_minutes, 180);
+    assert_eq!(combo_now(&page.delay), "3 hours");
+    // Plugged in: do nothing; nothing hibernates now, so no delay.
+    ui.apps.last_outcome.replace(None);
+    pick_words(&page.lid_plugged, "Do nothing");
+    assert!(finish(&ui).ok);
+    assert!(!page.delay.is_visible());
+    // The power button: the menu (logind ignores the key; power.json says
+    // which "ignore" it is).
+    ui.apps.last_outcome.replace(None);
+    pick_words(&page.key, "Show the power menu");
+    let o = finish(&ui);
+    assert!(o.ok);
+    assert!(
+        o.message.contains("the power button: Show the power menu"),
+        "{}",
+        o.message
+    );
+    assert_eq!(pw_state(&dir).power_key, "ignore");
+    assert_eq!(combo_now(&page.key), "Show the power menu");
+    // A failure: the page shows what's in effect again.
+    std::fs::write(
+        dir.join("power-fails"),
+        "Couldn't change the power settings. Nothing was changed.",
+    )
+    .unwrap();
+    ui.apps.last_outcome.replace(None);
+    pick_words(&page.key, "Do nothing");
+    let o = finish(&ui);
+    assert!(!o.ok);
+    assert_eq!(combo_now(&page.key), "Show the power menu");
+    assert!(page.status.has_css_class("error"));
+    assert!(
+        page.status
+            .label()
+            .starts_with("Couldn't change the power settings")
+    );
+}
+
+#[gtk::test]
+fn the_power_page_on_a_desktop() {
+    let (ui, _) = pw_window("pw-desktop", &gm_core::power::testing::desktop(), None);
+    let page = ui.power.clone();
+    assert!(!page.battery_group.is_visible());
+    assert!(!page.lid_group.is_visible());
+    assert!(page.mode_group.is_visible());
+    assert_eq!(page.mode_rows.borrow().len(), 2);
+    // No hibernation here: not offered.
+    assert_eq!(
+        combo_words(&page.key),
+        vec!["Power off", "Sleep", "Show the power menu", "Do nothing"]
+    );
+    // Another shell (no Noctalia): idle is the shell's.
+    assert!(page.idle_rows.iter().all(|r| !r.is_visible()));
+    assert!(!page.idle_open.is_visible());
+    assert_eq!(
+        page.idle_group.description().as_deref(),
+        Some("Your desktop shell decides what happens when the computer is idle.")
+    );
+}

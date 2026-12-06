@@ -46,6 +46,8 @@
 //! - `SetKeyboard(s layout, s variant) -> u job` (M6): the main keyboard
 //!   layout, through `keyboard.json` (keyboard.rs), checked against
 //!   xkeyboard-config's list;
+//! - `SetPower(s json) -> u job` (M9): what the lid, the power button and
+//!   a long sleep do, through `power.json` (power.rs);
 //! - after every job that switched, a record of the generation in use, and
 //!   with history on, a commit (H1, H6);
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
@@ -179,6 +181,10 @@ const XML: &str = r#"
     <method name="SetKeyboard">
       <arg type="s" name="layout" direction="in"/>
       <arg type="s" name="variant" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetPower">
+      <arg type="s" name="json" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Retire"/>
@@ -520,6 +526,7 @@ impl Daemon {
             "SetHistory" | "DeleteHistory" => polkit::HISTORY,
             "AddDrive" | "RemoveDrive" => polkit::DRIVES,
             "SetKeyboard" => polkit::KEYBOARD,
+            "SetPower" => polkit::POWER,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -657,6 +664,9 @@ impl Daemon {
                 params.child_value(0).str().unwrap_or_default().to_string(),
                 params.child_value(1).str().unwrap_or_default().to_string(),
             ),
+            "SetPower" => {
+                Work::SetPower(params.child_value(0).str().unwrap_or_default().to_string())
+            }
             other => {
                 invocation.return_dbus_error(
                     "org.freedesktop.DBus.Error.UnknownMethod",
@@ -735,6 +745,7 @@ impl Daemon {
             Work::SetKeyboard(layout, variant) => {
                 crate::keyboard::set(&mut job, &layout, &variant).await
             }
+            Work::SetPower(json) => crate::power::set(&mut job, &json).await,
         };
         if records && let Ok(message) = &result {
             let what = if applied {
@@ -788,6 +799,7 @@ enum Work {
     AddDrive(crate::drives::Wanted, crate::drives::Caller),
     RemoveDrive(String),
     SetKeyboard(String, String),
+    SetPower(String),
 }
 
 /// The uid behind a bus name.

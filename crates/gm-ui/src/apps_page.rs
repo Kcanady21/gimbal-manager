@@ -1872,6 +1872,9 @@ pub enum Job {
         variant: String,
         name: String,
     },
+    /// Settings → Power (M9 PW2): what the lid, the power button and a long
+    /// sleep do, as `power.json`.
+    SetPower(gm_core::power::PowerFile),
     /// "Check now" for a `.deb` whose link never names its version (U6):
     /// download, read, install only if newer.
     CheckDebNow {
@@ -1920,6 +1923,7 @@ impl Job {
             Job::AddDrive { label, .. } => format!("Setting up {label}"),
             Job::RemoveDrive { label, .. } => format!("Changing {label}"),
             Job::SetKeyboard { name, .. } => format!("Changing the keyboard layout to {name}"),
+            Job::SetPower(_) => "Changing what the lid and the power button do".into(),
         }
     }
 
@@ -1941,6 +1945,9 @@ impl Job {
             }
             Job::SetKeyboard { .. } => {
                 "Gimbal rebuilds the system with the new layout, so the disk password at start and the login screen use it too. Your password may be asked for first."
+            }
+            Job::SetPower(_) => {
+                "Gimbal rebuilds the system with the change, so it works on the login screen too. Your password may be asked for first."
             }
             _ => {
                 "Gimbal rebuilds the system with the change. Your password may be asked for first."
@@ -2007,7 +2014,10 @@ impl Job {
             Job::SetDebMode { name, .. } => Some(format!("{name} runs in normal mode again.")),
             // gimbald's own words say what happened.
             Job::GoBack { .. } | Job::SetHistory(_) | Job::DeleteHistory => None,
-            Job::AddDrive { .. } | Job::RemoveDrive { .. } | Job::SetKeyboard { .. } => None,
+            Job::AddDrive { .. }
+            | Job::RemoveDrive { .. }
+            | Job::SetKeyboard { .. }
+            | Job::SetPower(_) => None,
         }
     }
 }
@@ -2168,7 +2178,8 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::DeleteHistory
         | Job::AddDrive { .. }
         | Job::RemoveDrive { .. }
-        | Job::SetKeyboard { .. } = &job
+        | Job::SetKeyboard { .. }
+        | Job::SetPower(_) = &job
         {
             // The Gimbal OS rows, Settings → History and the toast say it;
             // the note belongs to the apps list (seen in the build VM).
@@ -2349,6 +2360,7 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::SetKeyboard {
             layout, variant, ..
         } => client.set_keyboard(layout, variant, on).await,
+        Job::SetPower(f) => client.set_power(&f.to_json(), on).await,
     }
 }
 
@@ -2630,6 +2642,32 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
                 "Keyboard layout: {name}. The disk password at start, the login screen and the desktop use it."
             ))
         }
+        // As gimbald: power.json, then logind follows (the stand-in's
+        // power-state.json).
+        Job::SetPower(f) => {
+            if let Ok(text) = std::fs::read_to_string(dir.join("power-fails")) {
+                return Some(Outcome {
+                    ok: false,
+                    message: text.trim().to_string(),
+                });
+            }
+            let _ = std::fs::write(dir.join(gm_core::power::FILE_NAME), f.to_json());
+            let state = dir.join("power-state.json");
+            if let Some(mut st) = std::fs::read_to_string(&state)
+                .ok()
+                .and_then(|t| serde_json::from_str::<gm_core::power::PowerState>(&t).ok())
+            {
+                st.lid = f.lid.logind().into();
+                st.lid_plugged_in = f.lid_plugged_in.logind().into();
+                st.power_key = f.power_key.logind().into();
+                let _ = std::fs::write(&state, serde_json::to_string(&st).unwrap_or_default());
+            }
+            let mut w = f.words();
+            if let Some(first) = w.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            ok(&format!("Power: {w}."))
+        }
         _ => return None,
     })
 }
@@ -2894,7 +2932,8 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         | Job::DeleteHistory
         | Job::AddDrive { .. }
         | Job::RemoveDrive { .. }
-        | Job::SetKeyboard { .. } => {
+        | Job::SetKeyboard { .. }
+        | Job::SetPower(_) => {
             unreachable!("handled above")
         }
     };

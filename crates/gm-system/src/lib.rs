@@ -14,6 +14,7 @@ pub mod displays;
 pub mod flatpak;
 pub mod keyboard;
 pub mod pointer;
+pub mod power;
 pub mod sandbox;
 pub mod screenshots;
 pub mod sound;
@@ -275,6 +276,13 @@ impl Client {
             on,
         )
         .await
+    }
+
+    /// What the lid, the power button and a long sleep do (M9 PW2): the
+    /// JSON is checked by gimbald, then `power.json` and a rebuild.
+    pub async fn set_power(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("SetPower", Some((json,).to_variant()), None, on)
+            .await
     }
 
     /// Deletes the history (H8); only while it's off.

@@ -77,4 +77,14 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="io.github.kcanady21.gimbal.power">
+    <description>Change what the lid and the power button do</description>
+    <message>Authentication is required to change what closing the lid and pressing the power button do on this computer.</message>
+    <icon_name>battery</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

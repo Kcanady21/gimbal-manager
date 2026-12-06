@@ -24,6 +24,8 @@ pub const GO_BACK: &str = "io.github.kcanady21.gimbal.go-back";
 pub const DRIVES: &str = "io.github.kcanady21.gimbal.drives";
 /// Change the main keyboard layout (M6).
 pub const KEYBOARD: &str = "io.github.kcanady21.gimbal.keyboard";
+/// Change what the lid, the power button and a long sleep do (M9).
+pub const POWER: &str = "io.github.kcanady21.gimbal.power";
 /// Turn the history on or off, or delete it (H1, H8).
 pub const HISTORY: &str = "io.github.kcanady21.gimbal.history";
 

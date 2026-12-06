@@ -2023,3 +2023,75 @@ fn set_keyboard_checks_the_name_writes_the_file_and_rebuilds() {
     assert!(o.ok, "{}", o.message);
     assert!(s.config_file("keyboard.json").unwrap().contains("workman"));
 }
+
+// M9: what the lid, the power button and a long sleep do.
+
+#[test]
+fn set_power_checks_the_json_writes_the_file_and_rebuilds() {
+    use gm_core::power::{KeyAction, LidAction, PowerFile};
+    let s = Setup::with_profile("power");
+    let f = PowerFile {
+        lid: LidAction::Suspend,
+        power_key: KeyAction::Menu,
+        ..PowerFile::default()
+    };
+    let o = s.with(async |c| c.set_power(&f.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "Power: Closing the lid: Sleep on battery, Sleep, then hibernate when plugged in; the power button: Show the power menu; hibernate after 90 minutes of sleep."
+    );
+    assert_eq!(
+        PowerFile::parse(&s.config_file("power.json").unwrap()).unwrap(),
+        f
+    );
+    assert_eq!(s.rebuild_count(), 1);
+    let n = s.generation();
+    assert!(s.record(n).files.iter().any(|f| f == "power.json"));
+    assert_eq!(s.record(n).what, vec![o.message.clone()]);
+    // Not a setting Gimbal knows: refused before anything.
+    for bad in [
+        "{",
+        &f.to_json().replace("90", "45"),
+        &f.to_json().replace("\"menu\"", "\"reboot\""),
+        &f.to_json().replace("\"version\": 1", "\"version\": 7"),
+    ] {
+        let o = s.with(async |c| c.set_power(bad, |_| {}).await.unwrap());
+        assert!(!o.ok, "{bad}");
+        assert!(
+            o.message
+                .starts_with("That isn't a power setting Gimbal knows"),
+            "{}",
+            o.message
+        );
+    }
+    assert_eq!(s.rebuild_count(), 1);
+    // A failed rebuild puts the old file back.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let other = PowerFile {
+        power_key: KeyAction::Ignore,
+        ..f.clone()
+    };
+    let o = s.with(async |c| c.set_power(&other.to_json(), |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(
+        o.message.starts_with("Couldn't change the power settings."),
+        "{}",
+        o.message
+    );
+    assert_eq!(
+        PowerFile::parse(&s.config_file("power.json").unwrap()).unwrap(),
+        f,
+        "put back"
+    );
+    std::fs::remove_file(s.dir.join("state/switch-fails")).unwrap();
+    // Another, then back to the first system: its file comes back.
+    let o = s.with(async |c| c.set_power(&other.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let o = s.with(async |c| c.go_back(n, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        PowerFile::parse(&s.config_file("power.json").unwrap()).unwrap(),
+        f
+    );
+}

@@ -27,13 +27,14 @@ pub const HISTORY: &str = "history.git";
 pub const HISTORY_ON: &str = "history-on";
 /// The files gimbald writes in the config folder; a record keeps a copy of
 /// each, and going back puts them back (H1, H3; `drives.json`, M3 DR7;
-/// `keyboard.json`, M6 KB4).
-pub const FILES: [&str; 5] = [
+/// `keyboard.json`, M6 KB4; `power.json`, M9 PW2).
+pub const FILES: [&str; 6] = [
     "flake.lock",
     "apps.json",
     "kernel-skip.json",
     "drives.json",
     "keyboard.json",
+    "power.json",
 ];
 /// The longest list of undone changes a confirmation shows.
 pub const UNDONE_SHOWN: usize = 8;

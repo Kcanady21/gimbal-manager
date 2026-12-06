@@ -16,6 +16,7 @@ use crate::drives_page::{self, DrivesPage};
 use crate::history_page::{self, HistoryPage};
 use crate::keyboard_page::{self, KeyboardPage};
 use crate::pointer_page::{self, PointerPage};
+use crate::power_page::{self, PowerPage};
 use crate::sound_page::{self, SoundPage};
 use crate::wifi_page::{self, WifiPage};
 
@@ -52,6 +53,8 @@ pub struct Ui {
     pub keyboard_row: gtk::ListBoxRow,
     pub mouse: Rc<PointerPage>,
     pub mouse_row: gtk::ListBoxRow,
+    pub power: Rc<PowerPage>,
+    pub power_row: gtk::ListBoxRow,
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -71,6 +74,12 @@ pub fn show_keyboard(ui: &Ui) {
 pub fn show_mouse(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.mouse_row));
+}
+
+/// Settings → Power (`gimbal-manager --power`, M9).
+pub fn show_power(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.power_row));
 }
 
 /// Settings → Bluetooth (`gimbal-manager --bluetooth`, M5).
@@ -144,6 +153,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let drives = drives_page::build(apps.clone());
     let keyboard = keyboard_page::build(apps.clone());
     let mouse = pointer_page::build(&apps.source);
+    let power = power_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -183,6 +193,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&keyboard_row);
     let mouse_row = sidebar_row("input-mouse-symbolic", "Mouse & touchpad");
     pages.append(&mouse_row);
+    let power_row = sidebar_row("system-shutdown-symbolic", "Power");
+    pages.append(&power_row);
     let drives_row = sidebar_row("drive-harddisk-symbolic", "Drives");
     pages.append(&drives_row);
     // H1: going back and the history, away from the Library (Kyle).
@@ -243,6 +255,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("mouse")
         .child(&mouse.root)
         .build();
+    let power_content = adw::NavigationPage::builder()
+        .title("Power")
+        .tag("power")
+        .child(&power.root)
+        .build();
     let drives_content = adw::NavigationPage::builder()
         .title("Drives")
         .tag("drives")
@@ -263,6 +280,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let bt_row = bluetooth_row.clone();
         let kb_row = keyboard_row.clone();
         let m_row = mouse_row.clone();
+        let pw_row = power_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -276,6 +294,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &keyboard_content
             } else if row == Some(&m_row) {
                 &mouse_content
+            } else if row == Some(&pw_row) {
+                &power_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -362,5 +382,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         keyboard_row,
         mouse,
         mouse_row,
+        power,
+        power_row,
     })
 }

@@ -17,6 +17,7 @@ mod drives;
 mod history;
 mod keyboard;
 mod polkit;
+mod power;
 mod run;
 mod service;
 mod update;
