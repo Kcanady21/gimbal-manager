@@ -82,6 +82,18 @@
           runHook postInstall
         '';
       });
+      # Settings → Sound's driver (crates/gm-system/examples/gm-sound.rs,
+      # M4) for the build VM.
+      gm-sound = gimbal-manager.overrideAttrs (old: {
+        pname = "gm-sound";
+        cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-sound" ];
+        postInstall = "";
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 "$(find target -path '*/release/examples/gm-sound' -type f | head -1)" "$out/bin/gm-sound"
+          runHook postInstall
+        '';
+      });
       gm-sandbox = gimbal-manager.overrideAttrs (old: {
         pname = "gm-sandbox";
         cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-sandbox" ];
@@ -97,7 +109,7 @@
       packages.${system} = {
         inherit gimbal-manager;
         # Test drivers for the build VM; not installed anywhere.
-        inherit gm-apps gm-sandbox gm-assistant;
+        inherit gm-apps gm-sandbox gm-assistant gm-sound;
         default = gimbal-manager;
       };
       nixosModules.default = import ./nix/gimbald.nix { gimbalManager = gimbal-manager; };

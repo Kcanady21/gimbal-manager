@@ -4717,3 +4717,203 @@ fn drives_gimbal_cant_or_shouldnt_mount_have_no_switch() {
     assert!(o.ok, "{}", o.message);
     assert!(saved_drives(&dir).drives.is_empty());
 }
+
+// M4: Settings → Sound.
+
+fn sound_window(name: &str) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    window::show_sound(&ui);
+    crate::sound_page::refresh(&ui.sound);
+    for _ in 0..10 {
+        glib::MainContext::default().iteration(false);
+    }
+    (ui, dir)
+}
+
+fn sound_calls(ui: &Ui) -> Vec<String> {
+    ui.sound.sound.as_ref().unwrap().calls()
+}
+
+fn wait_call(ui: &Ui, call: &str) {
+    settle(call, || sound_calls(ui).iter().any(|c| c == call));
+    for _ in 0..10 {
+        glib::MainContext::default().iteration(false);
+    }
+}
+
+fn radio(rows: &[(u32, adw::ActionRow, gtk::CheckButton)], id: u32) -> gtk::CheckButton {
+    rows.iter()
+        .find(|(i, _, _)| *i == id)
+        .map(|(_, _, c)| c.clone())
+        .unwrap()
+}
+
+#[gtk::test]
+fn the_sound_page_lists_devices_and_sets_the_output() {
+    let (ui, _) = sound_window("sound-output");
+    let page = ui.sound.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.sound_row.clone()));
+    assert!(!page.status.is_visible());
+    let titles: Vec<String> = page
+        .output_rows
+        .borrow()
+        .iter()
+        .map(|(_, r, _)| r.title().to_string())
+        .collect();
+    assert_eq!(titles, vec!["Speakers", "Bose QC45", "Recording"]);
+    assert!(radio(&page.output_rows.borrow(), 41).is_active());
+    assert_eq!(page.volume.value(), 50.0);
+    assert!(!page.mute.is_active());
+    assert_eq!(page.balance.value(), -20.0);
+    assert!(page.balance_row.is_visible());
+    // Volume, mute, balance.
+    page.volume.set_value(80.0);
+    wait_call(&ui, "set-volume 41 0.80");
+    page.mute.set_active(true);
+    wait_call(&ui, "set-mute 41 1");
+    page.balance.set_value(0.0);
+    settle("the balance", || {
+        sound_calls(&ui)
+            .iter()
+            .any(|c| c.starts_with("set-param 41 Props"))
+    });
+    // Another output.
+    radio(&page.output_rows.borrow(), 51).set_active(true);
+    wait_call(&ui, "set-default 51");
+    assert!(radio(&page.output_rows.borrow(), 51).is_active());
+    assert!(page.mute.is_active(), "the headset is muted");
+    // The input.
+    assert!(radio(&page.input_rows.borrow(), 42).is_active());
+    assert_eq!(page.input_volume.value(), 70.0);
+}
+
+#[gtk::test]
+fn louder_than_100_is_a_switch_and_a_loud_value_is_never_lowered() {
+    let (ui, dir) = sound_window("sound-louder");
+    let page = ui.sound.clone();
+    assert!(!page.louder.is_active());
+    assert_eq!(page.volume.adjustment().upper(), 100.0);
+    // "Recording" is at 126 % (set elsewhere): shown as it is.
+    radio(&page.output_rows.borrow(), 60).set_active(true);
+    wait_call(&ui, "set-default 60");
+    assert_eq!(page.volume.value(), 126.0);
+    assert_eq!(page.volume.adjustment().upper(), 126.0);
+    assert!(
+        !sound_calls(&ui)
+            .iter()
+            .any(|c| c.starts_with("set-volume 60")),
+        "not lowered"
+    );
+    page.louder.set_active(true);
+    for _ in 0..10 {
+        glib::MainContext::default().iteration(false);
+    }
+    assert_eq!(page.volume.adjustment().upper(), 150.0);
+    let saved = std::fs::read_to_string(dir.join("sound.json")).unwrap();
+    assert!(saved.contains("\"allowLouder\": true"), "{saved}");
+}
+
+#[gtk::test]
+fn apps_have_their_volume_and_output_and_cards_their_mode() {
+    let (ui, _) = sound_window("sound-apps");
+    let page = ui.sound.clone();
+    let apps = page.apps.borrow().clone();
+    assert_eq!(apps.len(), 1);
+    let (id, a) = &apps[0];
+    assert_eq!(*id, 70);
+    assert_eq!(a.row.title(), "Spotify");
+    assert_eq!(a.volume.value(), 80.0);
+    assert_eq!(a.output.selected(), 1, "sent to the speakers");
+    let model = a.output.model().unwrap();
+    let item = |i: u32| {
+        model
+            .item(i)
+            .and_downcast::<gtk::StringObject>()
+            .unwrap()
+            .string()
+            .to_string()
+    };
+    assert_eq!(item(0), "Default (Speakers)");
+    a.output.set_selected(3);
+    wait_call(&ui, "target.object 70 null-sink");
+    a.mute.set_active(true);
+    wait_call(&ui, "set-mute 70 1");
+    // Cards: the laptop's and the headset's modes.
+    let cards = page.cards.borrow().clone();
+    let (_, wired, _) = cards.iter().find(|(c, _, _)| *c == 40).unwrap();
+    assert_eq!(wired.selected(), 1);
+    wired.set_selected(2);
+    wait_call(&ui, "set-profile 40 2");
+    let (_, bt, _) = cards.iter().find(|(c, _, _)| *c == 50).unwrap();
+    assert_eq!(
+        items(bt),
+        vec![
+            "Music: high quality, no microphone",
+            "Calls: with microphone",
+            "Off"
+        ]
+    );
+    bt.set_selected(1);
+    wait_call(&ui, "set-profile 50 196865");
+}
+
+#[gtk::test]
+fn the_page_follows_changes_made_elsewhere_and_tests_speakers() {
+    let (ui, _) = sound_window("sound-live");
+    let page = ui.sound.clone();
+    let sound = page.sound.clone().unwrap();
+    // Noctalia (or wpctl) sets the speakers to 30 % and mutes them.
+    sound.apply_update(&serde_json::json!([{"id": 41, "type": "PipeWire:Interface:Node", "info": {
+        "props": {"media.class": "Audio/Sink", "node.name": "alsa_output.pci-0000_00_1f.3.analog-stereo", "node.description": "Built-in Audio Analog Stereo", "device.id": 40, "card.profile.device": 4},
+        "params": {"Props": [{"mute": true, "channelVolumes": [0.027, 0.027], "channelMap": ["FL", "FR"]}]}}}]));
+    for _ in 0..10 {
+        glib::MainContext::default().iteration(false);
+    }
+    assert_eq!(page.volume.value(), 30.0);
+    assert!(page.mute.is_active());
+    assert!(sound_calls(&ui).is_empty(), "following isn't changing");
+    // A new app appears.
+    sound.apply_update(&serde_json::json!([{"id": 75, "type": "PipeWire:Interface:Node", "info": {
+        "props": {"media.class": "Stream/Output/Audio", "application.name": "Firefox", "media.name": "Video"},
+        "params": {"Props": [{"mute": false, "channelVolumes": [1.0, 1.0], "channelMap": ["FL", "FR"]}]}}}]));
+    for _ in 0..10 {
+        glib::MainContext::default().iteration(false);
+    }
+    assert_eq!(page.apps.borrow().len(), 2);
+    // Test…
+    page.test.emit_clicked();
+    settle("the test dialog", || page.test_dialog.borrow().is_some());
+    let dialog = page.test_dialog.borrow().clone().unwrap();
+    find_button(dialog.upcast_ref(), "sound-test-FL")
+        .unwrap()
+        .emit_clicked();
+    wait_call(&ui, "test alsa_output.pci-0000_00_1f.3.analog-stereo FL");
+    dialog.force_close();
+}
+
+#[gtk::test]
+fn without_a_sound_system_the_page_says_so() {
+    let dir = fake_file("sound-none", "");
+    let page = crate::sound_page::build(None, dir.with_extension("json"));
+    assert!(page.status.is_visible());
+    assert!(!page.output_group.is_visible());
+}
+
+#[gtk::test]
+fn an_app_playing_elsewhere_shows_that_output() {
+    let (ui, _) = sound_window("sound-app-elsewhere");
+    let page = ui.sound.clone();
+    let sound = page.sound.clone().unwrap();
+    // WirePlumber linked Spotify to "Recording" and cleared its target.
+    sound.apply_update(&serde_json::json!([
+        {"id": 80, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 70, "input-node-id": 60}},
+        {"id": 90, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"}, "metadata": [
+            {"subject": 0, "key": "default.audio.sink", "value": {"name": "alsa_output.pci-0000_00_1f.3.analog-stereo"}}
+        ]}
+    ]));
+    for _ in 0..10 {
+        glib::MainContext::default().iteration(false);
+    }
+    let apps = page.apps.borrow().clone();
+    assert_eq!(apps[0].1.output.selected(), 3, "Recording");
+}

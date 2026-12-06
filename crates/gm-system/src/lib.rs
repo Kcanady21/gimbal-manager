@@ -13,6 +13,7 @@ pub mod displays;
 pub mod flatpak;
 pub mod sandbox;
 pub mod screenshots;
+pub mod sound;
 pub mod udisks;
 
 pub use appimage::{AppImagePreview, inspect_appimage, is_appimage};

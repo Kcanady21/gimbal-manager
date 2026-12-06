@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a tab switcher in the header (Settings, Store and
 //! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, Displays, M2,
-//! Drives, M3, History, H1, and AI & Agents, D16).
+//! Sound, M4, Drives, M3, History, H1, and AI & Agents, D16).
 
 use std::rc::Rc;
 
@@ -13,6 +13,7 @@ use crate::apps_page::{self, AppsPage};
 use crate::displays_page::{self, DisplaysPage};
 use crate::drives_page::{self, DrivesPage};
 use crate::history_page::{self, HistoryPage};
+use crate::sound_page::{self, SoundPage};
 use crate::wifi_page::{self, WifiPage};
 
 /// The see-through window that Mango blurs, as in Gimbal Files, Gimbal Text
@@ -40,6 +41,14 @@ pub struct Ui {
     pub history_row: gtk::ListBoxRow,
     pub drives: Rc<DrivesPage>,
     pub drives_row: gtk::ListBoxRow,
+    pub sound: Rc<SoundPage>,
+    pub sound_row: gtk::ListBoxRow,
+}
+
+/// Settings → Sound (`gimbal-manager --sound`, M4).
+pub fn show_sound(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.sound_row));
 }
 
 /// Settings → Drives (`gimbal-manager --drives`, M3).
@@ -99,6 +108,16 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let apps = apps_page::build(apps_source);
     let history = history_page::build(apps.clone());
     let drives = drives_page::build(apps.clone());
+    // The Apps tab's stand-in brings a stand-in for the sound system too.
+    let sound = sound_page::build(
+        match &apps.source {
+            apps_page::Source::Fake(_) => Some(gm_system::sound::Sound::fake(
+                gm_core::sound::testing::graph(),
+            )),
+            apps_page::Source::System => gm_system::sound::Sound::connect(),
+        },
+        sound_page::settings_path(&apps.source),
+    );
 
     let pages = gtk::ListBox::new();
     pages.add_css_class("navigation-sidebar");
@@ -106,6 +125,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&wifi_row);
     let displays_row = sidebar_row("video-display-symbolic", "Displays");
     pages.append(&displays_row);
+    let sound_row = sidebar_row("audio-volume-high-symbolic", "Sound");
+    pages.append(&sound_row);
     let drives_row = sidebar_row("drive-harddisk-symbolic", "Drives");
     pages.append(&drives_row);
     // H1: going back and the history, away from the Library (Kyle).
@@ -146,6 +167,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("displays")
         .child(&displays.root)
         .build();
+    let sound_content = adw::NavigationPage::builder()
+        .title("Sound")
+        .tag("sound")
+        .child(&sound.root)
+        .build();
     let drives_content = adw::NavigationPage::builder()
         .title("Drives")
         .tag("drives")
@@ -162,11 +188,14 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let d_row = displays_row.clone();
         let h_row = history_row.clone();
         let dr_row = drives_row.clone();
+        let so_row = sound_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
             } else if row == Some(&d_row) {
                 &displays_content
+            } else if row == Some(&so_row) {
+                &sound_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -236,5 +265,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         history_row,
         drives,
         drives_row,
+        sound,
+        sound_row,
     })
 }

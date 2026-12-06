@@ -12,6 +12,7 @@ mod history_page;
 mod library_page;
 mod sandbox_ui;
 mod search_ui;
+mod sound_page;
 mod weekly;
 mod wifi_page;
 mod window;
@@ -76,6 +77,8 @@ fn main() -> glib::ExitCode {
     let history = args.iter().any(|a| a == "--history");
     // `--drives`: Settings → Drives (M3).
     let drives = args.iter().any(|a| a == "--drives");
+    // `--sound`: Settings → Sound (M4).
+    let sound = args.iter().any(|a| a == "--sound");
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
@@ -94,8 +97,21 @@ fn main() -> glib::ExitCode {
         if drives {
             window::show_drives(&ui);
         }
+        if sound {
+            window::show_sound(&ui);
+        }
         ui.window.present();
     });
+    let show_sound = gio::SimpleAction::new("sound", None);
+    let weak = app.downgrade();
+    show_sound.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_sound(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_sound);
     let show_drives = gio::SimpleAction::new("drives", None);
     let weak = app.downgrade();
     show_drives.connect_activate(move |_, _| {
@@ -156,6 +172,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("drives", None);
         return glib::ExitCode::SUCCESS;
     }
+    if sound && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("sound", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -176,6 +196,7 @@ fn main() -> glib::ExitCode {
                 && a != "--displays"
                 && a != "--history"
                 && a != "--drives"
+                && a != "--sound"
         })
         .collect();
     app.run_with_args(&rest)

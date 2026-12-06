@@ -25,6 +25,7 @@ pub mod page;
 pub mod sandbox;
 pub mod search;
 pub mod settings;
+pub mod sound;
 pub mod switch;
 pub mod sysupdate;
 pub mod translate;

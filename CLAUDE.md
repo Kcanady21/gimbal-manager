@@ -17,7 +17,8 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     update checks, P5d; sysupdate = flake.lock, the kernel guard, the prepare's
                     record and the weekly notification's rules, P5e; generations = earlier systems,
                     their records, "previous" and the boot-menu check, H1; drives = drives.json, mount
-                    options, crypttab lines, folder rules, system partitions, M3). No GTK, no D-Bus.
+                    options, crypttab lines, folder rules, system partitions, M3; sound = PipeWire's graph in plain
+                    words, volumes, balance, modes, M4). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
                     (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
@@ -28,7 +29,8 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     as a fake root that records (P6d; examples/gm-sandbox);
                     assistant.rs: keyring, nixpkgs lookup, the request (examples/gm-assistant);
                     udisks.rs: the drives udisks2 sees, unmount/lock/unlock as the user
-                    (M3, examples/gm-drives)
+                    (M3, examples/gm-drives); sound.rs: PipeWire through pw-dump --monitor,
+                    wpctl, pw-cli, pw-metadata, pw-play, pw-record (M4, examples/gm-sound)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -46,7 +48,7 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     displays_page.rs (Settings → Displays, M2; `--displays`),
                     history_page.rs (Settings → History, H1: going back, the history, the
                     boot-menu case; `--history`, `--check-boot`), drives_page.rs (Settings →
-                    Drives, M3; `--drives`),
+                    Drives, M3; `--drives`), sound_page.rs (Settings → Sound, M4; `--sound`),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
