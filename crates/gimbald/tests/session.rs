@@ -120,6 +120,7 @@ impl Setup {
             ("GIMBALD_BLKID", "fake-blkid"),
             ("GIMBALD_CRYPTSETUP", "fake-cryptsetup"),
             ("GIMBALD_NTFS_PROBE", "fake-ntfs-probe"),
+            ("GIMBALD_SYSTEMCTL", "fake-systemctl"),
         ] {
             extra.push((var, fixture(tool)));
         }
@@ -1831,6 +1832,14 @@ fn an_encrypted_drive_needs_its_password_which_is_never_written() {
     let calls = s.calls();
     assert!(calls.contains("open"), "{calls}");
     assert!(calls.contains("close gimbal-trial"), "{calls}");
+    // Removed: its unlock step is stopped, then the drive closed.
+    let o = s.with(async |c| c.remove_drive(uuid, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let calls = s.calls();
+    assert!(
+        calls.contains("fake-systemctl stop systemd-cryptsetup@gimbal\\x2d5f3c2a10.service"),
+        "{calls}"
+    );
     assert!(
         calls.contains("open ") && calls.contains(" gimbal-5f3c2a10"),
         "unlocked under its own name now: {calls}"
@@ -1888,4 +1897,72 @@ fn going_back_puts_drives_json_back() {
     assert!(o.ok, "{}", o.message);
     assert_eq!(s.drives().drives.len(), 1);
     assert!(s.drives().get("BBBB-2222").is_none());
+}
+
+// A switch that happened with some units not started keeps the change.
+
+#[test]
+fn a_switch_with_failed_units_keeps_the_change_and_says_so() {
+    let s = Setup::with_profile("units-fail");
+    std::fs::write(s.dir.join("state/units-fail"), "foo.service").unwrap();
+    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.ends_with("Some services didn't start: foo.service. Restarting the computer may fix this; the details are under Details."),
+        "{}",
+        o.message
+    );
+    assert!(s.apps().nix("localsend").is_some(), "apps.json kept");
+    assert_eq!(s.generation(), 2);
+    assert_eq!(
+        s.record(2).what,
+        vec!["Installed localsend, version 1.18.0, from NixOS.".to_string()],
+        "the record has the change, not the warning"
+    );
+    // A build that fails still changes nothing.
+    std::fs::remove_file(s.dir.join("state/units-fail")).unwrap();
+    let broken = s.deb("broken", "1.0", "amd64");
+    let o = s.with(async |c| c.install_deb(&broken, "", |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(!s.apps().debs.iter().any(|d| d.id == "broken"));
+}
+
+#[test]
+fn going_back_to_a_system_with_a_locked_drive_isnt_undone() {
+    let s = Setup::with_profile("go-back-locked");
+    std::fs::write(
+        s.dir.join("config/drives.json"),
+        r#"{"version":1,"drives":[{"uuid":"11794ad0-8a98-4692-846e-02e11e7a26fc","fsType":"ext4","mountPoint":"/mnt/Vault","label":"Vault","encrypted":true}]}"#,
+    )
+    .unwrap();
+    let o = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(o.ok);
+    let with_vault = s.generation();
+    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let newer = s.generation();
+    // The earlier system's switch can't unlock the Vault (nobody answers
+    // its password question): status 4, the Vault's unit failed.
+    std::fs::write(
+        s.dir.join("state/go-back-units-fail"),
+        "systemd-cryptsetup@gimbal\\x2d11794ad0.service",
+    )
+    .unwrap();
+    let o = s.with(async |c| c.go_back(with_vault, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.ends_with(
+            "Vault is locked: its password wasn't given. Unlock it in Settings → Drives."
+        ),
+        "{}",
+        o.message
+    );
+    assert!(
+        s.generation() > newer,
+        "not undone: a new generation is in use"
+    );
+    assert!(
+        s.apps().nix("localsend").is_none(),
+        "that system's files are back"
+    );
 }

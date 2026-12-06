@@ -4,7 +4,8 @@
 # Its bin/switch-to-configuration logs its call to
 # $GIMBALD_STATE_DIR/switches and fails a `switch` while
 # $GIMBALD_STATE_DIR/go-back-fails exists. `kernel` and `initrd` point at
-# files named after KERNEL.
+# files named after KERNEL. With $GIMBALD_STATE_DIR/go-back-units-fail, a
+# `switch` ends like NixOS's when units didn't start (status 4).
 sys=$1
 kernel=$2
 [ -d "$sys" ] && exit 0
@@ -18,6 +19,10 @@ echo "$0 $*" >> "$GIMBALD_STATE_DIR/switches"
 if [ "$1" = switch ] && [ -e "$GIMBALD_STATE_DIR/go-back-fails" ]; then
   echo "error: activation failed"
   exit 1
+fi
+if [ "$1" = switch ] && [ -e "$GIMBALD_STATE_DIR/go-back-units-fail" ]; then
+  echo "warning: the following units failed: $(cat "$GIMBALD_STATE_DIR/go-back-units-fail")"
+  exit 4
 fi
 echo "activating the configuration..."
 SW

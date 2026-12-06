@@ -88,6 +88,8 @@ pub struct Config {
     pub by_uuid: PathBuf,
     /// `/dev/mapper`.
     pub mapper_dir: PathBuf,
+    /// `systemctl`, to stop an encrypted drive's unlock step.
+    pub systemctl: String,
 }
 
 /// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
@@ -153,6 +155,7 @@ impl Config {
             ntfs_probe: "ntfs-3g.probe".into(),
             by_uuid: PathBuf::from("/dev/disk/by-uuid"),
             mapper_dir: PathBuf::from("/dev/mapper"),
+            systemctl: "systemctl".into(),
         }
     }
 
@@ -196,6 +199,7 @@ impl Config {
             ntfs_probe: env_or("GIMBALD_NTFS_PROBE", "ntfs-3g.probe"),
             by_uuid: env_or("GIMBALD_BY_UUID", "/dev/disk/by-uuid").into(),
             mapper_dir: env_or("GIMBALD_MAPPER_DIR", "/dev/mapper").into(),
+            systemctl: env_or("GIMBALD_SYSTEMCTL", "systemctl"),
         })
     }
 }

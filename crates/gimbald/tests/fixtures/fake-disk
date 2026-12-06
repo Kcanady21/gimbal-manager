@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Stand-in for the disk tools in gimbald's tests (M3), by the name it's run
 # as (fake-mount, fake-umount, fake-findmnt, fake-blkid, fake-cryptsetup,
-# fake-ntfs-probe). State is in $GIMBALD_STATE_DIR/disk:
+# fake-ntfs-probe, fake-systemctl). State is in $GIMBALD_STATE_DIR/disk:
 #   UUID.TYPE / UUID.LABEL       blkid's answers for /dev/disk/by-uuid/UUID
 #   UUID.inner.TYPE              the filesystem inside an encrypted UUID
 #   mount-fails                  mount prints its text and fails
@@ -35,7 +35,7 @@ case $tool in
   fake-mount)
     log "$*"
     if [ -e "$d/mount-fails" ]; then cat "$d/mount-fails" >&2; exit 32; fi ;;
-  fake-umount) log "$*" ;;
+  fake-umount | fake-systemctl) log "$*" ;;
   fake-findmnt)
     log "$*"
     [ -e "$d/open-fails" ] || echo "/dev/fake ext4" ;;

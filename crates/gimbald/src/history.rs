@@ -299,7 +299,18 @@ pub async fn go_back(job: &mut Job, target: u32) -> Result<(String, WentBack), S
     let switch = format!("{system}/bin/switch-to-configuration");
     let mut argv: Vec<&str> = c.switch_prefix.iter().map(String::as_str).collect();
     argv.extend([switch.as_str(), "switch"]);
-    let ok = run::streamed(&argv, |line| job.log(line)).await?;
+    let mut failed = Vec::new();
+    let ok = run::streamed(&argv, |line| {
+        if let Some(units) = gm_core::switch::failed_units(line) {
+            failed.extend(units);
+        }
+        job.log(line);
+    })
+    .await?;
+    // Switched, with some units not started: the earlier system is in use,
+    // so it isn't undone (an encrypted drive it lists may be locked now).
+    let ok = ok || !failed.is_empty();
+    job.failed_units.extend(failed);
     if !ok {
         // Back to the system in use as the profile's default and the boot
         // menu's, and the new generation goes.

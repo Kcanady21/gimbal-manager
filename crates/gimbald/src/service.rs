@@ -323,6 +323,9 @@ pub(crate) struct Job {
     id: u32,
     log: Option<File>,
     built: Cell<u32>,
+    /// Units a switch left not started (gm_core::switch): the change is in,
+    /// and the job's message says which.
+    pub(crate) failed_units: Vec<String>,
 }
 
 impl Job {
@@ -666,6 +669,7 @@ impl Daemon {
             id,
             log,
             built: Cell::new(0),
+            failed_units: Vec::new(),
         };
         // What the record and history get after the job (H1, H6): whether
         // it can switch, and whether its line is added to an unchanged
@@ -727,6 +731,20 @@ impl Daemon {
         let (ok, message) = match result {
             Ok(m) => (true, m),
             Err(m) => (false, m),
+        };
+        let message = if ok && !job.failed_units.is_empty() {
+            let file = gm_core::drives::DrivesFile::parse(
+                std::fs::read_to_string(self.config.config_dir.join(gm_core::drives::FILE_NAME))
+                    .ok()
+                    .as_deref(),
+            )
+            .unwrap_or_default();
+            format!(
+                "{message} {}",
+                gm_core::switch::failed_words(&job.failed_units, &file)
+            )
+        } else {
+            message
         };
         job.log(&message);
         job.progress(1.0, if ok { "Done" } else { "Failed" });
@@ -874,7 +892,9 @@ fn write_apps(config: &Config, text: Option<&str>) -> Result<(), String> {
     std::fs::rename(&tmp, &path).map_err(|e| format!("couldn't write apps.json: {e}"))
 }
 
-/// Runs the rebuild, streaming its output to the job's log.
+/// Runs the rebuild, streaming its output to the job's log. True when the
+/// system switched, also when the switch left some units not started (the
+/// job's `failed_units`; the change is in, so its files are kept).
 pub(crate) async fn rebuild(job: &mut Job) -> Result<bool, String> {
     job.progress(0.2, "Building the system. This can take a while.");
     let argv: Vec<String> = job.d.config.rebuild.clone();
@@ -890,9 +910,13 @@ pub(crate) async fn rebuild(job: &mut Job) -> Result<bool, String> {
             let fraction = 0.2 + 0.75 * (1.0 - 1.0 / (1.0 + f64::from(n) / 20.0));
             job.progress(fraction, "Building the system. This can take a while.");
         }
+        if let Some(units) = gm_core::switch::failed_units(line) {
+            job.failed_units.extend(units);
+        }
         job.log(line);
     })
     .await
+    .map(|ok| ok || !job_cell.borrow().failed_units.is_empty())
 }
 
 /// Copies the passed `.deb` into gimbald's own folder (capped at MAX_DEB).

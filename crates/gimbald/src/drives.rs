@@ -401,6 +401,14 @@ pub async fn remove(job: &mut Job, uuid: &str) -> Result<String, String> {
         ));
     }
     if d.encrypted {
+        // Its unlock step is stopped (which locks the drive), so a later
+        // system that lists it again really runs it; then closed, in case it
+        // was unlocked some other way.
+        let unit = format!(
+            "systemd-cryptsetup@{}.service",
+            dr::mapper_name(&d).replace('-', "\\x2d")
+        );
+        let _ = run::output(&[&c.systemctl, "stop", &unit]).await;
         let _ = run::output(&[&c.cryptsetup, "close", &dr::mapper_name(&d)]).await;
     }
     Ok(format!(

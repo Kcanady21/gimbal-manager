@@ -37,3 +37,9 @@ if [ -n "$GIMBALD_PROFILE" ]; then
     "$here/fake-nix-env" -p "$GIMBALD_PROFILE" --set "$sys" > /dev/null
   fi
 fi
+# A switch that left units not started (status 4, as NixOS's switch):
+# $GIMBALD_STATE_DIR/units-fail holds their names.
+if [ -e "$GIMBALD_STATE_DIR/units-fail" ]; then
+  echo "warning: the following units failed: $(cat "$GIMBALD_STATE_DIR/units-fail")"
+  exit 4
+fi

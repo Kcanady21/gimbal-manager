@@ -117,11 +117,27 @@ flake's `drivesFile` (local); the input bump comes at release.
   - Now: gimbald unlocks the drive under its own name before the rebuild,
     so that step finds it unlocked and succeeds. The drive is locked again
     if the add is set back.
-- **For later:** going back (H1) to a system whose crypttab lists a drive
-  that's locked now would meet the same 30 s step, and gimbald counts the
-  switch as failed. The same holds for any switch where a unit fails to
-  start (status 4): gimbald puts the files back while the system did
-  switch.
+- **A switch that left services not started now keeps the change**
+  (Kyle: "Can we fix this now").
+  - The case: going back (H1) to a system whose crypttab lists a drive
+    that's locked now meets the 30 s question, and NixOS's switch ends with
+    status 4 and "the following units failed: …". The same happens
+    whenever any service fails to start during a switch. gimbald used to
+    count that as a failed change: it put the files back, and a go-back set
+    the profile back, while the system had in fact switched.
+  - Now (`gm_core::switch`): a rebuild or a go-back whose output has that
+    line counts as done. The files that describe the running system are
+    kept and recorded (H1), and the message adds what didn't start, in
+    plain words. A locked drive of Settings → Drives: "Vault is locked:
+    its password wasn't given. Unlock it in Settings → Drives." Anything
+    else: "Some services didn't start: …. Restarting the computer may fix
+    this; the details are under Details."
+  - A build that fails never prints that line, so it still changes
+    nothing.
+  - RemoveDrive now stops an encrypted drive's unlock step
+    (`systemctl stop systemd-cryptsetup@…`, which also locks it), so a
+    system that lists it again really runs it. Before, the step stayed
+    "active" with the drive locked.
 - **An encrypted drive's name** is the label of the filesystem inside
   ("Vault"), not "Drive-11794ad0". Found in the VM.
 - **Drives the system's own configuration mounts** (`configuration.nix`,
@@ -143,9 +159,11 @@ flake's `drivesFile` (local); the input bump comes at release.
 ## Checks
 
 - **[observed] `scripts/check.sh` passes** (`m3-logs/check.log`).
-  - **gm-core: 149.** New: the file, options, the crypttab line, folders,
+  - **gm-core: 151.** New: reading the failed-units line and its words, the file, options, the crypttab line, folders,
     system partitions and grouping, states, the top folder, words.
-  - **gimbald: 41**, 5 new, run against fake mount, umount, findmnt, blkid,
+  - **gimbald: 43**, 7 new (2 for switches with services that didn't
+    start: an install keeps its change and says so; going back to a system
+    with a locked drive isn't undone), run against fake mount, umount, findmnt, blkid,
     cryptsetup and ntfs-3g.probe:
     - try, write, rebuild, remove;
     - Fast Startup, busy and unsupported drives refused with nothing
@@ -209,6 +227,16 @@ flake's `drivesFile` (local); the input bump comes at release.
      - Then a cold start with nobody typing: the question gave up at 34 s,
        30 s after it was asked. Startup finished in 45 s with the desktop
        up and only the Vault's step failed.
+  8. **Going back to a system with a locked drive**
+     (`vm-8-go-back-locked.log`).
+     - The Vault was added (generation 162), then removed, which stopped
+       its step and locked it.
+     - `gimbal back 162` took 33 s (the password question's 30 s) and was
+       kept: the profile moved on to 164, `drives.json` lists the Vault
+       again, and the message ends "Vault is locked: its password wasn't
+       given. Unlock it in Settings → Drives."
+     - The first try showed the step left "active" after the removal, so
+       nothing was asked; RemoveDrive now stops it.
 
   **The page in the real session** (`screens/m3-drives.png`): the VirtIO
   disk's partitions with their states, and no system disk.
