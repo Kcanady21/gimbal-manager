@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a tab switcher in the header (Settings, Store and
 //! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, Displays, M2,
-//! Sound, M4, Drives, M3, History, H1, and AI & Agents, D16).
+//! Sound, M4, Bluetooth, M5, Drives, M3, History, H1, and AI & Agents, D16).
 
 use std::rc::Rc;
 
@@ -10,6 +10,7 @@ use gm_network::Source;
 
 use crate::agents_page::{self, AgentsPage};
 use crate::apps_page::{self, AppsPage};
+use crate::bluetooth_page::{self, BluetoothPage};
 use crate::displays_page::{self, DisplaysPage};
 use crate::drives_page::{self, DrivesPage};
 use crate::history_page::{self, HistoryPage};
@@ -43,6 +44,14 @@ pub struct Ui {
     pub drives_row: gtk::ListBoxRow,
     pub sound: Rc<SoundPage>,
     pub sound_row: gtk::ListBoxRow,
+    pub bluetooth: Rc<BluetoothPage>,
+    pub bluetooth_row: gtk::ListBoxRow,
+}
+
+/// Settings → Bluetooth (`gimbal-manager --bluetooth`, M5).
+pub fn show_bluetooth(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.bluetooth_row));
 }
 
 /// Settings → Sound (`gimbal-manager --sound`, M4).
@@ -122,6 +131,16 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
             sound_page::build(None, true, sound_page::settings_path(&apps.source))
         }
     };
+    // The same for Bluetooth: a stand-in, or BlueZ while the page is shown.
+    let bluetooth = match &apps.source {
+        apps_page::Source::Fake(_) => bluetooth_page::build(
+            Some(gm_system::bluetooth::Bluetooth::fake(
+                gm_core::bluetooth::testing::state(),
+            )),
+            false,
+        ),
+        apps_page::Source::System => bluetooth_page::build(None, true),
+    };
 
     let pages = gtk::ListBox::new();
     pages.add_css_class("navigation-sidebar");
@@ -131,6 +150,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&displays_row);
     let sound_row = sidebar_row("audio-volume-high-symbolic", "Sound");
     pages.append(&sound_row);
+    let bluetooth_row = sidebar_row("bluetooth-symbolic", "Bluetooth");
+    pages.append(&bluetooth_row);
     let drives_row = sidebar_row("drive-harddisk-symbolic", "Drives");
     pages.append(&drives_row);
     // H1: going back and the history, away from the Library (Kyle).
@@ -176,6 +197,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("sound")
         .child(&sound.root)
         .build();
+    let bluetooth_content = adw::NavigationPage::builder()
+        .title("Bluetooth")
+        .tag("bluetooth")
+        .child(&bluetooth.root)
+        .build();
     let drives_content = adw::NavigationPage::builder()
         .title("Drives")
         .tag("drives")
@@ -193,6 +219,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let h_row = history_row.clone();
         let dr_row = drives_row.clone();
         let so_row = sound_row.clone();
+        let bt_row = bluetooth_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -200,6 +227,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &displays_content
             } else if row == Some(&so_row) {
                 &sound_content
+            } else if row == Some(&bt_row) {
+                &bluetooth_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -239,6 +268,15 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     view.add_top_bar(&header);
     view.set_content(Some(&apps.toasts));
 
+    // A headset's "Sound settings…" opens Settings → Sound (BT6).
+    {
+        let (tabs, pages, row) = (tabs.clone(), pages.clone(), sound_row.clone());
+        bluetooth.on_sound.replace(Some(Box::new(move || {
+            tabs.set_visible_child_name("settings");
+            pages.select_row(Some(&row));
+        })));
+    }
+
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Gimbal Manager")
@@ -271,5 +309,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         drives_row,
         sound,
         sound_row,
+        bluetooth,
+        bluetooth_row,
     })
 }

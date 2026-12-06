@@ -7,6 +7,7 @@ pub mod appimage;
 pub mod appimage_update;
 pub mod apps;
 pub mod assistant;
+pub mod bluetooth;
 pub mod catalog;
 pub mod choices;
 pub mod command;

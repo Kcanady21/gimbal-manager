@@ -18,7 +18,8 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     record and the weekly notification's rules, P5e; generations = earlier systems,
                     their records, "previous" and the boot-menu check, H1; drives = drives.json, mount
                     options, crypttab lines, folder rules, system partitions, M3; sound = the sound system's
-                    state in plain words, volumes, balance, modes, M4). No GTK, no D-Bus.
+                    state in plain words, volumes, balance, modes, M4; bluetooth = BlueZ's state in
+                    plain words, the order, types, services, pairing questions, M5). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
                     (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
@@ -31,7 +32,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     udisks.rs: the drives udisks2 sees, unmount/lock/unlock as the user
                     (M3, examples/gm-drives); sound.rs: the PulseAudio API on PipeWire's
                     PulseAudio server through libpulse on glib's main loop, pw-play for Test…,
-                    pw-record for the level meter (M4, examples/gm-sound)
+                    pw-record for the level meter (M4, examples/gm-sound); bluetooth.rs:
+                    BlueZ over D-Bus through GIO, and the pairing agent, registered only while
+                    a dialog needs it (M5, D17; examples/gm-bluetooth)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -50,6 +53,7 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     history_page.rs (Settings → History, H1: going back, the history, the
                     boot-menu case; `--history`, `--check-boot`), drives_page.rs (Settings →
                     Drives, M3; `--drives`), sound_page.rs (Settings → Sound, M4; `--sound`),
+                    bluetooth_page.rs (Settings → Bluetooth, M5; `--bluetooth`),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

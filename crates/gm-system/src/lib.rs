@@ -7,6 +7,7 @@
 pub mod appimage;
 pub mod appimage_update;
 pub mod assistant;
+pub mod bluetooth;
 pub mod deb_update;
 pub mod desktop;
 pub mod displays;

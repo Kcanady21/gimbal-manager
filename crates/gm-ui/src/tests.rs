@@ -4955,3 +4955,366 @@ fn an_app_playing_elsewhere_shows_that_output() {
     let apps = page.apps.borrow().clone();
     assert_eq!(apps[0].1.output.selected(), 3, "Recording");
 }
+
+// M5: Settings → Bluetooth.
+
+use gm_core::bluetooth::Request;
+use gm_core::bluetooth::testing::{ADAPTER as HCI0, HEADSET, KEYBOARD, MOUSE};
+
+fn bt_window(name: &str) -> Rc<Ui> {
+    let (ui, _, _) = window_with_apps(name, "no-device\n");
+    window::show_bluetooth(&ui);
+    crate::bluetooth_page::refresh(&ui.bluetooth);
+    spin();
+    ui
+}
+
+fn spin() {
+    for _ in 0..10 {
+        glib::MainContext::default().iteration(false);
+    }
+}
+
+fn bt_calls(ui: &Ui) -> Vec<String> {
+    ui.bluetooth.handle().unwrap().calls()
+}
+
+fn wait_bt(ui: &Ui, call: &str) {
+    settle(call, || bt_calls(ui).iter().any(|c| c == call));
+    spin();
+}
+
+fn device_row(ui: &Ui, path: &str) -> (adw::ActionRow, gtk::Button) {
+    ui.bluetooth
+        .device_rows
+        .borrow()
+        .iter()
+        .find(|(p, _, _)| p == path)
+        .map(|(_, r, b)| (r.clone(), b.clone()))
+        .unwrap()
+}
+
+fn prompt_body(ui: &Ui) -> String {
+    settle("the agent's question", || {
+        ui.bluetooth.prompt.borrow().is_some()
+    });
+    ui.bluetooth
+        .prompt
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .body()
+        .to_string()
+}
+
+fn respond(ui: &Ui, response: &str) {
+    let d = ui.bluetooth.prompt.borrow().clone().unwrap();
+    d.emit_by_name::<()>("response", &[&response]);
+    spin();
+}
+
+#[gtk::test]
+fn the_bluetooth_page_lists_my_devices_and_sets_power_and_name() {
+    let ui = bt_window("bt-list");
+    let page = ui.bluetooth.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.bluetooth_row.clone()));
+    assert!(!page.status.is_visible());
+    let titles: Vec<String> = page
+        .device_rows
+        .borrow()
+        .iter()
+        .map(|(_, r, _)| r.title().to_string())
+        .collect();
+    assert_eq!(titles, vec!["Soundcore Flare 2", "MX Anywhere 3"]);
+    let (headset, b) = device_row(&ui, HEADSET);
+    assert_eq!(
+        headset.subtitle().as_deref(),
+        Some("Connected · Battery 80 %")
+    );
+    assert_eq!(b.label().as_deref(), Some("Disconnect"));
+    // Connect the mouse: it moves up with the connected ones.
+    let (_, b) = device_row(&ui, MOUSE);
+    assert_eq!(b.label().as_deref(), Some("Connect"));
+    b.emit_clicked();
+    wait_bt(&ui, &format!("connect {MOUSE}"));
+    let (mouse, b) = device_row(&ui, MOUSE);
+    assert_eq!(mouse.subtitle().as_deref(), Some("Connected"));
+    assert_eq!(b.label().as_deref(), Some("Disconnect"));
+    let first = page.device_rows.borrow()[0].0.clone();
+    assert_eq!(first, MOUSE, "both connected: by name");
+    // A change made elsewhere (Noctalia, the device) shows at once.
+    let bt = page.handle().unwrap();
+    let mut st = bt.state();
+    st.devices
+        .iter_mut()
+        .find(|d| d.path == HEADSET)
+        .unwrap()
+        .battery = Some(35);
+    bt.set_state(st);
+    spin();
+    assert_eq!(
+        device_row(&ui, HEADSET).0.subtitle().as_deref(),
+        Some("Connected · Battery 35 %")
+    );
+    // This computer's name, and off.
+    assert_eq!(page.name.text(), "kyle-framework");
+    page.name.set_text("laptop");
+    page.name.emit_by_name::<()>("apply", &[]);
+    wait_bt(&ui, &format!("adapter-name {HCI0} laptop"));
+    page.power.set_active(false);
+    wait_bt(&ui, &format!("power {HCI0} 0"));
+    assert!(!page.devices_group.is_visible());
+    assert!(!page.actions_group.is_visible());
+}
+
+#[gtk::test]
+fn a_blocked_radio_says_so_and_turning_on_clears_it() {
+    let ui = bt_window("bt-radio");
+    let page = ui.bluetooth.clone();
+    let bt = page.handle().unwrap();
+    let mut st = bt.state();
+    st.radio.soft_blocked = true;
+    st.adapters[0].powered = false;
+    bt.set_state(st);
+    spin();
+    assert!(page.power.subtitle().unwrap().contains("airplane mode"));
+    page.power.set_active(true);
+    wait_bt(&ui, &format!("power {HCI0} 1"));
+    let calls = bt_calls(&ui);
+    assert_eq!(calls[0], "rfkill unblock");
+    assert!(page.devices_group.is_visible());
+    // A hardware switch: the page can't turn it on.
+    let mut st = bt.state();
+    st.radio.hard_blocked = true;
+    st.adapters[0].powered = false;
+    bt.set_state(st);
+    spin();
+    assert!(!page.power.is_sensitive());
+    assert!(page.power.subtitle().unwrap().contains("switch or key"));
+}
+
+#[gtk::test]
+fn a_device_page_renames_trusts_blocks_and_forgets() {
+    let ui = bt_window("bt-device");
+    let page = ui.bluetooth.clone();
+    device_row(&ui, MOUSE)
+        .0
+        .emit_by_name::<()>("activated", &[]);
+    spin();
+    let dp = page.device_page.borrow().clone().unwrap();
+    assert_eq!(dp.kind.subtitle().as_deref(), Some("Mouse"));
+    assert!(!dp.battery.is_visible());
+    assert!(!dp.sound.is_visible(), "not a sound device");
+    assert!(dp.trusted.is_active());
+    assert!(!dp.reset.is_visible());
+    assert_eq!(
+        dp.services.subtitle().as_deref(),
+        Some("Keyboard, mouse or controller")
+    );
+    dp.name.set_text("Work mouse");
+    dp.name.emit_by_name::<()>("apply", &[]);
+    wait_bt(&ui, &format!("rename {MOUSE} Work mouse"));
+    assert_eq!(dp.nav_page.title(), "Work mouse");
+    assert!(dp.reset.is_visible(), "its own name differs now");
+    dp.reset.emit_by_name::<()>("activated", &[]);
+    wait_bt(&ui, &format!("rename {MOUSE} "));
+    assert_eq!(dp.name.text(), "MX Anywhere 3");
+    dp.trusted.set_active(false);
+    wait_bt(&ui, &format!("trust {MOUSE} 0"));
+    dp.blocked.set_active(true);
+    wait_bt(&ui, &format!("block {MOUSE} 1"));
+    assert!(!dp.connected.is_sensitive());
+    assert_eq!(
+        device_row(&ui, MOUSE).0.subtitle().as_deref(),
+        Some("Blocked")
+    );
+    // Forget, after the question.
+    dp.forget.emit_by_name::<()>("activated", &[]);
+    settle("the forget question", || {
+        page.forget_dialog.borrow().is_some()
+    });
+    let d = page.forget_dialog.borrow().clone().unwrap();
+    assert_eq!(d.heading().as_deref(), Some("Forget MX Anywhere 3?"));
+    d.emit_by_name::<()>("response", &[&"forget"]);
+    wait_bt(&ui, &format!("forget {MOUSE}"));
+    settle("back to the list", || page.device_page.borrow().is_none());
+    assert_eq!(page.device_rows.borrow().len(), 1);
+    // A headset's page offers its sound settings, which open Sound.
+    device_row(&ui, HEADSET)
+        .0
+        .emit_by_name::<()>("activated", &[]);
+    spin();
+    let dp = page.device_page.borrow().clone().unwrap();
+    assert!(dp.sound.is_visible());
+    assert_eq!(dp.battery.subtitle().as_deref(), Some("80 %"));
+    dp.sound.emit_by_name::<()>("activated", &[]);
+    spin();
+    assert_eq!(ui.pages.selected_row(), Some(ui.sound_row.clone()));
+}
+
+#[gtk::test]
+fn adding_a_device_scans_and_pairs_with_its_own_agent() {
+    let ui = bt_window("bt-add");
+    let page = ui.bluetooth.clone();
+    let bt = page.handle().unwrap();
+    page.add.emit_by_name::<()>("activated", &[]);
+    wait_bt(&ui, &format!("discover {HCI0} 1"));
+    // Its own agent, not BlueZ's default (BT3).
+    assert_eq!(bt_calls(&ui)[0], "agent on");
+    assert!(!bt_calls(&ui).iter().any(|c| c == "agent default"));
+    let ad = page.add_dialog.borrow().clone().unwrap();
+    let near = |ad: &crate::bluetooth_page::AddDialog| -> Vec<String> {
+        ad.rows
+            .borrow()
+            .iter()
+            .map(|(_, r)| r.title().to_string())
+            .collect()
+    };
+    assert_eq!(near(&ad), vec!["K380"]);
+    ad.unnamed.set_active(true);
+    spin();
+    assert_eq!(near(&ad), vec!["AA-BB-CC-DD-EE-02", "K380"]);
+    // Turned down: it says so, and the list stays.
+    bt.set_fake_pairing(Some(Request::Confirm(123456)));
+    let k380 = |ad: &crate::bluetooth_page::AddDialog| {
+        ad.rows
+            .borrow()
+            .iter()
+            .find(|(p, _)| p == KEYBOARD)
+            .map(|(_, r)| r.clone())
+            .unwrap()
+    };
+    k380(&ad).emit_by_name::<()>("activated", &[]);
+    assert_eq!(prompt_body(&ui), "Does K380 show 123456?");
+    respond(&ui, "no");
+    settle("the refusal", || {
+        ad.status.label().contains("Pairing was turned down.")
+    });
+    assert!(page.add_dialog.borrow().is_some());
+    // Yes: paired, the dialog closes, scanning and the agent stop.
+    k380(&ad).emit_by_name::<()>("activated", &[]);
+    prompt_body(&ui);
+    respond(&ui, "yes");
+    wait_bt(&ui, &format!("paired {KEYBOARD}"));
+    settle("the dialog closes", || page.add_dialog.borrow().is_none());
+    wait_bt(&ui, "agent off");
+    let calls = bt_calls(&ui);
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some(&*format!("discover {HCI0} 0"))
+    );
+    assert!(
+        page.device_rows
+            .borrow()
+            .iter()
+            .any(|(p, _, _)| p == KEYBOARD)
+    );
+}
+
+#[gtk::test]
+fn a_pin_is_typed_and_a_shown_code_closes_when_pairing_ends() {
+    let ui = bt_window("bt-pin");
+    let page = ui.bluetooth.clone();
+    let bt = page.handle().unwrap();
+    bt.set_fake_pairing(Some(Request::PinCode));
+    page.add.emit_by_name::<()>("activated", &[]);
+    wait_bt(&ui, &format!("discover {HCI0} 1"));
+    let ad = page.add_dialog.borrow().clone().unwrap();
+    let row = ad.rows.borrow()[0].1.clone();
+    row.emit_by_name::<()>("activated", &[]);
+    assert!(prompt_body(&ui).contains("Type the PIN for K380"));
+    let entry = page.prompt_entry.borrow().clone().unwrap();
+    let d = page.prompt.borrow().clone().unwrap();
+    assert!(!d.is_response_enabled("pair"), "nothing typed yet");
+    entry.set_text("0000");
+    assert!(d.is_response_enabled("pair"));
+    respond(&ui, "pair");
+    wait_bt(&ui, "answer pin 0000");
+    assert_eq!(entry.text(), "", "cleared after reading");
+    settle("the dialog closes", || page.add_dialog.borrow().is_none());
+    // A keyboard shows the code to type; it goes when pairing ends.
+    let mut st = bt.state();
+    st.devices.push(gm_core::bluetooth::Device {
+        path: "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_03".into(),
+        adapter: HCI0.into(),
+        address: "AA:BB:CC:DD:EE:03".into(),
+        name: Some("Keys".into()),
+        alias: "Keys".into(),
+        icon: "input-keyboard".into(),
+        ..Default::default()
+    });
+    bt.set_state(st);
+    bt.set_fake_pairing(Some(Request::DisplayPasskey(4321)));
+    page.add.emit_by_name::<()>("activated", &[]);
+    settle("the dialog", || page.add_dialog.borrow().is_some());
+    spin();
+    let ad = page.add_dialog.borrow().clone().unwrap();
+    let keys = ad
+        .rows
+        .borrow()
+        .iter()
+        .find(|(_, r)| r.title() == "Keys")
+        .map(|(_, r)| r.clone())
+        .unwrap();
+    keys.emit_by_name::<()>("activated", &[]);
+    settle("paired", || {
+        bt_calls(&ui)
+            .iter()
+            .any(|c| c.starts_with("paired /org/bluez/hci0/dev_AA_BB_CC_DD_EE_03"))
+    });
+    spin();
+    assert!(page.prompt.borrow().is_none(), "closed when pairing ended");
+}
+
+#[gtk::test]
+fn find_this_one_is_the_default_agent_only_while_open() {
+    let ui = bt_window("bt-find");
+    let page = ui.bluetooth.clone();
+    let bt = page.handle().unwrap();
+    page.find.emit_by_name::<()>("activated", &[]);
+    wait_bt(&ui, &format!("discoverable {HCI0} 1"));
+    assert_eq!(&bt_calls(&ui)[..2], &["agent on", "agent default"]);
+    let fd = page.find_dialog.borrow().clone().unwrap();
+    assert_eq!(fd.left.label(), "3:00 left");
+    // A phone pairs with this computer: the question shows here.
+    bt.fake_ask(KEYBOARD, Request::Authorize);
+    assert_eq!(prompt_body(&ui), "K380 wants to pair with this computer.");
+    respond(&ui, "yes");
+    wait_bt(&ui, "answer yes");
+    // BlueZ cancels a later one: its prompt closes and is turned down.
+    bt.fake_ask(KEYBOARD, Request::Confirm(7));
+    prompt_body(&ui);
+    bt.fake_cancel();
+    spin();
+    assert!(page.prompt.borrow().is_none());
+    wait_bt(&ui, "answer no");
+    // Closed: not discoverable, the agent gone, nothing more asked here.
+    fd.dialog.force_close();
+    wait_bt(&ui, &format!("discoverable {HCI0} 0"));
+    assert!(bt_calls(&ui).iter().any(|c| c == "agent off"));
+    assert!(!bt.has_agent());
+    bt.fake_ask(KEYBOARD, Request::Authorize);
+    spin();
+    assert!(page.prompt.borrow().is_none());
+}
+
+#[gtk::test]
+fn without_bluetooth_the_page_says_so() {
+    let page = crate::bluetooth_page::build(None, false);
+    assert!(page.status.is_visible());
+    assert_eq!(
+        page.status.description().as_deref(),
+        Some("Bluetooth isn't running on this computer.")
+    );
+    assert!(!page.radio_group.is_visible());
+    let page = crate::bluetooth_page::build(
+        Some(gm_system::bluetooth::Bluetooth::fake(
+            gm_core::bluetooth::State::default(),
+        )),
+        false,
+    );
+    assert_eq!(
+        page.status.description().as_deref(),
+        Some("This computer has no Bluetooth.")
+    );
+}

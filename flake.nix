@@ -96,6 +96,18 @@
           runHook postInstall
         '';
       });
+      # Settings → Bluetooth's driver (crates/gm-system/examples/
+      # gm-bluetooth.rs, M5) for the build VM.
+      gm-bluetooth = gimbal-manager.overrideAttrs (old: {
+        pname = "gm-bluetooth";
+        cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-bluetooth" ];
+        postInstall = "";
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 "$(find target -path '*/release/examples/gm-bluetooth' -type f | head -1)" "$out/bin/gm-bluetooth"
+          runHook postInstall
+        '';
+      });
       gm-sandbox = gimbal-manager.overrideAttrs (old: {
         pname = "gm-sandbox";
         cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-sandbox" ];
@@ -111,7 +123,7 @@
       packages.${system} = {
         inherit gimbal-manager;
         # Test drivers for the build VM; not installed anywhere.
-        inherit gm-apps gm-sandbox gm-assistant gm-sound;
+        inherit gm-apps gm-sandbox gm-assistant gm-sound gm-bluetooth;
         default = gimbal-manager;
       };
       nixosModules.default = import ./nix/gimbald.nix { gimbalManager = gimbal-manager; };
