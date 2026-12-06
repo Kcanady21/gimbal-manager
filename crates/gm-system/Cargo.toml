@@ -17,6 +17,8 @@ glib.workspace = true
 async-channel.workspace = true
 wayland-client.workspace = true
 wayland-protocols-wlr.workspace = true
+libpulse-binding.workspace = true
+libpulse-glib-binding.workspace = true
 
 # A terminal driver for gimbald, for the build VM.
 [[example]]

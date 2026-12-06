@@ -1,74 +1,70 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Settings → Sound's link to PipeWire (gimbal-manager-prompts/M4-sound.md),
-//! as the user, through PipeWire's own tools:
-//! - `pw-dump --monitor` streams every object and each change (live updates:
-//!   a change in Noctalia, a plugged headset, a new app shows at once);
-//! - `wpctl` sets the default device, volume, mute and a card's mode;
-//! - `pw-cli set-param` sets per-channel volumes (balance);
-//! - `pw-metadata` sends an app to a device (`target.object`), which
-//!   WirePlumber remembers;
-//! - `pw-play` plays the test sound on one speaker, `pw-record` feeds the
-//!   input's level meter.
+//! Settings → Sound's link to the sound system (gimbal-manager-prompts/
+//! M4-sound.md), as the user: the PulseAudio API on PipeWire's PulseAudio
+//! server, through libpulse on glib's main loop (Kyle's choice, Dec 6). It's
+//! the interface pavucontrol and most settings apps use, with defined calls
+//! for everything the page does:
+//! - the lists of outputs, inputs, apps playing sound and cards, and the
+//!   defaults, read again whenever the server reports a change (live
+//!   updates: a change in Noctalia, a plugged headset, a new app);
+//! - the default output and input, volumes per channel (balance), mute, a
+//!   card's profile, and moving an app to an output (WirePlumber remembers
+//!   it for the app).
+//!
+//! `pw-play` plays the test sound on one speaker and `pw-record` feeds the
+//! input's level meter.
 //!
 //! Nothing is stored here: PipeWire and WirePlumber keep it all (D17), so
-//! Noctalia and this page show the same. `Sound::fake` stands in for tests.
+//! Noctalia and this page show the same. The page connects only while it's
+//! shown. `Sound::fake` stands in for tests.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
 use gio::prelude::*;
-use gm_core::sound::{self as snd, State};
-use serde_json::Value;
-
-/// The tools, by name (the session's PATH has them on Gimbal OS).
-#[derive(Debug, Clone)]
-struct Tools {
-    pw_dump: String,
-    wpctl: String,
-    pw_cli: String,
-    pw_metadata: String,
-    pw_play: String,
-    pw_record: String,
-}
-
-impl Default for Tools {
-    fn default() -> Tools {
-        Tools {
-            pw_dump: "pw-dump".into(),
-            wpctl: "wpctl".into(),
-            pw_cli: "pw-cli".into(),
-            pw_metadata: "pw-metadata".into(),
-            pw_play: "pw-play".into(),
-            pw_record: "pw-record".into(),
-        }
-    }
-}
+use gm_core::sound::{self as snd, Card, Endpoint, Profile, State, Stream};
+use libpulse_binding as pa;
+use libpulse_glib_binding::Mainloop as GlibMainloop;
+use pa::callbacks::ListResult;
+use pa::context::subscribe::InterestMaskSet;
+use pa::context::{Context, FlagSet, State as ContextState};
+use pa::def::PortAvailable;
+use pa::volume::{ChannelVolumes, Volume};
 
 type Listener = Box<dyn Fn()>;
 
+/// The connection: the context and the main-loop glue it runs on (the glue
+/// must outlive the context).
+struct Conn {
+    context: Rc<RefCell<Context>>,
+    _mainloop: GlibMainloop,
+}
+
 struct Inner {
-    objects: RefCell<BTreeMap<u32, Value>>,
     state: RefCell<State>,
     listeners: RefCell<Vec<Listener>>,
     /// `None` for the stand-in.
-    tools: Option<Tools>,
-    monitor: RefCell<Option<gio::Subprocess>>,
+    conn: RefCell<Option<Conn>>,
     /// The stand-in's record of what it was asked.
     calls: RefCell<Vec<String>>,
-    /// Whether `pw-dump` is running and has sent its first answer.
+    /// The server has answered with a first full list.
     live: Cell<bool>,
+    /// The connection failed or ended.
+    failed: Cell<bool>,
+    /// A refresh is running; `again` asks for one more after it.
+    refreshing: Cell<bool>,
+    again: Cell<bool>,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        if let Some(p) = self.monitor.take() {
-            p.force_exit();
+        if let Some(conn) = self.conn.take() {
+            conn.context.borrow_mut().disconnect();
         }
     }
 }
 
-/// The sound system, as PipeWire reports it.
+/// The sound system, as PipeWire's PulseAudio server reports it.
 #[derive(Clone)]
 pub struct Sound(Rc<Inner>);
 
@@ -85,7 +81,6 @@ impl Drop for Meter {
 
 async fn run(argv: &[&str]) -> Result<(), String> {
     let args: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
-    // pw-cli prints what it sent; that's not wanted in the app's output.
     let p = gio::Subprocess::newv(
         &args,
         gio::SubprocessFlags::STDERR_PIPE | gio::SubprocessFlags::STDOUT_SILENCE,
@@ -106,23 +101,17 @@ async fn run(argv: &[&str]) -> Result<(), String> {
     }
 }
 
-/// A volume for `wpctl`: the percentage as a fraction.
-fn fraction(percent: f64) -> String {
-    format!("{:.2}", (percent / 100.0).max(0.0))
-}
-
 /// The freedesktop sound theme's file for a channel ("FL" → front-left).
 pub fn channel_sound(channel: &str) -> Option<std::path::PathBuf> {
     let name = match channel {
         "FL" => "front-left",
         "FR" => "front-right",
-        "FC" => "front-center",
+        "FC" | "MONO" => "front-center",
         "RL" => "rear-left",
         "RR" => "rear-right",
         "RC" => "rear-center",
         "SL" => "side-left",
         "SR" => "side-right",
-        "MONO" => "front-center",
         _ => return None,
     };
     let dirs = std::env::var("XDG_DATA_DIRS")
@@ -153,60 +142,232 @@ pub fn channel_words(channel: &str) -> String {
     .to_string()
 }
 
+/// PulseAudio's channel position as a short name.
+fn short(p: pa::channelmap::Position) -> String {
+    use pa::channelmap::Position as P;
+    match p {
+        P::Mono => "MONO",
+        P::FrontLeft => "FL",
+        P::FrontRight => "FR",
+        P::FrontCenter => "FC",
+        P::Lfe => "LFE",
+        P::RearLeft => "RL",
+        P::RearRight => "RR",
+        P::RearCenter => "RC",
+        P::SideLeft => "SL",
+        P::SideRight => "SR",
+        _ => "AUX",
+    }
+    .to_string()
+}
+
+fn percents(v: &ChannelVolumes) -> Vec<f64> {
+    v.get()
+        .iter()
+        .map(|x| f64::from(x.0) / f64::from(Volume::NORMAL.0) * 100.0)
+        .collect()
+}
+
+fn channel_volumes(percents: &[f64]) -> ChannelVolumes {
+    let mut cv = ChannelVolumes::default();
+    cv.set_len(percents.len().clamp(1, 32) as u8);
+    for (slot, p) in cv.get_mut().iter_mut().zip(percents) {
+        *slot = Volume((p.max(0.0) / 100.0 * f64::from(Volume::NORMAL.0)).round() as u32);
+    }
+    cv
+}
+
+/// An output or input as read, before its plain name.
+struct Device {
+    endpoint: Endpoint,
+    description: String,
+    nick: String,
+    api: String,
+    port: Option<String>,
+}
+
+/// What one refresh gathers, until all five answers are in.
+#[derive(Default)]
+struct Gather {
+    defaults: Option<(Option<String>, Option<String>)>,
+    sinks: Option<Vec<Device>>,
+    sources: Option<Vec<Device>>,
+    streams: Option<Vec<Stream>>,
+    cards: Option<Vec<(Card, String)>>,
+    acc_sinks: Vec<Device>,
+    acc_sources: Vec<Device>,
+    acc_streams: Vec<Stream>,
+    acc_cards: Vec<(Card, String)>,
+}
+
+impl Gather {
+    fn done(&self) -> bool {
+        self.defaults.is_some()
+            && self.sinks.is_some()
+            && self.sources.is_some()
+            && self.streams.is_some()
+            && self.cards.is_some()
+    }
+
+    fn state(self) -> State {
+        let cards = self.cards.unwrap_or_default();
+        let card_nick = |c: Option<u32>| {
+            c.and_then(|c| cards.iter().find(|(card, _)| card.id == c))
+                .map(|(_, nick)| nick.clone())
+                .unwrap_or_default()
+        };
+        let named = |list: Vec<Device>| -> Vec<Endpoint> {
+            list.into_iter()
+                .map(|d| {
+                    let nick = card_nick(d.endpoint.card);
+                    let mut e = d.endpoint;
+                    e.title = snd::title(&snd::Naming {
+                        name: &e.name,
+                        description: &d.description,
+                        nick: &d.nick,
+                        api: &d.api,
+                        port: d.port.as_deref(),
+                        card_nick: &nick,
+                    });
+                    e
+                })
+                .collect()
+        };
+        let (default_output, default_input) = self.defaults.unwrap_or_default();
+        let outputs = named(self.sinks.unwrap_or_default());
+        let inputs = named(self.sources.unwrap_or_default());
+        let mut st = State {
+            outputs,
+            inputs,
+            streams: self.streams.unwrap_or_default(),
+            cards: cards.into_iter().map(|(c, _)| c).collect(),
+            default_output,
+            default_input,
+        };
+        st.disambiguate();
+        st
+    }
+}
+
+/// What a sink or source gives, for `device`.
+struct Read<'a> {
+    index: u32,
+    name: Option<&'a str>,
+    description: Option<&'a str>,
+    proplist: &'a pa::proplist::Proplist,
+    volume: &'a ChannelVolumes,
+    map: &'a pa::channelmap::Map,
+    mute: bool,
+    card: Option<u32>,
+    port: Option<(Option<&'a str>, PortAvailable)>,
+}
+
+fn device(r: Read) -> Device {
+    let name = r.name.unwrap_or("").to_string();
+    let api = r.proplist.get_str("device.api").unwrap_or_default();
+    Device {
+        endpoint: Endpoint {
+            id: r.index,
+            bluetooth: api == "bluez5" || name.starts_with("bluez_"),
+            name,
+            title: String::new(),
+            volumes: percents(r.volume),
+            channels: r.map.get().iter().map(|p| short(*p)).collect(),
+            mute: r.mute,
+            plugged: r.port.is_none_or(|(_, a)| a != PortAvailable::No),
+            card: r.card,
+        },
+        description: r.description.unwrap_or("").to_string(),
+        nick: r.proplist.get_str("node.nick").unwrap_or_default(),
+        api,
+        port: r.port.and_then(|(d, _)| d.map(String::from)),
+    }
+}
+
+/// What kind of thing an id is, for the calls that differ by kind.
+#[derive(Clone, Copy)]
+enum Kind {
+    Output,
+    Input,
+    App,
+}
+
 impl Sound {
-    fn new(objects: BTreeMap<u32, Value>, tools: Option<Tools>) -> Sound {
-        let state = snd::parse(&objects);
+    fn new(state: State, conn: Option<Conn>) -> Sound {
         Sound(Rc::new(Inner {
-            objects: RefCell::new(objects),
             state: RefCell::new(state),
             listeners: RefCell::default(),
-            tools,
-            monitor: RefCell::default(),
+            conn: RefCell::new(conn),
             calls: RefCell::default(),
             live: Cell::new(false),
+            failed: Cell::new(false),
+            refreshing: Cell::new(false),
+            again: Cell::new(false),
         }))
     }
 
-    /// Follows the user's PipeWire through `pw-dump --monitor`. `None` when
-    /// it can't be started (no PipeWire tools).
+    /// Connects to PipeWire's PulseAudio server on glib's default main
+    /// context. `None` when the library can't make a context.
     pub fn connect() -> Option<Sound> {
-        let tools = Tools::default();
-        let p = gio::Subprocess::newv(
-            &[
-                std::ffi::OsStr::new(&tools.pw_dump),
-                std::ffi::OsStr::new("--monitor"),
-                std::ffi::OsStr::new("--no-colors"),
-            ],
-            gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
-        )
-        .ok()?;
-        let stdout = p.stdout_pipe()?;
-        let sound = Sound::new(BTreeMap::new(), Some(tools));
-        sound.0.monitor.replace(Some(p));
+        let mainloop = GlibMainloop::new(None)?;
+        let mut props = pa::proplist::Proplist::new()?;
+        let _ = props.set_str(pa::proplist::properties::APPLICATION_NAME, "Gimbal Manager");
+        let _ = props.set_str(
+            pa::proplist::properties::APPLICATION_ICON_NAME,
+            "io.github.kcanady21.GimbalManager",
+        );
+        let context = Context::new_with_proplist(&mainloop, "Gimbal Manager", &props)?;
+        let context = Rc::new(RefCell::new(context));
+        let sound = Sound::new(
+            State::default(),
+            Some(Conn {
+                context: context.clone(),
+                _mainloop: mainloop,
+            }),
+        );
         let weak = Rc::downgrade(&sound.0);
-        glib::spawn_future_local(async move {
-            read_monitor(weak, stdout).await;
-        });
+        // Callbacks only queue work: libpulse may call them while the
+        // context is in use.
+        context
+            .borrow_mut()
+            .set_state_callback(Some(Box::new(move || {
+                let w = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(inner) = w.upgrade() {
+                        on_state(&inner);
+                    }
+                });
+            })));
+        if context
+            .borrow_mut()
+            .connect(None, FlagSet::NOAUTOSPAWN, None)
+            .is_err()
+        {
+            sound.0.failed.set(true);
+        }
         Some(sound)
     }
 
-    /// A stand-in with these objects (pw-dump's JSON).
-    pub fn fake(objects: Vec<Value>) -> Sound {
-        let mut m = BTreeMap::new();
-        snd::merge(&mut m, &Value::Array(objects));
-        let s = Sound::new(m, None);
+    /// A stand-in with this state.
+    pub fn fake(state: State) -> Sound {
+        let s = Sound::new(state, None);
         s.0.live.set(true);
         s
     }
 
     pub fn is_fake(&self) -> bool {
-        self.0.tools.is_none()
+        self.0.conn.borrow().is_none()
     }
 
-    /// Whether PipeWire has answered (the page waits, then says it isn't
-    /// running if it never does).
+    /// The server has answered (the page shows its controls).
     pub fn is_live(&self) -> bool {
         self.0.live.get()
+    }
+
+    /// The connection failed or ended (the page says the sound system isn't
+    /// running).
+    pub fn has_failed(&self) -> bool {
+        self.0.failed.get()
     }
 
     pub fn state(&self) -> State {
@@ -217,250 +378,259 @@ impl Sound {
         self.0.listeners.borrow_mut().push(Box::new(f));
     }
 
-    /// The stand-in's calls, as the real commands' words.
+    /// The stand-in's calls.
     pub fn calls(&self) -> Vec<String> {
         self.0.calls.borrow().clone()
     }
 
-    /// Applies an update as `pw-dump --monitor` would send it (the
-    /// stand-in, and the monitor's reader).
-    pub fn apply_update(&self, update: &Value) {
-        apply(&self.0, update);
+    /// Replaces the state as if the server had reported it (the stand-in).
+    pub fn set_state(&self, state: State) {
+        apply(&self.0, state);
     }
 
-    fn fake_call(&self, words: String, change: impl FnOnce(&mut BTreeMap<u32, Value>)) {
+    fn fake_call(&self, words: String, change: impl FnOnce(&mut State)) {
         self.0.calls.borrow_mut().push(words);
-        let mut objects = self.0.objects.borrow().clone();
-        change(&mut objects);
-        let all: Vec<Value> = objects.values().cloned().collect();
-        self.0.objects.replace(BTreeMap::new());
-        apply(&self.0, &Value::Array(all));
+        let mut st = self.state();
+        change(&mut st);
+        apply(&self.0, st);
+    }
+
+    fn context(&self) -> Option<Rc<RefCell<Context>>> {
+        self.0.conn.borrow().as_ref().map(|c| c.context.clone())
+    }
+
+    fn kind(&self, id: u32) -> Option<Kind> {
+        let st = self.0.state.borrow();
+        if st.output(id).is_some() {
+            Some(Kind::Output)
+        } else if st.input(id).is_some() {
+            Some(Kind::Input)
+        } else if st.streams.iter().any(|s| s.id == id) {
+            Some(Kind::App)
+        } else {
+            None
+        }
+    }
+
+    /// Runs one operation and waits for its answer.
+    async fn op(
+        &self,
+        start: impl FnOnce(&mut Context, Box<dyn FnMut(bool) + 'static>),
+    ) -> Result<(), String> {
+        let ctx = self.context().ok_or("not connected")?;
+        let (tx, rx) = async_channel::bounded::<bool>(1);
+        start(
+            &mut ctx.borrow_mut(),
+            Box::new(move |ok| {
+                let _ = tx.try_send(ok);
+            }),
+        );
+        match rx.recv().await {
+            Ok(true) => Ok(()),
+            _ => Err("The sound system didn't take the change.".into()),
+        }
     }
 
     /// The default output or input.
     pub async fn set_default(&self, id: u32) -> Result<(), String> {
-        match &self.0.tools {
-            Some(t) => run(&[&t.wpctl, "set-default", &id.to_string()]).await,
-            None => {
-                self.fake_call(format!("set-default {id}"), |o| {
-                    let Some(node) = o.get(&id) else { return };
-                    let name = node["info"]["props"]["node.name"].clone();
-                    let sink = node["info"]["props"]["media.class"] == "Audio/Sink";
-                    let key = if sink {
-                        "default.configured.audio.sink"
-                    } else {
-                        "default.configured.audio.source"
-                    };
-                    for m in o.values_mut() {
-                        if m["props"]["metadata.name"] == "default"
-                            && let Some(list) = m["metadata"].as_array_mut()
-                        {
-                            list.retain(|e| e["key"] != key);
-                            list.push(serde_json::json!({"subject": 0, "key": key, "value": {"name": name}}));
-                        }
-                    }
-                });
-                Ok(())
+        let (name, output) = {
+            let st = self.0.state.borrow();
+            match (st.output(id), st.input(id)) {
+                (Some(e), _) => (e.name.clone(), true),
+                (None, Some(e)) => (e.name.clone(), false),
+                _ => return Err("That device isn't there any more.".into()),
             }
+        };
+        if self.is_fake() {
+            self.fake_call(format!("set-default {id}"), |s| {
+                if output {
+                    s.default_output = Some(name);
+                } else {
+                    s.default_input = Some(name);
+                }
+            });
+            return Ok(());
         }
+        self.op(move |c, done| {
+            if output {
+                c.set_default_sink(&name, done);
+            } else {
+                c.set_default_source(&name, done);
+            }
+        })
+        .await
     }
 
     /// A device's or app's volume, every channel (keeping the balance).
     pub async fn set_volume(&self, id: u32, percent: f64) -> Result<(), String> {
-        match &self.0.tools {
-            Some(t) => run(&[&t.wpctl, "set-volume", &id.to_string(), &fraction(percent)]).await,
-            None => {
-                self.fake_call(format!("set-volume {id} {}", fraction(percent)), |o| {
-                    if let Some(v) = o
-                        .get_mut(&id)
-                        .and_then(|n| n["info"]["params"]["Props"].get_mut(0))
-                    {
-                        let vols: Vec<f64> = v["channelVolumes"]
-                            .as_array()
-                            .map(|a| a.iter().filter_map(Value::as_f64).collect())
-                            .unwrap_or_default();
-                        let top = vols.iter().copied().fold(0.0, f64::max);
-                        let new: Vec<f64> = vols
-                            .iter()
-                            .map(|x| {
-                                if top > 0.0 {
-                                    snd::linear(
-                                        percent * snd::percent(*x) / snd::percent(top).max(1.0),
-                                    )
-                                } else {
-                                    snd::linear(percent)
-                                }
-                            })
-                            .collect();
-                        v["channelVolumes"] = serde_json::json!(new);
-                    }
-                });
-                Ok(())
-            }
+        let current = {
+            let st = self.0.state.borrow();
+            st.output(id)
+                .or_else(|| st.input(id))
+                .map(|e| e.volumes.clone())
+                .or_else(|| {
+                    st.streams
+                        .iter()
+                        .find(|s| s.id == id)
+                        .map(|s| s.volumes.clone())
+                })
+        };
+        let Some(current) = current else {
+            return Err("That isn't there any more.".into());
+        };
+        let volumes = snd::scaled(&current, percent);
+        if self.is_fake() {
+            self.fake_call(format!("set-volume {id} {percent:.0}"), |s| {
+                set_fake_volumes(s, id, volumes)
+            });
+            return Ok(());
         }
+        self.write_volumes(id, volumes).await
+    }
+
+    /// Per-channel volumes in percent (the balance).
+    pub async fn set_channels(&self, id: u32, volumes: &[f64]) -> Result<(), String> {
+        if self.is_fake() {
+            let list: Vec<String> = volumes.iter().map(|v| format!("{v:.0}")).collect();
+            let v = volumes.to_vec();
+            self.fake_call(format!("set-channels {id} {}", list.join(",")), |s| {
+                set_fake_volumes(s, id, v)
+            });
+            return Ok(());
+        }
+        self.write_volumes(id, volumes.to_vec()).await
+    }
+
+    async fn write_volumes(&self, id: u32, volumes: Vec<f64>) -> Result<(), String> {
+        let kind = self.kind(id).ok_or("That isn't there any more.")?;
+        let cv = channel_volumes(&volumes);
+        self.op(move |c, done| {
+            let mut i = c.introspect();
+            match kind {
+                Kind::Output => {
+                    i.set_sink_volume_by_index(id, &cv, Some(done));
+                }
+                Kind::Input => {
+                    i.set_source_volume_by_index(id, &cv, Some(done));
+                }
+                Kind::App => {
+                    i.set_sink_input_volume(id, &cv, Some(done));
+                }
+            }
+        })
+        .await
     }
 
     pub async fn set_mute(&self, id: u32, mute: bool) -> Result<(), String> {
-        let m = if mute { "1" } else { "0" };
-        match &self.0.tools {
-            Some(t) => run(&[&t.wpctl, "set-mute", &id.to_string(), m]).await,
-            None => {
-                self.fake_call(format!("set-mute {id} {m}"), |o| {
-                    if let Some(v) = o
-                        .get_mut(&id)
-                        .and_then(|n| n["info"]["params"]["Props"].get_mut(0))
-                    {
-                        v["mute"] = mute.into();
+        if self.is_fake() {
+            self.fake_call(format!("set-mute {id} {}", u8::from(mute)), |s| {
+                for e in s.outputs.iter_mut().chain(s.inputs.iter_mut()) {
+                    if e.id == id {
+                        e.mute = mute;
                     }
-                });
-                Ok(())
-            }
-        }
-    }
-
-    /// Per-channel volumes (linear), for the balance. A sound card's output
-    /// keeps them on its active port (route), saved by WirePlumber as
-    /// `wpctl` does; others on the node (found in the build VM: setting the
-    /// node of a card's output wasn't what the card used).
-    pub async fn set_channels(&self, id: u32, volumes: &[f64]) -> Result<(), String> {
-        let list = volumes
-            .iter()
-            .map(|v| format!("{v:.6}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let pod = format!("{{ channelVolumes: [ {list} ] }}");
-        let endpoint = {
-            let st = self.0.state.borrow();
-            st.output(id).or_else(|| st.input(id)).cloned()
-        };
-        let route = endpoint.as_ref().and_then(|e| e.route.zip(e.device));
-        match &self.0.tools {
-            Some(t) => match route {
-                Some(((index, pd), device)) => {
-                    let pod = format!(
-                        "{{ index: {index}, device: {pd}, props: {{ channelVolumes: [ {list} ] }}, save: true }}"
-                    );
-                    run(&[&t.pw_cli, "set-param", &device.to_string(), "Route", &pod]).await
                 }
-                None => run(&[&t.pw_cli, "set-param", &id.to_string(), "Props", &pod]).await,
-            },
-            None => {
-                let vols = volumes.to_vec();
-                self.fake_call(format!("set-param {id} Props {pod}"), |o| {
-                    if let Some(v) = o
-                        .get_mut(&id)
-                        .and_then(|n| n["info"]["params"]["Props"].get_mut(0))
-                    {
-                        v["channelVolumes"] = serde_json::json!(vols);
+                for t in s.streams.iter_mut() {
+                    if t.id == id {
+                        t.mute = mute;
                     }
-                });
-                Ok(())
-            }
+                }
+            });
+            return Ok(());
         }
+        let kind = self.kind(id).ok_or("That isn't there any more.")?;
+        self.op(move |c, done| {
+            let mut i = c.introspect();
+            match kind {
+                Kind::Output => {
+                    i.set_sink_mute_by_index(id, mute, Some(done));
+                }
+                Kind::Input => {
+                    i.set_source_mute_by_index(id, mute, Some(done));
+                }
+                Kind::App => {
+                    i.set_sink_input_mute(id, mute, Some(done));
+                }
+            }
+        })
+        .await
     }
 
-    /// A card's mode (a profile index).
-    pub async fn set_profile(&self, card: u32, index: u32) -> Result<(), String> {
-        match &self.0.tools {
-            Some(t) => {
-                run(&[
-                    &t.wpctl,
-                    "set-profile",
-                    &card.to_string(),
-                    &index.to_string(),
-                ])
-                .await
-            }
-            None => {
-                self.fake_call(format!("set-profile {card} {index}"), |o| {
-                    if let Some(d) = o.get_mut(&card) {
-                        d["info"]["params"]["Profile"] = serde_json::json!([{"index": index}]);
-                    }
-                });
-                Ok(())
-            }
+    /// A card's mode (a profile's name).
+    pub async fn set_profile(&self, card: u32, profile: &str) -> Result<(), String> {
+        let p = profile.to_string();
+        if self.is_fake() {
+            self.fake_call(format!("set-profile {card} {profile}"), |s| {
+                if let Some(c) = s.cards.iter_mut().find(|c| c.id == card) {
+                    c.active = Some(p);
+                }
+            });
+            return Ok(());
         }
+        self.op(move |c, done| {
+            c.introspect()
+                .set_card_profile_by_index(card, &p, Some(done));
+        })
+        .await
     }
 
-    /// Sends an app to a device (`None`: back to the default). WirePlumber
-    /// remembers it for that app. `target.object` holds the output's serial,
-    /// as PipeWire's PulseAudio server sets it: by name, WirePlumber moved
-    /// the app but didn't remember (found in the build VM).
-    pub async fn move_stream(&self, stream: u32, output: Option<&str>) -> Result<(), String> {
-        let id = stream.to_string();
-        let serial = output.and_then(|name| {
-            self.0
-                .state
-                .borrow()
-                .outputs
-                .iter()
-                .find(|e| e.name == name)
-                .and_then(|e| e.serial)
-        });
-        match (&self.0.tools, output) {
-            (Some(t), Some(name)) => {
-                let value = serial.map_or_else(|| name.to_string(), |s| s.to_string());
-                run(&[&t.pw_metadata, &id, "target.object", &value, "Spa:Id"]).await
-            }
-            (Some(t), None) => run(&[&t.pw_metadata, "-d", &id, "target.object"]).await,
-            (None, _) => {
-                let target = output.map(String::from);
-                self.fake_call(
-                    format!("target.object {id} {}", output.unwrap_or("(default)")),
-                    |o| {
-                        let sink_id = target.as_ref().and_then(|t| {
-                            o.iter()
-                                .find(|(_, v)| v["info"]["props"]["node.name"] == t.as_str())
-                                .map(|(k, _)| *k)
-                        });
-                        for m in o.values_mut() {
-                            if m["props"]["metadata.name"] == "default"
-                                && let Some(list) = m["metadata"].as_array_mut()
-                            {
-                                list.retain(|e| !(e["key"] == "target.object" && e["subject"] == stream));
-                                if let Some(t) = &target {
-                                    list.push(serde_json::json!({"subject": stream, "key": "target.object", "value": t}));
-                                }
-                            }
-                            if m["type"] == "PipeWire:Interface:Link"
-                                && m["info"]["output-node-id"] == stream
-                                && let Some(s) = sink_id
-                            {
-                                m["info"]["input-node-id"] = s.into();
-                            }
-                        }
-                    },
-                );
-                Ok(())
-            }
+    /// Sends an app to an output (`None`: the default output). WirePlumber
+    /// remembers it for the app.
+    pub async fn move_stream(&self, stream: u32, output: Option<u32>) -> Result<(), String> {
+        let target = output.or_else(|| self.0.state.borrow().default_output().map(|e| e.id));
+        let Some(target) = target else {
+            return Err("There's no output to send it to.".into());
+        };
+        if self.is_fake() {
+            let words = match output {
+                Some(o) => format!("move {stream} {o}"),
+                None => format!("move {stream} default"),
+            };
+            self.fake_call(words, |s| {
+                if let Some(t) = s.streams.iter_mut().find(|t| t.id == stream) {
+                    t.output = Some(target);
+                }
+            });
+            return Ok(());
         }
+        self.op(move |c, done| {
+            c.introspect()
+                .move_sink_input_by_index(stream, target, Some(done));
+        })
+        .await
     }
 
     /// Plays the channel's test sound on that speaker of the output.
     pub async fn test(&self, output: &str, channel: &str) -> Result<(), String> {
-        let Some(t) = &self.0.tools else {
+        if self.is_fake() {
             self.0
                 .calls
                 .borrow_mut()
                 .push(format!("test {output} {channel}"));
             return Ok(());
-        };
+        }
         let file = channel_sound(channel)
             .ok_or("The test sounds aren't installed (sound-theme-freedesktop).")?;
         let file = file.display().to_string();
-        let map = if channel == "MONO" { "MONO" } else { channel };
-        run(&[&t.pw_play, "--target", output, "--channel-map", map, &file]).await
+        run(&[
+            "pw-play",
+            "--target",
+            output,
+            "--channel-map",
+            channel,
+            &file,
+        ])
+        .await
     }
 
     /// The input's level, 0–1, about ten times a second, while the Meter
     /// is kept.
     pub fn meter(&self, input: &str, level: impl Fn(f64) + 'static) -> Meter {
-        let Some(t) = &self.0.tools else {
+        if self.is_fake() {
             level(0.5);
             return Meter(None);
-        };
+        }
         let args = [
-            t.pw_record.as_str(),
+            "pw-record",
             "--target",
             input,
             "--rate",
@@ -480,7 +650,7 @@ impl Sound {
         };
         if let Some(out) = p.stdout_pipe() {
             glib::spawn_future_local(async move {
-                // 800 samples of f32 = a tenth of a second at 8 kHz.
+                // 800 samples of f32: a tenth of a second at 8 kHz.
                 loop {
                     let Ok(bytes) = out.read_bytes_future(3200, glib::Priority::DEFAULT).await
                     else {
@@ -501,55 +671,262 @@ impl Sound {
     }
 }
 
-fn apply(inner: &Inner, update: &Value) {
-    snd::merge(&mut inner.objects.borrow_mut(), update);
-    let state = snd::parse(&inner.objects.borrow());
-    let changed = *inner.state.borrow() != state;
-    inner.state.replace(state);
-    inner.live.set(true);
-    if changed {
-        for l in inner.listeners.borrow().iter() {
-            l();
+fn set_fake_volumes(s: &mut State, id: u32, v: Vec<f64>) {
+    for e in s.outputs.iter_mut().chain(s.inputs.iter_mut()) {
+        if e.id == id {
+            e.volumes = v.clone();
+        }
+    }
+    for t in s.streams.iter_mut() {
+        if t.id == id {
+            t.volumes = v.clone();
         }
     }
 }
 
-/// Reads `pw-dump --monitor`'s stream of JSON arrays.
-async fn read_monitor(weak: Weak<Inner>, stdout: gio::InputStream) {
-    let mut buffer: Vec<u8> = Vec::new();
-    loop {
-        let Ok(bytes) = stdout
-            .read_bytes_future(65536, glib::Priority::DEFAULT)
-            .await
-        else {
-            break;
-        };
-        if bytes.is_empty() {
-            break;
-        }
-        buffer.extend_from_slice(&bytes);
-        let mut consumed = 0;
-        let mut updates = Vec::new();
-        {
-            let mut stream = serde_json::Deserializer::from_slice(&buffer).into_iter::<Value>();
-            while let Some(Ok(v)) = stream.next() {
-                consumed = stream.byte_offset();
-                updates.push(v);
-            }
-        }
-        buffer.drain(..consumed);
-        let Some(inner) = weak.upgrade() else {
-            return;
-        };
-        for u in updates {
-            apply(&inner, &u);
-        }
+fn apply(inner: &Inner, state: State) {
+    let changed = *inner.state.borrow() != state || !inner.live.get();
+    inner.state.replace(state);
+    inner.live.set(true);
+    if changed {
+        notify(inner);
     }
-    if let Some(inner) = weak.upgrade() {
-        inner.live.set(false);
-        for l in inner.listeners.borrow().iter() {
-            l();
+}
+
+fn notify(inner: &Inner) {
+    for l in inner.listeners.borrow().iter() {
+        l();
+    }
+}
+
+fn on_state(inner: &Rc<Inner>) {
+    let Some(ctx) = inner.conn.borrow().as_ref().map(|c| c.context.clone()) else {
+        return;
+    };
+    let state = ctx.borrow().get_state();
+    match state {
+        ContextState::Ready => {
+            let weak = Rc::downgrade(inner);
+            ctx.borrow_mut()
+                .set_subscribe_callback(Some(Box::new(move |_, _, _| {
+                    let w = weak.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(i) = w.upgrade() {
+                            refresh(&i);
+                        }
+                    });
+                })));
+            ctx.borrow_mut().subscribe(
+                InterestMaskSet::SINK
+                    | InterestMaskSet::SOURCE
+                    | InterestMaskSet::SINK_INPUT
+                    | InterestMaskSet::CARD
+                    | InterestMaskSet::SERVER,
+                |_| {},
+            );
+            refresh(inner);
         }
+        ContextState::Failed | ContextState::Terminated => {
+            inner.failed.set(true);
+            inner.live.set(false);
+            notify(inner);
+        }
+        _ => {}
+    }
+}
+
+/// Marks one list read; once all five are, the state is applied.
+fn finish(gather: &Rc<RefCell<Gather>>, weak: &Weak<Inner>) {
+    if !gather.borrow().done() {
+        return;
+    }
+    let g = std::mem::take(&mut *gather.borrow_mut());
+    let w = weak.clone();
+    glib::idle_add_local_once(move || {
+        let Some(inner) = w.upgrade() else { return };
+        apply(&inner, g.state());
+        inner.refreshing.set(false);
+        if inner.again.replace(false) {
+            refresh(&inner);
+        }
+    });
+}
+
+/// Reads everything again; a change that arrives meanwhile asks for one
+/// more read after it.
+fn refresh(inner: &Rc<Inner>) {
+    if inner.refreshing.replace(true) {
+        inner.again.set(true);
+        return;
+    }
+    let Some(ctx) = inner.conn.borrow().as_ref().map(|c| c.context.clone()) else {
+        inner.refreshing.set(false);
+        return;
+    };
+    let gather = Rc::new(RefCell::new(Gather::default()));
+    let weak = Rc::downgrade(inner);
+    let intro = ctx.borrow().introspect();
+    {
+        let (g, w) = (gather.clone(), weak.clone());
+        intro.get_server_info(move |info| {
+            g.borrow_mut().defaults = Some((
+                info.default_sink_name.as_ref().map(|s| s.to_string()),
+                info.default_source_name.as_ref().map(|s| s.to_string()),
+            ));
+            finish(&g, &w);
+        });
+    }
+    {
+        let (g, w) = (gather.clone(), weak.clone());
+        intro.get_sink_info_list(move |r| match r {
+            ListResult::Item(i) => {
+                let d = device(Read {
+                    index: i.index,
+                    name: i.name.as_deref(),
+                    description: i.description.as_deref(),
+                    proplist: &i.proplist,
+                    volume: &i.volume,
+                    map: &i.channel_map,
+                    mute: i.mute,
+                    card: i.card,
+                    port: i
+                        .active_port
+                        .as_ref()
+                        .map(|p| (p.description.as_deref(), p.available)),
+                });
+                g.borrow_mut().acc_sinks.push(d);
+            }
+            _ => {
+                {
+                    let mut gb = g.borrow_mut();
+                    let list = std::mem::take(&mut gb.acc_sinks);
+                    gb.sinks = Some(list);
+                }
+                finish(&g, &w);
+            }
+        });
+    }
+    {
+        let (g, w) = (gather.clone(), weak.clone());
+        intro.get_source_info_list(move |r| match r {
+            ListResult::Item(i) => {
+                // A monitor of an output isn't an input people choose.
+                if i.monitor_of_sink.is_some() {
+                    return;
+                }
+                let d = device(Read {
+                    index: i.index,
+                    name: i.name.as_deref(),
+                    description: i.description.as_deref(),
+                    proplist: &i.proplist,
+                    volume: &i.volume,
+                    map: &i.channel_map,
+                    mute: i.mute,
+                    card: i.card,
+                    port: i
+                        .active_port
+                        .as_ref()
+                        .map(|p| (p.description.as_deref(), p.available)),
+                });
+                g.borrow_mut().acc_sources.push(d);
+            }
+            _ => {
+                {
+                    let mut gb = g.borrow_mut();
+                    let list = std::mem::take(&mut gb.acc_sources);
+                    gb.sources = Some(list);
+                }
+                finish(&g, &w);
+            }
+        });
+    }
+    {
+        let (g, w) = (gather.clone(), weak.clone());
+        intro.get_sink_input_info_list(move |r| match r {
+            ListResult::Item(i) => {
+                let p = &i.proplist;
+                let app = [
+                    p.get_str(pa::proplist::properties::APPLICATION_NAME),
+                    i.name.as_ref().map(|n| n.to_string()),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|x| !x.is_empty())
+                .unwrap_or_default();
+                let role = p
+                    .get_str(pa::proplist::properties::MEDIA_ROLE)
+                    .unwrap_or_default();
+                g.borrow_mut().acc_streams.push(Stream {
+                    id: i.index,
+                    app,
+                    icon: p
+                        .get_str(pa::proplist::properties::APPLICATION_ICON_NAME)
+                        .unwrap_or_default(),
+                    media: p
+                        .get_str(pa::proplist::properties::MEDIA_NAME)
+                        .unwrap_or_default(),
+                    volumes: percents(&i.volume),
+                    channels: i.channel_map.get().iter().map(|x| short(*x)).collect(),
+                    mute: i.mute,
+                    output: Some(i.sink),
+                    system: matches!(role.as_str(), "event" | "Notification" | "Event"),
+                });
+            }
+            _ => {
+                {
+                    let mut gb = g.borrow_mut();
+                    let list = std::mem::take(&mut gb.acc_streams);
+                    gb.streams = Some(list);
+                }
+                finish(&g, &w);
+            }
+        });
+    }
+    {
+        let (g, w) = (gather.clone(), weak.clone());
+        intro.get_card_info_list(move |r| match r {
+            ListResult::Item(i) => {
+                let p = &i.proplist;
+                let api = p.get_str("device.api").unwrap_or_default();
+                let title = [
+                    p.get_str(pa::proplist::properties::DEVICE_DESCRIPTION),
+                    p.get_str("device.nick"),
+                    i.name.as_ref().map(|n| n.to_string()),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|x| !x.is_empty())
+                .unwrap_or_default();
+                let nick = p.get_str("device.nick").unwrap_or_default();
+                let card = Card {
+                    id: i.index,
+                    title,
+                    bluetooth: api == "bluez5",
+                    profiles: i
+                        .profiles
+                        .iter()
+                        .map(|pr| Profile {
+                            name: pr.name.as_deref().unwrap_or("").to_string(),
+                            description: pr.description.as_deref().unwrap_or("").to_string(),
+                            available: pr.available,
+                        })
+                        .collect(),
+                    active: i
+                        .active_profile
+                        .as_ref()
+                        .and_then(|a| a.name.as_ref().map(|n| n.to_string())),
+                };
+                g.borrow_mut().acc_cards.push((card, nick));
+            }
+            _ => {
+                {
+                    let mut gb = g.borrow_mut();
+                    let list = std::mem::take(&mut gb.acc_cards);
+                    gb.cards = Some(list);
+                }
+                finish(&g, &w);
+            }
+        });
     }
 }
 
@@ -562,7 +939,7 @@ mod tests {
         let ctx = glib::MainContext::new();
         ctx.with_thread_default(|| {
             ctx.block_on(async {
-                let s = Sound::fake(gm_core::sound::testing::graph());
+                let s = Sound::fake(snd::testing::state());
                 let changes = Rc::new(Cell::new(0));
                 let c = changes.clone();
                 s.on_change(move || c.set(c.get() + 1));
@@ -570,24 +947,24 @@ mod tests {
                 s.set_default(51).await.unwrap();
                 assert_eq!(s.state().default_output().map(|e| e.id), Some(51));
                 s.set_volume(41, 80.0).await.unwrap();
-                let v = s.state().output(41).unwrap().volumes.clone();
-                assert_eq!(snd::volume_percent(&v), 80.0);
+                assert_eq!(s.state().output(41).unwrap().volumes, vec![80.0, 64.0]);
                 s.set_mute(41, true).await.unwrap();
                 assert!(s.state().output(41).unwrap().mute);
-                s.set_profile(40, 2).await.unwrap();
-                assert_eq!(s.state().cards[0].active, Some(2));
-                s.move_stream(70, Some("null-sink")).await.unwrap();
-                let st = s.state();
-                assert_eq!(st.streams[0].target.as_deref(), Some("null-sink"));
-                assert_eq!(st.streams[0].output, Some(60));
+                s.set_profile(40, "output:hdmi-stereo").await.unwrap();
+                assert_eq!(
+                    s.state().cards[0].active.as_deref(),
+                    Some("output:hdmi-stereo")
+                );
+                s.move_stream(70, Some(60)).await.unwrap();
+                assert_eq!(s.state().streams[0].output, Some(60));
                 assert_eq!(
                     s.calls(),
                     vec![
                         "set-default 51",
-                        "set-volume 41 0.80",
+                        "set-volume 41 80",
                         "set-mute 41 1",
-                        "set-profile 40 2",
-                        "target.object 70 null-sink"
+                        "set-profile 40 output:hdmi-stereo",
+                        "move 70 60"
                     ]
                 );
                 assert_eq!(changes.get(), 5);
@@ -597,8 +974,11 @@ mod tests {
     }
 
     #[test]
-    fn channel_words_and_fractions() {
+    fn volumes_go_to_and_from_pulseaudio() {
+        let cv = channel_volumes(&[100.0, 50.0]);
+        assert_eq!(cv.get()[0], Volume::NORMAL);
+        assert_eq!(percents(&cv), vec![100.0, 50.0]);
         assert_eq!(channel_words("FL"), "Front left");
-        assert_eq!(fraction(45.0), "0.45");
+        assert_eq!(short(pa::channelmap::Position::SideRight), "SR");
     }
 }

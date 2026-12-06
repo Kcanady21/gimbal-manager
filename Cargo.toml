@@ -33,6 +33,11 @@ quick-xml = "=0.42.0"
 # M2).
 wayland-client = "=0.31.15"
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
+# libpulse-binding 2.30.1 and libpulse-glib-binding 2.29.0 (MIT OR
+# Apache-2.0): Settings → Sound talks to PipeWire's PulseAudio server on
+# glib's main loop (gm-system, M4; Kyle chose libpulse, Dec 6).
+libpulse-binding = "=2.30.1"
+libpulse-glib-binding = "=2.29.0"
 gm-core = { path = "crates/gm-core" }
 gm-system = { path = "crates/gm-system" }
 gm-network = { path = "crates/gm-network" }

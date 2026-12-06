@@ -109,15 +109,19 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let history = history_page::build(apps.clone());
     let drives = drives_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
-    let sound = sound_page::build(
-        match &apps.source {
-            apps_page::Source::Fake(_) => Some(gm_system::sound::Sound::fake(
-                gm_core::sound::testing::graph(),
+    // The real sound system is connected only while the page is shown.
+    let sound = match &apps.source {
+        apps_page::Source::Fake(_) => sound_page::build(
+            Some(gm_system::sound::Sound::fake(
+                gm_core::sound::testing::state(),
             )),
-            apps_page::Source::System => gm_system::sound::Sound::connect(),
-        },
-        sound_page::settings_path(&apps.source),
-    );
+            false,
+            sound_page::settings_path(&apps.source),
+        ),
+        apps_page::Source::System => {
+            sound_page::build(None, true, sound_page::settings_path(&apps.source))
+        }
+    };
 
     let pages = gtk::ListBox::new();
     pages.add_css_class("navigation-sidebar");

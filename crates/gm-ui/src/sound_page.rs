@@ -2,9 +2,10 @@
 //! Settings → Sound (gimbal-manager-prompts/M4-sound.md): Output (device,
 //! volume, mute, balance, Test…, "Allow louder than 100 %"), Input (device,
 //! volume, mute, a level meter), the apps playing sound (volume, mute, their
-//! output), and each sound card's mode. Everything acts on PipeWire through
-//! gm-system's `Sound` (D17: nothing of Noctalia's is read or changed, and
-//! both show the same state). The page updates its widgets in place when
+//! output), and each sound card's mode. Everything acts on PipeWire's
+//! PulseAudio server through gm-system's `Sound` (D17: nothing of Noctalia's
+//! is read or changed, and both show the same state). On the real system the
+//! page connects only while it's shown, and lets go when it's hidden. The page updates its widgets in place when
 //! PipeWire reports a change, and only rebuilds when devices or apps come
 //! and go, so a slider being dragged isn't pulled away.
 
@@ -61,13 +62,19 @@ pub struct AppRow {
     pub mute: gtk::ToggleButton,
     pub output: gtk::DropDown,
     /// The output names behind the drop-down's items (`None`: default).
-    pub targets: RefCell<Vec<Option<String>>>,
+    /// The outputs behind the drop-down's items (`None`: the default).
+    pub targets: RefCell<Vec<Option<u32>>>,
     throttle: Throttle,
 }
 
 pub struct SoundPage {
     pub root: gtk::Widget,
-    pub sound: Option<Sound>,
+    /// The connection while the page is shown (the stand-in: always).
+    pub sound: RefCell<Option<Sound>>,
+    /// Connect when shown and let go when hidden (the real system).
+    connects: bool,
+    /// Gave the server a few seconds: "isn't running" may show.
+    waited: Cell<bool>,
     pub settings_file: PathBuf,
     pub status: adw::PreferencesGroup,
     pub output_group: adw::PreferencesGroup,
@@ -86,9 +93,11 @@ pub struct SoundPage {
     pub apps_group: adw::PreferencesGroup,
     pub apps: RefCell<Vec<(u32, Rc<AppRow>)>>,
     pub cards_group: adw::PreferencesGroup,
-    pub cards: RefCell<Vec<(u32, adw::ComboRow, Vec<u32>)>>,
+    pub cards: RefCell<Vec<(u32, adw::ComboRow, Vec<String>)>>,
     /// The test dialog, for the tests.
     pub test_dialog: RefCell<Option<adw::Dialog>>,
+    /// The radio groups' hidden leaders.
+    leaders: RefCell<Vec<gtk::CheckButton>>,
     filling: Cell<bool>,
     /// What the rows were built for: rebuilt only when it changes.
     shape: RefCell<String>,
@@ -143,7 +152,9 @@ fn row(title: &str) -> adw::ActionRow {
         .build()
 }
 
-pub fn build(sound: Option<Sound>, settings_file: PathBuf) -> Rc<SoundPage> {
+/// `sound`: the stand-in, kept; `None` with `connects` connects to the real
+/// sound system whenever the page is shown.
+pub fn build(sound: Option<Sound>, connects: bool, settings_file: PathBuf) -> Rc<SoundPage> {
     let prefs = adw::PreferencesPage::new();
     let status = adw::PreferencesGroup::builder()
         .description("This computer's sound system isn't running.")
@@ -217,7 +228,9 @@ pub fn build(sound: Option<Sound>, settings_file: PathBuf) -> Rc<SoundPage> {
 
     let page = Rc::new(SoundPage {
         root: prefs.clone().upcast(),
-        sound,
+        sound: RefCell::new(None),
+        connects,
+        waited: Cell::new(false),
         settings_file,
         status,
         output_group,
@@ -238,6 +251,7 @@ pub fn build(sound: Option<Sound>, settings_file: PathBuf) -> Rc<SoundPage> {
         cards_group,
         cards: RefCell::default(),
         test_dialog: RefCell::default(),
+        leaders: RefCell::default(),
         filling: Cell::new(false),
         shape: RefCell::default(),
         out_throttle: Throttle::default(),
@@ -249,27 +263,62 @@ pub fn build(sound: Option<Sound>, settings_file: PathBuf) -> Rc<SoundPage> {
         SoundSettings::parse(std::fs::read_to_string(&page.settings_file).ok().as_deref());
     page.louder.set_active(settings.allow_louder);
     connect(&page);
-    if let Some(s) = &page.sound {
-        let weak = Rc::downgrade(&page);
-        s.on_change(move || {
-            if let Some(p) = weak.upgrade() {
-                refresh(&p);
-            }
-        });
+    if let Some(s) = sound {
+        attach(&page, s);
     }
     refresh(&page);
-    // PipeWire not answering after a few seconds: say so.
-    let weak = Rc::downgrade(&page);
-    glib::timeout_add_seconds_local_once(3, move || {
+    page
+}
+
+/// Takes a connection: its changes refresh the page.
+fn attach(page: &Rc<SoundPage>, sound: Sound) {
+    let weak = Rc::downgrade(page);
+    sound.on_change(move || {
         if let Some(p) = weak.upgrade() {
             refresh(&p);
         }
     });
-    page
+    page.sound.replace(Some(sound));
+}
+
+/// Shown: connect (the real system), and give the server a few seconds
+/// before saying it isn't running.
+fn shown(page: &Rc<SoundPage>) {
+    if page.connects && page.sound.borrow().is_none() {
+        page.waited.set(false);
+        match Sound::connect() {
+            Some(s) => attach(page, s),
+            None => page.waited.set(true),
+        }
+        let weak = Rc::downgrade(page);
+        glib::timeout_add_seconds_local_once(3, move || {
+            if let Some(p) = weak.upgrade() {
+                p.waited.set(true);
+                refresh(&p);
+            }
+        });
+    }
+    refresh(page);
+    start_meter(page);
+}
+
+/// Hidden: let go of the connection (the real system) and the meter.
+fn hidden(page: &Rc<SoundPage>) {
+    page.level.replace(None);
+    if page.connects {
+        page.sound.replace(None);
+    }
+}
+
+impl SoundPage {
+    /// The connection, if there is one now.
+    pub fn handle(&self) -> Option<Sound> {
+        self.sound.borrow().clone()
+    }
 }
 
 fn state(page: &SoundPage) -> Option<State> {
-    page.sound.as_ref().map(Sound::state)
+    page.handle().map(|s| s.state())
 }
 
 fn connect(page: &Rc<SoundPage>) {
@@ -281,7 +330,7 @@ fn connect(page: &Rc<SoundPage>) {
         let Some(id) = state(&p).and_then(|st| st.default_output().map(|e| e.id)) else {
             return;
         };
-        let sound = p.sound.clone().unwrap();
+        let Some(sound) = p.handle() else { return };
         p.out_throttle.send(s.value(), move |v| {
             let sound = sound.clone();
             async move {
@@ -297,7 +346,8 @@ fn connect(page: &Rc<SoundPage>) {
         let Some(id) = state(&p).and_then(|st| st.default_output().map(|e| e.id)) else {
             return;
         };
-        let (sound, on) = (p.sound.clone().unwrap(), b.is_active());
+        let Some(sound) = p.handle() else { return };
+        let on = b.is_active();
         glib::spawn_future_local(async move {
             let _ = sound.set_mute(id, on).await;
         });
@@ -311,7 +361,7 @@ fn connect(page: &Rc<SoundPage>) {
             return;
         };
         let top = snd::volume_percent(&e.volumes);
-        let sound = p.sound.clone().unwrap();
+        let Some(sound) = p.handle() else { return };
         p.bal_throttle.send(s.value(), move |v| {
             let sound = sound.clone();
             async move {
@@ -329,7 +379,7 @@ fn connect(page: &Rc<SoundPage>) {
         let Some(id) = state(&p).and_then(|st| st.default_input().map(|e| e.id)) else {
             return;
         };
-        let sound = p.sound.clone().unwrap();
+        let Some(sound) = p.handle() else { return };
         p.in_throttle.send(s.value(), move |v| {
             let sound = sound.clone();
             async move {
@@ -345,7 +395,8 @@ fn connect(page: &Rc<SoundPage>) {
         let Some(id) = state(&p).and_then(|st| st.default_input().map(|e| e.id)) else {
             return;
         };
-        let (sound, on) = (p.sound.clone().unwrap(), b.is_active());
+        let Some(sound) = p.handle() else { return };
+        let on = b.is_active();
         glib::spawn_future_local(async move {
             let _ = sound.set_mute(id, on).await;
         });
@@ -367,16 +418,14 @@ fn connect(page: &Rc<SoundPage>) {
     let p = page.clone();
     page.test.connect_clicked(move |_| show_test(&p));
     let p = page.clone();
-    page.root.connect_map(move |_| start_meter(&p));
+    page.root.connect_map(move |_| shown(&p));
     let p = page.clone();
-    page.root.connect_unmap(move |_| {
-        p.level.replace(None);
-    });
+    page.root.connect_unmap(move |_| hidden(&p));
 }
 
 fn start_meter(page: &Rc<SoundPage>) {
     let (Some(sound), Some(input)) = (
-        page.sound.clone(),
+        page.handle(),
         state(page).and_then(|st| st.default_input().map(|e| e.name.clone())),
     ) else {
         page.level.replace(None);
@@ -417,8 +466,11 @@ fn shape(st: &State) -> String {
 /// Reads the state again: rebuilds rows if the shape changed, then sets
 /// every value.
 pub fn refresh(page: &Rc<SoundPage>) {
-    let live = page.sound.as_ref().is_some_and(Sound::is_live);
-    page.status.set_visible(!live);
+    let handle = page.handle();
+    let live = handle.as_ref().is_some_and(Sound::is_live);
+    let failed = handle.as_ref().is_none_or(Sound::has_failed);
+    page.status
+        .set_visible(!live && (failed || page.waited.get() || !page.connects));
     for g in [
         &page.output_group,
         &page.input_group,
@@ -440,6 +492,7 @@ pub fn refresh(page: &Rc<SoundPage>) {
 }
 
 fn rebuild(page: &Rc<SoundPage>, st: &State) {
+    page.leaders.borrow_mut().clear();
     for (_, r, _) in page.output_rows.take() {
         page.output_group.remove(&r);
     }
@@ -454,7 +507,10 @@ fn rebuild(page: &Rc<SoundPage>, st: &State) {
     }
     // Device choices go above the volume rows.
     let mut outs = Vec::new();
-    let mut group: Option<gtk::CheckButton> = None;
+    // A hidden leader makes every choice a round radio button, even when
+    // there's only one (alone, GTK draws a square check box; seen in the
+    // build VM).
+    let mut group: Option<gtk::CheckButton> = Some(radio_leader(page));
     for e in &st.outputs {
         let (r, c) = device_row(page, e, &mut group, true);
         outs.push((e.id, r, c));
@@ -462,7 +518,10 @@ fn rebuild(page: &Rc<SoundPage>, st: &State) {
     insert_first(&page.output_group, outs.iter().map(|(_, r, _)| r));
     page.output_rows.replace(outs);
     let mut ins = Vec::new();
-    let mut group: Option<gtk::CheckButton> = None;
+    // A hidden leader makes every choice a round radio button, even when
+    // there's only one (alone, GTK draws a square check box; seen in the
+    // build VM).
+    let mut group: Option<gtk::CheckButton> = Some(radio_leader(page));
     for e in &st.inputs {
         let (r, c) = device_row(page, e, &mut group, false);
         ins.push((e.id, r, c));
@@ -496,22 +555,22 @@ fn rebuild(page: &Rc<SoundPage>, st: &State) {
             .model(&gtk::StringList::new(&words))
             .build();
         combo.set_widget_name(&format!("sound-card-{}", c.id));
-        let indexes: Vec<u32> = modes.iter().map(|(i, _)| *i).collect();
-        let (p, card, idx) = (page.clone(), c.id, indexes.clone());
+        let names: Vec<String> = modes.iter().map(|(n, _)| n.clone()).collect();
+        let (p, card, idx) = (page.clone(), c.id, names.clone());
         combo.connect_selected_notify(move |r| {
             if p.filling.get() {
                 return;
             }
-            let Some(index) = idx.get(r.selected() as usize).copied() else {
+            let Some(name) = idx.get(r.selected() as usize).cloned() else {
                 return;
             };
-            let sound = p.sound.clone().unwrap();
+            let Some(sound) = p.handle() else { return };
             glib::spawn_future_local(async move {
-                let _ = sound.set_profile(card, index).await;
+                let _ = sound.set_profile(card, &name).await;
             });
         });
         page.cards_group.add(&combo);
-        cards.push((c.id, combo, indexes));
+        cards.push((c.id, combo, names));
     }
     page.cards.replace(cards);
 }
@@ -556,6 +615,12 @@ fn rows_box(group: &adw::PreferencesGroup) -> Option<gtk::Widget> {
     None
 }
 
+fn radio_leader(page: &SoundPage) -> gtk::CheckButton {
+    let leader = gtk::CheckButton::new();
+    page.leaders.borrow_mut().push(leader.clone());
+    leader
+}
+
 fn device_row(
     page: &Rc<SoundPage>,
     e: &snd::Endpoint,
@@ -585,7 +650,7 @@ fn device_row(
         if p.filling.get() || !c.is_active() {
             return;
         }
-        let sound = p.sound.clone().unwrap();
+        let Some(sound) = p.handle() else { return };
         let p2 = p.clone();
         glib::spawn_future_local(async move {
             let _ = sound.set_default(id).await;
@@ -636,7 +701,7 @@ fn app_row(page: &Rc<SoundPage>, s: &snd::Stream) -> Rc<AppRow> {
         if p.filling.get() {
             return;
         }
-        let sound = p.sound.clone().unwrap();
+        let Some(sound) = p.handle() else { return };
         ar.throttle.send(sc.value(), move |v| {
             let sound = sound.clone();
             async move {
@@ -649,7 +714,8 @@ fn app_row(page: &Rc<SoundPage>, s: &snd::Stream) -> Rc<AppRow> {
         if p.filling.get() {
             return;
         }
-        let (sound, on) = (p.sound.clone().unwrap(), b.is_active());
+        let Some(sound) = p.handle() else { return };
+        let on = b.is_active();
         glib::spawn_future_local(async move {
             let _ = sound.set_mute(id, on).await;
         });
@@ -662,9 +728,9 @@ fn app_row(page: &Rc<SoundPage>, s: &snd::Stream) -> Rc<AppRow> {
         let Some(target) = ar.targets.borrow().get(d.selected() as usize).cloned() else {
             return;
         };
-        let sound = p.sound.clone().unwrap();
+        let Some(sound) = p.handle() else { return };
         glib::spawn_future_local(async move {
-            let _ = sound.move_stream(id, target.as_deref()).await;
+            let _ = sound.move_stream(id, target).await;
         });
     });
     a
@@ -739,27 +805,14 @@ fn fill(page: &Rc<SoundPage>, st: &State) {
         let mut targets = vec![None];
         for e in &st.outputs {
             words.push(e.title.clone());
-            targets.push(Some(e.name.clone()));
+            targets.push(Some(e.id));
         }
-        // Where it plays: its chosen output, else the output it's linked to
-        // when that isn't the default (WirePlumber clears the choice once
-        // it has linked the app; found in the build VM), else Default.
+        // On the default output: "Default"; elsewhere: that output.
         let def_id = def_out.map(|e| e.id);
         let selected = s
-            .target
-            .as_ref()
-            .and_then(|t| {
-                targets
-                    .iter()
-                    .position(|x| x.as_deref() == Some(t.as_str()))
-            })
-            .or_else(|| {
-                let out = s.output.filter(|o| Some(*o) != def_id)?;
-                let name = st.output(out)?.name.clone();
-                targets
-                    .iter()
-                    .position(|x| x.as_deref() == Some(name.as_str()))
-            })
+            .output
+            .filter(|o| Some(*o) != def_id)
+            .and_then(|o| targets.iter().position(|x| *x == Some(o)))
             .unwrap_or(0);
         let refs: Vec<&str> = words.iter().map(String::as_str).collect();
         a.output.set_model(Some(&gtk::StringList::new(&refs)));
@@ -771,7 +824,7 @@ fn fill(page: &Rc<SoundPage>, st: &State) {
             .cards
             .iter()
             .find(|c| c.id == *cid)
-            .and_then(|c| c.active);
+            .and_then(|c| c.active.clone());
         if let Some(i) = active.and_then(|a| indexes.iter().position(|x| *x == a)) {
             combo.set_selected(i as u32);
         }
@@ -812,7 +865,8 @@ fn show_test(page: &Rc<SoundPage>) {
         b.set_widget_name(&format!("sound-test-{ch}"));
         let (p, name, chan) = (page.clone(), e.name.clone(), ch.clone());
         b.connect_clicked(move |_| {
-            let (sound, name, chan) = (p.sound.clone().unwrap(), name.clone(), chan.clone());
+            let Some(sound) = p.handle() else { return };
+            let (name, chan) = (name.clone(), chan.clone());
             glib::spawn_future_local(async move {
                 let _ = sound.test(&name, &chan).await;
             });

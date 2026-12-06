@@ -22,7 +22,9 @@
         # prepare use to ask gimbald (P5e).
         cargoBuildFlags = [ "-p" "gm-ui" "-p" "gimbald" "-p" "gm-system" ];
         nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook4 ];
-        buildInputs = [ pkgs.glib pkgs.gtk4 pkgs.libadwaita ];
+        # libpulseaudio: Settings → Sound talks to PipeWire's PulseAudio
+        # server through libpulse (M4).
+        buildInputs = [ pkgs.glib pkgs.gtk4 pkgs.libadwaita pkgs.libpulseaudio ];
         # The UI tests need a display; scripts/check.sh runs them.
         doCheck = false;
         # The Apps tab's preview reads .deb files with dpkg-deb, unprivileged.
