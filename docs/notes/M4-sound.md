@@ -5,7 +5,7 @@ louder than 100% switch". The brief is `../gimbal-manager-prompts/M4-sound.md`.
 It's the first page under D17: a full page that acts on the sound system and
 never on Noctalia's settings. Logs are in `../gimbal-nix-prompts/m4-logs/`.
 
-Version: Gimbal Manager 0.14.0 (local). No gimbal-nix change is needed beyond
+Version: Gimbal Manager 0.14.0, released Dec 6 (tag `v0.14.0` at `882bf48`; gimbal-nix `5e699d6`, `deploy-release.log`, `publish-cache-5e699d6.log`). Kyle: "You don't need to hold the release for the laptop checks". No gimbal-nix change is needed beyond
 the usual input bump (see SD1).
 
 **Two builds.** The first (`4a4782e`) used PipeWire's own tools, because the
