@@ -17,3 +17,7 @@ glib.workspace = true
 # real NetworkManager (the build VM's hwsim radios) without a display.
 [[example]]
 name = "gm-wifi"
+
+# The same for Settings → Network (M10): VPNs and IP settings in the build VM.
+[[example]]
+name = "gm-net"

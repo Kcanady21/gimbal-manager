@@ -6349,3 +6349,370 @@ fn the_power_page_on_a_desktop() {
         Some("Your desktop shell decides what happens when the computer is idle.")
     );
 }
+
+// M10: Settings → Network.
+
+fn net_overview() -> gm_core::vpn::Overview {
+    use gm_core::vpn::*;
+    Overview {
+        wired: vec![Wired {
+            device: "/dev/1".into(),
+            interface: "enp0s1".into(),
+            carrier: true,
+            connection: "Wired connection 1".into(),
+            settings: "/set/1".into(),
+            state: State::On,
+        }],
+        vpns: vec![
+            Vpn {
+                path: "/set/2".into(),
+                name: "Mullvad Sweden".into(),
+                conn_type: "wireguard".into(),
+                state: State::On,
+                active: Some("/act/2".into()),
+                ..Vpn::default()
+            },
+            Vpn {
+                path: "/set/3".into(),
+                name: "School".into(),
+                conn_type: "vpn".into(),
+                service: LIBRESWAN.into(),
+                ..Vpn::default()
+            },
+        ],
+        wifi: Some(InUse {
+            name: "Smores".into(),
+            device: "/dev/2".into(),
+            settings: "/set/4".into(),
+        }),
+    }
+}
+
+fn net_window(name: &str, tailscale: Option<&str>) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    std::fs::write(
+        dir.join("network.json"),
+        serde_json::to_string(&net_overview()).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("network-details.json"),
+        serde_json::to_string(&gm_core::ipconfig::Details {
+            interface: "enp0s1".into(),
+            ip4: vec!["10.0.2.15/24".into()],
+            router: "10.0.2.2".into(),
+            speed: 1000,
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    if let Some(t) = tailscale {
+        std::fs::write(dir.join("tailscale.json"), t).unwrap();
+    }
+    window::show_network(&ui);
+    spin();
+    crate::network_page::refresh(&ui.network);
+    (ui, dir)
+}
+
+fn net_calls(dir: &std::path::Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file)).unwrap_or_default()
+}
+
+fn net_overview_now(dir: &std::path::Path) -> gm_core::vpn::Overview {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("network.json")).unwrap()).unwrap()
+}
+
+#[gtk::test]
+fn the_network_page_lists_connections_and_vpns() {
+    let (ui, dir) = net_window("net-list", None);
+    let page = ui.network.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.network_row.clone()));
+    let conns: Vec<(String, String)> = page
+        .conn_rows
+        .borrow()
+        .iter()
+        .map(|r| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        conns,
+        vec![
+            (
+                "Wired".to_string(),
+                "Connected · Wired connection 1".to_string()
+            ),
+            ("Wi-Fi".to_string(), "Connected · Smores".to_string())
+        ]
+    );
+    let vpns: Vec<(String, String, bool)> = page
+        .vpn_rows
+        .borrow()
+        .iter()
+        .map(|(_, r, s)| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+                s.is_active(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        vpns,
+        vec![
+            (
+                "Mullvad Sweden".into(),
+                "WireGuard · Connected".into(),
+                true
+            ),
+            ("School".into(), "IPsec".into(), false)
+        ]
+    );
+    // A VPN off, another on.
+    let sw = page.vpn_rows.borrow()[0].2.clone();
+    sw.set_active(false);
+    assert!(net_calls(&dir, "network-calls").contains("down /set/2"));
+    assert_eq!(
+        net_overview_now(&dir).vpns[0].state,
+        gm_core::vpn::State::Off
+    );
+    let sw = page.vpn_rows.borrow()[1].2.clone();
+    sw.set_active(true);
+    assert!(net_calls(&dir, "network-calls").contains("up /set/3"));
+    // Tailscale isn't installed: no section.
+    assert!(!page.ts_group.is_visible());
+}
+
+#[gtk::test]
+fn details_and_a_manual_address() {
+    let (ui, dir) = net_window("net-ip", None);
+    let page = ui.network.clone();
+    find_button(page.root.upcast_ref(), "net-wired-0-details")
+        .unwrap()
+        .emit_clicked();
+    settle("the details", || page.details.borrow().is_some());
+    let dd = page.details.borrow().clone().unwrap();
+    assert!(dd.all_traffic.is_none(), "not a VPN");
+    // Automatic now.
+    assert_eq!(dd.method.selected(), 0);
+    assert!(!dd.address.is_visible());
+    dd.method.set_selected(1);
+    assert!(dd.address.is_visible());
+    dd.address.set_text("192.168.1.50");
+    crate::network_page::save_ip(&page, &dd);
+    assert_eq!(
+        dd.message.label(),
+        "The address looks like 192.168.1.50/24."
+    );
+    dd.address.set_text("192.168.1.50/24");
+    dd.router.set_text("192.168.1.1");
+    dd.dns.set_text("1.1.1.1, 9.9.9.9");
+    crate::network_page::save_ip(&page, &dd);
+    let saved: std::collections::HashMap<String, gm_core::ipconfig::Ip4> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("network-ip4.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved["/set/1"],
+        gm_core::ipconfig::Ip4 {
+            manual: true,
+            address: "192.168.1.50/24".into(),
+            router: "192.168.1.1".into(),
+            dns: vec!["1.1.1.1".into(), "9.9.9.9".into()],
+        }
+    );
+    // The Wi-Fi network in use has Details too (M1's gap).
+    assert!(find_button(page.root.upcast_ref(), "net-wifi-details").is_some());
+}
+
+#[gtk::test]
+fn a_vpns_own_settings_and_forget() {
+    let (ui, dir) = net_window("net-vpn", None);
+    let page = ui.network.clone();
+    find_button(page.root.upcast_ref(), "net-vpn-0-details")
+        .unwrap()
+        .emit_clicked();
+    settle("the details", || page.details.borrow().is_some());
+    let dd = page.details.borrow().clone().unwrap();
+    let at = dd.all_traffic.clone().unwrap();
+    assert!(at.is_active());
+    at.set_active(false);
+    assert!(net_overview_now(&dir).vpns[0].only_own_networks);
+    dd.forget
+        .clone()
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    assert!(net_calls(&dir, "network-calls").contains("delete /set/2"));
+    assert_eq!(net_overview_now(&dir).vpns.len(), 1);
+}
+
+#[gtk::test]
+fn adding_vpns_by_typing_and_from_files() {
+    let (ui, dir) = net_window("net-add", None);
+    let page = ui.network.clone();
+    page.add_vpn.emit_by_name::<()>("activated", &[]);
+    settle("the dialog", || page.adding.borrow().is_some());
+    let a = page.adding.borrow().clone().unwrap();
+    // IPsec like FIT's: the group name is needed for aggressive mode.
+    a.name.set_text("School");
+    a.gateway.set_text("vpn.school.edu");
+    a.user.set_text("ada");
+    a.group_key.set_text("group-secret");
+    crate::network_page::add_typed(&page, &a);
+    assert_eq!(
+        a.message.label(),
+        "Aggressive mode needs the group name the gateway expects."
+    );
+    a.group.set_text("students");
+    crate::network_page::add_typed(&page, &a);
+    let calls = net_calls(&dir, "network-calls");
+    assert!(calls.contains("add IPsec School"), "{calls}");
+    assert!(calls.contains("\"leftid\": \"@students\""), "{calls}");
+    assert!(
+        calls.contains("\"xauthpassword-flags\": \"2\""),
+        "asked every time: {calls}"
+    );
+    assert!(!calls.contains("group-secret"), "no secret in the record");
+    assert_eq!(a.group_key.text(), "", "cleared");
+    assert!(page.adding.borrow().is_none(), "closed");
+    assert_eq!(net_overview_now(&dir).vpns.last().unwrap().name, "School");
+    // OpenConnect.
+    page.add_vpn.emit_by_name::<()>("activated", &[]);
+    settle("the dialog", || page.adding.borrow().is_some());
+    let a = page.adding.borrow().clone().unwrap();
+    a.kind.set_selected(1);
+    assert!(a.oc_group.is_visible() && !a.ipsec_group.is_visible());
+    a.name.set_text("Work");
+    a.gateway.set_text("vpn.company.com");
+    a.protocol.set_selected(1);
+    crate::network_page::add_typed(&page, &a);
+    assert!(net_calls(&dir, "network-calls").contains("\"protocol\": \"fortinet\""));
+    // A WireGuard file.
+    let key = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
+    let conf = dir.join("Mullvad Sweden 2.conf");
+    std::fs::write(
+        &conf,
+        format!("[Interface]\nPrivateKey = {key}\nAddress = 10.64.1.2/32\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nAllowedIPs = 0.0.0.0/0\nEndpoint = 185.65.134.1:51820\n"),
+    )
+    .unwrap();
+    crate::network_page::add_file(&page, &conf);
+    let calls = net_calls(&dir, "network-calls");
+    assert!(calls.contains("add WireGuard Mullvad Sweden 2"), "{calls}");
+    assert!(!calls.contains(key), "the key isn't recorded");
+    // A file that isn't one.
+    let bad = dir.join("broken.conf");
+    std::fs::write(&bad, "[Interface]\nAddress = 10.0.0.2/24\n").unwrap();
+    crate::network_page::add_file(&page, &bad);
+    assert_eq!(
+        page.status.label(),
+        "The file has no private key, or it isn't one."
+    );
+    // OpenVPN: NetworkManager's own import, and what it says when it fails.
+    std::fs::write(
+        dir.join("openvpn-import-fails"),
+        "NetworkManager couldn't import this OpenVPN file: missing ca",
+    )
+    .unwrap();
+    let ovpn = dir.join("work.ovpn");
+    std::fs::write(&ovpn, "client\n").unwrap();
+    crate::network_page::add_file(&page, &ovpn);
+    assert!(page.status.label().ends_with("missing ca"));
+    std::fs::remove_file(dir.join("openvpn-import-fails")).unwrap();
+    crate::network_page::add_file(&page, &ovpn);
+    assert!(net_calls(&dir, "network-calls").contains("add OpenVPN work"));
+}
+
+#[gtk::test]
+fn tailscale_signed_out_then_exit_nodes() {
+    let (ui, dir) = net_window("net-ts", Some(gm_core::tailscale::testing::SIGNED_OUT));
+    let page = ui.network.clone();
+    assert!(page.ts_group.is_visible());
+    assert_eq!(page.ts_on.subtitle().as_deref(), Some("Signed out"));
+    assert!(!page.ts_on.is_sensitive());
+    assert!(page.ts_sign_in.is_visible());
+    assert!(!page.ts_exit.is_visible());
+    page.ts_sign_in.emit_by_name::<()>("activated", &[]);
+    spin();
+    assert_eq!(net_calls(&dir, "tailscale-calls"), "up\n");
+    // Signed in, with Mullvad's servers.
+    std::fs::write(
+        dir.join("tailscale.json"),
+        gm_core::tailscale::testing::STATUS,
+    )
+    .unwrap();
+    std::fs::write(dir.join("tailscale-lan"), "false").unwrap();
+    crate::network_page::refresh(&page);
+    assert!(page.ts_on.is_active());
+    assert_eq!(
+        page.ts_on.subtitle().as_deref(),
+        Some("Connected · framework · 100.64.0.1")
+    );
+    assert_eq!(
+        page.ts_exit.subtitle().as_deref(),
+        Some("Mullvad: Stockholm, Sweden")
+    );
+    assert!(page.ts_lan.is_visible() && !page.ts_lan.is_active());
+    page.ts_lan.set_active(true);
+    spin();
+    assert!(net_calls(&dir, "tailscale-calls").contains("set --exit-node-allow-lan-access=true"));
+    // The exit nodes: none, your devices, Mullvad by country and city.
+    page.ts_exit.emit_by_name::<()>("activated", &[]);
+    settle("the list", || page.exits.borrow().is_some());
+    let d = page.exits.borrow().clone().unwrap();
+    let list: gtk::Widget = d.list.clone().upcast();
+    assert!(find_widget(&list, "net-exit-none").is_some());
+    assert!(
+        find_widget(&list, "net-exit-100.64.0.2").is_some(),
+        "home-server"
+    );
+    assert!(find_widget(&list, "net-exit-country-USA").is_some());
+    d.search.set_text("new york");
+    settle("the search", || {
+        find_widget(&list, "net-exit-country-Sweden").is_none()
+    });
+    // A city: its best server.
+    let nyc = find_widget(&list, "net-exit-100.70.1.1").unwrap();
+    nyc.emit_by_name::<()>("activated", &[]);
+    spin();
+    assert!(net_calls(&dir, "tailscale-calls").contains("set --exit-node=100.70.1.1"));
+    assert!(page.exits.borrow().is_none(), "closed");
+    assert_eq!(
+        page.ts_exit.subtitle().as_deref(),
+        Some("Mullvad: New York, NY, USA")
+    );
+    assert!(page.ts_lan.is_active());
+    crate::network_page::set_exit(&page, None);
+    spin();
+    assert!(net_calls(&dir, "tailscale-calls").ends_with("set --exit-node=\n"));
+    assert_eq!(page.ts_exit.subtitle().as_deref(), Some("None"));
+    assert!(!page.ts_lan.is_visible());
+    // Off, then on again.
+    page.ts_on.set_active(false);
+    spin();
+    assert!(net_calls(&dir, "tailscale-calls").ends_with("down\n"));
+    assert_eq!(page.ts_on.subtitle().as_deref(), Some("Off"));
+    page.ts_on.set_active(true);
+    spin();
+    assert!(net_calls(&dir, "tailscale-calls").ends_with("up\n"));
+    // A refusal in words.
+    std::fs::write(
+        dir.join("tailscale-fails"),
+        "Access denied: prefs write access denied",
+    )
+    .unwrap();
+    page.ts_on.set_active(false);
+    spin();
+    let calls = net_calls(&dir, "tailscale-calls");
+    assert!(calls.ends_with("down\n"), "{calls}");
+    assert!(
+        page.status.label().contains("operator"),
+        "{}",
+        page.status.label()
+    );
+    // The switch shows what Tailscale says: still on.
+    assert!(page.ts_on.is_active());
+}

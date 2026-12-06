@@ -16,6 +16,14 @@ pub enum Value {
     Bool(bool),
     Bytes(Vec<u8>),
     StrList(Vec<String>),
+    /// `u` (M10: WireGuard's port and keepalive, prefixes).
+    U32(u32),
+    /// `au` (IPv4 DNS servers, network byte order as NetworkManager wants).
+    U32List(Vec<u32>),
+    /// `a{ss}` (a VPN's `data` and `secrets`).
+    StrMap(BTreeMap<String, String>),
+    /// `aa{sv}` (addresses, WireGuard peers).
+    Dicts(Vec<BTreeMap<String, Value>>),
 }
 
 /// setting name -> property name -> value.

@@ -15,6 +15,7 @@ use crate::displays_page::{self, DisplaysPage};
 use crate::drives_page::{self, DrivesPage};
 use crate::history_page::{self, HistoryPage};
 use crate::keyboard_page::{self, KeyboardPage};
+use crate::network_page::{self, NetworkPage};
 use crate::pointer_page::{self, PointerPage};
 use crate::power_page::{self, PowerPage};
 use crate::sound_page::{self, SoundPage};
@@ -55,6 +56,8 @@ pub struct Ui {
     pub mouse_row: gtk::ListBoxRow,
     pub power: Rc<PowerPage>,
     pub power_row: gtk::ListBoxRow,
+    pub network: Rc<NetworkPage>,
+    pub network_row: gtk::ListBoxRow,
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -74,6 +77,12 @@ pub fn show_keyboard(ui: &Ui) {
 pub fn show_mouse(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.mouse_row));
+}
+
+/// Settings → Network (`gimbal-manager --network`, M10).
+pub fn show_network(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.network_row));
 }
 
 /// Settings → Power (`gimbal-manager --power`, M9).
@@ -154,6 +163,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let keyboard = keyboard_page::build(apps.clone());
     let mouse = pointer_page::build(&apps.source);
     let power = power_page::build(apps.clone());
+    let network = network_page::build(&apps.source);
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -183,6 +193,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.add_css_class("navigation-sidebar");
     let wifi_row = sidebar_row("network-wireless-symbolic", "Wi-Fi");
     pages.append(&wifi_row);
+    let network_row = sidebar_row("network-workgroup-symbolic", "Network");
+    pages.append(&network_row);
     let displays_row = sidebar_row("video-display-symbolic", "Displays");
     pages.append(&displays_row);
     let sound_row = sidebar_row("audio-volume-high-symbolic", "Sound");
@@ -255,6 +267,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("mouse")
         .child(&mouse.root)
         .build();
+    let network_content = adw::NavigationPage::builder()
+        .title("Network")
+        .tag("network")
+        .child(&network.root)
+        .build();
     let power_content = adw::NavigationPage::builder()
         .title("Power")
         .tag("power")
@@ -281,6 +298,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let kb_row = keyboard_row.clone();
         let m_row = mouse_row.clone();
         let pw_row = power_row.clone();
+        let n_row = network_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -296,6 +314,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &mouse_content
             } else if row == Some(&pw_row) {
                 &power_content
+            } else if row == Some(&n_row) {
+                &network_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -384,5 +404,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         mouse_row,
         power,
         power_row,
+        network,
+        network_row,
     })
 }

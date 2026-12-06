@@ -12,6 +12,7 @@ mod flatpak_ui;
 mod history_page;
 mod keyboard_page;
 mod library_page;
+mod network_page;
 mod pointer_page;
 mod power_page;
 mod sandbox_ui;
@@ -109,6 +110,8 @@ fn main() -> glib::ExitCode {
     let mouse = args.iter().any(|a| a == "--mouse");
     // `--power`: Settings → Power (M9).
     let power = args.iter().any(|a| a == "--power");
+    // `--network`: Settings → Network (M10).
+    let network = args.iter().any(|a| a == "--network");
     // `--shortcuts`: Settings → Keyboard → Keyboard shortcuts (M6b, Super+/).
     let shortcuts = args.iter().any(|a| a == "--shortcuts");
     let app = adw::Application::builder()
@@ -147,6 +150,9 @@ fn main() -> glib::ExitCode {
         if power {
             window::show_power(&ui);
         }
+        if network {
+            window::show_network(&ui);
+        }
         ui.window.present();
     });
     let show_shortcuts = gio::SimpleAction::new("shortcuts", None);
@@ -169,6 +175,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_keyboard);
+    let show_network = gio::SimpleAction::new("network", None);
+    let weak = app.downgrade();
+    show_network.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_network(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_network);
     let show_power = gio::SimpleAction::new("power", None);
     let weak = app.downgrade();
     show_power.connect_activate(move |_, _| {
@@ -293,6 +309,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("power", None);
         return glib::ExitCode::SUCCESS;
     }
+    if network && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("network", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -319,6 +339,7 @@ fn main() -> glib::ExitCode {
                 && a != "--shortcuts"
                 && a != "--mouse"
                 && a != "--power"
+                && a != "--network"
         })
         .collect();
     app.run_with_args(&rest)

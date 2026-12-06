@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod fake;
+pub mod net;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -28,15 +29,15 @@ use gm_core::failure::{self, Failure, Kind};
 use gm_core::settings::{self, Join, Settings, Value};
 use gm_core::wifi::{self, AccessPoint, Lists, Saved, Security};
 
-const NM: &str = "org.freedesktop.NetworkManager";
-const NM_PATH: &str = "/org/freedesktop/NetworkManager";
-const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
-const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+pub(crate) const NM: &str = "org.freedesktop.NetworkManager";
+pub(crate) const NM_PATH: &str = "/org/freedesktop/NetworkManager";
+pub(crate) const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
+pub(crate) const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
-const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
-const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
-const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+pub(crate) const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+pub(crate) const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
+pub(crate) const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// NM_DEVICE_TYPE_WIFI.
 const DEVICE_TYPE_WIFI: u32 = 2;
@@ -117,11 +118,11 @@ fn msg(e: glib::Error) -> String {
     e.message().to_string()
 }
 
-async fn bus() -> Result<gio::DBusConnection, String> {
+pub(crate) async fn bus() -> Result<gio::DBusConnection, String> {
     gio::bus_get_future(gio::BusType::System).await.map_err(msg)
 }
 
-async fn call(
+pub(crate) async fn call(
     bus: &gio::DBusConnection,
     path: &str,
     interface: &str,
@@ -144,7 +145,7 @@ async fn call(
     .map_err(msg)
 }
 
-async fn get(
+pub(crate) async fn get(
     bus: &gio::DBusConnection,
     path: &str,
     interface: &str,
@@ -165,13 +166,13 @@ async fn get(
         .ok_or_else(|| "NetworkManager sent an unexpected reply".to_string())
 }
 
-fn paths(v: &glib::Variant) -> Vec<String> {
+pub(crate) fn paths(v: &glib::Variant) -> Vec<String> {
     v.iter()
         .filter_map(|c| c.str().map(str::to_owned))
         .collect()
 }
 
-fn object_path(path: &str) -> Result<glib::Variant, String> {
+pub(crate) fn object_path(path: &str) -> Result<glib::Variant, String> {
     glib::variant::ObjectPath::try_from(path.to_string())
         .map(|p| p.to_variant())
         .map_err(|_| format!("not a D-Bus object path: {path}"))
@@ -215,9 +216,12 @@ async fn access_point(bus: &gio::DBusConnection, path: &str) -> Result<AccessPoi
 
 /// A connection's settings as nested maps (secrets are never included by
 /// GetSettings).
-type Nested = HashMap<String, HashMap<String, glib::Variant>>;
+pub(crate) type Nested = HashMap<String, HashMap<String, glib::Variant>>;
 
-async fn connection_settings(bus: &gio::DBusConnection, path: &str) -> Result<Nested, String> {
+pub(crate) async fn connection_settings(
+    bus: &gio::DBusConnection,
+    path: &str,
+) -> Result<Nested, String> {
     let reply = call(bus, path, CONNECTION, "GetSettings", None, "(a{sa{sv}})").await?;
     reply
         .child_value(0)
@@ -354,26 +358,46 @@ pub async fn set_enabled(source: &Source, on: bool) -> Result<(), String> {
     }
 }
 
-fn to_variant(settings: &Settings) -> glib::Variant {
+pub(crate) fn to_variant(settings: &Settings) -> glib::Variant {
     let nested: Nested = settings
         .iter()
         .map(|(setting, props)| {
             let props = props
                 .iter()
-                .map(|(key, value)| {
-                    let v = match value {
-                        Value::Str(s) => s.to_variant(),
-                        Value::Bool(b) => b.to_variant(),
-                        Value::Bytes(b) => b.to_variant(),
-                        Value::StrList(l) => l.to_variant(),
-                    };
-                    (key.clone(), v)
-                })
+                .map(|(key, value)| (key.clone(), value_variant(value)))
                 .collect();
             (setting.clone(), props)
         })
         .collect();
     nested.to_variant()
+}
+
+/// One property value as NetworkManager's D-Bus type.
+pub(crate) fn value_variant(value: &Value) -> glib::Variant {
+    match value {
+        Value::Str(s) => s.to_variant(),
+        Value::Bool(b) => b.to_variant(),
+        Value::Bytes(b) => b.to_variant(),
+        Value::StrList(l) => l.to_variant(),
+        Value::U32(n) => n.to_variant(),
+        Value::U32List(l) => l.to_variant(),
+        Value::StrMap(m) => m
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<HashMap<String, String>>()
+            .to_variant(),
+        Value::Dicts(list) => {
+            let dicts: Vec<HashMap<String, glib::Variant>> = list
+                .iter()
+                .map(|d| {
+                    d.iter()
+                        .map(|(k, v)| (k.clone(), value_variant(v)))
+                        .collect()
+                })
+                .collect();
+            dicts.to_variant()
+        }
+    }
 }
 
 /// Joins `target`. A new connection that fails is deleted, so the next try

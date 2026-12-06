@@ -25,8 +25,12 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     the hold-for-accents table, state machine and off rules, M7; pointer =
                     pointer.conf both ways, each mouse's device rule, Mango's device list, M8;
                     shortcuts also keeps mouse, scroll and swipe changes, M8 MT4; power = power.json,
-                    the battery, modes and Noctalia's idle timers in words, M9). No GTK, no D-Bus.
-crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
+                    the battery, modes and Noctalia's idle timers in words, M9; vpn = VPN kinds,
+                    WireGuard files, the IPsec/OpenConnect forms and their NM settings; ipconfig =
+                    details and IPv4 settings; tailscale = its status and exit nodes, M10). No GTK, no D-Bus.
+crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
+                    net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
+                    import through nmcli, a watch (M10)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
                     (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
                     examples/gm-displays), and
@@ -44,7 +48,8 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     layout in use (mmsg watch), keyboard.conf written whole (M6), --apply-shortcuts
                     (M6b), the accents daemon's status and open apps (M7); pointer.rs: Mango's
                     device list (mmsg get all-devices) and pointer.conf written whole (M8); power.rs:
-                    power-profiles-daemon, UPower (charge limit), logind, Noctalia's idle values (M9)
+                    power-profiles-daemon, UPower (charge limit), logind, Noctalia's idle values (M9);
+                    tailscale.rs: the `tailscale` command as its operator (M10)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -72,6 +77,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     captured there too, M8), pointer_page.rs (Settings → Mouse & touchpad, M8;
                     `--mouse`: the touchpad, its swipes, the mouse, each mouse, middle-click
                     paste, Try it), power_page.rs (Settings → Power, M9; `--power`),
+                    network_page.rs (Settings → Network, M10; `--network`: connections and IP
+                    settings, VPNs, Tailscale's exit nodes),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

@@ -113,6 +113,18 @@
           runHook postInstall
         '';
       });
+      # Settings → Network's driver (crates/gm-network/examples/gm-net.rs,
+      # M10) for the build VM.
+      gm-net = gimbal-manager.overrideAttrs (old: {
+        pname = "gm-net";
+        cargoBuildFlags = [ "-p" "gm-network" "--example" "gm-net" ];
+        postInstall = "";
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 "$(find target -path '*/release/examples/gm-net' -type f | head -1)" "$out/bin/gm-net"
+          runHook postInstall
+        '';
+      });
       gm-sandbox = gimbal-manager.overrideAttrs (old: {
         pname = "gm-sandbox";
         cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-sandbox" ];
@@ -128,7 +140,7 @@
       packages.${system} = {
         inherit gimbal-manager;
         # Test drivers for the build VM; not installed anywhere.
-        inherit gm-apps gm-sandbox gm-assistant gm-sound gm-bluetooth;
+        inherit gm-apps gm-sandbox gm-assistant gm-sound gm-bluetooth gm-net;
         default = gimbal-manager;
       };
       nixosModules.default = import ./nix/gimbald.nix { gimbalManager = gimbal-manager; };
