@@ -78,7 +78,7 @@ pub struct SoundPage {
     pub settings_file: PathBuf,
     pub status: adw::PreferencesGroup,
     pub output_group: adw::PreferencesGroup,
-    pub output_rows: RefCell<Vec<(u32, adw::ActionRow, gtk::CheckButton)>>,
+    pub output_rows: RefCell<Vec<(snd::Choice, adw::ActionRow, gtk::CheckButton)>>,
     pub volume: gtk::Scale,
     pub mute: gtk::ToggleButton,
     pub balance_row: adw::ActionRow,
@@ -86,7 +86,7 @@ pub struct SoundPage {
     pub test: gtk::Button,
     pub louder: adw::SwitchRow,
     pub input_group: adw::PreferencesGroup,
-    pub input_rows: RefCell<Vec<(u32, adw::ActionRow, gtk::CheckButton)>>,
+    pub input_rows: RefCell<Vec<(snd::Choice, adw::ActionRow, gtk::CheckButton)>>,
     pub input_volume: gtk::Scale,
     pub input_mute: gtk::ToggleButton,
     pub meter: gtk::LevelBar,
@@ -444,11 +444,13 @@ fn start_meter(page: &Rc<SoundPage>) {
 /// modes). The rows are rebuilt only when it changes.
 fn shape(st: &State) -> String {
     let mut k = String::new();
-    for e in &st.outputs {
-        k.push_str(&format!("o{}:{}:{};", e.id, e.title, e.plugged));
-    }
-    for e in &st.inputs {
-        k.push_str(&format!("i{}:{};", e.id, e.title));
+    for (output, tag) in [(true, "o"), (false, "i")] {
+        for c in st.choices(output) {
+            k.push_str(&format!(
+                "{tag}{}:{:?}:{}:{};",
+                c.id, c.port, c.title, c.plugged
+            ));
+        }
     }
     for s in &st.streams {
         k.push_str(&format!("s{}:{}:{};", s.id, s.app, s.media));
@@ -511,9 +513,9 @@ fn rebuild(page: &Rc<SoundPage>, st: &State) {
     // there's only one (alone, GTK draws a square check box; seen in the
     // build VM).
     let mut group: Option<gtk::CheckButton> = Some(radio_leader(page));
-    for e in &st.outputs {
-        let (r, c) = device_row(page, e, &mut group, true);
-        outs.push((e.id, r, c));
+    for choice in st.choices(true) {
+        let (r, c) = device_row(page, &choice, &mut group, true);
+        outs.push((choice, r, c));
     }
     insert_first(&page.output_group, outs.iter().map(|(_, r, _)| r));
     page.output_rows.replace(outs);
@@ -522,9 +524,9 @@ fn rebuild(page: &Rc<SoundPage>, st: &State) {
     // there's only one (alone, GTK draws a square check box; seen in the
     // build VM).
     let mut group: Option<gtk::CheckButton> = Some(radio_leader(page));
-    for e in &st.inputs {
-        let (r, c) = device_row(page, e, &mut group, false);
-        ins.push((e.id, r, c));
+    for choice in st.choices(false) {
+        let (r, c) = device_row(page, &choice, &mut group, false);
+        ins.push((choice, r, c));
     }
     insert_first(&page.input_group, ins.iter().map(|(_, r, _)| r));
     page.input_rows.replace(ins);
@@ -621,9 +623,10 @@ fn radio_leader(page: &SoundPage) -> gtk::CheckButton {
     leader
 }
 
+/// A device to choose, or one of its ports ("Speakers", "Headphones").
 fn device_row(
     page: &Rc<SoundPage>,
-    e: &snd::Endpoint,
+    e: &snd::Choice,
     group: &mut Option<gtk::CheckButton>,
     output: bool,
 ) -> (adw::ActionRow, gtk::CheckButton) {
@@ -634,25 +637,35 @@ fn device_row(
     } else {
         *group = Some(check.clone());
     }
-    check.set_widget_name(&format!(
-        "sound-{}-{}",
-        if output { "output" } else { "input" },
-        e.id
-    ));
+    let kind = if output { "output" } else { "input" };
+    check.set_widget_name(&match &e.port {
+        Some(port) => format!("sound-{kind}-{}-{port}", e.id),
+        None => format!("sound-{kind}-{}", e.id),
+    });
     r.add_prefix(&check);
     r.set_activatable_widget(Some(&check));
     if !e.plugged {
         r.set_subtitle("Not plugged in");
         r.add_css_class("dim-label");
     }
-    let (p, id) = (page.clone(), e.id);
+    let (p, id, port) = (page.clone(), e.id, e.port.clone());
     check.connect_toggled(move |c| {
         if p.filling.get() || !c.is_active() {
             return;
         }
         let Some(sound) = p.handle() else { return };
         let p2 = p.clone();
+        let port = port.clone();
         glib::spawn_future_local(async move {
+            // The port first, then the device as the default.
+            let active = {
+                let st = sound.state();
+                let list = if output { st.outputs } else { st.inputs };
+                list.into_iter().find(|e| e.id == id).and_then(|e| e.port)
+            };
+            if let Some(port) = port.filter(|q| Some(q) != active.as_ref()) {
+                let _ = sound.set_port(id, &port).await;
+            }
             let _ = sound.set_default(id).await;
             if !output {
                 start_meter(&p2);
@@ -740,8 +753,8 @@ fn fill(page: &Rc<SoundPage>, st: &State) {
     page.filling.set(true);
     let louder = page.louder.is_active();
     let def_out = st.default_output();
-    for (id, _, c) in page.output_rows.borrow().iter() {
-        c.set_active(def_out.is_some_and(|e| e.id == *id));
+    for (choice, _, c) in page.output_rows.borrow().iter() {
+        c.set_active(st.chosen(choice, true));
     }
     let has_out = def_out.is_some();
     for w in [
@@ -771,8 +784,8 @@ fn fill(page: &Rc<SoundPage>, st: &State) {
         }
     }
     let def_in = st.default_input();
-    for (id, _, c) in page.input_rows.borrow().iter() {
-        c.set_active(def_in.is_some_and(|e| e.id == *id));
+    for (choice, _, c) in page.input_rows.borrow().iter() {
+        c.set_active(st.chosen(choice, false));
     }
     page.input_volume.set_sensitive(def_in.is_some());
     page.input_mute.set_sensitive(def_in.is_some());

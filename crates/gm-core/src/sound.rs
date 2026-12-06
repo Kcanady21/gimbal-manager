@@ -30,6 +30,33 @@ pub struct Endpoint {
     /// The sound card it belongs to.
     pub card: Option<u32>,
     pub bluetooth: bool,
+    /// Its ports: a sound card's output often has two, the speakers and
+    /// the headphone jack.
+    pub ports: Vec<Port>,
+    /// The active port's name.
+    pub port: Option<String>,
+}
+
+/// One way out of (or into) a device: "Speakers", "Headphones".
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Port {
+    pub name: String,
+    /// Its plain name.
+    pub title: String,
+    /// Something is connected to it (or its jack can't tell).
+    pub plugged: bool,
+}
+
+/// A row to choose on the page (SD3): a device, or one port of a device
+/// with several, so a laptop's Speakers and Headphones are each a row.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Choice {
+    /// The device.
+    pub id: u32,
+    /// The port to switch to; `None` for a device with one way out.
+    pub port: Option<String>,
+    pub title: String,
+    pub plugged: bool,
 }
 
 /// An app playing sound.
@@ -95,6 +122,60 @@ impl State {
     pub fn default_input(&self) -> Option<&Endpoint> {
         let name = self.default_input.as_ref()?;
         self.inputs.iter().find(|e| &e.name == name)
+    }
+
+    /// The rows to choose from: one per device, or one per port of a
+    /// device with several (not Bluetooth: its ports are its modes).
+    pub fn choices(&self, output: bool) -> Vec<Choice> {
+        let list = if output { &self.outputs } else { &self.inputs };
+        let mut out: Vec<(Choice, Option<u32>)> = Vec::new();
+        for e in list {
+            if e.ports.len() > 1 && !e.bluetooth {
+                for p in &e.ports {
+                    let choice = Choice {
+                        id: e.id,
+                        port: Some(p.name.clone()),
+                        title: p.title.clone(),
+                        plugged: p.plugged,
+                    };
+                    out.push((choice, e.card));
+                }
+            } else {
+                let choice = Choice {
+                    id: e.id,
+                    port: None,
+                    title: e.title.clone(),
+                    plugged: e.plugged,
+                };
+                out.push((choice, e.card));
+            }
+        }
+        // Two ports with the same name on two cards: add the card's.
+        let titles: Vec<String> = out.iter().map(|(c, _)| c.title.clone()).collect();
+        for (c, card) in out.iter_mut() {
+            if c.port.is_none() || titles.iter().filter(|t| **t == c.title).count() < 2 {
+                continue;
+            }
+            if let Some(name) = card
+                .and_then(|id| self.cards.iter().find(|k| k.id == id))
+                .map(|k| k.title.clone())
+                .filter(|n| !n.is_empty() && *n != c.title)
+            {
+                c.title = format!("{} ({name})", c.title);
+            }
+        }
+        out.into_iter().map(|(c, _)| c).collect()
+    }
+
+    /// The choice in use: its device is the default and, for a port, the
+    /// device's active one.
+    pub fn chosen(&self, c: &Choice, output: bool) -> bool {
+        let def = if output {
+            self.default_output()
+        } else {
+            self.default_input()
+        };
+        def.is_some_and(|e| e.id == c.id && (c.port.is_none() || c.port == e.port))
     }
 
     /// Two endpoints with the same plain name get their card's name added
@@ -325,7 +406,8 @@ impl SoundSettings {
 }
 
 /// A stand-in state for the tests of gm-core, gm-system and the page: a
-/// laptop card (speakers; HDMI available), a Bluetooth headset (muted), a
+/// laptop card (speakers, headphones not plugged in; HDMI available), a
+/// Bluetooth headset (muted), a
 /// virtual output at 126 %, a microphone, Spotify playing on the speakers.
 #[doc(hidden)]
 pub mod testing {
@@ -354,6 +436,19 @@ pub mod testing {
                     channels: ch(),
                     plugged: true,
                     card: Some(40),
+                    ports: vec![
+                        Port {
+                            name: "analog-output-speaker".into(),
+                            title: "Speakers".into(),
+                            plugged: true,
+                        },
+                        Port {
+                            name: "analog-output-headphones".into(),
+                            title: "Headphones".into(),
+                            plugged: false,
+                        },
+                    ],
+                    port: Some("analog-output-speaker".into()),
                     ..Endpoint::default()
                 },
                 Endpoint {
@@ -366,6 +461,7 @@ pub mod testing {
                     plugged: true,
                     card: Some(50),
                     bluetooth: true,
+                    ..Endpoint::default()
                 },
                 Endpoint {
                     id: 60,
@@ -551,6 +647,68 @@ mod tests {
         );
         assert_eq!(st.default_output().map(|e| e.id), Some(41));
         assert_eq!(st.default_input().map(|e| e.id), Some(42));
+    }
+
+    #[test]
+    fn each_port_of_a_device_is_a_choice() {
+        let mut st = testing::state();
+        let titles = |st: &State| -> Vec<(String, bool)> {
+            st.choices(true)
+                .into_iter()
+                .map(|c| (c.title, c.plugged))
+                .collect()
+        };
+        assert_eq!(
+            titles(&st),
+            vec![
+                ("Speakers".to_string(), true),
+                ("Headphones".to_string(), false),
+                ("Bose QC45".to_string(), true),
+                ("Recording".to_string(), true),
+            ]
+        );
+        let chosen: Vec<bool> = st
+            .choices(true)
+            .iter()
+            .map(|c| st.chosen(c, true))
+            .collect();
+        assert_eq!(chosen, vec![true, false, false, false]);
+        // Headphones plugged in: the server makes them the active port.
+        st.outputs[0].port = Some("analog-output-headphones".into());
+        let chosen: Vec<bool> = st
+            .choices(true)
+            .iter()
+            .map(|c| st.chosen(c, true))
+            .collect();
+        assert_eq!(chosen, vec![false, true, false, false]);
+        // One way in: one choice, no port.
+        let ins = st.choices(false);
+        assert_eq!(ins.len(), 1);
+        assert_eq!(ins[0].port, None);
+        assert!(st.chosen(&ins[0], false));
+        // The same port name on two cards gets the card's name.
+        st.cards.push(Card {
+            id: 44,
+            title: "USB Dock".into(),
+            ..Card::default()
+        });
+        let mut dock = st.outputs[0].clone();
+        dock.id = 45;
+        dock.name = "dock".into();
+        dock.card = Some(44);
+        st.outputs.push(dock);
+        let t: Vec<String> = st.choices(true).into_iter().map(|c| c.title).collect();
+        assert_eq!(
+            t,
+            vec![
+                "Speakers (Built-in Audio)",
+                "Headphones (Built-in Audio)",
+                "Bose QC45",
+                "Recording",
+                "Speakers (USB Dock)",
+                "Headphones (USB Dock)",
+            ]
+        );
     }
 
     #[test]

@@ -260,6 +260,10 @@ struct Read<'a> {
     mute: bool,
     card: Option<u32>,
     port: Option<(Option<&'a str>, PortAvailable)>,
+    /// The active port's name.
+    active: Option<&'a str>,
+    /// Every port: name, description, availability.
+    ports: Vec<(Option<&'a str>, Option<&'a str>, PortAvailable)>,
 }
 
 fn device(r: Read) -> Device {
@@ -276,6 +280,20 @@ fn device(r: Read) -> Device {
             mute: r.mute,
             plugged: r.port.is_none_or(|(_, a)| a != PortAvailable::No),
             card: r.card,
+            ports: r
+                .ports
+                .iter()
+                .filter_map(|(n, d, a)| {
+                    let name = (*n)?.to_string();
+                    let title = d.filter(|d| !d.is_empty()).unwrap_or(&name).to_string();
+                    Some(snd::Port {
+                        name,
+                        title,
+                        plugged: *a != PortAvailable::No,
+                    })
+                })
+                .collect(),
+            port: r.active.map(String::from),
         },
         description: r.description.unwrap_or("").to_string(),
         nick: r.proplist.get_str("node.nick").unwrap_or_default(),
@@ -555,6 +573,40 @@ impl Sound {
         .await
     }
 
+    /// A device's port: the speakers or the headphone jack of one output.
+    pub async fn set_port(&self, id: u32, port: &str) -> Result<(), String> {
+        let p = port.to_string();
+        let output = match self.kind(id) {
+            Some(Kind::Output) => true,
+            Some(Kind::Input) => false,
+            _ => return Err("That device isn't there any more.".into()),
+        };
+        if self.is_fake() {
+            self.fake_call(format!("set-port {id} {port}"), |s| {
+                for e in s.outputs.iter_mut().chain(s.inputs.iter_mut()) {
+                    if e.id != id {
+                        continue;
+                    }
+                    if let Some(q) = e.ports.iter().find(|q| q.name == p) {
+                        e.title = q.title.clone();
+                        e.plugged = q.plugged;
+                    }
+                    e.port = Some(p.clone());
+                }
+            });
+            return Ok(());
+        }
+        self.op(move |c, done| {
+            let mut i = c.introspect();
+            if output {
+                i.set_sink_port_by_index(id, &p, Some(done));
+            } else {
+                i.set_source_port_by_index(id, &p, Some(done));
+            }
+        })
+        .await
+    }
+
     /// A card's mode (a profile's name).
     pub async fn set_profile(&self, card: u32, profile: &str) -> Result<(), String> {
         let p = profile.to_string();
@@ -793,6 +845,12 @@ fn refresh(inner: &Rc<Inner>) {
                         .active_port
                         .as_ref()
                         .map(|p| (p.description.as_deref(), p.available)),
+                    active: i.active_port.as_ref().and_then(|p| p.name.as_deref()),
+                    ports: i
+                        .ports
+                        .iter()
+                        .map(|p| (p.name.as_deref(), p.description.as_deref(), p.available))
+                        .collect(),
                 });
                 g.borrow_mut().acc_sinks.push(d);
             }
@@ -827,6 +885,12 @@ fn refresh(inner: &Rc<Inner>) {
                         .active_port
                         .as_ref()
                         .map(|p| (p.description.as_deref(), p.available)),
+                    active: i.active_port.as_ref().and_then(|p| p.name.as_deref()),
+                    ports: i
+                        .ports
+                        .iter()
+                        .map(|p| (p.name.as_deref(), p.description.as_deref(), p.available))
+                        .collect(),
                 });
                 g.borrow_mut().acc_sources.push(d);
             }

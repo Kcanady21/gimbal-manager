@@ -4,13 +4,32 @@
 //!
 //! gm-sound list
 //! gm-sound default ID | volume ID PERCENT | mute ID 0|1 | balance ID BAL(-1..1)
-//! gm-sound profile CARD PROFILE-NAME | move APP OUTPUT-ID|default
+//! gm-sound profile CARD PROFILE-NAME | port ID PORT-NAME | move APP OUTPUT-ID|default
 //! gm-sound test OUTPUT-NAME CHANNEL
 
 use std::process::ExitCode;
 
 use gm_core::sound as snd;
 use gm_system::sound::Sound;
+
+fn ports(e: &snd::Endpoint) {
+    if e.ports.len() < 2 {
+        return;
+    }
+    for p in &e.ports {
+        println!(
+            "          {} port {} = {} plugged={}",
+            if e.port.as_ref() == Some(&p.name) {
+                "*"
+            } else {
+                " "
+            },
+            p.name,
+            p.title,
+            p.plugged
+        );
+    }
+}
 
 fn print(st: &snd::State) {
     let mark = |d: bool| if d { "*" } else { " " };
@@ -27,6 +46,7 @@ fn print(st: &snd::State) {
             e.channels,
             snd::balance(&e.volumes, &e.channels).map(|b| (b * 100.0).round() / 100.0)
         );
+        ports(e);
     }
     println!("Inputs:");
     for e in &st.inputs {
@@ -38,6 +58,20 @@ fn print(st: &snd::State) {
             snd::volume_percent(&e.volumes),
             if e.mute { " muted" } else { "" }
         );
+        ports(e);
+    }
+    println!("Choices:");
+    for output in [true, false] {
+        for c in st.choices(output) {
+            println!(
+                " {} {:>4} {:<40} port={:?} plugged={}",
+                mark(st.chosen(&c, output)),
+                c.id,
+                c.title,
+                c.port,
+                c.plugged
+            );
+        }
     }
     println!("Apps:");
     for s in &st.streams {
@@ -96,6 +130,7 @@ fn main() -> ExitCode {
                 s.set_channels(n(1), &snd::balanced(top, f(2))).await
             }
             "profile" => s.set_profile(n(1), a.get(2).copied().unwrap_or("")).await,
+            "port" => s.set_port(n(1), a.get(2).copied().unwrap_or("")).await,
             "move" => {
                 let target = a.get(2).and_then(|t| t.parse::<u32>().ok());
                 s.move_stream(n(1), target).await

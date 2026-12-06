@@ -4741,10 +4741,20 @@ fn wait_call(ui: &Ui, call: &str) {
     }
 }
 
-fn radio(rows: &[(u32, adw::ActionRow, gtk::CheckButton)], id: u32) -> gtk::CheckButton {
+type ChoiceRows = [(gm_core::sound::Choice, adw::ActionRow, gtk::CheckButton)];
+
+/// The device's row (the first, for a device with ports).
+fn radio(rows: &ChoiceRows, id: u32) -> gtk::CheckButton {
     rows.iter()
-        .find(|(i, _, _)| *i == id)
+        .find(|(c, _, _)| c.id == id)
         .map(|(_, _, c)| c.clone())
+        .unwrap()
+}
+
+fn port_row(rows: &ChoiceRows, port: &str) -> (adw::ActionRow, gtk::CheckButton) {
+    rows.iter()
+        .find(|(c, _, _)| c.port.as_deref() == Some(port))
+        .map(|(_, r, c)| (r.clone(), c.clone()))
         .unwrap()
 }
 
@@ -4760,8 +4770,16 @@ fn the_sound_page_lists_devices_and_sets_the_output() {
         .iter()
         .map(|(_, r, _)| r.title().to_string())
         .collect();
-    assert_eq!(titles, vec!["Speakers", "Bose QC45", "Recording"]);
+    assert_eq!(
+        titles,
+        vec!["Speakers", "Headphones", "Bose QC45", "Recording"]
+    );
     assert!(radio(&page.output_rows.borrow(), 41).is_active());
+    // Headphones: a port of the same output, not plugged in, dimmed.
+    let (phones, phones_radio) = port_row(&page.output_rows.borrow(), "analog-output-headphones");
+    assert!(!phones_radio.is_active());
+    assert_eq!(phones.subtitle().as_deref(), Some("Not plugged in"));
+    assert!(phones.has_css_class("dim-label"));
     assert_eq!(page.volume.value(), 50.0);
     assert!(!page.mute.is_active());
     assert_eq!(page.balance.value(), -20.0);
@@ -4785,6 +4803,20 @@ fn the_sound_page_lists_devices_and_sets_the_output() {
     // The input.
     assert!(radio(&page.input_rows.borrow(), 42).is_active());
     assert_eq!(page.input_volume.value(), 70.0);
+    // Back to the laptop, on its headphones: the port, then the default.
+    let (_, phones_radio) = port_row(&page.output_rows.borrow(), "analog-output-headphones");
+    phones_radio.set_active(true);
+    wait_call(&ui, "set-default 41");
+    let calls = sound_calls(&ui);
+    let port_at = calls
+        .iter()
+        .position(|c| c == "set-port 41 analog-output-headphones")
+        .expect("the port was set");
+    assert!(port_at < calls.iter().rposition(|c| c == "set-default 41").unwrap());
+    let (_, phones_radio) = port_row(&page.output_rows.borrow(), "analog-output-headphones");
+    assert!(phones_radio.is_active());
+    let (_, speakers_radio) = port_row(&page.output_rows.borrow(), "analog-output-speaker");
+    assert!(!speakers_radio.is_active());
 }
 
 #[gtk::test]

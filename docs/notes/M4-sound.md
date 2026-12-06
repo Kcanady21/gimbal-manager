@@ -22,7 +22,7 @@ A neutral model with no PulseAudio types (gm-system converts):
 
 - **The state:**
   - outputs and inputs (volumes per channel, mute, plugged in, card,
-    Bluetooth);
+    Bluetooth, their ports and the active one);
   - apps playing sound (the output each plays on);
   - sound cards with their modes;
   - the default output and input.
@@ -32,6 +32,10 @@ A neutral model with no PulseAudio types (gm-system converts):
   - a Bluetooth device's own name;
   - two that come out the same get their card added: "Microphone (USB 2.0
     Camera)".
+- **The rows to choose from:** one per device, or one per port of a
+  device with several. A laptop's Speakers and Headphones are one output
+  with two ports, so each is a row. The same port name on two cards gets
+  the card's name.
 - **Volumes** are percentages per channel, as PulseAudio and `wpctl` show
   them. Setting a volume keeps the balance.
 - **Balance** from left and right volumes, and back.
@@ -62,6 +66,7 @@ A neutral model with no PulseAudio types (gm-system converts):
   - the default output and input;
   - a device's volume per channel (volume and balance);
   - mute;
+  - a device's port (Speakers or Headphones);
   - a card's profile, by name;
   - moving an app to an output, or back to the default.
 - **Test…:** `pw-play` plays the freedesktop sound theme's voice for one
@@ -69,19 +74,21 @@ A neutral model with no PulseAudio types (gm-system converts):
 - **The input meter:** `pw-record` at 8 kHz, peaks ten times a second, only
   while the page is shown.
 - **`Sound::fake()`** for the UI tests.
-- **`examples/gm-sound`:** list, default, volume, mute, balance, profile,
-  move, test. It's also a flake package (`gm-sound`), for the VM.
+- **`examples/gm-sound`:** list (with ports and the page's rows), default,
+  volume, mute, balance, port, profile, move, test. It's also a flake package (`gm-sound`), for the VM.
 
 ### gm-ui: `sound_page.rs`
 
 - **Settings → Sound**, after Displays, and `--sound`.
 - **Output:**
-  - the devices to choose from (not plugged in: dimmed);
+  - the devices to choose from, each port its own row (not plugged in:
+    dimmed, "Not plugged in"); choosing a port sets it, then makes its
+    device the default;
   - Volume with mute;
   - Balance;
   - Test…;
   - Allow louder than 100 %.
-- **Input:** the devices, Volume with mute, and Level.
+- **Input:** the devices (ports as rows too), Volume with mute, and Level.
 - **Apps playing sound:**
   - each app's icon, name and what it's playing;
   - its volume and mute;
@@ -115,6 +122,12 @@ A neutral model with no PulseAudio types (gm-system converts):
     PulseAudio server makes WirePlumber remember the choices.
   - The app links the PulseAudio client library (`libpulseaudio`, added to
     the flake's build inputs), so the package brings it along.
+- **Ports as rows** (found on the laptop, before Kyle's checks). The first
+  libpulse build showed each output by its active port only, so the
+  laptop's Headphones didn't appear until plugged in and couldn't be
+  chosen. SD3 asks for each as a row, dimmed when not plugged in. Now it
+  is: the laptop lists Speakers, Headphones (not plugged in), Internal
+  Microphone and Headset Microphone (not plugged in) (`laptop-3-ports.log`).
 - **An app's drop-down shows where it actually plays.**
 - **Mute buttons show a speaker, or a crossed-out speaker when muted.**
   Volumes show "%". Both came from the VM screenshots.
@@ -126,13 +139,16 @@ A neutral model with no PulseAudio types (gm-system converts):
 ## Checks
 
 - **[observed] `scripts/check.sh` passes** (`m4-logs/check.log`).
-  - **gm-core: 156.** New: names (one card, two cards, HDMI, Bluetooth,
-    twins), volumes, balance and the slider, modes, the setting.
+  - **gm-core: 157.** New: names (one card, two cards, HDMI, Bluetooth,
+    twins), ports as rows, volumes, balance and the slider, modes, the
+    setting.
   - **gimbald: 43**, unchanged.
   - **gm-system: 35.** New: the stand-in's calls and changes, channel
     words.
   - **UI: 99**, 6 new:
     - the devices, volume, mute, balance, choosing an output and the input;
+    - Headphones dimmed as "Not plugged in", and choosing it sets the port
+      before the default;
     - the louder switch, and 126 % shown and not lowered;
     - an app's volume, output and mute;
     - cards' modes (wired and Bluetooth);
@@ -176,6 +192,13 @@ A neutral model with no PulseAudio types (gm-system converts):
     login, the default output, volume, balance and mode were kept
     (`vm-6-relogin.log`). WirePlumber keeps these whichever way they were
     set.
+- **[observed] The laptop, read-only** (192.168.1.3; a test build in
+  `~/.cache/gimbal-m4-test/`, your user's Nix build, nothing on the system
+  changed): `step0-laptop.log`, `laptop-2-list.log`, `laptop-3-ports.log`.
+  Speakers at 70 %, Internal Microphone, both cards' modes (the Radeon HDMI
+  card offers only Off and Pro audio with no monitor connected), Zen
+  playing on the speakers. Setting a port wasn't tried remotely: it's
+  Kyle's check 1.
 - **Not checked:**
   - **Test… and the level meter with real sound.** The VM's card plays
     into nothing and records silence; the meter stayed at zero, as it
