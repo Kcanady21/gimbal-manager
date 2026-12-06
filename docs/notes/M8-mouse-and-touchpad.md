@@ -4,8 +4,10 @@ Built by Claude, Dec 6, 2026. Kyle: "Build as written". The brief is
 `../gimbal-manager-prompts/M8-mouse-and-touchpad.md`. Logs and screenshots
 are in `../gimbal-nix-prompts/m8-logs/`.
 
-Version: Gimbal Manager 0.17.0, not released yet (MT8: with gimbal-nix's
-`source_optional` line and corrected comments).
+Version: Gimbal Manager 0.17.0, released Dec 6 (Kyle: "Release 0.17.0"):
+tag `v0.17.0` at `3a65ba7`; gimbal-nix main=stable=`5448fb0` with the
+`source_optional` line and corrected comments (`m8-logs/deploy-release.log`,
+`publish-cache-5448fb0.log`).
 
 ## What was built
 
