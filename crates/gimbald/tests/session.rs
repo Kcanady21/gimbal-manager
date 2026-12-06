@@ -80,13 +80,43 @@ fn start_bus(args: &[&str]) -> (Child, String) {
 
 impl Setup {
     fn new(name: &str) -> Setup {
+        Setup::start(name, false)
+    }
+
+    /// With a fake system profile (H1): generation 1 is a fake system with
+    /// kernel `linux-1`, and the fake rebuild adds a generation whenever
+    /// the system changes. `booted` and `current` are links to generation 1's
+    /// system, as after a normal start.
+    fn with_profile(name: &str) -> Setup {
+        Setup::start(name, true)
+    }
+
+    fn start(name: &str, profile: bool) -> Setup {
         let dir = scratch(name);
-        for sub in ["config", "state", "gcroots"] {
+        for sub in ["config", "state", "gcroots", "profiles"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let mut extra: Vec<(&str, PathBuf)> = Vec::new();
+        if profile {
+            let first = dir.join("state/systems/0000-first-gimbal-system");
+            let ok = Command::new(fixture("fake-system"))
+                .arg(&first)
+                .arg("linux-1")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+            std::os::unix::fs::symlink(&first, dir.join("profiles/system-1-link")).unwrap();
+            std::os::unix::fs::symlink("system-1-link", dir.join("profiles/system")).unwrap();
+            std::os::unix::fs::symlink(&first, dir.join("booted")).unwrap();
+            extra.push(("GIMBALD_PROFILE", dir.join("profiles/system")));
+            extra.push(("GIMBALD_BOOTED", dir.join("booted")));
+            extra.push(("GIMBALD_NIX_ENV", fixture("fake-nix-env")));
         }
         let (bus, address) = start_bus(&["--session"]);
         let daemon = Command::new(env!("CARGO_BIN_EXE_gimbald"))
             .arg("--test-session")
+            .envs(extra)
             .env("DBUS_SESSION_BUS_ADDRESS", &address)
             .env("GIMBALD_CONFIG_DIR", dir.join("config"))
             .env("GIMBALD_STATE_DIR", dir.join("state"))
@@ -1329,4 +1359,272 @@ fn a_prepare_steps_aside_for_the_user() {
         prep.message,
         "Stopped: someone needed Gimbal. It prepares again tomorrow night."
     );
+}
+
+// H1: records, going back and the history.
+
+impl Setup {
+    fn profile(&self) -> PathBuf {
+        self.dir.join("profiles/system")
+    }
+
+    fn generation(&self) -> u32 {
+        gm_core::generations::current(&self.profile()).unwrap()
+    }
+
+    fn record(&self, n: u32) -> gm_core::generations::Record {
+        gm_core::generations::records(&self.dir.join("state/generations"))
+            .remove(&n)
+            .unwrap_or_else(|| panic!("no record for {n}"))
+    }
+
+    fn config_file(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir.join("config").join(name)).ok()
+    }
+
+    fn history(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("--git-dir")
+            .arg(self.dir.join("state/history.git"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+}
+
+#[test]
+fn jobs_record_their_generation_and_going_back_puts_the_files_back() {
+    let s = Setup::with_profile("go-back");
+    std::fs::write(s.dir.join("config/flake.lock"), lock(OLD, "nixold")).unwrap();
+    assert_eq!(s.generation(), 1);
+    // An install makes generation 2, recorded with its files and line.
+    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.generation(), 2);
+    let r2 = s.record(2);
+    assert_eq!(r2.what, vec![o.message.clone()]);
+    assert!(r2.files_known);
+    assert_eq!(r2.files, vec!["flake.lock", "apps.json"]);
+    assert_eq!(r2.rev.as_deref(), Some(OLD));
+    assert!(!r2.user.is_empty());
+    let apps2 = s.config_file("apps.json").unwrap();
+    // A second app: generation 3.
+    let o = s.with(async |c| c.install_nixpkgs("unrar", "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.generation(), 3);
+    // Apply with nothing changed: no new generation, nothing added.
+    let o = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(o.ok);
+    assert_eq!(s.generation(), 3);
+    assert_eq!(s.record(3).what.len(), 1);
+    // Going back to 2: a new generation 4 with 2's system, switched to,
+    // and 2's apps.json back.
+    let mut events = Vec::new();
+    let o = s.with(async |c| c.go_back(2, |e| events.push(e)).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.starts_with("Went back to the system from "),
+        "{}",
+        o.message
+    );
+    assert!(
+        o.message.contains("(after: Installed localsend"),
+        "{}",
+        o.message
+    );
+    assert!(!o.message.contains("Restart"), "same kernel: {}", o.message);
+    assert_eq!(s.generation(), 4);
+    let gens = gm_core::generations::list(&s.profile());
+    assert_eq!(gens[3].system, gens[1].system);
+    let switches = std::fs::read_to_string(s.dir.join("state/switches")).unwrap();
+    assert!(switches.trim_end().ends_with("switch"), "{switches}");
+    assert_eq!(s.config_file("apps.json").unwrap(), apps2);
+    let r4 = s.record(4);
+    assert_eq!(r4.back_to, Some(2));
+    assert!(r4.files_known);
+    assert!(r4.what[0].starts_with("Went back"));
+    // The next rebuild builds 2's system again: nothing new.
+    let o = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(o.ok);
+    assert_eq!(s.generation(), 4);
+    // Back to the one in use: refused; to one that's gone: refused.
+    let o = s.with(async |c| c.go_back(4, |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert_eq!(o.message, "That system is already the one in use.");
+    let o = s.with(async |c| c.go_back(77, |_| {}).await.unwrap());
+    assert!(!o.ok);
+    // Forward again to 3.
+    let o = s.with(async |c| c.go_back(3, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.config_file("apps.json").unwrap().contains("unrar"));
+}
+
+#[test]
+fn a_failed_go_back_leaves_everything_as_it_was() {
+    let s = Setup::with_profile("go-back-fails");
+    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let apps = s.config_file("apps.json");
+    std::fs::write(s.dir.join("state/go-back-fails"), "").unwrap();
+    let o = s.with(async |c| c.go_back(1, |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(
+        o.message.starts_with("Going back didn't finish"),
+        "{}",
+        o.message
+    );
+    assert_eq!(s.generation(), 2);
+    assert!(
+        !s.dir.join("profiles/system-3-link").exists(),
+        "the new generation went"
+    );
+    assert_eq!(s.config_file("apps.json"), apps);
+    let switches = std::fs::read_to_string(s.dir.join("state/switches")).unwrap();
+    assert!(
+        switches.trim_end().ends_with("boot"),
+        "the old system's boot entry: {switches}"
+    );
+    assert!(!s.dir.join("state/generations/3").exists());
+}
+
+#[test]
+fn going_back_to_an_unrecorded_system_leaves_the_folder() {
+    let s = Setup::with_profile("go-back-unrecorded");
+    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let apps = s.config_file("apps.json");
+    // Generation 1 predates gimbald's records.
+    let o = s.with(async |c| c.go_back(1, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(o.message.contains("left as they were"), "{}", o.message);
+    assert_eq!(s.config_file("apps.json"), apps);
+    let r = s.record(3);
+    assert!(!r.files_known);
+    assert!(r.files.is_empty());
+    assert_eq!(r.back_to, Some(1));
+}
+
+#[test]
+fn a_go_back_across_kernels_asks_for_a_restart() {
+    let s = Setup::with_profile("go-back-kernel");
+    std::fs::write(s.dir.join("state/kernel"), "linux-2").unwrap();
+    let o = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(o.ok);
+    assert_eq!(s.generation(), 2);
+    // Booted into 2 (restarted after the kernel change).
+    let two = gm_core::generations::list(&s.profile())[1].system.clone();
+    std::fs::remove_file(s.dir.join("booted")).unwrap();
+    std::os::unix::fs::symlink(&two, s.dir.join("booted")).unwrap();
+    let o = s.with(async |c| c.go_back(1, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.contains("Restart to finish going back"),
+        "{}",
+        o.message
+    );
+}
+
+#[test]
+fn imports_stay_rooted_while_their_generation_exists() {
+    let s = Setup::with_profile("go-back-roots");
+    let deb = s.deb("hello", "1.0", "amd64");
+    let o = s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let n = s.generation();
+    let root = s.dir.join(format!("gcroots/generations/{n}/hello"));
+    assert!(std::fs::read_link(&root).is_ok(), "rooted for going back");
+    let o = s.with(async |c| c.remove("hello", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.root("hello").is_none(), "the app's own root went");
+    assert!(std::fs::read_link(&root).is_ok(), "the generation's stays");
+    // Going back to n: the app's own root is back; going back past it
+    // drops it again.
+    let o = s.with(async |c| c.go_back(n, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.root("hello").is_some(), "its own root is back");
+    let o = s.with(async |c| c.go_back(1, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.config_file("apps.json").is_some());
+    let o = s.with(async |c| c.go_back(n + 1, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.root("hello").is_none(), "not in that system");
+    // The weekly cleanup removed generation n: its record and roots go at
+    // the next job.
+    std::fs::remove_file(s.dir.join(format!("profiles/system-{n}-link"))).unwrap();
+    let o = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(o.ok);
+    assert!(!s.dir.join(format!("state/generations/{n}")).exists());
+    assert!(!s.dir.join(format!("gcroots/generations/{n}")).exists());
+}
+
+#[test]
+fn the_history_saves_hand_edits_then_each_change() {
+    let s = Setup::with_profile("history");
+    std::fs::write(s.dir.join("config/configuration.nix"), "{ }\n").unwrap();
+    let o = s.with(async |c| c.set_history(true, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        s.history(&["log", "--format=%s"])
+            .contains("History turned on")
+    );
+    // A hand edit, then an install: two commits, in that order.
+    std::fs::write(
+        s.dir.join("config/configuration.nix"),
+        "{ networking.hostName = \"x\"; }\n",
+    )
+    .unwrap();
+    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let log = s.history(&["log", "--format=%s"]);
+    let subjects: Vec<&str> = log.lines().collect();
+    assert_eq!(subjects[0], o.message);
+    assert_eq!(subjects[1], "Changes made outside Gimbal Manager");
+    assert_eq!(subjects[2], "History turned on");
+    let head = s.history(&["rev-parse", "HEAD"]);
+    assert_eq!(
+        s.record(s.generation()).history.as_deref(),
+        Some(head.trim())
+    );
+    assert!(s.history(&["show", "--stat", "HEAD"]).contains("apps.json"));
+    // A failed install commits nothing.
+    let broken = s.deb("broken", "1.0", "amd64");
+    let o = s.with(async |c| c.install_deb(&broken, "", |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert_eq!(s.history(&["rev-list", "--count", "HEAD"]).trim(), "3");
+    // The folder never gets a .git; result links aren't saved.
+    assert!(!s.dir.join("config/.git").exists());
+    // Off keeps it; deleting needs it off.
+    let o = s.with(async |c| c.delete_history(|_| {}).await.unwrap());
+    assert!(!o.ok);
+    let o = s.with(async |c| c.set_history(false, |_| {}).await.unwrap());
+    assert!(o.ok);
+    assert_eq!(o.message, "History is off. What was saved is kept.");
+    let o = s.with(async |c| c.install_nixpkgs("unrar", "", |_| {}).await.unwrap());
+    assert!(o.ok);
+    assert_eq!(s.history(&["rev-list", "--count", "HEAD"]).trim(), "3");
+    // On again continues it.
+    let o = s.with(async |c| c.set_history(true, |_| {}).await.unwrap());
+    assert!(o.ok);
+    assert_eq!(s.history(&["rev-list", "--count", "HEAD"]).trim(), "4");
+    let o = s.with(async |c| c.set_history(false, |_| {}).await.unwrap());
+    assert!(o.ok);
+    let o = s.with(async |c| c.delete_history(|_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(!s.dir.join("state/history.git").exists());
+}
+
+#[test]
+fn without_a_profile_nothing_is_recorded() {
+    let s = Setup::new("no-profile");
+    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    assert!(o.ok);
+    assert!(!s.dir.join("state/generations").exists());
+    let o = s.with(async |c| c.go_back(1, |_| {}).await.unwrap());
+    assert!(!o.ok);
 }

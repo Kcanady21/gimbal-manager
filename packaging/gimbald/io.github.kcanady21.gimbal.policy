@@ -37,4 +37,24 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="io.github.kcanady21.gimbal.go-back">
+    <description>Go back to an earlier system</description>
+    <message>Authentication is required to go back to an earlier system on this computer.</message>
+    <icon_name>document-revert</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.kcanady21.gimbal.history">
+    <description>Change the system's history</description>
+    <message>Authentication is required to turn the system's history on or off, or to delete it.</message>
+    <icon_name>document-open-recent</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

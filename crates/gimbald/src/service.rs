@@ -34,6 +34,13 @@
 //!   no switch, at low priority, when on AC, unmetered and with 10 GB free,
 //!   recording the result in `prepared/state.json`. Any other call cancels
 //!   a running prepare first;
+//! - `GoBack(u generation) -> u job` (H1, H3): a new generation with that
+//!   generation's system, switched to, and its recorded `flake.lock`,
+//!   `apps.json` and `kernel-skip.json` put back (history.rs);
+//! - `SetHistory(b on) -> u job`, `DeleteHistory() -> u job` (H8): D2's
+//!   history of the config folder, kept in a bare repo outside it;
+//! - after every job that switched, a record of the generation in use, and
+//!   with history on, a commit (H1, H6);
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
 //!   `Finished(u job, b ok, s message)`;
 //! - property `Busy` (b).
@@ -138,6 +145,17 @@ const XML: &str = r#"
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Prepare">
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="GoBack">
+      <arg type="u" name="generation" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetHistory">
+      <arg type="b" name="on" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="DeleteHistory">
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Retire"/>
@@ -472,6 +490,8 @@ impl Daemon {
         let action = match method {
             "Apply" => polkit::APPLY,
             "Update" | "Prepare" => polkit::UPDATE,
+            "GoBack" => polkit::GO_BACK,
+            "SetHistory" | "DeleteHistory" => polkit::HISTORY,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -575,6 +595,9 @@ impl Daemon {
             "Apply" => Work::Apply,
             "Update" => Work::Update(params.child_value(0).get::<bool>().unwrap_or(false)),
             "Prepare" => Work::Prepare,
+            "GoBack" => Work::GoBack(params.child_value(0).get::<u32>().unwrap_or(0)),
+            "SetHistory" => Work::SetHistory(params.child_value(0).get::<bool>().unwrap_or(false)),
+            "DeleteHistory" => Work::DeleteHistory,
             other => {
                 invocation.return_dbus_error(
                     "org.freedesktop.DBus.Error.UnknownMethod",
@@ -582,6 +605,12 @@ impl Daemon {
                 );
                 return;
             }
+        };
+        // Who asked, for the record (H1); the nightly prepare is root's.
+        let user = if matches!(work, Work::Prepare) {
+            String::new()
+        } else {
+            caller_name(&self.bus, sender).await
         };
         let id = self.next_job.get();
         self.next_job.set(id + 1);
@@ -595,6 +624,22 @@ impl Daemon {
             log,
             built: Cell::new(0),
         };
+        // What the record and history get after the job (H1, H6): whether
+        // it can switch, and whether its line is added to an unchanged
+        // system's record.
+        let (records, append) = match &work {
+            Work::Prepare | Work::SetHistory(_) | Work::DeleteHistory => (false, false),
+            Work::Apply | Work::Update(_) => (true, false),
+            _ => (true, true),
+        };
+        if records {
+            crate::history::before_job(&mut job).await;
+        }
+        let before = crate::history::current(&self.config);
+        // Apply's message says the system matches its configuration; the
+        // record says what happened (seen in the build VM).
+        let applied = matches!(work, Work::Apply);
+        let mut went_back = None;
         let result = match work {
             Work::Install(fd, url) => install(&mut job, fd, &url).await,
             Work::InstallAppImage(fd, url, name) => {
@@ -616,7 +661,24 @@ impl Daemon {
                 self.preparing.replace(None);
                 r
             }
+            Work::GoBack(target) => match crate::history::go_back(&mut job, target).await {
+                Ok((message, back)) => {
+                    went_back = Some(back);
+                    Ok(message)
+                }
+                Err(e) => Err(e),
+            },
+            Work::SetHistory(on) => crate::history::set_history(&mut job, on).await,
+            Work::DeleteHistory => crate::history::delete_history(&mut job).await,
         };
+        if records && let Ok(message) = &result {
+            let what = if applied {
+                "Applied changes to the system's configuration."
+            } else {
+                message.as_str()
+            };
+            crate::history::after_job(&mut job, what, &user, before, append, went_back).await;
+        }
         let (ok, message) = match result {
             Ok(m) => (true, m),
             Err(m) => (false, m),
@@ -641,6 +703,39 @@ enum Work {
     Remove(String, Option<String>),
     SetDebMode(String, String),
     Apply,
+    GoBack(u32),
+    SetHistory(bool),
+    DeleteHistory,
+}
+
+/// The account behind a bus name, for records: its name, or "root".
+async fn caller_name(bus: &gio::DBusConnection, sender: &str) -> String {
+    let uid = bus
+        .call_future(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixUser",
+            Some(&(sender,).to_variant()),
+            Some(glib::VariantTy::new("(u)").expect("type")),
+            gio::DBusCallFlags::NONE,
+            10_000,
+        )
+        .await
+        .ok()
+        .and_then(|r| r.child_value(0).get::<u32>());
+    let Some(uid) = uid else {
+        return String::new();
+    };
+    if uid == 0 {
+        return "root".into();
+    }
+    run::checked(&["getent", "passwd", &uid.to_string()])
+        .await
+        .ok()
+        .and_then(|e| e.split(':').next().map(str::to_string))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| format!("user {uid}"))
 }
 
 /// The account behind a bus name: its uid from the bus, its name from the

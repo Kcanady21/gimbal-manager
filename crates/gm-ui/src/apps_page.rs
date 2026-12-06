@@ -1826,6 +1826,16 @@ pub enum Job {
     },
     /// A rebuild with no data change, for hand edits (S4's "Advanced").
     Apply,
+    /// Settings → History (H1): back to an earlier system generation;
+    /// `date` is how the page names it.
+    GoBack {
+        generation: u32,
+        date: String,
+    },
+    /// D2's history on or off (H8).
+    SetHistory(bool),
+    /// Deletes the history (H8).
+    DeleteHistory,
     /// "Check now" for a `.deb` whose link never names its version (U6):
     /// download, read, install only if newer.
     CheckDebNow {
@@ -1867,6 +1877,10 @@ impl Job {
             Job::SetDebMode { name, .. } => format!("Switching {name} back to normal mode"),
             Job::SystemUpdate { .. } => "Updating Gimbal OS".into(),
             Job::Apply => "Applying your changes".into(),
+            Job::GoBack { date, .. } => format!("Going back to the system from {date}"),
+            Job::SetHistory(true) => "Turning history on".into(),
+            Job::SetHistory(false) => "Turning history off".into(),
+            Job::DeleteHistory => "Deleting the history".into(),
         }
     }
 
@@ -1879,6 +1893,10 @@ impl Job {
             Job::SystemUpdate { .. } => {
                 "Gimbal downloads and builds the new version, then switches to it. You can keep working meanwhile. Your password is asked for first."
             }
+            Job::GoBack { .. } => {
+                "Gimbal switches to the earlier system and puts back its settings. Your password is asked for first."
+            }
+            Job::SetHistory(_) | Job::DeleteHistory => "Your password may be asked for first.",
             _ => {
                 "Gimbal rebuilds the system with the change. Your password may be asked for first."
             }
@@ -1942,6 +1960,8 @@ impl Job {
                 "{name} now runs in compatibility mode. Updates keep it that way."
             )),
             Job::SetDebMode { name, .. } => Some(format!("{name} runs in normal mode again.")),
+            // gimbald's own words say what happened.
+            Job::GoBack { .. } | Job::SetHistory(_) | Job::DeleteHistory => None,
         }
     }
 }
@@ -2095,9 +2115,14 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
             outcome.message.clone()
         };
         finish_progress(&p, &form, &outcome, &text);
-        if let Job::SystemUpdate { .. } | Job::Apply = &job {
-            // The Gimbal OS rows and the toast say it; the note belongs to
-            // the apps list (seen in the build VM).
+        if let Job::SystemUpdate { .. }
+        | Job::Apply
+        | Job::GoBack { .. }
+        | Job::SetHistory(_)
+        | Job::DeleteHistory = &job
+        {
+            // The Gimbal OS rows, Settings → History and the toast say it;
+            // the note belongs to the apps list (seen in the build VM).
             set_note(&p, "", false);
         }
         if let Job::SystemUpdate { .. } = &job {
@@ -2257,6 +2282,9 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
                 .set_deb_mode(id, if *fhs { "fhs" } else { "patch" }, on)
                 .await
         }
+        Job::GoBack { generation, .. } => client.go_back(*generation, on).await,
+        Job::SetHistory(on_off) => client.set_history(*on_off, on).await,
+        Job::DeleteHistory => client.delete_history(on).await,
     }
 }
 
@@ -2437,7 +2465,47 @@ async fn update_appimage(
 }
 
 /// The tests' gimbald: changes apps.json directly, with a few events.
+/// The stand-in for H1's jobs: a go-back is logged to `went-back.log` (and
+/// fails while `go-back-fails` exists); history on and off is the
+/// `history-on` file; deleting removes `history.git`.
+fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
+    let ok = |message: &str| Outcome {
+        ok: true,
+        message: message.into(),
+    };
+    Some(match job {
+        Job::GoBack { generation, date } => {
+            if dir.join("go-back-fails").exists() {
+                return Some(Outcome {
+                    ok: false,
+                    message: "Going back didn't finish: the earlier system couldn't be started."
+                        .into(),
+                });
+            }
+            let _ = append_line(&dir.join("went-back.log"), &generation.to_string());
+            ok(&format!("Went back to the system from {date}."))
+        }
+        Job::SetHistory(true) => {
+            let _ = std::fs::write(dir.join("history-on"), "");
+            ok("History is on. Every change to your system's settings is saved from now on.")
+        }
+        Job::SetHistory(false) => {
+            let _ = std::fs::remove_file(dir.join("history-on"));
+            ok("History is off. What was saved is kept.")
+        }
+        Job::DeleteHistory => {
+            let _ = std::fs::remove_dir_all(dir.join("history.git"));
+            ok("The history was deleted.")
+        }
+        _ => return None,
+    })
+}
+
 async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Outcome, String> {
+    if let Some(outcome) = fake_history(dir, job) {
+        on(Event::Log(outcome.message.clone()));
+        return Ok(outcome);
+    }
     if let Job::SystemUpdate { keep_kernel } = job {
         let outcome = fake_system_update(dir, *keep_kernel);
         on(Event::Log(outcome.message.clone()));
@@ -2687,7 +2755,9 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: format!("“{id}” isn't an imported .deb."),
             },
         },
-        Job::SystemUpdate { .. } => unreachable!("handled above"),
+        Job::SystemUpdate { .. } | Job::GoBack { .. } | Job::SetHistory(_) | Job::DeleteHistory => {
+            unreachable!("handled above")
+        }
     };
     if outcome.ok {
         std::fs::write(&path, apps.to_json()).map_err(|e| e.to_string())?;

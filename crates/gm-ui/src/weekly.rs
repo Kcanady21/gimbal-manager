@@ -321,19 +321,34 @@ fn active() -> bool {
 
 /// The notification (S6). Returns its id.
 fn send(bus: &gio::DBusConnection, summary: &str) -> Result<u32, String> {
+    send_with(
+        bus,
+        summary,
+        "Open Library to install them.",
+        "Open Library",
+    )
+}
+
+/// A notification that stays until it's answered, with one action.
+fn send_with(
+    bus: &gio::DBusConnection,
+    summary: &str,
+    body: &str,
+    action: &str,
+) -> Result<u32, String> {
     use gio::prelude::*;
     let hints = glib::VariantDict::new(None);
     // Critical: it stays until it's dismissed (the spec says critical
     // notifications shouldn't expire on their own).
     hints.insert_value("urgency", &2u8.to_variant());
     hints.insert_value("desktop-entry", &crate::APP_ID.to_variant());
-    let actions: Vec<&str> = vec!["default", "Open Library", "open-library", "Open Library"];
+    let actions: Vec<&str> = vec!["default", action, "open", action];
     let params = glib::Variant::tuple_from_iter([
         "Gimbal Manager".to_variant(),
         0u32.to_variant(),
         crate::APP_ID.to_variant(),
         summary.to_variant(),
-        "Open Library to install them.".to_variant(),
+        body.to_variant(),
         actions.to_variant(),
         hints.end(),
         // Never expires.
@@ -358,6 +373,12 @@ fn send(bus: &gio::DBusConnection, summary: &str) -> Result<u32, String> {
 /// Waits for the notification's answer: "Open Library" opens Gimbal
 /// Manager there. Gives up after six days (a server that never says).
 fn wait_for_answer(bus: &gio::DBusConnection, id: u32) {
+    wait_then_open(bus, id, "--library");
+}
+
+/// Waits for the notification's answer; its action opens Gimbal Manager
+/// with `flag`.
+fn wait_then_open(bus: &gio::DBusConnection, id: u32, flag: &'static str) {
     let main = glib::MainLoop::new(None, false);
     let (m1, m2) = (main.clone(), main.clone());
     let _subscription = bus.subscribe_to_signal(
@@ -376,8 +397,8 @@ fn wait_for_answer(bus: &gio::DBusConnection, id: u32) {
                 "ActionInvoked" => {
                     let action = p.child_value(1).get::<String>().unwrap_or_default();
                     println!("gimbal-manager: notification answered: {action}");
-                    if action == "default" || action == "open-library" {
-                        open_library();
+                    if action == "default" || action == "open" {
+                        open_with(flag);
                     }
                     m1.quit();
                 }
@@ -396,20 +417,39 @@ fn wait_for_answer(bus: &gio::DBusConnection, id: u32) {
 /// Starts Gimbal Manager on the Library tab, as its own transient user
 /// service: a child of this run would be stopped with the timer's unit when
 /// the run ends (seen in the build VM). Falls back to a plain start.
-fn open_library() {
+fn open_with(flag: &str) {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gimbal-manager"));
     let detached = std::process::Command::new("systemd-run")
         .args(["--user", "--collect", "--quiet", "--"])
         .arg(&exe)
-        .arg("--library")
+        .arg(flag)
         .status()
         .is_ok_and(|s| s.success());
     if detached {
         return;
     }
-    if let Err(e) = std::process::Command::new(exe).arg("--library").spawn() {
+    if let Err(e) = std::process::Command::new(exe).arg(flag).spawn() {
         eprintln!("gimbal-manager: couldn't open Gimbal Manager: {e}");
     }
+}
+
+/// One notification that stays until it's answered (H4's): `sent` runs once
+/// it's shown, then this waits for the answer, whose action opens Gimbal
+/// Manager with `flag`.
+pub fn notify_once(
+    summary: &str,
+    body: &str,
+    action: &str,
+    flag: &'static str,
+    sent: impl FnOnce(),
+) -> Result<(), String> {
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .map_err(|e| format!("no session bus: {e}"))?;
+    let id = send_with(&bus, summary, body, action)?;
+    println!("gimbal-manager: sent \"{summary}\" (notification {id})");
+    sent();
+    wait_then_open(&bus, id, flag);
+    Ok(())
 }
 
 /// `--notify-updates`. `--now` sends it whatever the day (for testing).

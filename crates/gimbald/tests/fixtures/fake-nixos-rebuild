@@ -25,3 +25,15 @@ if grep -A20 '"id": "no-fhs"' "$apps" 2>/dev/null | grep -m1 '"mode"' | grep -q 
   exit 1
 fi
 echo "activating the configuration..."
+# With a profile (H1): the system depends on apps.json, flake.lock and
+# $GIMBALD_STATE_DIR/kernel; a different one becomes a new generation.
+if [ -n "$GIMBALD_PROFILE" ]; then
+  here=$(dirname "$0")
+  kernel=$(cat "$GIMBALD_STATE_DIR/kernel" 2>/dev/null || echo linux-1)
+  sum=$( { cat "$apps" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/flake.lock" 2>/dev/null; echo "$kernel"; } | sha256sum | cut -c1-16)
+  sys="$GIMBALD_STATE_DIR/systems/$sum-gimbal-system"
+  "$here/fake-system" "$sys" "$kernel"
+  if [ "$(readlink -f "$GIMBALD_PROFILE")" != "$sys" ]; then
+    "$here/fake-nix-env" -p "$GIMBALD_PROFILE" --set "$sys" > /dev/null
+  fi
+fi

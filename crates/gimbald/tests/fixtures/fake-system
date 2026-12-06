@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Makes a fake NixOS system folder for gimbald's tests (H1): DIR KERNEL.
+# Its bin/switch-to-configuration logs its call to
+# $GIMBALD_STATE_DIR/switches and fails a `switch` while
+# $GIMBALD_STATE_DIR/go-back-fails exists. `kernel` and `initrd` point at
+# files named after KERNEL.
+sys=$1
+kernel=$2
+[ -d "$sys" ] && exit 0
+mkdir -p "$sys/bin" "$(dirname "$sys")/kernels"
+touch "$(dirname "$sys")/kernels/$kernel" "$(dirname "$sys")/kernels/$kernel-initrd"
+ln -s "../kernels/$kernel" "$sys/kernel"
+ln -s "../kernels/$kernel-initrd" "$sys/initrd"
+cat > "$sys/bin/switch-to-configuration" <<'SW'
+#!/bin/sh
+echo "$0 $*" >> "$GIMBALD_STATE_DIR/switches"
+if [ "$1" = switch ] && [ -e "$GIMBALD_STATE_DIR/go-back-fails" ]; then
+  echo "error: activation failed"
+  exit 1
+fi
+echo "activating the configuration..."
+SW
+chmod +x "$sys/bin/switch-to-configuration"

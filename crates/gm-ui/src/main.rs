@@ -7,6 +7,7 @@ mod app_page;
 mod apps_page;
 mod displays_page;
 mod flatpak_ui;
+mod history_page;
 mod library_page;
 mod sandbox_ui;
 mod search_ui;
@@ -60,12 +61,18 @@ fn main() -> glib::ExitCode {
     if args.first().is_some_and(|a| a == "--notify-updates") {
         return weekly::notify(&args);
     }
+    // H4: once per boot, if it was started on an older system.
+    if args.first().is_some_and(|a| a == "--check-boot") {
+        return history_page::check_boot(&apps_source_from_env());
+    }
     // `--library` (the weekly notification's "Open Library", P5e S6) opens
     // the window on the Library tab. `--updates` is the brief's old name.
     let library = args.iter().any(|a| a == "--library" || a == "--updates");
     // `--displays`: Settings → Displays (the app menu's Displays entry and
     // the bar's tile, M2).
     let displays = args.iter().any(|a| a == "--displays");
+    // `--history`: Settings → History (H4's notification, H7).
+    let history = args.iter().any(|a| a == "--history");
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
@@ -78,8 +85,22 @@ fn main() -> glib::ExitCode {
         if displays {
             window::show_displays(&ui);
         }
+        if history {
+            window::show_history(&ui);
+        }
         ui.window.present();
     });
+    // `app.history`: the same in a Gimbal Manager that's already open.
+    let show_history = gio::SimpleAction::new("history", None);
+    let weak = app.downgrade();
+    show_history.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_history(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_history);
     // `app.displays`: the same in a Gimbal Manager that's already open.
     let show_displays = gio::SimpleAction::new("displays", None);
     let weak = app.downgrade();
@@ -111,6 +132,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("displays", None);
         return glib::ExitCode::SUCCESS;
     }
+    if history && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("history", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -125,7 +150,7 @@ fn main() -> glib::ExitCode {
     });
     // GApplication would refuse the flag as an unknown option.
     let rest: Vec<String> = std::env::args()
-        .filter(|a| a != "--library" && a != "--updates" && a != "--displays")
+        .filter(|a| a != "--library" && a != "--updates" && a != "--displays" && a != "--history")
         .collect();
     app.run_with_args(&rest)
 }

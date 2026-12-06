@@ -18,6 +18,10 @@ pub const MANAGE_APPS: &str = "io.github.kcanady21.gimbal.manage-apps";
 pub const APPLY: &str = "io.github.kcanady21.gimbal.apply";
 /// Update Gimbal OS, or prepare its next update (P5e).
 pub const UPDATE: &str = "io.github.kcanady21.gimbal.update";
+/// Go back to an earlier system (H1, H3).
+pub const GO_BACK: &str = "io.github.kcanady21.gimbal.go-back";
+/// Turn the history on or off, or delete it (H1, H8).
+pub const HISTORY: &str = "io.github.kcanady21.gimbal.history";
 
 /// `AllowUserInteraction`: polkit may show the password prompt.
 const ALLOW_USER_INTERACTION: u32 = 1;

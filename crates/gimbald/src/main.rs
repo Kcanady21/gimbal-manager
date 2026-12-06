@@ -13,6 +13,7 @@
 //! `GIMBALD_*` variables (see `Config::from_env`).
 #![forbid(unsafe_code)]
 
+mod history;
 mod polkit;
 mod run;
 mod service;
@@ -61,6 +62,19 @@ pub struct Config {
     pub git: String,
     /// The running kernel's release; `None` reads `/proc` (tests set it).
     pub kernel_release: Option<String>,
+    /// The system profile whose generations are recorded and gone back to
+    /// (H1); `None` turns records and going back off (tests that don't set
+    /// `GIMBALD_PROFILE`).
+    pub profile: Option<PathBuf>,
+    /// The system the computer started (`/run/booted-system`), for the
+    /// restart notice (H10).
+    pub booted: Option<PathBuf>,
+    /// `nix-env`, to point the profile at an earlier system (H3).
+    pub nix_env: String,
+    /// What runs `switch-to-configuration`: on the system, `systemd-run` as
+    /// `nixos-rebuild` does, so the switch runs outside gimbald's unit;
+    /// nothing in tests.
+    pub switch_prefix: Vec<String>,
 }
 
 /// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
@@ -98,6 +112,26 @@ impl Config {
             test_closing: false,
             git: "git".into(),
             kernel_release: None,
+            profile: Some(PathBuf::from(gm_core::generations::PROFILE)),
+            booted: Some(PathBuf::from(gm_core::generations::BOOTED)),
+            nix_env: "nix-env".into(),
+            switch_prefix: [
+                "systemd-run",
+                "-E",
+                "LOCALE_ARCHIVE",
+                "-E",
+                "NIXOS_INSTALL_BOOTLOADER",
+                "-E",
+                "NIXOS_NO_CHECK",
+                "--collect",
+                "--no-ask-password",
+                "--pipe",
+                "--quiet",
+                "--service-type=exec",
+                "--unit=gimbal-switch-to-configuration",
+            ]
+            .map(String::from)
+            .to_vec(),
         }
     }
 
@@ -129,6 +163,10 @@ impl Config {
             test_closing: std::env::var("GIMBALD_TEST_CLOSING").is_ok_and(|v| v == "1"),
             git: std::env::var("GIMBALD_GIT").unwrap_or_else(|_| "git".into()),
             kernel_release: std::env::var("GIMBALD_KERNEL_RELEASE").ok(),
+            profile: std::env::var("GIMBALD_PROFILE").ok().map(PathBuf::from),
+            booted: std::env::var("GIMBALD_BOOTED").ok().map(PathBuf::from),
+            nix_env: std::env::var("GIMBALD_NIX_ENV").unwrap_or_else(|_| "nix-env".into()),
+            switch_prefix: Vec::new(),
         })
     }
 }

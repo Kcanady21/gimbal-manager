@@ -8,12 +8,18 @@
 //! gimbal-client update [--keep-kernel]
 //! gimbal-client apply
 //! gimbal-client prepare
+//! gimbal-client back [--list | GENERATION]
+//!
+//! `back` goes back to the previous system (H1, H9): from a text console
+//! too, for a system whose desktop doesn't start. `--list` prints the
+//! systems still kept, as Settings → History shows them.
 //!
 //! Exit status: 0 done, 1 failed, 3 the kernel guard stopped the update.
 //! With GM_APPS_SESSION=1 it talks to a test gimbald on the session bus.
 
 use std::process::ExitCode;
 
+use gm_core::generations;
 use gm_system::{Client, Event};
 
 fn show(event: Event) {
@@ -34,8 +40,69 @@ fn show(event: Event) {
     }
 }
 
+/// "Dec 5, 14:02".
+fn when(seconds: i64) -> String {
+    glib::DateTime::from_unix_local(seconds)
+        .ok()
+        .and_then(|d| d.format("%b %-d, %H:%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "date unknown".into())
+}
+
+struct Systems {
+    gens: Vec<generations::Generation>,
+    current: u32,
+    records: std::collections::BTreeMap<u32, generations::Record>,
+}
+
+fn systems() -> Result<Systems, String> {
+    let profile = std::path::Path::new(generations::PROFILE);
+    let current = generations::current(profile).ok_or("Couldn't tell which system is in use.")?;
+    Ok(Systems {
+        gens: generations::list(profile),
+        current,
+        records: generations::records(
+            &std::path::Path::new(generations::STATE_DIR).join(generations::RECORDS),
+        ),
+    })
+}
+
+/// Prints the systems; stops quietly when the reader goes away (`| head`).
+fn list_systems(s: &Systems) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    for g in s.gens.iter().rev() {
+        let r = s.records.get(&g.number);
+        let mark = if g.number == s.current {
+            "  (in use)"
+        } else {
+            ""
+        };
+        let mut text = format!(
+            "{:>4}  {}{mark}\n",
+            g.number,
+            when(r.map_or(g.time, |r| r.time))
+        );
+        match r {
+            Some(r) => {
+                for w in &r.what {
+                    text.push_str(&format!("        {w}\n"));
+                }
+            }
+            None => text.push_str("        Not recorded\n"),
+        }
+        if out.write_all(text.as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
 async fn run(args: &[String]) -> Result<ExitCode, String> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["back", "--list"] = a.as_slice() {
+        list_systems(&systems()?);
+        return Ok(ExitCode::SUCCESS);
+    }
     let client = if std::env::var("GM_APPS_SESSION").is_ok_and(|v| v == "1") {
         let bus = gio::bus_get_future(gio::BusType::Session)
             .await
@@ -49,8 +116,35 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
         ["update", "--keep-kernel"] => client.update(true, show).await?,
         ["apply"] => client.apply(show).await?,
         ["prepare"] => client.prepare(show).await?,
+        ["back"] | ["back", _] => {
+            let s = systems()?;
+            let target = match a.get(1) {
+                Some(n) => n.parse::<u32>().map_err(|_| {
+                    format!("{n} isn't a system's number (see gimbal back --list).")
+                })?,
+                None => generations::previous(&s.gens, s.current, &s.records)
+                    .ok_or("There's no earlier system to go back to.")?,
+            };
+            if let Some(g) = s.gens.iter().find(|g| g.number == target) {
+                let r = s.records.get(&target);
+                println!(
+                    "Going back to the system from {} (number {target}).",
+                    when(r.map_or(g.time, |r| r.time))
+                );
+                let undone = generations::undone(&s.gens, &s.records, target, s.current);
+                if !undone.is_empty() {
+                    println!("This undoes:");
+                    for line in undone {
+                        println!("    {line}");
+                    }
+                }
+            }
+            client.go_back(target, show).await?
+        }
         _ => {
-            eprintln!("usage: gimbal-client update [--keep-kernel] | apply | prepare");
+            eprintln!(
+                "usage: gimbal-client update [--keep-kernel] | apply | prepare | back [--list | GENERATION]"
+            );
             return Ok(ExitCode::from(2));
         }
     };

@@ -4072,3 +4072,344 @@ fn a_desktop_without_output_management_says_so() {
         "Gimbal can't change displays on this desktop"
     );
 }
+
+// H1: Settings → History.
+
+/// Three systems (1 unrecorded, 2 and 3 recorded), the third in use and
+/// started normally; the stand-in's boot id is "boot-a".
+fn history_fixture(dir: &std::path::Path) {
+    use std::os::unix::fs::symlink;
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    std::fs::create_dir_all(dir.join("kernels")).unwrap();
+    for k in ["k1", "k1-initrd", "k2", "k2-initrd"] {
+        std::fs::write(dir.join("kernels").join(k), "").unwrap();
+    }
+    for (n, kernel) in [(1, "k1"), (2, "k1"), (3, "k1")] {
+        let sys = dir.join(format!("systems/s{n}"));
+        std::fs::create_dir_all(&sys).unwrap();
+        symlink(dir.join("kernels").join(kernel), sys.join("kernel")).unwrap();
+        symlink(
+            dir.join("kernels").join(format!("{kernel}-initrd")),
+            sys.join("initrd"),
+        )
+        .unwrap();
+        symlink(&sys, dir.join(format!("profiles/system-{n}-link"))).unwrap();
+    }
+    symlink("system-3-link", dir.join("profiles/system")).unwrap();
+    symlink(dir.join("systems/s3"), dir.join("booted")).unwrap();
+    symlink(dir.join("systems/s3"), dir.join("current")).unwrap();
+    std::fs::write(dir.join("boot_id"), "boot-a\n").unwrap();
+    for (n, what) in [
+        (2, "Installed Zoom, version 6.2."),
+        (3, "Installed hello, version 2.12, from NixOS."),
+    ] {
+        let r = gm_core::generations::Record {
+            version: 1,
+            generation: n,
+            time: 1_796_500_000 + i64::from(n) * 3600,
+            system: dir.join(format!("systems/s{n}")).display().to_string(),
+            what: vec![what.into()],
+            files_known: true,
+            files: vec!["apps.json".into()],
+            ..Default::default()
+        };
+        let rd = dir.join(format!("generations/{n}"));
+        std::fs::create_dir_all(&rd).unwrap();
+        std::fs::write(rd.join("record.json"), r.to_json()).unwrap();
+    }
+}
+
+fn history_window(name: &str, setup: impl FnOnce(&std::path::Path)) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps_then(name, "no-device\n", |dir| {
+        history_fixture(dir);
+        setup(dir);
+    });
+    window::show_history(&ui);
+    crate::history_page::refresh(&ui.history);
+    (ui, dir)
+}
+
+fn answer(page: &crate::history_page::HistoryPage, response: &str) -> (String, String) {
+    settle("the question", || page.dialog.borrow().is_some());
+    let dialog = page.dialog.borrow().clone().unwrap();
+    let text = (
+        dialog.heading().unwrap_or_default().to_string(),
+        dialog.body().to_string(),
+    );
+    dialog.emit_by_name::<()>("response", &[&response]);
+    dialog.force_close();
+    text
+}
+
+fn went_back(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("went-back.log")).unwrap_or_default()
+}
+
+fn names_under(w: &gtk::Widget, out: &mut Vec<String>) {
+    out.push(w.widget_name().to_string());
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        names_under(&c, out);
+        child = c.next_sibling();
+    }
+}
+
+#[gtk::test]
+fn history_goes_back_to_the_previous_system_after_asking() {
+    let (ui, dir) = history_window("history-previous", |_| {});
+    let page = ui.history.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.history_row.clone()));
+    assert!(!page.boot_group.is_visible(), "started normally");
+    let subtitle = page.previous_row.subtitle().unwrap_or_default().to_string();
+    assert!(
+        subtitle.ends_with(": Installed Zoom, version 6.2."),
+        "{subtitle}"
+    );
+    assert!(page.go_back.is_sensitive());
+    // Cancel changes nothing.
+    page.go_back.emit_clicked();
+    answer(&page, "cancel");
+    assert_eq!(went_back(&dir), "");
+    page.go_back.emit_clicked();
+    let (heading, body) = answer(&page, "go-back");
+    assert!(
+        heading.starts_with("Go back to the system from "),
+        "{heading}"
+    );
+    assert_eq!(
+        body,
+        "This undoes:\n• Installed hello, version 2.12, from NixOS."
+    );
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(went_back(&dir).trim(), "2");
+    assert!(
+        page.status
+            .label()
+            .starts_with("Went back to the system from ")
+    );
+    // Nothing about going back anywhere in the Library (Kyle: separate).
+    let mut names = Vec::new();
+    names_under(ui.apps.library_nav.upcast_ref(), &mut names);
+    assert!(
+        !names.iter().any(|n| n.starts_with("history-")),
+        "{names:?}"
+    );
+    assert_eq!(
+        find_button(ui.apps.library_nav.upcast_ref(), "history-go-back"),
+        None
+    );
+}
+
+#[gtk::test]
+fn earlier_systems_list_every_generation_and_warn_about_unrecorded_ones() {
+    let (ui, dir) = history_window("history-earlier", |_| {});
+    let page = ui.history.clone();
+    crate::history_page::show_earlier(&page);
+    let shown = page.nav.visible_page().unwrap();
+    assert_eq!(shown.tag().as_deref(), Some("history-earlier"));
+    let text = shown_text(shown.upcast_ref());
+    assert!(text.contains("In use"), "{text}");
+    assert!(text.contains("Not recorded"), "{text}");
+    assert!(text.contains("Installed Zoom"), "{text}");
+    // The one in use has no Go back button; the others do.
+    assert!(find_button(shown.upcast_ref(), "history-go-back-3").is_none());
+    assert!(find_button(shown.upcast_ref(), "history-go-back-2").is_some());
+    find_button(shown.upcast_ref(), "history-go-back-1")
+        .unwrap()
+        .emit_clicked();
+    let (_, body) = answer(&page, "go-back");
+    assert!(
+        body.contains("doesn't know which apps and version files this system had"),
+        "{body}"
+    );
+    assert!(
+        body.starts_with("This undoes:\n• Installed hello"),
+        "{body}"
+    );
+    let outcome = finish(&ui);
+    assert!(outcome.ok);
+    assert_eq!(went_back(&dir).trim(), "1");
+}
+
+#[gtk::test]
+fn a_system_started_from_the_boot_menu_can_be_kept() {
+    let (ui, dir) = history_window("history-boot", |dir| {
+        for link in ["booted", "current"] {
+            std::fs::remove_file(dir.join(link)).unwrap();
+            std::os::unix::fs::symlink(dir.join("systems/s2"), dir.join(link)).unwrap();
+        }
+    });
+    let page = ui.history.clone();
+    assert!(page.boot_row.is_visible());
+    assert!(
+        page.boot_row
+            .title()
+            .starts_with("You started an older system from the boot menu (")
+    );
+    assert!(!page.restart_row.is_visible());
+    // Not now: hidden for this boot only.
+    page.not_now.emit_clicked();
+    assert!(!page.boot_row.is_visible());
+    crate::history_page::refresh(&page);
+    assert!(!page.boot_row.is_visible());
+    std::fs::write(dir.join("boot_id"), "boot-b\n").unwrap();
+    crate::history_page::refresh(&page);
+    assert!(page.boot_row.is_visible());
+    page.keep.emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok);
+    assert_eq!(went_back(&dir).trim(), "2");
+}
+
+#[gtk::test]
+fn a_different_linux_asks_for_a_restart() {
+    let (ui, dir) = history_window("history-restart", |dir| {
+        // The system in use (3) now has kernel k2; the computer runs 2's k1.
+        let s3 = dir.join("systems/s3");
+        std::fs::remove_file(s3.join("kernel")).unwrap();
+        std::os::unix::fs::symlink(dir.join("kernels/k2"), s3.join("kernel")).unwrap();
+        std::fs::remove_file(dir.join("booted")).unwrap();
+        std::os::unix::fs::symlink(dir.join("systems/s2"), dir.join("booted")).unwrap();
+    });
+    let page = ui.history.clone();
+    assert!(page.restart_row.is_visible());
+    assert!(
+        !page.boot_row.is_visible(),
+        "something switched since the start"
+    );
+    page.restart.emit_clicked();
+    assert!(dir.join("restarted").exists());
+}
+
+/// A history repo like gimbald's: two saved changes.
+fn history_repo(dir: &std::path::Path) {
+    let work = dir.join("history-work");
+    std::fs::create_dir_all(&work).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(dir.join("history.git"))
+            .arg("--work-tree")
+            .arg(&work)
+            .args([
+                "-c",
+                "user.name=Gimbal",
+                "-c",
+                "user.email=gimbal@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+    };
+    let init = std::process::Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(dir.join("history.git"))
+        .status()
+        .unwrap();
+    assert!(init.success());
+    std::fs::write(work.join("apps.json"), "{\n  \"old\": 1\n}\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "History turned on"]);
+    std::fs::write(work.join("apps.json"), "{\n  \"new\": 2\n}\n").unwrap();
+    git(&["add", "-A"]);
+    git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Installed hello, version 2.12, from NixOS.\n\nAsked by kyle.",
+    ]);
+}
+
+#[gtk::test]
+fn the_history_lists_changes_shows_diffs_and_turns_off_and_deletes() {
+    let (ui, dir) = history_window("history-repo", |dir| {
+        history_repo(dir);
+        std::fs::write(dir.join("history-on"), "").unwrap();
+    });
+    let page = ui.history.clone();
+    assert!(page.switch.is_active());
+    assert!(!page.saved_row.is_visible(), "Delete only while off");
+    let titles: Vec<String> = page
+        .commit_rows
+        .borrow()
+        .iter()
+        .map(|r| r.title().to_string())
+        .collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Installed hello, version 2.12, from NixOS.",
+            "History turned on"
+        ]
+    );
+    page.commit_rows.borrow()[0].emit_by_name::<()>("activated", &[]);
+    let shown = page.nav.visible_page().unwrap();
+    assert_eq!(shown.tag().as_deref(), Some("history-diff"));
+    let mut names = Vec::new();
+    names_under(shown.upcast_ref(), &mut names);
+    assert!(names.iter().any(|n| n == "history-diff"));
+    let diff = crate::history_page::diff(
+        &page.paths,
+        &crate::history_page::commits(&page.paths)[0].id,
+    );
+    assert!(diff.contains("+  \"new\": 2"), "{diff}");
+    assert!(diff.contains("-  \"old\": 1"), "{diff}");
+    page.nav.pop();
+    // Off: saved changes kept, Delete offered.
+    page.switch.set_active(false);
+    let outcome = finish(&ui);
+    assert!(outcome.ok);
+    assert!(!dir.join("history-on").exists());
+    assert!(!page.switch.is_active());
+    assert!(page.saved_row.is_visible());
+    assert_eq!(
+        page.saved_row.subtitle().as_deref(),
+        Some("2 saved changes")
+    );
+    assert_eq!(page.commit_rows.borrow().len(), 2, "still readable");
+    page.delete.emit_clicked();
+    let (_, body) = answer(&page, "delete");
+    assert_eq!(body, "This deletes 2 saved changes. It can't be undone.");
+    let outcome = finish(&ui);
+    assert!(outcome.ok);
+    assert!(!dir.join("history.git").exists());
+    assert!(!page.saved_row.is_visible());
+    assert!(page.commit_rows.borrow().is_empty());
+    // On again.
+    page.switch.set_active(true);
+    let outcome = finish(&ui);
+    assert!(outcome.ok);
+    assert!(dir.join("history-on").exists());
+}
+
+#[gtk::test]
+fn check_boot_notifies_once_per_boot_and_only_for_an_older_system() {
+    let (_ui, dir) = history_window("history-check-boot", |_| {});
+    let source = crate::apps_page::Source::Fake(dir.clone());
+    crate::history_page::check_boot(&source);
+    assert!(!dir.join("notification").exists(), "started normally");
+    for link in ["booted", "current"] {
+        std::fs::remove_file(dir.join(link)).unwrap();
+        std::os::unix::fs::symlink(dir.join("systems/s2"), dir.join(link)).unwrap();
+    }
+    crate::history_page::check_boot(&source);
+    let text = std::fs::read_to_string(dir.join("notification")).unwrap();
+    assert!(
+        text.starts_with("You started an older system\nThis computer is running the system from "),
+        "{text}"
+    );
+    std::fs::remove_file(dir.join("notification")).unwrap();
+    crate::history_page::check_boot(&source);
+    assert!(!dir.join("notification").exists(), "once per boot");
+    std::fs::write(dir.join("boot_id"), "boot-b\n").unwrap();
+    crate::history_page::check_boot(&source);
+    assert!(dir.join("notification").exists(), "the next boot");
+}

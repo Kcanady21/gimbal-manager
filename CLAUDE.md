@@ -15,7 +15,8 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     -> recipes, choices = the user's saved choices for lines, P6c3c, assistant = the AI request and answer; agents = D16's
                     registry and settings; deb_update + debver = .deb
                     update checks, P5d; sysupdate = flake.lock, the kernel guard, the prepare's
-                    record and the weekly notification's rules, P5e). No GTK, no D-Bus.
+                    record and the weekly notification's rules, P5e; generations = earlier systems,
+                    their records, "previous" and the boot-menu check, H1). No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
                     (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
@@ -30,12 +31,17 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     updates, the kernel guard, the nightly prepare that steps aside for any other
                     call); exits when idle or retired (Retire, root only) so a
                     new gimbald takes over after an update (P1b);
-                    tests/ run it on a private dbus-daemon with fake nix-store and nixos-rebuild
+                    history.rs (H1: a record of each generation, GoBack, D2's history in a bare
+                    repo outside /etc/nixos, SetHistory/DeleteHistory);
+                    tests/ run it on a private dbus-daemon with fake nix-store, nixos-rebuild,
+                    nix-env and system profile
 crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, Store, Library;
                     Settings sidebar), wifi_page.rs, apps_page.rs (the Store's and the Library's
                     lists, jobs, progress), library_page.rs (the Library's Gimbal OS group, P5e),
                     sandbox_ui.rs (the sandbox run, review and home-folder lists),
                     displays_page.rs (Settings → Displays, M2; `--displays`),
+                    history_page.rs (Settings → History, H1: going back, the history, the
+                    boot-menu case; `--history`, `--check-boot`),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

@@ -212,6 +212,28 @@ impl Client {
         self.job("Prepare", None, None, on).await
     }
 
+    /// Goes back to an earlier system generation (H1, H3): a new generation
+    /// with its system, and its recorded files put back.
+    pub async fn go_back(&self, generation: u32, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("GoBack", Some((generation,).to_variant()), None, on)
+            .await
+    }
+
+    /// Turns D2's history on or off (H8); off keeps what was saved.
+    pub async fn set_history(
+        &self,
+        on: bool,
+        events: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job("SetHistory", Some((on,).to_variant()), None, events)
+            .await
+    }
+
+    /// Deletes the history (H8); only while it's off.
+    pub async fn delete_history(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("DeleteHistory", None, None, on).await
+    }
+
     /// Calls `method` (which may wait for the password), then follows the
     /// job's signals until it finishes. `file`, if any, goes as the call's
     /// one file descriptor (handle 0).

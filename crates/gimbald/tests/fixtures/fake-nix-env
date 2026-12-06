@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Stand-in for `nix-env -p PROFILE ...` in gimbald's tests (H1): --set PATH
+# adds the next PROFILE-N-link and points PROFILE at it; --switch-generation
+# N points PROFILE at N; --delete-generations N removes N. Each call is
+# logged to $GIMBALD_STATE_DIR/nix-env-calls.
+echo "$*" >> "$GIMBALD_STATE_DIR/nix-env-calls"
+[ "$1" = "-p" ] || { echo "fake nix-env: expected -p" >&2; exit 1; }
+profile=$2
+dir=$(dirname "$profile")
+name=$(basename "$profile")
+case "$3" in
+  --set)
+    max=0
+    for l in "$dir/$name"-*-link; do
+      [ -L "$l" ] || continue
+      n=${l##*/"$name"-}; n=${n%-link}
+      [ "$n" -gt "$max" ] && max=$n
+    done
+    n=$((max + 1))
+    ln -s "$4" "$dir/$name-$n-link"
+    ln -sfn "$name-$n-link" "$profile"
+    ;;
+  --switch-generation)
+    [ -L "$dir/$name-$4-link" ] || { echo "no generation $4" >&2; exit 1; }
+    ln -sfn "$name-$4-link" "$profile"
+    ;;
+  --delete-generations)
+    rm -f "$dir/$name-$4-link"
+    ;;
+  *)
+    echo "fake nix-env: unexpected $*" >&2
+    exit 1
+    ;;
+esac

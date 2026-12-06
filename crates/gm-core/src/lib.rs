@@ -16,6 +16,7 @@ pub mod debver;
 pub mod displays;
 pub mod failure;
 pub mod flatpak;
+pub mod generations;
 pub mod homeapps;
 pub mod nixindex;
 pub mod packages;

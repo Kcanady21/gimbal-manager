@@ -79,6 +79,8 @@ pkgs.testers.runNixOSTest {
     # The policy and the actions are installed.
     machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.manage-apps")
     machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.apply")
+    machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.go-back")
+    machine.succeed("pkaction --action-id io.github.kcanady21.gimbal.history")
 
     # P5a: an AppImage, made of a minimal ELF runtime (64-byte header, one
     # null section header) and a real SquashFS image. gimbald reads it with
