@@ -22,6 +22,8 @@ pub const UPDATE: &str = "io.github.kcanady21.gimbal.update";
 pub const GO_BACK: &str = "io.github.kcanady21.gimbal.go-back";
 /// Mount a drive at start, or stop (M3).
 pub const DRIVES: &str = "io.github.kcanady21.gimbal.drives";
+/// Change the main keyboard layout (M6).
+pub const KEYBOARD: &str = "io.github.kcanady21.gimbal.keyboard";
 /// Turn the history on or off, or delete it (H1, H8).
 pub const HISTORY: &str = "io.github.kcanady21.gimbal.history";
 

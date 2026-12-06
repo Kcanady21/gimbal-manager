@@ -126,6 +126,7 @@ impl Setup {
         }
         extra.push(("GIMBALD_BY_UUID", dir.join("by-uuid")));
         extra.push(("GIMBALD_MAPPER_DIR", dir.join("mapper")));
+        extra.push(("GIMBALD_EVDEV_LST", fixture("evdev.lst")));
         let (bus, address) = start_bus(&["--session"]);
         let daemon = Command::new(env!("CARGO_BIN_EXE_gimbald"))
             .arg("--test-session")
@@ -1965,4 +1966,60 @@ fn going_back_to_a_system_with_a_locked_drive_isnt_undone() {
         s.apps().nix("localsend").is_none(),
         "that system's files are back"
     );
+}
+
+// M6: the main keyboard layout.
+
+#[test]
+fn set_keyboard_checks_the_name_writes_the_file_and_rebuilds() {
+    let s = Setup::with_profile("keyboard");
+    let o = s.with(async |c| c.set_keyboard("us", "workman", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.starts_with("Keyboard layout: English (Workman)."),
+        "{}",
+        o.message
+    );
+    let f =
+        gm_core::keyboard::KeyboardFile::parse(&s.config_file("keyboard.json").unwrap()).unwrap();
+    assert_eq!(f, gm_core::keyboard::KeyboardFile::new("us", "workman"));
+    assert_eq!(s.rebuild_count(), 1);
+    let n = s.generation();
+    assert!(s.record(n).files.iter().any(|f| f == "keyboard.json"));
+    assert_eq!(s.record(n).what, vec![o.message.clone()]);
+    // Not in the list, or not a name at all: refused before anything.
+    for (layout, variant) in [("us", "dvorak"), ("xx", ""), ("us;reboot", ""), ("", "")] {
+        let o = s.with(async |c| c.set_keyboard(layout, variant, |_| {}).await.unwrap());
+        assert!(!o.ok, "{layout} {variant}");
+        assert_eq!(
+            o.message,
+            "That isn't a keyboard layout this computer knows."
+        );
+    }
+    assert_eq!(s.rebuild_count(), 1);
+    // A failed rebuild puts the old file back.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let o = s.with(async |c| c.set_keyboard("de", "", |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(
+        o.message
+            .starts_with("Couldn't change the keyboard layout to German."),
+        "{}",
+        o.message
+    );
+    let f =
+        gm_core::keyboard::KeyboardFile::parse(&s.config_file("keyboard.json").unwrap()).unwrap();
+    assert_eq!(f.variant, "workman", "put back");
+    std::fs::remove_file(s.dir.join("state/switch-fails")).unwrap();
+    // German, then back to the Workman system: its file comes back.
+    let o = s.with(async |c| c.set_keyboard("de", "nodeadkeys", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        s.config_file("keyboard.json")
+            .unwrap()
+            .contains("nodeadkeys")
+    );
+    let o = s.with(async |c| c.go_back(n, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.config_file("keyboard.json").unwrap().contains("workman"));
 }

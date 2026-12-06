@@ -1,0 +1,10 @@
+! model
+  pc105           Generic 105-key PC
+
+! layout
+  us              English (US)
+  de              German
+
+! variant
+  workman         us: English (Workman)
+  nodeadkeys      de: German (no dead keys)

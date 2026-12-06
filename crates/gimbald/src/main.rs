@@ -15,6 +15,7 @@
 
 mod drives;
 mod history;
+mod keyboard;
 mod polkit;
 mod run;
 mod service;
@@ -90,6 +91,9 @@ pub struct Config {
     pub mapper_dir: PathBuf,
     /// `systemctl`, to stop an encrypted drive's unlock step.
     pub systemctl: String,
+    /// xkeyboard-config's `evdev.lst`, the layouts `SetKeyboard` accepts
+    /// (M6 KB4; `GIMBALD_EVDEV_LST`, which the NixOS module sets).
+    pub evdev_lst: PathBuf,
 }
 
 /// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
@@ -156,6 +160,7 @@ impl Config {
             by_uuid: PathBuf::from("/dev/disk/by-uuid"),
             mapper_dir: PathBuf::from("/dev/mapper"),
             systemctl: "systemctl".into(),
+            evdev_lst: env_or("GIMBALD_EVDEV_LST", gm_core::keyboard::EVDEV_PATHS[0]).into(),
         }
     }
 
@@ -200,6 +205,7 @@ impl Config {
             by_uuid: env_or("GIMBALD_BY_UUID", "/dev/disk/by-uuid").into(),
             mapper_dir: env_or("GIMBALD_MAPPER_DIR", "/dev/mapper").into(),
             systemctl: env_or("GIMBALD_SYSTEMCTL", "systemctl"),
+            evdev_lst: env_or("GIMBALD_EVDEV_LST", gm_core::keyboard::EVDEV_PATHS[0]).into(),
         })
     }
 }

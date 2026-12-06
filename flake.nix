@@ -35,6 +35,9 @@
         # uses the system's appimage-run (programs.appimage), from the PATH.
         preFixup = ''
           gappsWrapperArgs+=(--prefix PATH : "${lib.makeBinPath [ pkgs.dpkg pkgs.squashfsTools pkgs.bubblewrap pkgs.curl pkgs.wget pkgs.bashInteractive pkgs.libsecret ]}")
+          # Settings → Keyboard's layout list (M6): xkeyboard-config's own,
+          # since an installed system has none on its path.
+          gappsWrapperArgs+=(--set-default GIMBAL_EVDEV_LST "${pkgs.xkeyboard_config}/share/X11/xkb/rules/evdev.lst")
         '';
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \

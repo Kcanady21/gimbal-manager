@@ -1865,6 +1865,13 @@ pub enum Job {
         uuid: String,
         label: String,
     },
+    /// Settings → Keyboard (M6): the main layout, for the disk password at
+    /// start, the login screen and the desktop. `name` is its words.
+    SetKeyboard {
+        layout: String,
+        variant: String,
+        name: String,
+    },
     /// "Check now" for a `.deb` whose link never names its version (U6):
     /// download, read, install only if newer.
     CheckDebNow {
@@ -1912,6 +1919,7 @@ impl Job {
             Job::DeleteHistory => "Deleting the history".into(),
             Job::AddDrive { label, .. } => format!("Setting up {label}"),
             Job::RemoveDrive { label, .. } => format!("Changing {label}"),
+            Job::SetKeyboard { name, .. } => format!("Changing the keyboard layout to {name}"),
         }
     }
 
@@ -1930,6 +1938,9 @@ impl Job {
             Job::SetHistory(_) | Job::DeleteHistory => "Your password may be asked for first.",
             Job::AddDrive { .. } | Job::RemoveDrive { .. } => {
                 "Gimbal tries the drive, then rebuilds the system with it. Your password may be asked for first."
+            }
+            Job::SetKeyboard { .. } => {
+                "Gimbal rebuilds the system with the new layout, so the disk password at start and the login screen use it too. Your password may be asked for first."
             }
             _ => {
                 "Gimbal rebuilds the system with the change. Your password may be asked for first."
@@ -1996,7 +2007,7 @@ impl Job {
             Job::SetDebMode { name, .. } => Some(format!("{name} runs in normal mode again.")),
             // gimbald's own words say what happened.
             Job::GoBack { .. } | Job::SetHistory(_) | Job::DeleteHistory => None,
-            Job::AddDrive { .. } | Job::RemoveDrive { .. } => None,
+            Job::AddDrive { .. } | Job::RemoveDrive { .. } | Job::SetKeyboard { .. } => None,
         }
     }
 }
@@ -2156,7 +2167,8 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::SetHistory(_)
         | Job::DeleteHistory
         | Job::AddDrive { .. }
-        | Job::RemoveDrive { .. } = &job
+        | Job::RemoveDrive { .. }
+        | Job::SetKeyboard { .. } = &job
         {
             // The Gimbal OS rows, Settings → History and the toast say it;
             // the note belongs to the apps list (seen in the build VM).
@@ -2334,6 +2346,9 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
                 .await
         }
         Job::RemoveDrive { uuid, .. } => client.remove_drive(uuid, on).await,
+        Job::SetKeyboard {
+            layout, variant, ..
+        } => client.set_keyboard(layout, variant, on).await,
     }
 }
 
@@ -2596,6 +2611,23 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
             let _ = std::fs::write(&path, f.to_json());
             ok(&format!(
                 "{label} is no longer mounted at start. Nothing on it was changed; it opens in Files when you click it."
+            ))
+        }
+        Job::SetKeyboard {
+            layout,
+            variant,
+            name,
+        } => {
+            if let Ok(text) = std::fs::read_to_string(dir.join("keyboard-fails")) {
+                return Some(Outcome {
+                    ok: false,
+                    message: text.trim().to_string(),
+                });
+            }
+            let f = gm_core::keyboard::KeyboardFile::new(layout, variant);
+            let _ = std::fs::write(dir.join(gm_core::keyboard::FILE_NAME), f.to_json());
+            ok(&format!(
+                "Keyboard layout: {name}. The disk password at start, the login screen and the desktop use it."
             ))
         }
         _ => return None,
@@ -2861,7 +2893,8 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         | Job::SetHistory(_)
         | Job::DeleteHistory
         | Job::AddDrive { .. }
-        | Job::RemoveDrive { .. } => {
+        | Job::RemoveDrive { .. }
+        | Job::SetKeyboard { .. } => {
             unreachable!("handled above")
         }
     };

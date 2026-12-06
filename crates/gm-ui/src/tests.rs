@@ -5318,3 +5318,196 @@ fn without_bluetooth_the_page_says_so() {
         Some("This computer has no Bluetooth.")
     );
 }
+
+// M6: Settings → Keyboard.
+
+/// The window on Settings → Keyboard, with the system's Mango config as
+/// gimbal-nix generates it (US Workman, the stock repeat).
+fn kb_window(name: &str) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    std::fs::write(
+        dir.join("mango-config.conf"),
+        "repeat_rate=25\nrepeat_delay=600\nxkb_rules_model=pc105\nxkb_rules_layout=us\nxkb_rules_variant=workman\n",
+    )
+    .unwrap();
+    crate::keyboard_page::load(&ui.keyboard);
+    window::show_keyboard(&ui);
+    spin();
+    (ui, dir)
+}
+
+fn kb_titles(ui: &Ui) -> Vec<String> {
+    ui.keyboard
+        .layout_rows
+        .borrow()
+        .iter()
+        .map(|r| r.title().to_string())
+        .collect()
+}
+
+fn kb_conf(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("keyboard.conf")).unwrap_or_default()
+}
+
+fn kb_button(ui: &Ui, name: &str) -> gtk::Button {
+    find_button(ui.keyboard.root.upcast_ref(), name).unwrap_or_else(|| panic!("no {name}"))
+}
+
+#[gtk::test]
+fn the_keyboard_page_adds_a_layout_and_writes_the_desktops_settings() {
+    let (ui, dir) = kb_window("kb-desktop");
+    let page = ui.keyboard.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.keyboard_row.clone()));
+    assert_eq!(kb_titles(&ui), vec!["English (Workman)"]);
+    assert_eq!(
+        page.layout_rows.borrow()[0].subtitle().as_deref(),
+        Some("Main layout")
+    );
+    assert!(!page.switch.is_visible(), "one layout: nothing to switch");
+    assert!(find_button(page.root.upcast_ref(), "kb-remove-0").is_none());
+    assert_eq!(page.delay.value(), 600.0);
+    assert!(!dir.join("keyboard.conf").exists(), "nothing written yet");
+    // Add German: search, choose.
+    page.add.emit_clicked();
+    settle("the add dialog", || page.add_dialog.borrow().is_some());
+    let ad = page.add_dialog.borrow().clone().unwrap();
+    ad.search.set_text("german dead");
+    settle("the search", || {
+        ad.results
+            .first_child()
+            .is_some_and(|r| r.widget_name() == "kb-add-de-nodeadkeys")
+    });
+    ad.search.set_text("german");
+    settle("both", || {
+        let mut n = 0;
+        let mut c = ad.results.first_child();
+        while let Some(w) = c {
+            n += 1;
+            c = w.next_sibling();
+        }
+        n == 2
+    });
+    let first = ad.results.first_child().unwrap();
+    assert_eq!(first.widget_name(), "kb-add-de-");
+    first
+        .downcast::<adw::ActionRow>()
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    settle("the dialog closes", || page.add_dialog.borrow().is_none());
+    assert_eq!(kb_titles(&ui), vec!["English (Workman)", "German"]);
+    let conf = kb_conf(&dir);
+    assert!(conf.contains("xkb_rules_layout=us,de\n"), "{conf}");
+    assert!(conf.contains("xkb_rules_variant=workman,\n"), "{conf}");
+    assert!(
+        conf.contains("bind=SUPER+ALT,space,switch_keyboard_layout\n"),
+        "{conf}"
+    );
+    assert!(page.switch.is_visible());
+    assert!(
+        !dir.join("keyboard.json").exists(),
+        "an extra layout needs no rebuild"
+    );
+    assert!(ui.apps.last_outcome.borrow().is_none());
+    // The switch key, Caps Lock, Compose, Num Lock.
+    page.switch.set_selected(1);
+    assert!(kb_conf(&dir).contains("bind=CTRL+ALT,space,switch_keyboard_layout\n"));
+    page.caps.set_selected(2);
+    page.compose.set_selected(1);
+    page.numlock.set_active(true);
+    let conf = kb_conf(&dir);
+    assert!(
+        conf.contains("xkb_rules_options=caps:escape,compose:ralt\n"),
+        "{conf}"
+    );
+    assert!(conf.contains("numlock_on=1\n"), "{conf}");
+    // Caps Lock as the switch key: its own choice gives way.
+    page.switch.set_selected(3);
+    assert!(!page.caps.is_sensitive());
+    assert!(kb_conf(&dir).contains("xkb_rules_options=grp:caps_toggle,compose:ralt\n"));
+    assert!(!kb_conf(&dir).contains("switch_keyboard_layout"));
+    // Repeat: the sliders wait a moment, then write; off is rate 0.
+    page.delay.set_value(400.0);
+    page.rate.set_value(40.0);
+    crate::keyboard_page::flush(&page);
+    let conf = kb_conf(&dir);
+    assert!(
+        conf.contains("repeat_rate=40\nrepeat_delay=400\n"),
+        "{conf}"
+    );
+    page.repeat.set_active(false);
+    assert!(kb_conf(&dir).contains("repeat_rate=0\n"));
+    assert!(!page.delay_row.is_sensitive());
+    // Remove German: one layout, no shortcut.
+    kb_button(&ui, "kb-remove-1").emit_clicked();
+    spin();
+    assert_eq!(kb_titles(&ui), vec!["English (Workman)"]);
+    assert!(kb_conf(&dir).contains("xkb_rules_layout=us\n"));
+    assert!(kb_conf(&dir).contains("xkb_rules_options=caps:escape,compose:ralt\n"));
+    // Read back as it was saved.
+    crate::keyboard_page::load(&page);
+    assert_eq!(page.caps.selected(), 2);
+    assert!(page.numlock.is_active());
+    // The try field is there.
+    assert!(WidgetExt::is_visible(&page.try_it));
+}
+
+#[gtk::test]
+fn a_new_main_layout_goes_to_gimbald_and_comes_back_if_it_fails() {
+    let (ui, dir) = kb_window("kb-main");
+    let page = ui.keyboard.clone();
+    crate::keyboard_page::add_layout(&page, "de", "");
+    spin();
+    assert!(ui.apps.last_outcome.borrow().is_none());
+    // German up: the main layout changes, at once on the desktop, and
+    // through gimbald for the boot and login screens.
+    kb_button(&ui, "kb-up-1").emit_clicked();
+    assert!(kb_conf(&dir).contains("xkb_rules_layout=de,us\n"));
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        gm_core::keyboard::KeyboardFile::parse(
+            &std::fs::read_to_string(dir.join("keyboard.json")).unwrap()
+        )
+        .unwrap(),
+        gm_core::keyboard::KeyboardFile::new("de", "")
+    );
+    assert!(page.status.label().starts_with("Keyboard layout: German."));
+    assert_eq!(kb_titles(&ui), vec!["German", "English (Workman)"]);
+    // A failure puts the page and keyboard.conf back.
+    std::fs::write(
+        dir.join("keyboard-fails"),
+        "Couldn't change the keyboard layout to English (Workman). Nothing was changed.",
+    )
+    .unwrap();
+    ui.apps.last_outcome.replace(None);
+    kb_button(&ui, "kb-up-1").emit_clicked();
+    let o = finish(&ui);
+    assert!(!o.ok);
+    settle("put back", || {
+        kb_titles(&ui) == vec!["German", "English (Workman)"]
+    });
+    assert!(kb_conf(&dir).contains("xkb_rules_layout=de,us\n"));
+    assert!(page.status.has_css_class("error"));
+    assert!(
+        page.status
+            .label()
+            .starts_with("Couldn't change the keyboard layout")
+    );
+}
+
+#[gtk::test]
+fn the_layout_in_use_follows_mango() {
+    let (ui, _) = kb_window("kb-active");
+    let page = ui.keyboard.clone();
+    crate::keyboard_page::add_layout(&page, "de", "");
+    crate::keyboard_page::set_active(&page, "German");
+    let rows = page.layout_rows.borrow().clone();
+    assert_eq!(rows[0].subtitle().as_deref(), Some("Main layout"));
+    assert_eq!(rows[1].subtitle().as_deref(), Some("In use now"));
+    crate::keyboard_page::set_active(&page, "English (Workman)");
+    let rows = page.layout_rows.borrow().clone();
+    assert_eq!(
+        rows[0].subtitle().as_deref(),
+        Some("Main layout · In use now")
+    );
+}

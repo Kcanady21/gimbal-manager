@@ -20,6 +20,7 @@ pub mod failure;
 pub mod flatpak;
 pub mod generations;
 pub mod homeapps;
+pub mod keyboard;
 pub mod nixindex;
 pub mod packages;
 pub mod page;

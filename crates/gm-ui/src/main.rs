@@ -10,6 +10,7 @@ mod displays_page;
 mod drives_page;
 mod flatpak_ui;
 mod history_page;
+mod keyboard_page;
 mod library_page;
 mod sandbox_ui;
 mod search_ui;
@@ -82,6 +83,8 @@ fn main() -> glib::ExitCode {
     let sound = args.iter().any(|a| a == "--sound");
     // `--bluetooth`: Settings → Bluetooth (M5).
     let bluetooth = args.iter().any(|a| a == "--bluetooth");
+    // `--keyboard`: Settings → Keyboard (M6).
+    let keyboard = args.iter().any(|a| a == "--keyboard");
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
@@ -106,8 +109,21 @@ fn main() -> glib::ExitCode {
         if bluetooth {
             window::show_bluetooth(&ui);
         }
+        if keyboard {
+            window::show_keyboard(&ui);
+        }
         ui.window.present();
     });
+    let show_keyboard = gio::SimpleAction::new("keyboard", None);
+    let weak = app.downgrade();
+    show_keyboard.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_keyboard(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_keyboard);
     let show_bluetooth = gio::SimpleAction::new("bluetooth", None);
     let weak = app.downgrade();
     show_bluetooth.connect_activate(move |_, _| {
@@ -196,6 +212,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("bluetooth", None);
         return glib::ExitCode::SUCCESS;
     }
+    if keyboard && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("keyboard", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -218,6 +238,7 @@ fn main() -> glib::ExitCode {
                 && a != "--drives"
                 && a != "--sound"
                 && a != "--bluetooth"
+                && a != "--keyboard"
         })
         .collect();
     app.run_with_args(&rest)

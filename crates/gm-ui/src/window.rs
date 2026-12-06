@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a tab switcher in the header (Settings, Store and
 //! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, Displays, M2,
-//! Sound, M4, Bluetooth, M5, Drives, M3, History, H1, and AI & Agents, D16).
+//! Sound, M4, Bluetooth, M5, Keyboard, M6, Drives, M3, History, H1, and AI & Agents, D16).
 
 use std::rc::Rc;
 
@@ -14,6 +14,7 @@ use crate::bluetooth_page::{self, BluetoothPage};
 use crate::displays_page::{self, DisplaysPage};
 use crate::drives_page::{self, DrivesPage};
 use crate::history_page::{self, HistoryPage};
+use crate::keyboard_page::{self, KeyboardPage};
 use crate::sound_page::{self, SoundPage};
 use crate::wifi_page::{self, WifiPage};
 
@@ -46,6 +47,14 @@ pub struct Ui {
     pub sound_row: gtk::ListBoxRow,
     pub bluetooth: Rc<BluetoothPage>,
     pub bluetooth_row: gtk::ListBoxRow,
+    pub keyboard: Rc<KeyboardPage>,
+    pub keyboard_row: gtk::ListBoxRow,
+}
+
+/// Settings → Keyboard (`gimbal-manager --keyboard`, M6).
+pub fn show_keyboard(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.keyboard_row));
 }
 
 /// Settings → Bluetooth (`gimbal-manager --bluetooth`, M5).
@@ -117,6 +126,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let apps = apps_page::build(apps_source);
     let history = history_page::build(apps.clone());
     let drives = drives_page::build(apps.clone());
+    let keyboard = keyboard_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -152,6 +162,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&sound_row);
     let bluetooth_row = sidebar_row("bluetooth-symbolic", "Bluetooth");
     pages.append(&bluetooth_row);
+    let keyboard_row = sidebar_row("input-keyboard-symbolic", "Keyboard");
+    pages.append(&keyboard_row);
     let drives_row = sidebar_row("drive-harddisk-symbolic", "Drives");
     pages.append(&drives_row);
     // H1: going back and the history, away from the Library (Kyle).
@@ -202,6 +214,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("bluetooth")
         .child(&bluetooth.root)
         .build();
+    let keyboard_content = adw::NavigationPage::builder()
+        .title("Keyboard")
+        .tag("keyboard")
+        .child(&keyboard.root)
+        .build();
     let drives_content = adw::NavigationPage::builder()
         .title("Drives")
         .tag("drives")
@@ -220,6 +237,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let dr_row = drives_row.clone();
         let so_row = sound_row.clone();
         let bt_row = bluetooth_row.clone();
+        let kb_row = keyboard_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -229,6 +247,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &sound_content
             } else if row == Some(&bt_row) {
                 &bluetooth_content
+            } else if row == Some(&kb_row) {
+                &keyboard_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -311,5 +331,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         sound_row,
         bluetooth,
         bluetooth_row,
+        keyboard,
+        keyboard_row,
     })
 }

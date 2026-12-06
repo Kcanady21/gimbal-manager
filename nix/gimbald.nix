@@ -124,6 +124,8 @@ in
       ];
       environment.HOME = "/root";
       environment.GIMBALD_IDLE_EXIT = toString cfg.idleExitSeconds;
+      # SetKeyboard (M6) checks layouts against xkeyboard-config's list.
+      environment.GIMBALD_EVDEV_LST = "${pkgs.xkeyboard_config}/share/X11/xkb/rules/evdev.lst";
     };
   };
 }

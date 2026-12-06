@@ -12,6 +12,7 @@ pub mod deb_update;
 pub mod desktop;
 pub mod displays;
 pub mod flatpak;
+pub mod keyboard;
 pub mod sandbox;
 pub mod screenshots;
 pub mod sound;
@@ -256,6 +257,23 @@ impl Client {
     pub async fn remove_drive(&self, uuid: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("RemoveDrive", Some((uuid,).to_variant()), None, on)
             .await
+    }
+
+    /// The main keyboard layout (M6): checked by gimbald against the
+    /// layout list, then `keyboard.json` and a rebuild.
+    pub async fn set_keyboard(
+        &self,
+        layout: &str,
+        variant: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job(
+            "SetKeyboard",
+            Some((layout, variant).to_variant()),
+            None,
+            on,
+        )
+        .await
     }
 
     /// Deletes the history (H8); only while it's off.

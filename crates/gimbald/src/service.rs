@@ -43,6 +43,9 @@
 //!   `RemoveDrive(s uuid) -> u job` (M3): drives mounted at start, through
 //!   `drives.json` (drives.rs). The password (encrypted drives) only ever
 //!   reaches `cryptsetup`'s standard input;
+//! - `SetKeyboard(s layout, s variant) -> u job` (M6): the main keyboard
+//!   layout, through `keyboard.json` (keyboard.rs), checked against
+//!   xkeyboard-config's list;
 //! - after every job that switched, a record of the generation in use, and
 //!   with history on, a commit (H1, H6);
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
@@ -171,6 +174,11 @@ const XML: &str = r#"
     </method>
     <method name="RemoveDrive">
       <arg type="s" name="uuid" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetKeyboard">
+      <arg type="s" name="layout" direction="in"/>
+      <arg type="s" name="variant" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Retire"/>
@@ -511,6 +519,7 @@ impl Daemon {
             "GoBack" => polkit::GO_BACK,
             "SetHistory" | "DeleteHistory" => polkit::HISTORY,
             "AddDrive" | "RemoveDrive" => polkit::DRIVES,
+            "SetKeyboard" => polkit::KEYBOARD,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -644,6 +653,10 @@ impl Daemon {
             "RemoveDrive" => {
                 Work::RemoveDrive(params.child_value(0).str().unwrap_or_default().to_string())
             }
+            "SetKeyboard" => Work::SetKeyboard(
+                params.child_value(0).str().unwrap_or_default().to_string(),
+                params.child_value(1).str().unwrap_or_default().to_string(),
+            ),
             other => {
                 invocation.return_dbus_error(
                     "org.freedesktop.DBus.Error.UnknownMethod",
@@ -719,6 +732,9 @@ impl Daemon {
             Work::DeleteHistory => crate::history::delete_history(&mut job).await,
             Work::AddDrive(wanted, who) => crate::drives::add(&mut job, wanted, who).await,
             Work::RemoveDrive(uuid) => crate::drives::remove(&mut job, &uuid).await,
+            Work::SetKeyboard(layout, variant) => {
+                crate::keyboard::set(&mut job, &layout, &variant).await
+            }
         };
         if records && let Ok(message) = &result {
             let what = if applied {
@@ -771,6 +787,7 @@ enum Work {
     DeleteHistory,
     AddDrive(crate::drives::Wanted, crate::drives::Caller),
     RemoveDrive(String),
+    SetKeyboard(String, String),
 }
 
 /// The uid behind a bus name.
