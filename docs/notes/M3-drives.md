@@ -104,10 +104,24 @@ flake's `drivesFile` (local); the input bump comes at release.
       with no failed units.
   - The mount line keeps `nofail`.
 - **Skipping the question.** Enter with no password and Escape do nothing
-  on the boot screen. The way to skip is three wrong passwords (anything,
-  then Enter, three times). Without that, the start waits as long as it
-  takes. A `timeout=` (for example 90 s) would let an unattended start go
-  on by itself: **Kyle's call.**
+  on the boot screen. Three wrong passwords skip it.
+- **The question gives up after 30 seconds** (Kyle, Dec 6: "Yes but make
+  it 30 seconds"): crypttab `timeout=30s`, so an unattended start goes on
+  by itself.
+- **The drive is unlocked before the rebuild** (found in the VM once the
+  timeout was in).
+  - The problem: the switch starts the new password step at once. With
+    nobody to answer it, the step failed after 30 s, the switch reported
+    failure (status 4), and gimbald put `drives.json` back although the
+    system had already switched.
+  - Now: gimbald unlocks the drive under its own name before the rebuild,
+    so that step finds it unlocked and succeeds. The drive is locked again
+    if the add is set back.
+- **For later:** going back (H1) to a system whose crypttab lists a drive
+  that's locked now would meet the same 30 s step, and gimbald counts the
+  switch as failed. The same holds for any switch where a unit fails to
+  start (status 4): gimbald puts the files back while the system did
+  switch.
 - **An encrypted drive's name** is the label of the filesystem inside
   ("Vault"), not "Drive-11794ad0". Found in the VM.
 - **Drives the system's own configuration mounts** (`configuration.nix`,
@@ -189,6 +203,12 @@ flake's `drivesFile` (local); the input bump comes at release.
      the page lists the drives under "Not connected".
   6. **Going back** (`vm-6-go-back.log`): `gimbal back` to before the Vault
      was added removed it from `drives.json`, the crypttab and the mounts.
+  7. **The 30 s timeout** (`vm-7-password-timeout.log`).
+     - The first try showed the switch problem above. After the fix, adding
+       the Vault took 22 s with nothing waiting.
+     - Then a cold start with nobody typing: the question gave up at 34 s,
+       30 s after it was asked. Startup finished in 45 s with the desktop
+       up and only the Vault's step failed.
 
   **The page in the real session** (`screens/m3-drives.png`): the VirtIO
   disk's partitions with their states, and no system disk.

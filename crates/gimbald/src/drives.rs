@@ -272,6 +272,13 @@ pub async fn add(job: &mut Job, w: Wanted, who: Caller) -> Result<String, String
         gid: who.gid,
         encrypted,
     };
+    // An encrypted drive is unlocked under its own name before the
+    // rebuild: the switch starts its password step at once, and with nobody
+    // to answer it that step failed after its 30 s and took the switch with
+    // it (found in the build VM). Already unlocked, the step succeeds.
+    if drive.encrypted {
+        unlock(job, &drive, &w.password).await?;
+    }
     list.upsert(drive.clone());
     write(&c, Some(&list.to_json()))?;
     job.log(&format!(
@@ -280,15 +287,21 @@ pub async fn add(job: &mut Job, w: Wanted, who: Caller) -> Result<String, String
     ));
     if !rebuild(job).await? {
         write(&c, old_text.as_deref())?;
+        if drive.encrypted {
+            let _ = run::output(&[&c.cryptsetup, "close", &dr::mapper_name(&drive)]).await;
+        }
         return Err(format!(
             "Couldn't set up {label}. Nothing was changed. The build log is under Details."
         ));
     }
     job.progress(0.95, "Opening the drive at its folder");
-    if let Err(e) = open_now(job, &drive, &w.password).await {
+    if let Err(e) = open_now(job, &drive).await {
         job.log(&e);
         write(&c, old_text.as_deref())?;
         let _ = rebuild(job).await;
+        if drive.encrypted {
+            let _ = run::output(&[&c.cryptsetup, "close", &dr::mapper_name(&drive)]).await;
+        }
         return Err(format!(
             "{label} couldn't be opened at {}, so it was set back. The details are under Details.",
             drive.mount_point
@@ -311,30 +324,39 @@ pub async fn add(job: &mut Job, w: Wanted, who: Caller) -> Result<String, String
 /// After the rebuild: an encrypted drive is unlocked now under its own
 /// name (the start's prompt comes at the next start), and the folder is
 /// opened once, which mounts it.
-async fn open_now(job: &mut Job, d: &Drive, password: &str) -> Result<(), String> {
+/// An encrypted drive unlocked under its own name (DR9), with the password
+/// on `cryptsetup`'s standard input. Nothing to do if it already is.
+async fn unlock(job: &mut Job, d: &Drive, password: &str) -> Result<(), String> {
     let c = job.config().clone();
-    if d.encrypted {
-        let name = dr::mapper_name(d);
-        if !c.mapper_dir.join(&name).exists() {
-            let dev = c.by_uuid.join(&d.uuid).display().to_string();
-            let out = run::with_input(
-                &[
-                    &c.cryptsetup,
-                    "open",
-                    "--type",
-                    "luks",
-                    "--key-file=-",
-                    &dev,
-                    &name,
-                ],
-                password,
-            )
-            .await?;
-            if !out.ok {
-                return Err("cryptsetup open failed after the rebuild".into());
-            }
-        }
+    let name = dr::mapper_name(d);
+    if c.mapper_dir.join(&name).exists() {
+        return Ok(());
     }
+    let dev = c.by_uuid.join(&d.uuid).display().to_string();
+    let out = run::with_input(
+        &[
+            &c.cryptsetup,
+            "open",
+            "--type",
+            "luks",
+            "--key-file=-",
+            &dev,
+            &name,
+        ],
+        password,
+    )
+    .await?;
+    if out.ok {
+        job.log(&format!("Unlocked as {name}"));
+        Ok(())
+    } else {
+        Err("That password didn't unlock the drive, so nothing was changed.".into())
+    }
+}
+
+/// After the rebuild: the folder is opened once, which mounts the drive.
+async fn open_now(job: &mut Job, d: &Drive) -> Result<(), String> {
+    let c = job.config().clone();
     let _ = std::fs::read_dir(&d.mount_point);
     let out = run::output(&[
         &c.findmnt,

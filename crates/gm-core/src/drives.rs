@@ -14,6 +14,10 @@ pub const SCHEMA: u32 = 1;
 pub const FILE_NAME: &str = "drives.json";
 /// How long the start waits for a drive that isn't there (DR2).
 pub const DEVICE_TIMEOUT: &str = "5s";
+/// How long the start waits for an encrypted drive's password before going
+/// on without it (Kyle, Dec 6: 30 seconds). Enter and Escape can't skip the
+/// question on the boot screen.
+pub const PASSWORD_TIMEOUT: &str = "30s";
 
 /// One drive mounted at start.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -167,8 +171,9 @@ pub fn options(d: &Drive) -> Vec<String> {
 }
 
 /// The crypttab line for an encrypted drive (DR9): the password is asked at
-/// start and the start waits for it; three wrong tries, or a drive not
-/// connected within the device timeout, and the start goes on without it.
+/// start and the start waits for it, up to 30 seconds; three wrong tries, no
+/// answer in that time, or a drive not connected within the device timeout,
+/// and the start goes on without it.
 /// Not `nofail`: with it systemd doesn't wait, and the question was left
 /// unanswered behind the desktop (found in the build VM). Without it the
 /// unlock is a hard step of `cryptsetup.target`, which the start only
@@ -176,7 +181,7 @@ pub fn options(d: &Drive) -> Vec<String> {
 pub fn crypttab_line(d: &Drive) -> Option<String> {
     d.encrypted.then(|| {
         format!(
-            "{} UUID={} none luks,tries=3,x-systemd.device-timeout={DEVICE_TIMEOUT}",
+            "{} UUID={} none luks,tries=3,timeout={PASSWORD_TIMEOUT},x-systemd.device-timeout={DEVICE_TIMEOUT}",
             mapper_name(d),
             d.uuid
         )
@@ -642,7 +647,7 @@ mod tests {
         assert_eq!(device(&d), "/dev/mapper/gimbal-5f3c2a10");
         assert_eq!(
             crypttab_line(&d).unwrap(),
-            "gimbal-5f3c2a10 UUID=5f3c2a10-1111-2222-3333-444455556666 none luks,tries=3,x-systemd.device-timeout=5s"
+            "gimbal-5f3c2a10 UUID=5f3c2a10-1111-2222-3333-444455556666 none luks,tries=3,timeout=30s,x-systemd.device-timeout=5s"
         );
     }
 
