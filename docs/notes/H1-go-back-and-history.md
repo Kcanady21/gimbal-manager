@@ -212,6 +212,18 @@ input bump comes at release.
 - **The keyring prompt** in the screenshots comes from the VM-only
   autologin, not from this work.
 
+## Release
+
+- **Released** as v0.12.0 (`ebbe3c4`, Kyle: "Release 0.12.0").
+- **gimbal-nix:** main = stable = `5784ef6` (`661e22b`'s `gimbal back` and
+  the boot-check service, plus the input bump).
+- **Build VM** (`h1-logs/deploy-5784ef6.log`): runs gimbal-manager-0.12.0,
+  the same store path as the VM checks. Both new polkit actions, gimbald's
+  24 methods, the `gimbal-check-boot` user unit and `gimbal back` are
+  there.
+- **Package cache:** refreshed (`publish-cache-5784ef6.log`). The signed
+  narinfo for `kil0ivgk…-gimbal-manager-0.12.0` was checked.
+
 ## Real hardware (Kyle, on the laptop)
 
 1. **Go back from the app.** Install something small, then Settings →
