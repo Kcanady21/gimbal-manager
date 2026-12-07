@@ -4,9 +4,11 @@ Built by Claude, Dec 7, 2026. Kyle: "Build as written" (ST3 and ST7 as
 written). The brief is `../gimbal-manager-prompts/M16-storage.md`. Logs and
 screenshots are in `../gimbal-nix-prompts/m16-logs/`.
 
-Version: Gimbal Manager 0.25.0 (not released), with gimbal-nix changes:
-`storage.nix` (gimbald gets `GIMBALD_SNAPSHOTS_TOOL`) and the snapshot
-tool's `free FOLDER --yes`.
+Version: Gimbal Manager 0.25.0, released Dec 7 (Kyle: "Release 0.25.0"): tag
+`v0.25.0` at `1a52323`; gimbal-nix main=stable=`485f81b` (the input bump, on
+top of `bb25dc9`: `storage.nix` gives gimbald `GIMBALD_SNAPSHOTS_TOOL`, and
+the snapshot tool's `free FOLDER --yes`), with `m16-logs/relock.log`,
+`deploy-release.log`, `publish-cache-485f81b.log`.
 
 ## What was built
 
