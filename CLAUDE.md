@@ -45,7 +45,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     switches, overrides and store entries, the Trash cleanup's tmpfiles rules,
                     history ages, M18; startup = autostart entries over the system's, Gimbal's
                     own left out, Mango's OnlyShowIn/NotShowIn, overrides, unit names and the
-                    delay drop-in, M19).
+                    delay drop-in, M19; appearance = font names, button-layout both ways,
+                    appearance.conf, the X11 pointer file, Xcursor previews, pointer theme and
+                    Noctalia's answers in words, M20).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -85,7 +87,10 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     --user, the portal permission store, GNOME's privacy keys, recently-used.xbel,
                     ~/.config/user-tmpfiles.d (M18); startup.rs: the autostart folders, the
                     person's files and delay drop-ins, systemctl --user daemon-reload and
-                    is-active, GIO's apps for Add (M19)
+                    is-active, GIO's apps for Add (M19); appearance.rs: fonts, the pointer and
+                    button-layout through GSettings, ~/.config/mango/appearance.conf,
+                    environment.d, pointer themes, the person's fonts and fc-cache, Noctalia's
+                    style read with `noctalia msg` (M20)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -138,6 +143,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     sandboxed apps' permissions, history, the Trash cleanup, location),
                     startup_page.rs (Settings → Startup apps, M19; `--startup`: the apps that
                     start at login, switches, Start later, Add an app…, Remove),
+                    appearance_page.rs (Settings → Appearance, M20; `--appearance`: Noctalia's
+                    style read only, fonts, your fonts, pointer style, title-bar buttons),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

@@ -9104,3 +9104,216 @@ fn startup_lists_turns_off_delays_adds_and_removes() {
     assert!(!over.exists());
     assert_vanilla(&ui, "startup apps");
 }
+
+// M20: Settings → Appearance.
+
+const AP_CURSOR: &[u8] =
+    include_bytes!("../../../tests/fixtures/xcursor/bibata-modern-ice-left_ptr-24");
+
+fn ap_window(name: &str) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    let icons = dir.join("appearance-icons");
+    for theme in ["Bibata-Modern-Ice", "Bibata-Original-Amber"] {
+        std::fs::create_dir_all(icons.join(theme).join("cursors")).unwrap();
+        std::fs::write(icons.join(theme).join("cursors/left_ptr"), AP_CURSOR).unwrap();
+    }
+    // An icon theme with no pointers isn't listed.
+    std::fs::create_dir_all(icons.join("Adwaita/scalable")).unwrap();
+    // The wallpaper: a small picture.
+    let wall = dir.join("wall.png");
+    let px = glib::Bytes::from(&[90u8, 60, 160, 255].repeat(16));
+    gtk::gdk::MemoryTexture::new(4, 4, gtk::gdk::MemoryFormat::R8g8b8a8, &px, 16)
+        .save_to_png(&wall)
+        .unwrap();
+    let n = gm_core::appearance::Noctalia {
+        mode: "dark".into(),
+        colors: "wallpaper m3-content".into(),
+        wallpaper: wall.to_string_lossy().into_owned(),
+    };
+    std::fs::write(
+        dir.join("appearance-noctalia.json"),
+        serde_json::to_string(&n).unwrap(),
+    )
+    .unwrap();
+    window::show_appearance(&ui);
+    crate::appearance_page::refresh(&ui.appearance);
+    spin();
+    (ui, dir)
+}
+
+fn ap_keys(dir: &std::path::Path) -> gm_core::appearance::Keys {
+    std::fs::read_to_string(dir.join("appearance-keys.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn ap_calls(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("appearance-calls")).unwrap_or_default()
+}
+
+fn ap_pointers(ui: &Ui) -> Vec<(String, String, bool)> {
+    ui.appearance
+        .pointer_rows
+        .borrow()
+        .iter()
+        .map(|(n, r, check)| (n.clone(), r.title().to_string(), check.is_visible()))
+        .collect()
+}
+
+#[gtk::test]
+fn appearance_fonts_pointer_buttons_and_noctalia() {
+    let (ui, dir) = ap_window("ap-all");
+    let p = ui.appearance.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.appearance_row.clone()));
+    // Style, from Noctalia.
+    assert_eq!(p.mode.subtitle().unwrap_or_default(), "Dark");
+    assert_eq!(
+        p.colors.subtitle().unwrap_or_default(),
+        "From your wallpaper"
+    );
+    assert_eq!(p.wallpaper.subtitle().unwrap_or_default(), "wall.png");
+    assert!(p.wallpaper_pic.paintable().is_some());
+    p.change_style.emit_clicked();
+    p.change_wallpaper.emit_clicked();
+    assert_eq!(ap_calls(&dir), "noctalia appearance\nnoctalia wallpaper\n");
+    // The pointers: Gimbal's first and checked, with previews.
+    assert_eq!(
+        ap_pointers(&ui),
+        vec![
+            (
+                "Bibata-Modern-Ice".to_string(),
+                "Modern, white (Gimbal's choice)".to_string(),
+                true
+            ),
+            (
+                "Bibata-Original-Amber".to_string(),
+                "Original, amber".to_string(),
+                false
+            ),
+        ]
+    );
+    // Fonts: Gimbal's, no way back needed.
+    assert!(!p.fonts_reset.is_visible());
+    let font = |id: &str| {
+        p.fonts
+            .iter()
+            .find(|(i, _, _)| *i == id)
+            .unwrap()
+            .2
+            .font_desc()
+            .unwrap()
+            .to_str()
+            .to_string()
+    };
+    assert_eq!(font("font"), "Adwaita Sans 11");
+    assert_eq!(font("monospace"), "Adwaita Mono 11");
+    // A font changed through its button.
+    p.fonts[0]
+        .2
+        .set_font_desc(&gtk::pango::FontDescription::from_string(
+            "Liberation Serif 13",
+        ));
+    spin();
+    assert_eq!(ap_keys(&dir).font, "Liberation Serif 13");
+    assert_eq!(ap_keys(&dir).document_font, "Adwaita Sans 12");
+    assert!(p.fonts_reset.is_visible());
+    p.fonts_reset.emit_activate();
+    spin();
+    assert_eq!(ap_keys(&dir).font, "Adwaita Sans 11");
+    assert!(ap_calls(&dir).contains("reset font-name document-font-name monospace-font-name"));
+    assert!(!p.fonts_reset.is_visible());
+    assert_eq!(font("font"), "Adwaita Sans 11");
+
+    // Your fonts: a font file added (another kind skipped), then removed.
+    let src = dir.join("downloads");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("Mine.ttf"), "not really a font").unwrap();
+    std::fs::write(src.join("notes.txt"), "x").unwrap();
+    crate::appearance_page::add_font_files(&p, &[src.join("Mine.ttf"), src.join("notes.txt")]);
+    assert!(dir.join("fonts/Mine.ttf").exists());
+    assert!(!dir.join("fonts/notes.txt").exists());
+    assert!(ap_calls(&dir).contains("fc-cache"));
+    assert!(p.fonts_note.is_visible());
+    assert_eq!(p.own_rows.borrow().len(), 1);
+    assert!(p.own_rows.borrow()[0].1.title().contains("Mine.ttf"));
+    crate::appearance_page::add_font_files(&p, &[src.join("notes.txt")]);
+    assert_eq!(
+        p.status.label(),
+        "Those aren't font files (.ttf, .otf, .ttc)."
+    );
+    let remove = p.own_rows.borrow()[0].2.clone();
+    remove.emit_clicked();
+    assert!(!dir.join("fonts/Mine.ttf").exists());
+    assert!(p.own_rows.borrow().is_empty());
+    assert!(!p.status.is_visible());
+
+    // A pointer chosen: Mango's file, X11 apps' file and the key.
+    let mango = dir.join("mango/appearance.conf");
+    let env = dir.join("environment.d/gimbal-pointer.conf");
+    let amber = p.pointer_rows.borrow()[1].1.clone();
+    amber.emit_activate();
+    spin();
+    assert!(
+        std::fs::read_to_string(&mango)
+            .unwrap()
+            .contains("cursor_theme=Bibata-Original-Amber\n")
+    );
+    assert!(
+        std::fs::read_to_string(&env)
+            .unwrap()
+            .contains("XCURSOR_THEME=Bibata-Original-Amber\n")
+    );
+    assert_eq!(ap_keys(&dir).cursor_theme, "Bibata-Original-Amber");
+    assert_eq!(
+        ap_pointers(&ui).iter().map(|x| x.2).collect::<Vec<_>>(),
+        vec![false, true]
+    );
+    // Back to Gimbal's: all three go.
+    let ice = p.pointer_rows.borrow()[0].1.clone();
+    ice.emit_activate();
+    spin();
+    assert!(!mango.exists() && !env.exists());
+    assert_eq!(ap_keys(&dir).cursor_theme, "Bibata-Modern-Ice");
+    assert!(ap_calls(&dir).contains("reset cursor-theme"));
+    assert!(ap_pointers(&ui)[0].2);
+
+    // Title bar buttons: Minimize off, then on the left, then back.
+    assert!(p.minimize.is_active() && p.maximize.is_active());
+    assert_eq!(p.side.selected(), 0);
+    p.minimize.set_active(false);
+    spin();
+    assert_eq!(ap_keys(&dir).button_layout, "appmenu:maximize,close");
+    p.side.set_selected(1);
+    spin();
+    assert_eq!(ap_keys(&dir).button_layout, "close,maximize,appmenu:");
+    p.side.set_selected(0);
+    p.minimize.set_active(true);
+    spin();
+    assert_eq!(
+        ap_keys(&dir).button_layout,
+        "appmenu:minimize,maximize,close"
+    );
+
+    // A failed change says so and shows what's in effect.
+    std::fs::write(dir.join("appearance-fails"), "Couldn't save the setting.").unwrap();
+    p.maximize.set_active(false);
+    spin();
+    assert!(p.status.is_visible());
+    assert_eq!(p.status.label(), "Couldn't save the setting.");
+    assert!(p.maximize.is_active());
+    assert_eq!(
+        ap_keys(&dir).button_layout,
+        "appmenu:minimize,maximize,close"
+    );
+
+    // Noctalia not running: the rows say so and its buttons are off.
+    std::fs::remove_file(dir.join("appearance-noctalia.json")).unwrap();
+    crate::appearance_page::refresh(&p);
+    assert_eq!(
+        p.mode.subtitle().unwrap_or_default(),
+        "Noctalia isn't running"
+    );
+    assert!(!p.change_style.is_sensitive() && !p.change_wallpaper.is_sensitive());
+    assert_vanilla(&ui, "appearance");
+}
