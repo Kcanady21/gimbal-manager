@@ -44,6 +44,10 @@
           # languages, formats and their preview, and tzdata's zone tables.
           gappsWrapperArgs+=(--set-default GIMBAL_I18N "${pkgs.glibc}/share/i18n")
           gappsWrapperArgs+=(--set-default GIMBAL_ZONEINFO "${pkgs.tzdata}/share/zoneinfo")
+          # Settings → Printers (M13): CUPS's own tools (ipptool, lpoptions,
+          # lp, cancel, ippfind) and its test page.
+          gappsWrapperArgs+=(--suffix PATH : "${lib.makeBinPath [ pkgs.cups ]}")
+          gappsWrapperArgs+=(--set-default GIMBAL_CUPS_TESTPRINT "${pkgs.libcupsfilters}/share/cups/data/testprint")
         '';
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \

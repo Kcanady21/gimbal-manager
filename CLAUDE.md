@@ -31,7 +31,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     users.json, usernames, password strength, fingerprints and passwd in words, M11;
                     computer = computer.json, the name's rules, the clock in words; locales = glibc's
                     locale sources: the list, names, formats and the preview; zones = tzdata's
-                    zone.tab searched, offsets in words, M12).
+                    zone.tab searched, offsets in words, M12; printers = CUPS's answers
+                    (ipptool CSV, lpoptions) in words: states, reasons, ink, jobs, choices,
+                    addresses and queue names, M13).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -57,7 +59,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     tailscale.rs: the `tailscale` command as its operator (M10); users.rs: the
                     accounts, your picture (AccountsService), your password (`passwd` in a pty
                     through `script`), fingerprints (fprintd) (M11); timedate.rs: timedated's zone and
-                    clock, automatic-timezoned's state, logging out, Noctalia's clock settings (M12)
+                    clock, automatic-timezoned's state, restarting, Noctalia's clock settings (M12);
+                    printers.rs: CUPS read with ipptool, lpoptions, lp, cancel, ippfind, and
+                    cups-pk-helper over D-Bus for adding, removing, pausing (M13)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -94,6 +98,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     users_page.rs (Settings → Users, M11; `--users`: you, fingerprints, other
                     people), time_page.rs (Settings → Time & language, M12; `--time`: the zone,
                     automatic or picked, language and formats with a preview, the name),
+                    printers_page.rs (Settings → Printers, M13; `--printers`: printers, a
+                    printer's dialog, adding one),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

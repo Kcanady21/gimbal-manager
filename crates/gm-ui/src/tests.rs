@@ -7211,3 +7211,297 @@ fn this_computers_name() {
     assert_eq!(page.status.label(), "The name can't be empty.");
     assert!(ui.apps.last_outcome.borrow().is_none(), "no job");
 }
+
+// M13: Settings → Printers.
+
+fn pr_window(name: &str) -> (Rc<Ui>, PathBuf) {
+    use gm_core::printers::{Job, Marker, Printer, PrintersState};
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    let canon = Printer {
+        name: "Canon_G3070_series".into(),
+        info: "Canon G3070 series".into(),
+        make_model: "Canon G3070 series, driverless, cups-filters 2.0.1".into(),
+        state: "idle".into(),
+        device_uri: "implicitclass://Canon_G3070_series/".into(),
+        markers: vec![
+            Marker {
+                name: "Black".into(),
+                level: 80,
+                color: "#000000".into(),
+            },
+            Marker {
+                name: "Cyan".into(),
+                level: -3,
+                color: "#00FFFF".into(),
+            },
+        ],
+        sides: vec!["one-sided".into()],
+        media: vec!["na_letter_8.5x11in".into(), "iso_a4_210x297mm".into()],
+        color_modes: vec!["color".into(), "monochrome".into()],
+        qualities: vec!["draft".into(), "normal".into(), "high".into()],
+        media_default: "na_letter_8.5x11in".into(),
+        ..Printer::default()
+    };
+    let test = Printer {
+        name: "Gimbal_Test".into(),
+        info: "Gimbal Test Printer".into(),
+        state: "idle".into(),
+        reasons: vec!["media-empty-error".into()],
+        device_uri: "ipp://localhost:8631/ipp/print".into(),
+        sides: vec![
+            "one-sided".into(),
+            "two-sided-long-edge".into(),
+            "two-sided-short-edge".into(),
+        ],
+        media: vec!["na_letter_8.5x11in".into(), "iso_a4_210x297mm".into()],
+        media_default: "na_letter_8.5x11in".into(),
+        ..Printer::default()
+    };
+    let state = PrintersState {
+        printers: vec![canon, test],
+        jobs: vec![Job {
+            id: 7,
+            name: String::new(),
+            user: "bea".into(),
+            state: "pending".into(),
+            printer: "Gimbal_Test".into(),
+            pages_done: 0,
+        }],
+        default: None,
+    };
+    std::fs::write(
+        dir.join("printers-state.json"),
+        serde_json::to_string(&state).unwrap(),
+    )
+    .unwrap();
+    window::show_printers(&ui);
+    spin();
+    crate::printers_page::refresh(&ui.printers);
+    (ui, dir)
+}
+
+fn pr_calls(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("printers-calls")).unwrap_or_default()
+}
+
+fn pr_state(dir: &std::path::Path) -> gm_core::printers::PrintersState {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("printers-state.json")).unwrap())
+        .unwrap()
+}
+
+#[gtk::test]
+fn printers_listed_with_their_states_default_ink_and_jobs() {
+    let (ui, dir) = pr_window("pr-list");
+    let page = ui.printers.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.printers_row.clone()));
+    let rows: Vec<(String, String)> = page
+        .rows
+        .borrow()
+        .iter()
+        .map(|(_, r)| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("Canon G3070 series".to_string(), "Ready".to_string()),
+            (
+                "Gimbal Test Printer".to_string(),
+                "Out of paper · 1 document waiting".to_string()
+            ),
+        ]
+    );
+    assert!(!page.empty.is_visible());
+    // The Canon: ink, made the default.
+    crate::printers_page::show_printer(&page, "Canon_G3070_series");
+    let d = page.dialog.borrow().clone().unwrap();
+    assert_eq!(d.ink_rows.borrow().len(), 2);
+    assert_eq!(
+        d.ink_rows.borrow()[1].subtitle().as_deref(),
+        Some("Some left")
+    );
+    assert!(d.default_row.is_visible());
+    assert!(!d.jobs.is_visible(), "no jobs");
+    crate::printers_page::set_default(&page, &d);
+    assert_eq!(
+        pr_state(&dir).default.as_deref(),
+        Some("Canon_G3070_series")
+    );
+    assert!(!d.default_row.is_visible());
+    assert!(d.default_note.is_visible());
+    assert!(
+        page.rows.borrow()[0]
+            .1
+            .subtitle()
+            .unwrap_or_default()
+            .ends_with("· Default")
+    );
+    // A test page: your own job, cancelled without a password (PR4).
+    crate::printers_page::test_page(&page, &d);
+    assert_eq!(d.message.label(), "The test page is on its way.");
+    assert_eq!(d.job_rows.borrow().len(), 1);
+    let job = pr_state(&dir)
+        .jobs
+        .into_iter()
+        .find(|j| j.user == "kyle")
+        .unwrap();
+    assert_eq!(job.name, "Test page");
+    crate::printers_page::cancel(&page, &d, &job);
+    assert!(d.job_rows.borrow().is_empty());
+    assert!(pr_calls(&dir).contains(&format!("cancel {}", job.id)));
+    d.dialog.close();
+    // Someone else's job: through cups-pk-helper; refused without the
+    // password.
+    crate::printers_page::show_printer(&page, "Gimbal_Test");
+    let d = page.dialog.borrow().clone().unwrap();
+    let rows = d.job_rows.borrow().clone();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1.title(), "Someone else's document");
+    assert_eq!(rows[0].1.subtitle().as_deref(), Some("Waiting · bea"));
+    std::fs::write(
+        dir.join("printers-fails"),
+        "Nothing was changed: an administrator's password wasn't given.",
+    )
+    .unwrap();
+    let theirs = pr_state(&dir).jobs[0].clone();
+    crate::printers_page::cancel(&page, &d, &theirs);
+    assert_eq!(
+        d.message.label(),
+        "Nothing was changed: an administrator's password wasn't given."
+    );
+    assert_eq!(pr_state(&dir).jobs.len(), 1);
+    std::fs::remove_file(dir.join("printers-fails")).unwrap();
+    crate::printers_page::cancel(&page, &d, &theirs);
+    assert!(pr_state(&dir).jobs.is_empty());
+    assert!(pr_calls(&dir).contains("cancel-any 7"));
+}
+
+#[gtk::test]
+fn a_printers_choices_pause_and_remove() {
+    let (ui, dir) = pr_window("pr-dialog");
+    let page = ui.printers.clone();
+    crate::printers_page::show_printer(&page, "Gimbal_Test");
+    let d = page.dialog.borrow().clone().unwrap();
+    // What the printer can do: two-sided yes; one color mode and no
+    // qualities, so those lists are hidden.
+    assert!(d.media.is_visible());
+    assert!(d.sides.is_visible());
+    assert!(!d.color.is_visible());
+    assert!(!d.quality.is_visible());
+    // Paper size and sides: this person's own (PR3).
+    d.media.set_selected(1);
+    d.sides.set_selected(1);
+    let calls = pr_calls(&dir);
+    assert!(
+        calls.contains("options Gimbal_Test -o media=iso_a4_210x297mm"),
+        "{calls}"
+    );
+    assert!(calls.contains("-o sides=two-sided-long-edge"), "{calls}");
+    let saved: std::collections::HashMap<String, std::collections::HashMap<String, String>> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("lpoptions.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["Gimbal_Test"]["media"], "iso_a4_210x297mm");
+    // Read back when the dialog opens again.
+    d.dialog.close();
+    crate::printers_page::show_printer(&page, "Gimbal_Test");
+    let d = page.dialog.borrow().clone().unwrap();
+    assert_eq!(d.media.selected(), 1);
+    assert_eq!(d.sides.selected(), 1);
+    // Pause and resume.
+    assert_eq!(d.pause.title(), "Pause");
+    crate::printers_page::toggle_pause(&page, &d);
+    assert_eq!(d.pause.title(), "Resume");
+    assert!(
+        page.rows.borrow()[1]
+            .1
+            .subtitle()
+            .unwrap_or_default()
+            .starts_with("Out of paper"),
+        "a reason still says more than Paused"
+    );
+    crate::printers_page::toggle_pause(&page, &d);
+    assert!(pr_calls(&dir).contains("pause Gimbal_Test\nresume Gimbal_Test"));
+    // Remove: the dialog closes and the row goes.
+    crate::printers_page::remove(&page, &d);
+    assert!(page.dialog.borrow().is_none());
+    assert_eq!(page.rows.borrow().len(), 1);
+    assert!(pr_calls(&dir).contains("remove Gimbal_Test"));
+}
+
+#[gtk::test]
+fn adding_printers_found_and_by_address() {
+    let (ui, dir) = pr_window("pr-add");
+    let page = ui.printers.clone();
+    std::fs::write(
+        dir.join("found.json"),
+        serde_json::to_string(&vec![
+            ("Canon G3070 series", "ipps://canon.local:443/ipp/print"),
+            ("Office Laser", "ipp://office.local:631/ipp/print"),
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+    let mut probes = std::collections::HashMap::new();
+    probes.insert("ipp://192.168.1.50/ipp/print", ("Old Printer 2000", false));
+    probes.insert("ipp://192.168.1.60/ipp/print", ("Brother HL-L2350DW", true));
+    std::fs::write(
+        dir.join("probe.json"),
+        serde_json::to_string(&probes).unwrap(),
+    )
+    .unwrap();
+    page.add.emit_by_name::<()>("activated", &[]);
+    let ad = page.add_dialog.borrow().clone().unwrap();
+    // The Canon is added already: only the other one.
+    let found: Vec<String> = ad
+        .found_rows
+        .borrow()
+        .iter()
+        .map(|(n, ..)| n.clone())
+        .collect();
+    assert_eq!(found, vec!["Office Laser"]);
+    // By address: words for each kind of failure.
+    ad.address.set_text("not an address!");
+    crate::printers_page::add_by_address(&page, &ad);
+    assert_eq!(ad.message.label(), "That address doesn't look right.");
+    ad.address.set_text("192.168.1.99");
+    crate::printers_page::add_by_address(&page, &ad);
+    assert_eq!(ad.message.label(), "Nothing answered at that address.");
+    ad.address.set_text("192.168.1.50");
+    crate::printers_page::add_by_address(&page, &ad);
+    assert_eq!(
+        ad.message.label(),
+        "This printer needs a driver that Gimbal doesn't include."
+    );
+    // Refused without the password, then added.
+    std::fs::write(
+        dir.join("printers-fails"),
+        "Nothing was changed: an administrator's password wasn't given.",
+    )
+    .unwrap();
+    ad.address.set_text("192.168.1.60");
+    crate::printers_page::add_by_address(&page, &ad);
+    assert_eq!(
+        ad.message.label(),
+        "Nothing was changed: an administrator's password wasn't given."
+    );
+    std::fs::remove_file(dir.join("printers-fails")).unwrap();
+    crate::printers_page::add_by_address(&page, &ad);
+    assert!(page.add_dialog.borrow().is_none(), "the dialog closes");
+    assert!(
+        pr_calls(&dir).contains("add Brother_Hl_L2350dw ipp://192.168.1.60/ipp/print"),
+        "{}",
+        pr_calls(&dir)
+    );
+    assert_eq!(page.rows.borrow().len(), 3);
+    // From the found list.
+    page.add.emit_by_name::<()>("activated", &[]);
+    let ad = page.add_dialog.borrow().clone().unwrap();
+    let row = ad.found_rows.borrow()[0].2.clone();
+    row.emit_by_name::<()>("activated", &[]);
+    assert!(pr_calls(&dir).contains("add Office_Laser ipp://office.local:631/ipp/print"));
+    assert_eq!(page.rows.borrow().len(), 4);
+}

@@ -15,6 +15,7 @@ pub mod flatpak;
 pub mod keyboard;
 pub mod pointer;
 pub mod power;
+pub mod printers;
 pub mod sandbox;
 pub mod screenshots;
 pub mod sound;

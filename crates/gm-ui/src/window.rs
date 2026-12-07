@@ -18,6 +18,7 @@ use crate::keyboard_page::{self, KeyboardPage};
 use crate::network_page::{self, NetworkPage};
 use crate::pointer_page::{self, PointerPage};
 use crate::power_page::{self, PowerPage};
+use crate::printers_page::{self, PrintersPage};
 use crate::sound_page::{self, SoundPage};
 use crate::time_page::{self, TimePage};
 use crate::users_page::{self, UsersPage};
@@ -52,6 +53,8 @@ pub struct Ui {
     pub sound_row: gtk::ListBoxRow,
     pub bluetooth: Rc<BluetoothPage>,
     pub bluetooth_row: gtk::ListBoxRow,
+    pub printers: Rc<PrintersPage>,
+    pub printers_row: gtk::ListBoxRow,
     pub keyboard: Rc<KeyboardPage>,
     pub keyboard_row: gtk::ListBoxRow,
     pub mouse: Rc<PointerPage>,
@@ -83,6 +86,12 @@ pub fn show_keyboard(ui: &Ui) {
 pub fn show_mouse(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.mouse_row));
+}
+
+/// Settings → Printers (`gimbal-manager --printers`, M13).
+pub fn show_printers(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.printers_row));
 }
 
 /// Settings → Users (`gimbal-manager --users`, M11).
@@ -184,6 +193,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let network = network_page::build(&apps.source);
     let users = users_page::build(apps.clone());
     let time = time_page::build(apps.clone());
+    let printers = printers_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -221,6 +231,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&sound_row);
     let bluetooth_row = sidebar_row("bluetooth-symbolic", "Bluetooth");
     pages.append(&bluetooth_row);
+    let printers_row = sidebar_row("printer-symbolic", "Printers");
+    pages.append(&printers_row);
     let keyboard_row = sidebar_row("input-keyboard-symbolic", "Keyboard");
     pages.append(&keyboard_row);
     let mouse_row = sidebar_row("input-mouse-symbolic", "Mouse & touchpad");
@@ -276,6 +288,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("sound")
         .child(&sound.root)
         .build();
+    let printers_content = adw::NavigationPage::builder()
+        .title("Printers")
+        .tag("printers")
+        .child(&printers.root)
+        .build();
     let bluetooth_content = adw::NavigationPage::builder()
         .title("Bluetooth")
         .tag("bluetooth")
@@ -329,6 +346,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let dr_row = drives_row.clone();
         let so_row = sound_row.clone();
         let bt_row = bluetooth_row.clone();
+        let pr_row = printers_row.clone();
         let kb_row = keyboard_row.clone();
         let m_row = mouse_row.clone();
         let pw_row = power_row.clone();
@@ -344,6 +362,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &sound_content
             } else if row == Some(&bt_row) {
                 &bluetooth_content
+            } else if row == Some(&pr_row) {
+                &printers_content
             } else if row == Some(&kb_row) {
                 &keyboard_content
             } else if row == Some(&m_row) {
@@ -438,6 +458,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         sound_row,
         bluetooth,
         bluetooth_row,
+        printers,
+        printers_row,
         keyboard,
         keyboard_row,
         mouse,
