@@ -63,6 +63,8 @@ pub struct AppearancePage {
     wallpaper_shown: RefCell<String>,
     filling: Cell<bool>,
     watching: Cell<bool>,
+    /// Settings → Appearance → Windows (M22).
+    pub windows: Rc<crate::windows_group::WindowsGroup>,
 }
 
 fn group(title: &str, description: Option<&str>) -> adw::PreferencesGroup {
@@ -193,6 +195,11 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<AppearancePage> {
     let status_group = adw::PreferencesGroup::new();
     status_group.add(&status);
 
+    let windows_path = match &fake {
+        Some(dir) => dir.join("mango").join(ap::FILE_NAME),
+        None => sa::mango_path(),
+    };
+    let windows = crate::windows_group::build(fake.clone(), windows_path, status.clone());
     let page = adw::PreferencesPage::new();
     for g in [
         &status_group,
@@ -201,6 +208,7 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<AppearancePage> {
         &own_group,
         &pointer_group,
         &buttons,
+        &windows.group,
     ] {
         page.add(g);
     }
@@ -229,6 +237,7 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<AppearancePage> {
         wallpaper_shown: RefCell::default(),
         filling: Cell::new(false),
         watching: Cell::new(false),
+        windows,
     });
     let p = ap.clone();
     ap.change_style
@@ -404,6 +413,7 @@ pub fn refresh(page: &Rc<AppearancePage>) {
     refresh_pointers(page);
     refresh_own_fonts(page);
     refresh_style(page);
+    crate::windows_group::refresh(&page.windows);
 }
 
 fn font_key<'a>(k: &'a Keys, id: &str) -> &'a str {

@@ -167,7 +167,7 @@ fn finish_slider(s: gtk::Scale, name: &str) -> gtk::Scale {
 /// The wheel over a slider that hasn't been clicked or tabbed to scrolls
 /// the page instead (seen in the build VM: scrolling down this page moved
 /// a mouse's speed under the pointer).
-fn wheel_scrolls_the_page(s: &gtk::Scale) {
+pub(crate) fn wheel_scrolls_the_page(s: &gtk::Scale) {
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
     let scale = s.clone();

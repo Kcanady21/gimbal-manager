@@ -173,6 +173,8 @@ impl Buttons {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MangoFile {
     pub cursor_theme: Option<String>,
+    /// Settings → Appearance → Windows (M22).
+    pub windows: Windows,
     /// Lines the page doesn't write, kept as they are.
     pub other: Vec<String>,
 }
@@ -180,6 +182,8 @@ pub struct MangoFile {
 impl MangoFile {
     pub fn parse(text: &str) -> MangoFile {
         let mut f = MangoFile::default();
+        let mut window_values: Vec<(String, String)> = Vec::new();
+        let mut marker: Option<String> = None;
         for line in text.lines() {
             let t = line.trim();
             if t.is_empty()
@@ -188,14 +192,25 @@ impl MangoFile {
             {
                 continue;
             }
+            if let Some(rest) = t.strip_prefix(WINDOWS_MARKER) {
+                marker = Some(rest.trim().to_string());
+                continue;
+            }
             match t.split_once('=') {
                 Some((k, v)) if k.trim() == "cursor_theme" => {
                     let v = v.trim();
                     f.cursor_theme = (!v.is_empty()).then(|| v.to_string());
                 }
+                Some((k, v))
+                    if WINDOW_KEYS.contains(&k.trim())
+                        && (k.trim() != "tag_rule" || v.contains("id:*")) =>
+                {
+                    window_values.push((k.trim().to_string(), v.trim().to_string()));
+                }
                 _ => f.other.push(line.to_string()),
             }
         }
+        f.windows = Windows::from_values(&window_values, marker.as_deref());
         f
     }
 
@@ -210,14 +225,417 @@ impl MangoFile {
         if let Some(t) = &self.cursor_theme {
             out.push_str(&format!("cursor_theme={t}\n"));
         }
+        out.push_str(&self.windows.lines());
         out
     }
 
     /// Nothing of the page's left: the file can go.
     pub fn is_empty(&self) -> bool {
-        self.cursor_theme.is_none() && self.other.is_empty()
+        self.cursor_theme.is_none() && self.other.is_empty() && self.windows == Windows::default()
     }
 }
+
+/// The outer gaps: one value, top-and-bottom plus left-and-right, or each
+/// side (M22 WG4; each side needs Mango's `gap_outer_top|bottom|left|right`,
+/// A2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OuterMode {
+    Same,
+    Pairs,
+    Sides,
+}
+
+impl OuterMode {
+    fn word(self) -> &'static str {
+        match self {
+            OuterMode::Same => "same",
+            OuterMode::Pairs => "pairs",
+            OuterMode::Sides => "sides",
+        }
+    }
+}
+
+/// Gimbal Manager's own line in the file: how the gaps were chosen (the
+/// values alone can't tell "same" from two equal pairs).
+pub const WINDOWS_MARKER: &str = "# Gimbal Manager windows:";
+
+/// The keys the Windows group writes.
+const WINDOW_KEYS: [&str; 15] = [
+    "border_px",
+    "border_radius",
+    "smart_gaps",
+    "no_border_when_single",
+    "gap_inner_horizontal",
+    "gap_inner_vertical",
+    "gap_outer_horizontal",
+    "gap_outer_vertical",
+    "gap_outer_top",
+    "gap_outer_bottom",
+    "gap_outer_left",
+    "gap_outer_right",
+    "blur_optimized",
+    "blur",
+    "tag_rule",
+];
+
+/// Ranges (WG3, WG4), logical pixels.
+pub const BORDER_MAX: u32 = 20;
+pub const RADIUS_MAX: u32 = 24;
+pub const GAP_MAX: u32 = 100;
+
+/// Settings → Appearance → Windows (M22). The default is Gimbal's config
+/// (`desktop/mango/config.conf`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Windows {
+    pub border: u32,
+    pub radius: u32,
+    /// No border or gaps with one window (`no_border_when_single`,
+    /// `smart_gaps`).
+    pub single_plain: bool,
+    /// Between windows: across and down separately.
+    pub inner_separate: bool,
+    pub inner_h: u32,
+    pub inner_v: u32,
+    pub outer_mode: OuterMode,
+    pub top: u32,
+    pub bottom: u32,
+    pub left: u32,
+    pub right: u32,
+    /// Show what's behind see-through windows (`blur_optimized=0`).
+    pub see_behind: bool,
+    /// Blur it (`blur=0` when off: clear glass).
+    pub blur: bool,
+    /// The default layout's Mango name.
+    pub layout: String,
+}
+
+impl Default for Windows {
+    fn default() -> Windows {
+        Windows {
+            border: 5,
+            radius: 10,
+            single_plain: false,
+            inner_separate: false,
+            inner_h: 5,
+            inner_v: 5,
+            outer_mode: OuterMode::Pairs,
+            top: 2,
+            bottom: 2,
+            left: 10,
+            right: 10,
+            see_behind: false,
+            blur: true,
+            layout: GIMBAL_LAYOUT.into(),
+        }
+    }
+}
+
+/// Gimbal's layout (`tag_rule=…,layout_name:dwindle` in its config).
+pub const GIMBAL_LAYOUT: &str = "dwindle";
+
+impl Windows {
+    fn from_values(values: &[(String, String)], marker: Option<&str>) -> Windows {
+        let mut w = Windows::default();
+        let num = |k: &str| -> Option<i64> {
+            values
+                .iter()
+                .rev()
+                .find(|(key, _)| key == k)
+                .and_then(|(_, v)| v.parse::<i64>().ok())
+        };
+        let clamp = |v: i64, max: u32| v.clamp(0, i64::from(max)) as u32;
+        if let Some(v) = num("border_px") {
+            w.border = clamp(v, BORDER_MAX);
+        }
+        if let Some(v) = num("border_radius") {
+            w.radius = clamp(v, RADIUS_MAX);
+        }
+        w.single_plain = num("no_border_when_single") == Some(1) && num("smart_gaps") == Some(1);
+        if let Some(v) = num("gap_inner_horizontal") {
+            w.inner_h = clamp(v, GAP_MAX);
+        }
+        if let Some(v) = num("gap_inner_vertical") {
+            w.inner_v = clamp(v, GAP_MAX);
+        }
+        let h = num("gap_outer_horizontal")
+            .map(|v| clamp(v, GAP_MAX))
+            .unwrap_or(10);
+        let v = num("gap_outer_vertical")
+            .map(|x| clamp(x, GAP_MAX))
+            .unwrap_or(2);
+        let side = |k: &str, pair: u32| {
+            num(k)
+                .filter(|x| *x >= 0)
+                .map(|x| clamp(x, GAP_MAX))
+                .unwrap_or(pair)
+        };
+        let sides_set = [
+            "gap_outer_top",
+            "gap_outer_bottom",
+            "gap_outer_left",
+            "gap_outer_right",
+        ]
+        .iter()
+        .any(|k| num(k).is_some_and(|x| x >= 0));
+        w.top = side("gap_outer_top", v);
+        w.bottom = side("gap_outer_bottom", v);
+        w.left = side("gap_outer_left", h);
+        w.right = side("gap_outer_right", h);
+        let words: Vec<&str> = marker
+            .map(|m| m.split_whitespace().collect())
+            .unwrap_or_default();
+        let said = |k: &str| {
+            words
+                .iter()
+                .find_map(|w| w.strip_prefix(&format!("{k}=")[..]))
+        };
+        w.outer_mode = match said("outer") {
+            Some("same") => OuterMode::Same,
+            Some("pairs") => OuterMode::Pairs,
+            Some("sides") => OuterMode::Sides,
+            _ if sides_set => OuterMode::Sides,
+            _ if h == v => OuterMode::Same,
+            _ => OuterMode::Pairs,
+        };
+        w.inner_separate = match said("inner") {
+            Some("separate") => true,
+            Some("same") => false,
+            _ => w.inner_h != w.inner_v,
+        };
+        w.see_behind = num("blur_optimized") == Some(0);
+        w.blur = num("blur") != Some(0);
+        if let Some((_, rule)) = values.iter().rev().find(|(k, _)| k == "tag_rule") {
+            let parts: Vec<&str> = rule.split(',').map(str::trim).collect();
+            if parts.contains(&"id:*")
+                && let Some(name) = parts.iter().find_map(|p| p.strip_prefix("layout_name:"))
+                && LAYOUTS.iter().any(|l| l.name == name)
+            {
+                w.layout = name.to_string();
+            }
+        }
+        w
+    }
+
+    /// The outer gaps as Mango's pair (horizontal, vertical) and, for each
+    /// side, the four values.
+    fn outer_keys(&self) -> (u32, u32, Option<[u32; 4]>) {
+        match self.outer_mode {
+            OuterMode::Same => (self.top, self.top, None),
+            OuterMode::Pairs => (self.left, self.top, None),
+            OuterMode::Sides => (10, 2, Some([self.top, self.bottom, self.left, self.right])),
+        }
+    }
+
+    /// The file's lines: only what differs from Gimbal's config, and the
+    /// marker when anything does.
+    pub fn lines(&self) -> String {
+        let d = Windows::default();
+        if *self == d {
+            return String::new();
+        }
+        let mut out = format!(
+            "{WINDOWS_MARKER} outer={} inner={}\n",
+            self.outer_mode.word(),
+            if self.inner_separate {
+                "separate"
+            } else {
+                "same"
+            }
+        );
+        let mut put = |k: &str, v: String| out.push_str(&format!("{k}={v}\n"));
+        if self.border != d.border {
+            put("border_px", self.border.to_string());
+        }
+        if self.radius != d.radius {
+            put("border_radius", self.radius.to_string());
+        }
+        if self.single_plain {
+            put("smart_gaps", "1".into());
+            put("no_border_when_single", "1".into());
+        }
+        let (ih, iv) = if self.inner_separate {
+            (self.inner_h, self.inner_v)
+        } else {
+            (self.inner_h, self.inner_h)
+        };
+        if ih != d.inner_h {
+            put("gap_inner_horizontal", ih.to_string());
+        }
+        if iv != d.inner_v {
+            put("gap_inner_vertical", iv.to_string());
+        }
+        let (h, v, sides) = self.outer_keys();
+        if h != 10 {
+            put("gap_outer_horizontal", h.to_string());
+        }
+        if v != 2 {
+            put("gap_outer_vertical", v.to_string());
+        }
+        if let Some([t, b, l, r]) = sides {
+            put("gap_outer_top", t.to_string());
+            put("gap_outer_bottom", b.to_string());
+            put("gap_outer_left", l.to_string());
+            put("gap_outer_right", r.to_string());
+        }
+        if self.see_behind {
+            put("blur_optimized", "0".into());
+            if !self.blur {
+                put("blur", "0".into());
+            }
+        }
+        if self.layout != d.layout {
+            put("tag_rule", format!("id:*,layout_name:{}", self.layout));
+        }
+        out
+    }
+
+    /// Changes how the outer gaps are chosen, keeping the first value (top,
+    /// or left) when going to fewer.
+    pub fn set_outer_mode(&mut self, mode: OuterMode) {
+        match mode {
+            OuterMode::Same => {
+                self.bottom = self.top;
+                self.left = self.top;
+                self.right = self.top;
+            }
+            OuterMode::Pairs => {
+                self.bottom = self.top;
+                self.right = self.left;
+            }
+            OuterMode::Sides => {}
+        }
+        self.outer_mode = mode;
+    }
+
+    /// Changes whether the gaps between windows are set across and down
+    /// separately.
+    pub fn set_inner_separate(&mut self, separate: bool) {
+        if !separate {
+            self.inner_v = self.inner_h;
+        }
+        self.inner_separate = separate;
+    }
+
+    /// Whether the window look is Gimbal's (cursor aside).
+    pub fn is_gimbal(&self) -> bool {
+        *self == Windows::default()
+    }
+}
+
+/// One of Mango's layouts, in words.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub words: &'static str,
+    /// Shown behind "More layouts".
+    pub more: bool,
+}
+
+/// Mango's layouts (`src/layout/arrange.c`), the main ones first.
+pub const LAYOUTS: [Layout; 15] = [
+    Layout {
+        name: "dwindle",
+        title: "Dwindle",
+        words: "Each new window splits the space of the last one.",
+        more: false,
+    },
+    Layout {
+        name: "traditional",
+        title: "Traditional",
+        words: "Windows float where you put them; drag one to an edge to snap it.",
+        more: false,
+    },
+    Layout {
+        name: "tile",
+        title: "Tile",
+        words: "One big window on the left, the rest stacked on the right.",
+        more: false,
+    },
+    Layout {
+        name: "right_tile",
+        title: "Right tile",
+        words: "One big window on the right, the rest stacked on the left.",
+        more: false,
+    },
+    Layout {
+        name: "center_tile",
+        title: "Center tile",
+        words: "One big window in the middle, the rest on both sides.",
+        more: false,
+    },
+    Layout {
+        name: "scroller",
+        title: "Scroller",
+        words: "Windows side by side in a strip you scroll through.",
+        more: false,
+    },
+    Layout {
+        name: "grid",
+        title: "Grid",
+        words: "Windows in an even grid.",
+        more: false,
+    },
+    Layout {
+        name: "fair",
+        title: "Fair",
+        words: "Every window gets an equal share of the screen.",
+        more: false,
+    },
+    Layout {
+        name: "monocle",
+        title: "Monocle",
+        words: "One window at a time, filling the screen.",
+        more: false,
+    },
+    Layout {
+        name: "deck",
+        title: "Deck",
+        words: "One big window, the others stacked like cards beside it.",
+        more: false,
+    },
+    Layout {
+        name: "vertical_tile",
+        title: "Vertical tile",
+        words: "One big window on top, the rest side by side below.",
+        more: true,
+    },
+    Layout {
+        name: "vertical_scroller",
+        title: "Vertical scroller",
+        words: "Windows one above another in a strip you scroll through.",
+        more: true,
+    },
+    Layout {
+        name: "vertical_grid",
+        title: "Vertical grid",
+        words: "Windows in an even grid, filled top to bottom.",
+        more: true,
+    },
+    Layout {
+        name: "vertical_fair",
+        title: "Vertical fair",
+        words: "Every window gets an equal share, stacked top to bottom.",
+        more: true,
+    },
+    Layout {
+        name: "vertical_deck",
+        title: "Vertical deck",
+        words: "One big window on top, the others stacked like cards below.",
+        more: true,
+    },
+];
+
+/// A layout by its Mango name.
+pub fn layout(name: &str) -> Option<&'static Layout> {
+    LAYOUTS.iter().find(|l| l.name == name)
+}
+
+/// The notes in the Windows group.
+pub const TOP_GAP_NOTE: &str = "The top gap is measured from below the bar.";
+pub const SEE_BEHIND_NOTE: &str = "Uses more graphics power.";
+pub const LAYOUT_NOTE: &str =
+    "Every workspace switches to it now. You can still change one workspace from the bar.";
 
 /// `~/.config/environment.d/gimbal-pointer.conf` for X11 apps (next login).
 pub fn env_text(theme: &str) -> String {
@@ -453,12 +871,121 @@ mod tests {
     }
 
     #[test]
+    fn windows_both_ways() {
+        // Gimbal's look writes nothing.
+        let f = MangoFile::parse("");
+        assert!(f.windows.is_gimbal() && f.is_empty());
+        assert_eq!(f.windows.outer_mode, OuterMode::Pairs);
+        assert_eq!((f.windows.top, f.windows.left), (2, 10));
+        // Each side on its own, with see-through clear and a layout.
+        let mut w = Windows::default();
+        w.set_outer_mode(OuterMode::Sides);
+        w.top = 40;
+        w.bottom = 0;
+        w.right = 80;
+        w.border = 0;
+        w.see_behind = true;
+        w.blur = false;
+        w.layout = "traditional".into();
+        let f = MangoFile {
+            windows: w.clone(),
+            other: vec!["foo=1".into()],
+            cursor_theme: Some("X".into()),
+        };
+        let t = f.to_text();
+        for line in [
+            "# Gimbal Manager windows: outer=sides inner=same",
+            "border_px=0",
+            "gap_outer_top=40",
+            "gap_outer_bottom=0",
+            "gap_outer_left=10",
+            "gap_outer_right=80",
+            "blur_optimized=0",
+            "blur=0",
+            "tag_rule=id:*,layout_name:traditional",
+            "foo=1",
+            "cursor_theme=X",
+        ] {
+            assert!(t.lines().any(|l| l == line), "{line} in {t}");
+        }
+        assert!(!t.contains("border_radius") && !t.contains("gap_outer_horizontal"));
+        let back = MangoFile::parse(&t);
+        assert_eq!(back.windows, w);
+        assert_eq!(back.other, vec!["foo=1"]);
+        // The same on every side, from the top value.
+        let mut w = Windows {
+            top: 30,
+            ..Default::default()
+        };
+        w.set_outer_mode(OuterMode::Same);
+        assert_eq!((w.bottom, w.left, w.right), (30, 30, 30));
+        let t = w.lines();
+        assert!(t.contains("gap_outer_horizontal=30") && t.contains("gap_outer_vertical=30"));
+        assert_eq!(MangoFile::parse(&t).windows.outer_mode, OuterMode::Same);
+        // Two equal pairs stay pairs (the marker says so).
+        let w = Windows {
+            top: 10,
+            bottom: 10,
+            ..Default::default()
+        };
+        let t = w.lines();
+        assert!(t.contains("outer=pairs"));
+        assert_eq!(MangoFile::parse(&t).windows.outer_mode, OuterMode::Pairs);
+        // Pairs from Sides keep top and left.
+        let mut w = Windows::default();
+        w.set_outer_mode(OuterMode::Sides);
+        w.top = 7;
+        w.bottom = 9;
+        w.left = 3;
+        w.right = 4;
+        w.set_outer_mode(OuterMode::Pairs);
+        assert_eq!((w.top, w.bottom, w.left, w.right), (7, 7, 3, 3));
+        // Gaps between windows, across and down.
+        let mut w = Windows::default();
+        w.set_inner_separate(true);
+        w.inner_h = 20;
+        w.inner_v = 5;
+        let t = w.lines();
+        assert!(t.contains("gap_inner_horizontal=20") && !t.contains("gap_inner_vertical"));
+        let back = MangoFile::parse(&t).windows;
+        assert!(back.inner_separate && back.inner_h == 20 && back.inner_v == 5);
+        let mut w = back;
+        w.set_inner_separate(false);
+        assert_eq!(w.inner_v, 20);
+        // One window plain, and Gimbal's values written back out.
+        let w = Windows {
+            single_plain: true,
+            ..Default::default()
+        };
+        let t = w.lines();
+        assert!(t.contains("smart_gaps=1") && t.contains("no_border_when_single=1"));
+        assert!(MangoFile::parse(&t).windows.single_plain);
+        // Hand-written files without the marker; ranges; unknown layouts.
+        let f = MangoFile::parse(
+            "gap_outer_horizontal=15\ngap_outer_vertical=15\nborder_px=99\ntag_rule=id:*,layout_name:nope\n",
+        );
+        assert_eq!(f.windows.outer_mode, OuterMode::Same);
+        assert_eq!(f.windows.border, BORDER_MAX);
+        assert_eq!(f.windows.layout, "dwindle");
+        let f = MangoFile::parse("gap_outer_top=30\n");
+        assert_eq!(f.windows.outer_mode, OuterMode::Sides);
+        assert_eq!((f.windows.top, f.windows.bottom), (30, 2));
+        // A tag rule for one workspace is someone else's: kept as is.
+        let f = MangoFile::parse("tag_rule=id:3,layout_name:grid\n");
+        assert_eq!(f.windows.layout, "dwindle");
+        assert!(f.to_text().contains("tag_rule=id:3,layout_name:grid"));
+        assert!(LAYOUTS.iter().all(|l| layout(l.name).is_some()));
+        assert_eq!(LAYOUTS.iter().filter(|l| !l.more).count(), 10);
+    }
+
+    #[test]
     fn mango_file_both_ways() {
         let f = MangoFile::parse("");
         assert!(f.is_empty());
         let f = MangoFile {
             cursor_theme: Some("Bibata-Original-Amber".into()),
             other: vec![],
+            windows: Windows::default(),
         };
         let t = f.to_text();
         assert!(t.starts_with("# Written by Gimbal Manager (Settings → Appearance)"));

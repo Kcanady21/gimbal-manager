@@ -9572,3 +9572,191 @@ fn sharing_ssh_keys_folders_and_remote_desktop() {
         "Couldn't change sharing. Nothing was changed."
     );
 }
+
+// M22: Settings → Appearance → Windows.
+
+fn wn_file(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("mango/appearance.conf")).unwrap_or_default()
+}
+
+fn wn_slider(ui: &Ui, key: &str) -> Rc<crate::windows_group::Slider> {
+    ui.appearance
+        .windows
+        .sliders
+        .iter()
+        .find(|s| s.key == key)
+        .cloned()
+        .unwrap()
+}
+
+fn wn_outer(ui: &Ui, m: gm_core::appearance::OuterMode) -> gtk::ToggleButton {
+    ui.appearance
+        .windows
+        .outer_buttons
+        .iter()
+        .find(|(x, _)| *x == m)
+        .unwrap()
+        .1
+        .clone()
+}
+
+fn wn_layout(ui: &Ui, name: &str) -> gtk::ToggleButton {
+    ui.appearance
+        .windows
+        .layouts
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap()
+        .1
+        .clone()
+}
+
+#[gtk::test]
+fn appearance_windows_borders_gaps_see_through_and_layout() {
+    use gm_core::appearance::OuterMode;
+    let (ui, dir) = ap_window("wn-all");
+    let w = ui.appearance.windows.clone();
+    let has = |line: &str| wn_file(&dir).lines().any(|l| l == line);
+    // As Gimbal ships it: nothing written.
+    assert_eq!(wn_slider(&ui, "border").scale.value(), 5.0);
+    assert_eq!(wn_slider(&ui, "border").value.label(), "5 px");
+    assert_eq!(wn_slider(&ui, "radius").scale.value(), 10.0);
+    assert!(wn_outer(&ui, OuterMode::Pairs).is_active());
+    assert!(wn_slider(&ui, "top_bottom").row.is_visible());
+    assert_eq!(wn_slider(&ui, "top_bottom").scale.value(), 2.0);
+    assert_eq!(wn_slider(&ui, "left_right").scale.value(), 10.0);
+    assert!(!wn_slider(&ui, "all").row.is_visible() && !wn_slider(&ui, "top").row.is_visible());
+    assert!(!wn_slider(&ui, "inner_v").row.is_visible());
+    assert!(!w.see_behind.is_active() && !w.blur.is_visible());
+    assert!(wn_layout(&ui, "dwindle").is_active());
+    assert!(w.layout_words.label().starts_with("Each new window splits"));
+    assert!(!w.reset.is_visible());
+    assert!(!dir.join("mango/appearance.conf").exists());
+
+    // Sliders: the preview follows at once, the file once it settles.
+    let border = wn_slider(&ui, "border");
+    border.scale.set_value(12.0);
+    border.scale.set_value(3.0);
+    border.scale.set_value(0.0);
+    assert_eq!(border.value.label(), "0 px");
+    assert!(w.reset.is_visible());
+    assert!(!dir.join("mango/appearance.conf").exists(), "not yet");
+    settle("the slider's write", || has("border_px=0"));
+    assert_eq!(wn_file(&dir).matches("border_px").count(), 1);
+
+    // Each side: four sliders, then values.
+    wn_outer(&ui, OuterMode::Sides).set_active(true);
+    spin();
+    for k in ["top", "bottom", "left", "right"] {
+        assert!(wn_slider(&ui, k).row.is_visible(), "{k}");
+    }
+    assert!(!wn_slider(&ui, "top_bottom").row.is_visible());
+    assert!(has("# Gimbal Manager windows: outer=sides inner=same"));
+    wn_slider(&ui, "top").scale.set_value(40.0);
+    wn_slider(&ui, "bottom").scale.set_value(0.0);
+    wn_slider(&ui, "right").scale.set_value(80.0);
+    crate::windows_group::flush(&w);
+    for line in [
+        "gap_outer_top=40",
+        "gap_outer_bottom=0",
+        "gap_outer_left=10",
+        "gap_outer_right=80",
+    ] {
+        assert!(has(line), "{line}: {}", wn_file(&dir));
+    }
+    // The same all round keeps the top value.
+    wn_outer(&ui, OuterMode::Same).set_active(true);
+    spin();
+    assert!(wn_slider(&ui, "all").row.is_visible());
+    assert_eq!(wn_slider(&ui, "all").scale.value(), 40.0);
+    assert!(has("gap_outer_horizontal=40") && has("gap_outer_vertical=40"));
+    assert!(!wn_file(&dir).contains("gap_outer_top"));
+    // Top & bottom, left & right.
+    wn_outer(&ui, OuterMode::Pairs).set_active(true);
+    wn_slider(&ui, "left_right").scale.set_value(25.0);
+    crate::windows_group::flush(&w);
+    assert!(has("gap_outer_horizontal=25") && has("gap_outer_vertical=40"));
+
+    // Between windows, across and down.
+    w.inner_separate.set_active(true);
+    spin();
+    assert!(wn_slider(&ui, "inner_v").row.is_visible());
+    assert_eq!(
+        wn_slider(&ui, "inner_h").row.title(),
+        "Gaps between windows, across"
+    );
+    wn_slider(&ui, "inner_h").scale.set_value(20.0);
+    crate::windows_group::flush(&w);
+    assert!(has("gap_inner_horizontal=20") && !wn_file(&dir).contains("gap_inner_vertical"));
+    assert!(has("# Gimbal Manager windows: outer=pairs inner=separate"));
+
+    // One window plain.
+    w.single.set_active(true);
+    spin();
+    assert!(has("smart_gaps=1") && has("no_border_when_single=1"));
+
+    // See-through: what's behind, then clear, then back to the wallpaper.
+    w.see_behind.set_active(true);
+    spin();
+    assert!(has("blur_optimized=0") && w.blur.is_visible() && w.blur.is_active());
+    w.blur.set_active(false);
+    spin();
+    assert!(has("blur=0"));
+    w.see_behind.set_active(false);
+    spin();
+    assert!(!wn_file(&dir).contains("blur") && !w.blur.is_visible());
+
+    // The default layout, from the pictures (one behind More layouts).
+    wn_layout(&ui, "traditional").set_active(true);
+    spin();
+    assert!(has("tag_rule=id:*,layout_name:traditional"));
+    assert!(
+        w.layout_words
+            .label()
+            .contains("Every workspace switches to it now.")
+    );
+    assert!(!w.more_box.is_visible());
+    w.more.set_active(true);
+    assert!(w.more_box.is_visible());
+    wn_layout(&ui, "vertical_deck").set_active(true);
+    spin();
+    assert!(has("tag_rule=id:*,layout_name:vertical_deck"));
+    assert!(!wn_layout(&ui, "traditional").is_active());
+
+    // The pointer's line and the window lines live side by side.
+    let amber = ui.appearance.pointer_rows.borrow()[1].1.clone();
+    amber.emit_activate();
+    spin();
+    assert!(has("cursor_theme=Bibata-Original-Amber") && has("border_px=0"));
+
+    // Read back from the file as it is.
+    crate::appearance_page::refresh(&ui.appearance);
+    assert_eq!(wn_slider(&ui, "left_right").scale.value(), 25.0);
+    assert!(w.inner_separate.is_active() && w.single.is_active());
+    assert!(wn_layout(&ui, "vertical_deck").is_active());
+
+    // A failed write says so and shows what's in the file.
+    std::fs::write(dir.join("appearance-fails"), "Couldn't save the setting.").unwrap();
+    w.single.set_active(false);
+    spin();
+    assert_eq!(ui.appearance.status.label(), "Couldn't save the setting.");
+    assert!(w.single.is_active());
+
+    // Back to Gimbal's window look: the window lines go, the pointer stays.
+    crate::windows_group::reset_look(&w);
+    spin();
+    assert!(!w.reset.is_visible());
+    let t = wn_file(&dir);
+    assert!(t.contains("cursor_theme=Bibata-Original-Amber"));
+    for k in [
+        "border_px",
+        "gap_",
+        "tag_rule",
+        "smart_gaps",
+        "Gimbal Manager windows",
+    ] {
+        assert!(!t.contains(k), "{k} in {t}");
+    }
+    assert!(wn_layout(&ui, "dwindle").is_active());
+    assert_vanilla(&ui, "appearance windows");
+}

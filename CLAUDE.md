@@ -47,7 +47,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     own left out, Mango's OnlyShowIn/NotShowIn, overrides, unit names and the
                     delay drop-in, M19; appearance = font names, button-layout both ways,
                     appearance.conf, the X11 pointer file, Xcursor previews, pointer theme and
-                    Noctalia's answers in words, M20; sharing = sharing.json, authorized_keys
+                    Noctalia's answers in words, M20; and the window look (borders, gaps
+                    with their modes, see-through, the default layout and Mango's layouts
+                    in words) in the same file, M22; sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
@@ -151,7 +153,9 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     startup_page.rs (Settings → Startup apps, M19; `--startup`: the apps that
                     start at login, switches, Start later, Add an app…, Remove),
                     appearance_page.rs (Settings → Appearance, M20; `--appearance`: Noctalia's
-                    style read only, fonts, your fonts, pointer style, title-bar buttons),
+                    style read only, fonts, your fonts, pointer style, title-bar buttons;
+                    its Windows group is windows_group.rs, M22: a live preview, sliders,
+                    gap modes, see-through switches, layout pictures),
                     sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,
                     remote login and your keys, shared folders, remote desktop and pairing),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app

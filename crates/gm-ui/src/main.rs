@@ -33,6 +33,7 @@ mod users_page;
 mod weekly;
 mod wifi_page;
 mod window;
+mod windows_group;
 
 use adw::prelude::*;
 use gm_network::Source;
