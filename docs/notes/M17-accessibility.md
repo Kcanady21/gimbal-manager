@@ -5,12 +5,16 @@ written). The brief is `../gimbal-manager-prompts/M17-accessibility.md`.
 Shake to find is Mango's: `../mango-prompts/A1-shake-to-find.md` and its
 notes. Logs and screenshots are in `../gimbal-nix-prompts/m17-logs/`.
 
-Version: Gimbal Manager 0.26.0 (not released). It comes with:
-- **gimbal-nix:** the `source_optional` line, `cursor_shake=1`, and the Mango
-  input moved to `local/shake-to-find`;
-- **Kyle's Mango fork:** `local/shake-to-find` = `fa10ad13`.
+Version: Gimbal Manager 0.26.0, released Dec 7 (Kyle: "Release 0.26.0"): tag
+`v0.26.0` at `de0c09a`. It comes with:
+- **Kyle's Mango fork:** `local/shake-to-find` = `fa10ad13`, pushed;
+- **gimbal-nix:** main=stable=`3d216e9`. That is the input bump and relock
+  of Gimbal Manager and Mango, on top of `53bd2a2` (the `source_optional`
+  line, `cursor_shake=1`, the Mango input on `local/shake-to-find`).
 
-All three are local.
+The logs are `m17-logs/relock.log`, `deploy-release.log` and
+`publish-cache-3d216e9.log`. The release built the same store paths the VM
+checks ran on: Gimbal Manager `7fykfrkc…`, Mango `71mgkxm…`.
 
 ## What was built
 
