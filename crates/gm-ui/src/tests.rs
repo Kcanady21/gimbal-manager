@@ -7505,3 +7505,343 @@ fn adding_printers_found_and_by_address() {
     assert!(pr_calls(&dir).contains("add Office_Laser ipp://office.local:631/ipp/print"));
     assert_eq!(page.rows.borrow().len(), 4);
 }
+
+// M14: Settings → Default apps.
+
+fn da_app(id: &str, name: &str, types: &[&str]) -> gm_core::defaults::App {
+    gm_core::defaults::App {
+        id: id.into(),
+        name: name.into(),
+        shown: true,
+        types: types.iter().map(|t| t.to_string()).collect(),
+    }
+}
+
+fn da_apps() -> Vec<gm_core::defaults::App> {
+    vec![
+        da_app(
+            "zen.desktop",
+            "Zen Browser",
+            &[
+                "x-scheme-handler/http",
+                "x-scheme-handler/https",
+                "x-scheme-handler/mailto",
+                "text/html",
+                "application/xhtml+xml",
+                "application/pdf",
+                "image/png",
+                "image/jpeg",
+            ],
+        ),
+        da_app(
+            "io.github.kcanady21.Gimage.desktop",
+            "Gimage",
+            &["image/png", "image/jpeg", "image/heic"],
+        ),
+        da_app(
+            "io.github.kcanady21.GimbalText.desktop",
+            "Gimbal Text",
+            &["text/plain", "text/x-nix", "application/json"],
+        ),
+        da_app("vim.desktop", "Vim", &["text/plain", "text/x-nix"]),
+        da_app(
+            "io.github.kcanady21.GimbalFiles.desktop",
+            "Gimbal Files",
+            &["inode/directory"],
+        ),
+        da_app("half.desktop", "Half Browser", &["x-scheme-handler/https"]),
+        gm_core::defaults::App {
+            shown: false,
+            ..da_app("hidden.desktop", "Hidden Viewer", &["image/png"])
+        },
+    ]
+}
+
+const DA_SYSTEM: &str = "[Default Applications]
+x-scheme-handler/http=zen.desktop
+x-scheme-handler/https=zen.desktop
+text/html=zen.desktop
+application/xhtml+xml=zen.desktop
+application/pdf=zen.desktop
+image/png=io.github.kcanady21.Gimage.desktop
+image/jpeg=io.github.kcanady21.Gimage.desktop
+image/heic=io.github.kcanady21.Gimage.desktop
+text/plain=io.github.kcanady21.GimbalText.desktop
+text/x-nix=io.github.kcanady21.GimbalText.desktop
+application/json=io.github.kcanady21.GimbalText.desktop
+inode/directory=io.github.kcanady21.GimbalFiles.desktop
+";
+
+fn da_write_apps(dir: &std::path::Path, apps: &[gm_core::defaults::App]) {
+    std::fs::write(
+        dir.join("defaults-apps.json"),
+        serde_json::to_string(apps).unwrap(),
+    )
+    .unwrap();
+}
+
+fn da_window(name: &str, setup: impl FnOnce(&std::path::Path)) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    da_write_apps(&dir, &da_apps());
+    std::fs::write(dir.join("defaults-system.list"), DA_SYSTEM).unwrap();
+    std::fs::write(
+        dir.join("defaults-descriptions.json"),
+        r#"{"image/png":"PNG image","text/x-nix":"Nix source code","text/plain":"plain text document"}"#,
+    )
+    .unwrap();
+    setup(&dir);
+    window::show_defaults(&ui);
+    spin();
+    crate::defaults_page::refresh(&ui.defaults);
+    (ui, dir)
+}
+
+fn da_row(ui: &Ui, id: &str) -> Rc<crate::defaults_page::KindRow> {
+    ui.defaults
+        .kinds
+        .iter()
+        .find(|k| k.kind.id == id)
+        .cloned()
+        .unwrap()
+}
+
+fn combo_shows(c: &adw::ComboRow) -> String {
+    c.selected_item()
+        .and_downcast::<gtk::StringObject>()
+        .map(|s| s.string().to_string())
+        .unwrap_or_default()
+}
+
+fn combo_pick(c: &adw::ComboRow, words: &str) {
+    let i = combo_words(c)
+        .iter()
+        .position(|w| w == words)
+        .unwrap_or_else(|| panic!("no {words} in {:?}", combo_words(c)));
+    c.set_selected(i as u32);
+    spin();
+}
+
+fn da_calls(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("defaults-calls")).unwrap_or_default()
+}
+
+fn da_person(dir: &std::path::Path) -> gm_core::defaults::MimeApps {
+    gm_core::defaults::MimeApps::parse(
+        &std::fs::read_to_string(dir.join("mimeapps.list")).unwrap_or_default(),
+    )
+}
+
+#[gtk::test]
+fn default_apps_show_gimbals_choices_and_a_kind_with_no_app() {
+    let (ui, _) = da_window("da-list", |_| {});
+    assert_eq!(ui.pages.selected_row(), Some(ui.defaults_row.clone()));
+    let web = da_row(&ui, "web");
+    assert!(web.combo.is_visible());
+    // Half Browser opens https only: not offered.
+    assert_eq!(
+        combo_words(&web.combo),
+        vec!["Zen Browser (Gimbal's choice)"]
+    );
+    assert_eq!(combo_shows(&web.combo), "Zen Browser (Gimbal's choice)");
+    let images = da_row(&ui, "images");
+    // The hidden viewer isn't offered.
+    assert_eq!(
+        combo_words(&images.combo),
+        vec!["Gimage (Gimbal's choice)", "Zen Browser"]
+    );
+    assert_eq!(combo_shows(&images.combo), "Gimage (Gimbal's choice)");
+    assert_eq!(images.combo.subtitle().unwrap_or_default(), "");
+    // Nobody chose for email: Zen opens it, with no "Gimbal's choice".
+    assert_eq!(combo_shows(&da_row(&ui, "email").combo), "Zen Browser");
+    // No app for music or video.
+    for k in ["music", "video"] {
+        let r = da_row(&ui, k);
+        assert!(!r.combo.is_visible(), "{k}");
+        assert!(r.none.is_visible(), "{k}");
+        assert_eq!(
+            r.none.subtitle().unwrap_or_default(),
+            "No app installed can open these"
+        );
+    }
+    assert!(!ui.defaults.reset.is_visible(), "nothing to go back from");
+    assert_vanilla(&ui, "default apps");
+}
+
+#[gtk::test]
+fn picking_an_app_for_images_moves_the_types_it_opens_and_going_back() {
+    let (ui, dir) = da_window("da-pick", |dir| {
+        // The desktop's own list names the hidden viewer: it wins.
+        std::fs::write(
+            dir.join("mango-mimeapps.list"),
+            "[Default Applications]\nimage/png=hidden.desktop\n",
+        )
+        .unwrap();
+    });
+    let page = ui.defaults.clone();
+    let images = da_row(&ui, "images");
+    assert_eq!(combo_shows(&images.combo), "Hidden Viewer");
+    assert!(page.reset.is_visible());
+    combo_pick(&images.combo, "Zen Browser");
+    assert!(
+        da_calls(&dir).contains("set zen.desktop image/jpeg image/png"),
+        "{}",
+        da_calls(&dir)
+    );
+    let p = da_person(&dir);
+    assert_eq!(p.first("image/png"), Some("zen.desktop"));
+    assert_eq!(p.first("image/jpeg"), Some("zen.desktop"));
+    assert_eq!(p.first("image/heic"), None, "Zen doesn't open HEIC");
+    // The desktop's line is gone, so it can't win.
+    assert!(
+        !std::fs::read_to_string(dir.join("mango-mimeapps.list"))
+            .unwrap()
+            .contains("image/png")
+    );
+    assert_eq!(combo_shows(&images.combo), "Zen Browser");
+    assert_eq!(
+        images.combo.subtitle().unwrap_or_default(),
+        "Some types still open in Gimage"
+    );
+    // Gimbal's own app again: the person's lines go, so they follow
+    // Gimbal's choice.
+    combo_pick(&images.combo, "Gimage (Gimbal's choice)");
+    assert!(
+        da_calls(&dir).contains("reset image/jpeg image/png"),
+        "{}",
+        da_calls(&dir)
+    );
+    assert_eq!(da_person(&dir).first("image/png"), None);
+    assert_eq!(combo_shows(&images.combo), "Gimage (Gimbal's choice)");
+    assert_eq!(images.combo.subtitle().unwrap_or_default(), "");
+    // Text files: Vim takes the types it opens.
+    let text = da_row(&ui, "text");
+    combo_pick(&text.combo, "Vim");
+    assert_eq!(da_person(&dir).first("text/x-nix"), Some("vim.desktop"));
+    assert_eq!(da_person(&dir).first("application/json"), None);
+    assert_eq!(
+        text.combo.subtitle().unwrap_or_default(),
+        "Some types still open in Gimbal Text"
+    );
+    // Back to Gimbal's choices.
+    assert!(page.reset.is_visible());
+    crate::defaults_page::reset_all(&page);
+    assert!(da_calls(&dir).contains("reset "), "{}", da_calls(&dir));
+    assert!(da_person(&dir).defaults.is_empty());
+    assert_eq!(combo_shows(&images.combo), "Gimage (Gimbal's choice)");
+    assert_eq!(images.combo.subtitle().unwrap_or_default(), "");
+    assert_eq!(combo_shows(&text.combo), "Gimbal Text (Gimbal's choice)");
+    assert!(!page.reset.is_visible());
+}
+
+#[gtk::test]
+fn a_failed_save_says_so() {
+    let (ui, dir) = da_window("da-fail", |_| {});
+    std::fs::write(
+        dir.join("defaults-fails"),
+        "Couldn't save the choice: no room",
+    )
+    .unwrap();
+    let images = da_row(&ui, "images");
+    combo_pick(&images.combo, "Zen Browser");
+    assert!(ui.defaults.status.is_visible());
+    assert_eq!(
+        ui.defaults.status.label(),
+        "Couldn't save the choice: no room"
+    );
+    assert_eq!(combo_shows(&images.combo), "Gimage (Gimbal's choice)");
+    assert!(da_calls(&dir).is_empty());
+}
+
+#[gtk::test]
+fn other_file_types_are_searched_changed_and_reset() {
+    let (ui, dir) = da_window("da-types", |_| {});
+    let page = ui.defaults.clone();
+    page.other.emit_by_name::<()>("activated", &[]);
+    let d = page.types.borrow().clone().unwrap();
+    let titles: Vec<String> = d
+        .rows
+        .borrow()
+        .iter()
+        .map(|r| r.combo.title().to_string())
+        .collect();
+    assert!(
+        titles.contains(&"Nix source code".to_string()),
+        "{titles:?}"
+    );
+    assert!(titles.contains(&"PNG image".to_string()));
+    d.search.set_text("nix");
+    settle("the search", || {
+        d.rows
+            .borrow()
+            .iter()
+            .filter(|r| r.combo.is_visible())
+            .map(|r| r.t.clone())
+            .collect::<Vec<_>>()
+            == vec!["text/x-nix".to_string()]
+    });
+    let nix = d
+        .rows
+        .borrow()
+        .iter()
+        .find(|r| r.t == "text/x-nix")
+        .cloned()
+        .unwrap();
+    assert_eq!(nix.combo.subtitle().unwrap_or_default(), "text/x-nix");
+    assert!(!nix.reset.is_visible());
+    combo_pick(&nix.combo, "Vim");
+    assert!(da_calls(&dir).contains("set vim.desktop text/x-nix"));
+    assert_eq!(da_person(&dir).first("text/x-nix"), Some("vim.desktop"));
+    assert_eq!(da_person(&dir).first("text/plain"), None, "only that type");
+    let nix = d
+        .rows
+        .borrow()
+        .iter()
+        .find(|r| r.t == "text/x-nix")
+        .cloned()
+        .unwrap();
+    assert!(nix.reset.is_visible());
+    assert!(page.reset.is_visible());
+    nix.reset.emit_clicked();
+    assert!(da_calls(&dir).contains("reset text/x-nix"));
+    assert!(da_person(&dir).defaults.is_empty());
+    d.search.set_text("nothing like this");
+    settle("no match", || d.empty.is_visible());
+    d.dialog.force_close();
+    assert!(page.types.borrow().is_none());
+}
+
+#[gtk::test]
+fn changes_made_elsewhere_and_apps_installed_show_up_while_shown() {
+    let (ui, dir) = da_window("da-live", |_| {});
+    // Gimbal Files' "Always use" or a browser's own button.
+    std::fs::write(
+        dir.join("mimeapps.list"),
+        "[Default Applications]\nimage/png=zen.desktop\n",
+    )
+    .unwrap();
+    let images = da_row(&ui, "images");
+    settle("the change made elsewhere", || {
+        combo_shows(&images.combo) == "Zen Browser"
+    });
+    assert!(ui.defaults.reset.is_visible());
+    // A music player installed from the Store.
+    let mut apps = da_apps();
+    apps.push(da_app(
+        "player.desktop",
+        "Music Player",
+        &["audio/mpeg", "audio/flac"],
+    ));
+    da_write_apps(&dir, &apps);
+    let music = da_row(&ui, "music");
+    settle("the new app", || music.combo.is_visible());
+    assert_eq!(combo_shows(&music.combo), "Music Player");
+    // Zen removed: images go back to Gimbal's choice by themselves.
+    apps.retain(|a| a.id != "zen.desktop");
+    da_write_apps(&dir, &apps);
+    settle("the removed app", || {
+        combo_shows(&images.combo) == "Gimage (Gimbal's choice)"
+    });
+    // Only Half Browser is left for links: it opens them now, though
+    // it isn't offered for the web (it doesn't open http).
+    assert_eq!(combo_shows(&da_row(&ui, "web").combo), "Half Browser");
+}

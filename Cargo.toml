@@ -4,7 +4,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.22.0"
+version = "0.23.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -17,11 +17,11 @@ gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_22"] }
 adw = { package = "libadwaita", version = "=0.9.2", features = ["v1_9"] }
 gio = { version = "=0.22.11", features = ["v2_80"] }
 glib = "=0.22.11"
-# serde 1.0.229 and serde_json 1.0.151 (MIT OR Apache-2.0), as in Gimbal
+# serde 1.0.229 and serde_json 1.0.157 (MIT OR Apache-2.0), as in Gimbal
 # Installer: apps.json (gm-core::apps), read and written by gimbald and the
 # Apps tab.
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 # async-channel 2.5.0 (MIT/Apache-2.0), as in Gimbal Installer: gimbald's
 # job signals into the client's await loop (gm-system).
 async-channel = "=2.5.0"

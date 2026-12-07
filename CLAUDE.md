@@ -33,7 +33,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     locale sources: the list, names, formats and the preview; zones = tzdata's
                     zone.tab searched, offsets in words, M12; printers = CUPS's answers
                     (ipptool CSV, lpoptions) in words: states, reasons, ink, jobs, choices,
-                    addresses and queue names, M13).
+                    addresses and queue names, M13; defaults = the kinds of file and
+                    their types, mimeapps.list as text, which apps a kind offers and what its
+                    row says, M14).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -61,7 +63,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     through `script`), fingerprints (fprintd) (M11); timedate.rs: timedated's zone and
                     clock, automatic-timezoned's state, restarting, Noctalia's clock settings (M12);
                     printers.rs: CUPS read with ipptool, lpoptions, lp, cancel, ippfind, and
-                    cups-pk-helper over D-Bus for adding, removing, pausing (M13)
+                    cups-pk-helper over D-Bus for adding, removing, pausing (M13); defaults.rs:
+                    GIO's apps and defaults, the person's choices set and reset through GIO,
+                    mango-mimeapps.list kept from winning over them (M14)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -99,7 +103,9 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     people), time_page.rs (Settings → Time & language, M12; `--time`: the zone,
                     automatic or picked, language and formats with a preview, the name),
                     printers_page.rs (Settings → Printers, M13; `--printers`: printers, a
-                    printer's dialog, adding one),
+                    printer's dialog, adding one), defaults_page.rs (Settings → Default apps,
+                    M14; `--default-apps`: a drop-down per kind, Other file types…, Back to
+                    Gimbal's choices),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

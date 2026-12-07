@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a tab switcher in the header (Settings, Store and
 //! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, Displays, M2,
-//! Sound, M4, Bluetooth, M5, Keyboard, M6, Drives, M3, History, H1, and AI & Agents, D16).
+//! Sound, M4, Bluetooth, M5, Keyboard, M6, Default apps, M14, Drives, M3, History, H1, and AI
+//! & Agents, D16).
 
 use std::rc::Rc;
 
@@ -11,6 +12,7 @@ use gm_network::Source;
 use crate::agents_page::{self, AgentsPage};
 use crate::apps_page::{self, AppsPage};
 use crate::bluetooth_page::{self, BluetoothPage};
+use crate::defaults_page::{self, DefaultsPage};
 use crate::displays_page::{self, DisplaysPage};
 use crate::drives_page::{self, DrivesPage};
 use crate::history_page::{self, HistoryPage};
@@ -67,6 +69,8 @@ pub struct Ui {
     pub users_row: gtk::ListBoxRow,
     pub time: Rc<TimePage>,
     pub time_row: gtk::ListBoxRow,
+    pub defaults: Rc<DefaultsPage>,
+    pub defaults_row: gtk::ListBoxRow,
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -98,6 +102,12 @@ pub fn show_printers(ui: &Ui) {
 pub fn show_users(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.users_row));
+}
+
+/// Settings → Default apps (`gimbal-manager --default-apps`, M14).
+pub fn show_defaults(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.defaults_row));
 }
 
 /// Settings → Time & language (`gimbal-manager --time`, M12).
@@ -194,6 +204,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let users = users_page::build(apps.clone());
     let time = time_page::build(apps.clone());
     let printers = printers_page::build(apps.clone());
+    let defaults = defaults_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -243,6 +254,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&users_row);
     let time_row = sidebar_row("preferences-system-time-symbolic", "Time & language");
     pages.append(&time_row);
+    let defaults_row = sidebar_row("applications-system-symbolic", "Default apps");
+    pages.append(&defaults_row);
     let drives_row = sidebar_row("drive-harddisk-symbolic", "Drives");
     pages.append(&drives_row);
     // H1: going back and the history, away from the Library (Kyle).
@@ -318,6 +331,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("time")
         .child(&time.root)
         .build();
+    let defaults_content = adw::NavigationPage::builder()
+        .title("Default apps")
+        .tag("default-apps")
+        .child(&defaults.root)
+        .build();
     let network_content = adw::NavigationPage::builder()
         .title("Network")
         .tag("network")
@@ -353,6 +371,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let n_row = network_row.clone();
         let u_row = users_row.clone();
         let t_row = time_row.clone();
+        let da_row = defaults_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -376,6 +395,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &users_content
             } else if row == Some(&t_row) {
                 &time_content
+            } else if row == Some(&da_row) {
+                &defaults_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -472,5 +493,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         users_row,
         time,
         time_row,
+        defaults,
+        defaults_row,
     })
 }

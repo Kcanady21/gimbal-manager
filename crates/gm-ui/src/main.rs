@@ -6,6 +6,7 @@ mod agents_page;
 mod app_page;
 mod apps_page;
 mod bluetooth_page;
+mod defaults_page;
 mod displays_page;
 mod drives_page;
 mod flatpak_ui;
@@ -121,6 +122,8 @@ fn main() -> glib::ExitCode {
     let time = args.iter().any(|a| a == "--time");
     // `--printers`: Settings → Printers (M13).
     let printers = args.iter().any(|a| a == "--printers");
+    // `--default-apps`: Settings → Default apps (M14).
+    let default_apps = args.iter().any(|a| a == "--default-apps");
     // `--shortcuts`: Settings → Keyboard → Keyboard shortcuts (M6b, Super+/).
     let shortcuts = args.iter().any(|a| a == "--shortcuts");
     let app = adw::Application::builder()
@@ -170,6 +173,9 @@ fn main() -> glib::ExitCode {
         }
         if printers {
             window::show_printers(&ui);
+        }
+        if default_apps {
+            window::show_defaults(&ui);
         }
         ui.window.present();
     });
@@ -223,6 +229,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_printers);
+    let show_default_apps = gio::SimpleAction::new("default-apps", None);
+    let weak = app.downgrade();
+    show_default_apps.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_defaults(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_default_apps);
     let show_network = gio::SimpleAction::new("network", None);
     let weak = app.downgrade();
     show_network.connect_activate(move |_, _| {
@@ -373,6 +389,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("printers", None);
         return glib::ExitCode::SUCCESS;
     }
+    if default_apps && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("default-apps", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -403,6 +423,7 @@ fn main() -> glib::ExitCode {
                 && a != "--users"
                 && a != "--time"
                 && a != "--printers"
+                && a != "--default-apps"
         })
         .collect();
     app.run_with_args(&rest)

@@ -16,6 +16,7 @@ pub mod computer;
 pub mod deb;
 pub mod deb_update;
 pub mod debver;
+pub mod defaults;
 pub mod displays;
 pub mod drives;
 pub mod failure;
