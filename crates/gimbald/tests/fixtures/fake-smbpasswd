@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test stand-in for smbpasswd: records its arguments and standard input.
+echo "args: $*" >> "$GIMBALD_STATE_DIR/smbpasswd"
+cat >> "$GIMBALD_STATE_DIR/smbpasswd"

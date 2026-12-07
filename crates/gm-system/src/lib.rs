@@ -24,6 +24,7 @@ pub mod printers;
 pub mod privacy;
 pub mod sandbox;
 pub mod screenshots;
+pub mod sharing;
 pub mod sound;
 pub mod startup;
 pub mod storage;
@@ -301,6 +302,33 @@ impl Client {
     /// name (M12 LT2): `computer.json`, a rebuild.
     pub async fn set_computer(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("SetComputer", Some((json,).to_variant()), None, on)
+            .await
+    }
+
+    /// Remote login, shared folders and remote desktop (M21 SR3):
+    /// `sharing.json`, a rebuild.
+    pub async fn set_sharing(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("SetSharing", Some((json,).to_variant()), None, on)
+            .await
+    }
+
+    /// Your sharing password (M21 SR5), sent through a pipe: never a file,
+    /// argv or a log.
+    pub async fn set_sharing_password(
+        &self,
+        password: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        use std::io::Write;
+        let (reader, mut writer) =
+            std::io::pipe().map_err(|e| format!("couldn't pass the password: {e}"))?;
+        writer
+            .write_all(password.as_bytes())
+            .map_err(|e| format!("couldn't pass the password: {e}"))?;
+        drop(writer);
+        let file = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+        let args = (glib::variant::Handle(0),).to_variant();
+        self.job("SetSharingPassword", Some(args), Some(&file), on)
             .await
     }
 

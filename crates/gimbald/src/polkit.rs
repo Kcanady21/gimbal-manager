@@ -30,6 +30,8 @@ pub const POWER: &str = "io.github.kcanady21.gimbal.power";
 pub const USERS: &str = "io.github.kcanady21.gimbal.users";
 /// The automatic time zone, the language and formats, the computer's name (M12).
 pub const COMPUTER: &str = "io.github.kcanady21.gimbal.computer";
+/// Remote login, shared folders, remote desktop and the sharing password (M21).
+pub const SHARING: &str = "io.github.kcanady21.gimbal.sharing";
 /// Turn the history on or off, or delete it (H1, H8).
 pub const HISTORY: &str = "io.github.kcanady21.gimbal.history";
 /// Free space: earlier systems, unused store paths, home snapshots (M16).

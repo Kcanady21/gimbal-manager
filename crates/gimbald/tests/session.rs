@@ -122,6 +122,7 @@ impl Setup {
             ("GIMBALD_NTFS_PROBE", "fake-ntfs-probe"),
             ("GIMBALD_SYSTEMCTL", "fake-systemctl"),
             ("GIMBALD_CHPASSWD", "fake-chpasswd"),
+            ("GIMBALD_SMBPASSWD", "fake-smbpasswd"),
             ("GIMBALD_CHAGE", "fake-chage"),
             ("GIMBALD_LOGINCTL", "fake-loginctl"),
             ("GIMBALD_SNAPSHOTS_TOOL", "fake-gimbal-snapshots"),
@@ -2200,6 +2201,102 @@ fn set_power_checks_the_json_writes_the_file_and_rebuilds() {
     assert_eq!(
         PowerFile::parse(&s.config_file("power.json").unwrap()).unwrap(),
         f
+    );
+}
+
+// M21: sharing.
+
+#[test]
+fn set_sharing_writes_the_file_rebuilds_and_sets_the_password() {
+    use gm_core::sharing::SharingFile;
+    let s = Setup::with_profile("sharing");
+    // The sharing password needs shared folders on.
+    let o = s.with(async |c| {
+        c.set_sharing_password("test-share-1", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert_eq!(o.message, "Turn shared folders on first.");
+    let f = SharingFile {
+        ssh: Some(false),
+        folders: Some(true),
+        remote_desktop: None,
+    };
+    let o = s.with(async |c| c.set_sharing(&f.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Sharing: Remote login off, shared folders on.");
+    assert_eq!(
+        SharingFile::parse(&s.config_file("sharing.json").unwrap()).unwrap(),
+        f
+    );
+    assert_eq!(s.rebuild_count(), 1);
+    let n = s.generation();
+    assert!(s.record(n).files.iter().any(|f| f == "sharing.json"));
+    // Not a setting Gimbal knows: refused before anything.
+    for bad in ["{", "{\"ssh\": \"yes\"}", "{\"telnet\": true}"] {
+        let o = s.with(async |c| c.set_sharing(bad, |_| {}).await.unwrap());
+        assert!(!o.ok, "{bad}");
+        assert!(
+            o.message
+                .starts_with("That isn't a sharing setting Gimbal knows"),
+            "{}",
+            o.message
+        );
+    }
+    assert_eq!(s.rebuild_count(), 1);
+    // The password reaches smbpasswd on standard input, for the caller only,
+    // with no rebuild and no new system.
+    let o = s.with(async |c| {
+        c.set_sharing_password("test-share-1\n", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Your sharing password is set.");
+    let me = String::from_utf8(
+        std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("state/smbpasswd")).unwrap(),
+        format!("args: -s -a {}\ntest-share-1\ntest-share-1\n", me.trim())
+    );
+    assert_eq!(s.rebuild_count(), 1);
+    assert_eq!(s.generation(), n);
+    assert!(!s.record(n).what.join(" ").contains("test-share-1"));
+    for (bad, words) in [
+        ("", "The sharing password is empty."),
+        (
+            "a\tb",
+            "The sharing password can't have line breaks or be over 128 characters.",
+        ),
+    ] {
+        let o = s.with(async |c| c.set_sharing_password(bad, |_| {}).await.unwrap());
+        assert!(!o.ok);
+        assert_eq!(o.message, words);
+    }
+    // A failed rebuild puts the old file back.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let other = SharingFile {
+        remote_desktop: Some(true),
+        ..f.clone()
+    };
+    let o = s.with(async |c| c.set_sharing(&other.to_json(), |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(
+        o.message.starts_with("Couldn't change sharing."),
+        "{}",
+        o.message
+    );
+    assert_eq!(
+        SharingFile::parse(&s.config_file("sharing.json").unwrap()).unwrap(),
+        f,
+        "put back"
     );
 }
 

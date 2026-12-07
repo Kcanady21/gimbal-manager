@@ -23,6 +23,7 @@ mod printers_page;
 mod privacy_page;
 mod sandbox_ui;
 mod search_ui;
+mod sharing_page;
 mod shortcuts_page;
 mod sound_page;
 mod startup_page;
@@ -134,6 +135,8 @@ fn main() -> glib::ExitCode {
     let startup = args.iter().any(|a| a == "--startup");
     // `--appearance`: Settings → Appearance (M20).
     let appearance = args.iter().any(|a| a == "--appearance");
+    // `--sharing`: Settings → Sharing (M21).
+    let sharing = args.iter().any(|a| a == "--sharing");
     // `--privacy`: Settings → Privacy (M18).
     let privacy = args.iter().any(|a| a == "--privacy");
     // `--accessibility`: Settings → Accessibility (M17).
@@ -212,6 +215,9 @@ fn main() -> glib::ExitCode {
         }
         if appearance {
             window::show_appearance(&ui);
+        }
+        if sharing {
+            window::show_sharing(&ui);
         }
         ui.window.present();
     });
@@ -335,6 +341,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_appearance);
+    let show_sharing = gio::SimpleAction::new("sharing", None);
+    let weak = app.downgrade();
+    show_sharing.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_sharing(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_sharing);
     let show_network = gio::SimpleAction::new("network", None);
     let weak = app.downgrade();
     show_network.connect_activate(move |_, _| {
@@ -513,6 +529,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("appearance", None);
         return glib::ExitCode::SUCCESS;
     }
+    if sharing && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("sharing", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -550,6 +570,7 @@ fn main() -> glib::ExitCode {
                 && a != "--privacy"
                 && a != "--startup"
                 && a != "--appearance"
+                && a != "--sharing"
         })
         .collect();
     app.run_with_args(&rest)

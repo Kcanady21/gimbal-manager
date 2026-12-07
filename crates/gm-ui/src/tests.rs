@@ -9317,3 +9317,258 @@ fn appearance_fonts_pointer_buttons_and_noctalia() {
     assert!(!p.change_style.is_sensitive() && !p.change_wallpaper.is_sensitive());
     assert_vanilla(&ui, "appearance");
 }
+
+// M21: Settings → Sharing.
+
+const SH_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFDhEGK6sX3kcgDQj3sOWDT0VCqberu6JEQ7SjjhbK7w gimbal-nixvm";
+const SH_KEY2: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhv desktop";
+
+fn sh_window(name: &str) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    std::fs::write(
+        dir.join("sharing-state.json"),
+        "{\"ssh\":true,\"folders\":false,\"remote-desktop\":false}",
+    )
+    .unwrap();
+    std::fs::write(dir.join("hostname"), "kyle-framework\n").unwrap();
+    std::fs::write(dir.join("sharing-addresses"), "192.168.1.3\n").unwrap();
+    std::fs::create_dir_all(dir.join("ssh")).unwrap();
+    std::fs::write(dir.join("ssh/authorized_keys"), format!("{SH_KEY}\n")).unwrap();
+    std::fs::write(dir.join("ssh/system_keys"), format!("{SH_KEY2}\n")).unwrap();
+    window::show_sharing(&ui);
+    crate::sharing_page::refresh(&ui.sharing);
+    spin();
+    (ui, dir)
+}
+
+fn sh_calls(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("sharing-calls")).unwrap_or_default()
+}
+
+fn sh_dialog(ui: &Ui) -> Rc<crate::sharing_page::Dialog> {
+    ui.sharing.dialog.borrow().clone().expect("a dialog")
+}
+
+#[gtk::test]
+fn sharing_ssh_keys_folders_and_remote_desktop() {
+    use std::os::unix::fs::PermissionsExt;
+    let (ui, dir) = sh_window("sh-all");
+    let p = ui.sharing.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.sharing_row.clone()));
+    // This computer.
+    assert_eq!(
+        p.name.subtitle().unwrap_or_default(),
+        "kyle-framework · kyle-framework.local"
+    );
+    assert_eq!(p.addresses.subtitle().unwrap_or_default(), "192.168.1.3");
+    assert_eq!(
+        p.firewall.subtitle().unwrap_or_default(),
+        "Open to your network: remote login."
+    );
+    // Remote login on (the machine's own), with its key.
+    assert!(p.ssh.is_active() && p.connect.is_visible());
+    let me = glib::user_name().to_string_lossy().into_owned();
+    assert_eq!(
+        p.connect.subtitle().unwrap_or_default(),
+        format!("ssh {me}@kyle-framework.local")
+    );
+    let key_titles = |p: &crate::sharing_page::SharingPage| -> Vec<String> {
+        p.keys
+            .borrow()
+            .iter()
+            .map(|(_, r, _)| r.title().to_string())
+            .collect()
+    };
+    assert_eq!(key_titles(&p), vec!["ed25519 · gimbal-nixvm"]);
+    assert_eq!(
+        p.keys_group.description().unwrap_or_default(),
+        "The public keys that may log in as you. 1 more key comes from this computer's configuration."
+    );
+    assert!(!p.folders.is_active() && !p.folders_group.is_visible());
+    assert!(!p.desktop.is_active() && !p.desktop_group.is_visible());
+
+    // A key: a bad one refused in the dialog, a good one added (private
+    // file), then the first removed.
+    crate::sharing_page::open_key_dialog(&p);
+    spin();
+    crate::sharing_page::add_key(&p, "hello there");
+    let d = sh_dialog(&ui);
+    assert!(d.error.is_visible());
+    assert!(d.error.label().starts_with("That isn't an SSH public key"));
+    crate::sharing_page::add_key(&p, SH_KEY);
+    assert_eq!(d.error.label(), "That key is already there.");
+    crate::sharing_page::add_key(&p, SH_KEY2);
+    spin();
+    assert!(p.dialog.borrow().is_none(), "the dialog closes");
+    assert_eq!(
+        key_titles(&p),
+        vec!["ed25519 · gimbal-nixvm", "ed25519 · desktop"]
+    );
+    let keys = dir.join("ssh/authorized_keys");
+    assert_eq!(
+        std::fs::metadata(&keys).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(dir.join("ssh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    let remove = p.keys.borrow()[0].2.clone();
+    remove.emit_clicked();
+    assert_eq!(key_titles(&p), vec!["ed25519 · desktop"]);
+    assert_eq!(
+        std::fs::read_to_string(&keys).unwrap(),
+        format!("{SH_KEY2}\n")
+    );
+
+    // Remote login off: gimbald.
+    p.ssh.set_active(false);
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Sharing: Remote login off.");
+    let file = |d: &std::path::Path| {
+        gm_core::sharing::SharingFile::parse(
+            &std::fs::read_to_string(d.join("sharing.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(file(&dir).ssh, Some(false));
+    assert!(!p.ssh.is_active() && !p.connect.is_visible());
+    assert_eq!(
+        p.firewall.subtitle().unwrap_or_default(),
+        "Nothing is open to your network."
+    );
+
+    // Shared folders on; the sharing password (twice, then gimbald).
+    ui.apps.last_outcome.replace(None);
+    p.folders.set_active(true);
+    assert!(finish(&ui).ok);
+    assert_eq!(file(&dir).folders, Some(true));
+    assert_eq!(file(&dir).ssh, Some(false), "kept");
+    assert!(p.folders_group.is_visible());
+    crate::sharing_page::open_password_dialog(&p);
+    spin();
+    crate::sharing_page::set_password(&p, "share-pass-1", "share-pass-2");
+    assert_eq!(
+        sh_dialog(&ui).error.label(),
+        "The two passwords aren't the same."
+    );
+    ui.apps.last_outcome.replace(None);
+    crate::sharing_page::set_password(&p, "share-pass-1", "share-pass-1");
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Your sharing password is set.");
+    assert!(sh_calls(&dir).contains("sharing password (12 characters)"));
+    assert!(!sh_calls(&dir).contains("share-pass-1"));
+
+    // A folder shared read only, then Can change, then stopped.
+    let folder = dir.join("Public Stuff");
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::sharing_page::share_folder(&p, &folder);
+    let shares = |d: &std::path::Path| {
+        gm_core::sharing::parse_shares(
+            &std::fs::read_to_string(d.join("usershares")).unwrap_or_default(),
+        )
+    };
+    assert_eq!(shares(&dir).len(), 1);
+    assert_eq!(shares(&dir)[0].name, "Public-Stuff");
+    assert!(!shares(&dir)[0].can_change);
+    {
+        let rows = p.shares.borrow();
+        assert_eq!(rows[0].1.title(), "Public-Stuff");
+        assert!(
+            rows[0]
+                .1
+                .subtitle()
+                .unwrap_or_default()
+                .ends_with("smb://kyle-framework.local/Public-Stuff")
+        );
+        assert_eq!(rows[0].2.selected(), 0);
+    }
+    let access = p.shares.borrow()[0].2.clone();
+    access.set_selected(1);
+    spin();
+    assert!(shares(&dir)[0].can_change);
+    assert!(sh_calls(&dir).contains("share Public-Stuff Everyone:F"));
+    let stop = p.shares.borrow()[0].3.clone();
+    stop.emit_clicked();
+    assert!(shares(&dir).is_empty());
+    assert!(p.shares.borrow().is_empty());
+
+    // Remote desktop on: its credentials are made; a waiting device paired
+    // with its PIN (a short one and a wrong one refused); then forgotten.
+    ui.apps.last_outcome.replace(None);
+    p.desktop.set_active(true);
+    assert!(finish(&ui).ok);
+    assert!(sh_calls(&dir).contains("sunshine start\nsunshine credentials"));
+    assert!(p.desktop_group.is_visible());
+    assert!(p.paired.borrow().is_empty());
+    std::fs::write(
+        dir.join("sunshine-waiting.json"),
+        "{\"pairings\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Pixel\"}]}",
+    )
+    .unwrap();
+    std::fs::write(dir.join("sunshine-pin"), "4321").unwrap();
+    crate::sharing_page::open_pair_dialog(&p);
+    spin();
+    let d = sh_dialog(&ui);
+    assert_eq!(d.waiting_label.label(), "Pixel is asking to pair.");
+    assert!(d.ok.is_sensitive());
+    assert_eq!(d.second.text(), "Pixel");
+    crate::sharing_page::pair_device(&p, "12", "Pixel");
+    assert_eq!(
+        d.error.label(),
+        "The PIN is the four numbers Moonlight shows."
+    );
+    crate::sharing_page::pair_device(&p, "1111", "Pixel");
+    assert_eq!(
+        d.error.label(),
+        "Sunshine said no. Check the PIN and try again."
+    );
+    crate::sharing_page::pair_device(&p, "4321", "Kyle's phone");
+    spin();
+    assert!(p.dialog.borrow().is_none());
+    let paired: Vec<String> = p
+        .paired
+        .borrow()
+        .iter()
+        .map(|(_, r, _)| r.title().to_string())
+        .collect();
+    assert_eq!(paired, vec!["Kyle's phone"]);
+    let forget = p.paired.borrow()[0].2.clone();
+    forget.emit_clicked();
+    assert!(p.paired.borrow().is_empty());
+    assert!(sh_calls(&dir).contains("forget uuid-0123456789abcdef0123456789abcdef"));
+    p.web.emit_clicked();
+    assert!(sh_calls(&dir).contains("open https://localhost:47990"));
+    assert_eq!(
+        p.firewall.subtitle().unwrap_or_default(),
+        "Open to your network: shared folders and remote desktop."
+    );
+    assert_vanilla(&ui, "sharing");
+
+    // Failures say so: the page's own change, then gimbald's.
+    std::fs::write(dir.join("sharing-fails"), "Samba said: no.").unwrap();
+    crate::sharing_page::share_folder(&p, &folder);
+    assert_eq!(p.status.label(), "Samba said: no.");
+    assert!(shares(&dir).is_empty());
+    std::fs::write(
+        dir.join("sharing-job-fails"),
+        "Couldn't change sharing. Nothing was changed.",
+    )
+    .unwrap();
+    ui.apps.last_outcome.replace(None);
+    p.desktop.set_active(false);
+    assert!(!finish(&ui).ok);
+    assert!(p.desktop.is_active());
+    assert_eq!(
+        p.status.label(),
+        "Couldn't change sharing. Nothing was changed."
+    );
+}

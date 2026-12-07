@@ -22,6 +22,7 @@ mod polkit;
 mod power;
 mod run;
 mod service;
+mod sharing;
 mod update;
 mod users;
 
@@ -102,6 +103,10 @@ pub struct Config {
     pub passwd_file: PathBuf,
     /// `chpasswd`, `chage`, `loginctl`, and where homes are (M11).
     pub chpasswd: String,
+    /// Samba's `smbpasswd`, for the sharing password (M21;
+    /// `GIMBALD_SMBPASSWD`, which gimbal-nix sets when shared folders are
+    /// on).
+    pub smbpasswd: String,
     pub chage: String,
     pub loginctl: String,
     pub home_root: PathBuf,
@@ -182,6 +187,7 @@ impl Config {
             evdev_lst: env_or("GIMBALD_EVDEV_LST", gm_core::keyboard::EVDEV_PATHS[0]).into(),
             passwd_file: env_or("GIMBALD_PASSWD", "/etc/passwd").into(),
             chpasswd: env_or("GIMBALD_CHPASSWD", "chpasswd"),
+            smbpasswd: env_or("GIMBALD_SMBPASSWD", "smbpasswd"),
             chage: env_or("GIMBALD_CHAGE", "chage"),
             loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
@@ -234,6 +240,7 @@ impl Config {
             evdev_lst: env_or("GIMBALD_EVDEV_LST", gm_core::keyboard::EVDEV_PATHS[0]).into(),
             passwd_file: env_or("GIMBALD_PASSWD", "/etc/passwd").into(),
             chpasswd: env_or("GIMBALD_CHPASSWD", "chpasswd"),
+            smbpasswd: env_or("GIMBALD_SMBPASSWD", "smbpasswd"),
             chage: env_or("GIMBALD_CHAGE", "chage"),
             loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),

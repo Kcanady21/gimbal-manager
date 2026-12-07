@@ -54,6 +54,10 @@
 //! - `SetComputer(s json) -> u job` (M12): the automatic time zone, the
 //!   language and formats and the computer's name, through `computer.json`
 //!   (computer.rs);
+//! - `SetSharing(s json) -> u job` (M21): remote login, shared folders and
+//!   remote desktop, through `sharing.json` (sharing.rs);
+//! - `SetSharingPassword(h password) -> u job` (M21): the caller's Samba
+//!   password, on the file descriptor, with `smbpasswd`;
 //! - after every job that switched, a record of the generation in use, and
 //!   with history on, a commit (H1, H6);
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
@@ -195,6 +199,14 @@ const XML: &str = r#"
     </method>
     <method name="SetComputer">
       <arg type="s" name="json" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetSharing">
+      <arg type="s" name="json" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetSharingPassword">
+      <arg type="h" name="password" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="SetUsers">
@@ -557,6 +569,7 @@ impl Daemon {
             "SetPower" => polkit::POWER,
             "SetUsers" => polkit::USERS,
             "SetComputer" => polkit::COMPUTER,
+            "SetSharing" | "SetSharingPassword" => polkit::SHARING,
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
             _ => polkit::MANAGE_APPS,
         };
@@ -708,6 +721,28 @@ impl Daemon {
             "SetComputer" => {
                 Work::SetComputer(params.child_value(0).str().unwrap_or_default().to_string())
             }
+            "SetSharing" => {
+                Work::SetSharing(params.child_value(0).str().unwrap_or_default().to_string())
+            }
+            "SetSharingPassword" => {
+                let fd = params
+                    .child_value(0)
+                    .get::<glib::variant::Handle>()
+                    .and_then(|h| {
+                        invocation
+                            .message()
+                            .unix_fd_list()
+                            .and_then(|list| list.get(h.0).ok())
+                    });
+                let caller = match caller_uid(&self.bus, sender).await {
+                    Some(uid) if uid != 0 => crate::drives::caller(uid)
+                        .await
+                        .map(|c| c.name)
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                Work::SetSharingPassword(fd, caller)
+            }
             "SetUsers" => {
                 let fd = params
                     .child_value(1)
@@ -775,7 +810,8 @@ impl Daemon {
             | Work::DeleteHistory
             | Work::RemoveSystems(_)
             | Work::CollectGarbage
-            | Work::FreeSnapshots(_) => (false, false),
+            | Work::FreeSnapshots(_)
+            | Work::SetSharingPassword(..) => (false, false),
             Work::Apply | Work::Update(_) => (true, false),
             _ => (true, true),
         };
@@ -827,6 +863,10 @@ impl Daemon {
             }
             Work::SetPower(json) => crate::power::set(&mut job, &json).await,
             Work::SetComputer(json) => crate::computer::set(&mut job, &json).await,
+            Work::SetSharing(json) => crate::sharing::set(&mut job, &json).await,
+            Work::SetSharingPassword(fd, caller) => {
+                crate::sharing::set_password(&mut job, fd, &caller).await
+            }
             Work::SetUsers(json, fd, delete, expire, caller) => {
                 crate::users::set(&mut job, &json, fd, &delete, &expire, &caller).await
             }
@@ -888,6 +928,8 @@ enum Work {
     SetKeyboard(String, String),
     SetPower(String),
     SetComputer(String),
+    SetSharing(String),
+    SetSharingPassword(Option<OwnedFd>, String),
     SetUsers(String, Option<OwnedFd>, Vec<String>, Vec<String>, String),
 }
 

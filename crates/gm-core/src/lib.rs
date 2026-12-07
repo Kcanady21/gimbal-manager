@@ -40,6 +40,7 @@ pub mod privacy;
 pub mod sandbox;
 pub mod search;
 pub mod settings;
+pub mod sharing;
 pub mod shortcuts;
 pub mod sound;
 pub mod startup;

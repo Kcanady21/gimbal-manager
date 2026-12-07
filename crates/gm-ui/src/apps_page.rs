@@ -1889,6 +1889,11 @@ pub enum Job {
     /// Settings → Time & language (M12 LT2): the automatic time zone, the
     /// language, the formats, the name, as `computer.json`.
     SetComputer(gm_core::computer::ComputerFile),
+    /// Settings → Sharing (M21 SR3): remote login, shared folders, remote
+    /// desktop, as `sharing.json`.
+    SetSharing(gm_core::sharing::SharingFile),
+    /// Settings → Sharing (M21 SR5): your sharing password (never shown).
+    SetSharingPassword(gm_core::users::Secret),
     /// Settings → Users (M11 UA2): people, your name, automatic login;
     /// passwords as `username:password` lines (never shown).
     SetUsers {
@@ -1950,6 +1955,8 @@ impl Job {
             Job::SetKeyboard { name, .. } => format!("Changing the keyboard layout to {name}"),
             Job::SetPower(_) => "Changing what the lid and the power button do".into(),
             Job::SetComputer(_) => "Changing the time and language settings".into(),
+            Job::SetSharing(_) => "Changing what this computer shares".into(),
+            Job::SetSharingPassword(_) => "Setting your sharing password".into(),
             Job::SetUsers { .. } => "Changing the people on this computer".into(),
         }
     }
@@ -1985,6 +1992,9 @@ impl Job {
             }
             Job::SetUsers { .. } => {
                 "Gimbal saves the change and rebuilds the system if it needs to. An administrator's password is asked first."
+            }
+            Job::SetSharingPassword(_) => {
+                "Gimbal saves your sharing password. An administrator's password is asked first."
             }
             Job::SetComputer(_) => {
                 "Gimbal rebuilds the system with the change. A new language or formats restart some of the computer's services, so the network may drop for a moment. An administrator's password is asked first."
@@ -2060,6 +2070,8 @@ impl Job {
             | Job::SetKeyboard { .. }
             | Job::SetPower(_)
             | Job::SetComputer(_)
+            | Job::SetSharing(_)
+            | Job::SetSharingPassword(_)
             | Job::SetUsers { .. } => None,
         }
     }
@@ -2227,6 +2239,8 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::SetKeyboard { .. }
         | Job::SetPower(_)
         | Job::SetComputer(_)
+        | Job::SetSharing(_)
+        | Job::SetSharingPassword(_)
         | Job::SetUsers { .. } = &job
         {
             // The Gimbal OS rows, Settings → History and the toast say it;
@@ -2413,6 +2427,8 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         } => client.set_keyboard(layout, variant, on).await,
         Job::SetPower(f) => client.set_power(&f.to_json(), on).await,
         Job::SetComputer(f) => client.set_computer(&f.to_json(), on).await,
+        Job::SetSharing(f) => client.set_sharing(&f.to_json(), on).await,
+        Job::SetSharingPassword(pw) => client.set_sharing_password(&pw.0, on).await,
         Job::SetUsers {
             file,
             passwords,
@@ -2791,6 +2807,57 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
             }
             ok(&message)
         }
+        // As gimbald: sharing.json; the stand-in's sharing-state.json follows,
+        // as a rebuild would.
+        Job::SetSharing(f) => {
+            if let Ok(text) = std::fs::read_to_string(dir.join("sharing-job-fails")) {
+                return Some(Outcome {
+                    ok: false,
+                    message: text.trim().to_string(),
+                });
+            }
+            let _ = std::fs::write(dir.join(gm_core::sharing::FILE_NAME), f.to_json());
+            let state = dir.join("sharing-state.json");
+            let mut st: gm_core::sharing::State = std::fs::read_to_string(&state)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            if let Some(v) = f.ssh {
+                st.ssh = v;
+            }
+            if let Some(v) = f.folders {
+                st.folders = v;
+            }
+            if let Some(v) = f.remote_desktop {
+                st.remote_desktop = v;
+            }
+            let _ = std::fs::write(&state, serde_json::to_string(&st).unwrap_or_default());
+            let mut w = f.words();
+            if let Some(first) = w.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            ok(&format!("Sharing: {w}."))
+        }
+        // As gimbald: only with shared folders on; the stand-in notes that a
+        // password was set, never the password.
+        Job::SetSharingPassword(pw) => {
+            let on = std::fs::read_to_string(dir.join(gm_core::sharing::FILE_NAME))
+                .ok()
+                .and_then(|t| gm_core::sharing::SharingFile::parse(&t).ok())
+                .and_then(|f| f.folders)
+                == Some(true);
+            if !on {
+                return Some(Outcome {
+                    ok: false,
+                    message: "Turn shared folders on first.".into(),
+                });
+            }
+            let _ = append_line(
+                &dir.join("sharing-calls"),
+                &format!("sharing password ({} characters)", pw.0.chars().count()),
+            );
+            ok("Your sharing password is set.")
+        }
         // As gimbald: users.json, the stand-in's accounts, passwords noted by
         // name only.
         Job::SetUsers {
@@ -3131,6 +3198,8 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         | Job::SetKeyboard { .. }
         | Job::SetPower(_)
         | Job::SetComputer(_)
+        | Job::SetSharing(_)
+        | Job::SetSharingPassword(_)
         | Job::SetUsers { .. } => {
             unreachable!("handled above")
         }

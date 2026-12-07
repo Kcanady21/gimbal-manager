@@ -47,7 +47,8 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     own left out, Mango's OnlyShowIn/NotShowIn, overrides, unit names and the
                     delay drop-in, M19; appearance = font names, button-layout both ways,
                     appearance.conf, the X11 pointer file, Xcursor previews, pointer theme and
-                    Noctalia's answers in words, M20).
+                    Noctalia's answers in words, M20; sharing = sharing.json, authorized_keys
+                    lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -90,7 +91,10 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     is-active, GIO's apps for Add (M19); appearance.rs: fonts, the pointer and
                     button-layout through GSettings, ~/.config/mango/appearance.conf,
                     environment.d, pointer themes, the person's fonts and fc-cache, Noctalia's
-                    style read with `noctalia msg` (M20)
+                    style read with `noctalia msg` (M20); sharing.rs: what's running, the
+                    addresses, authorized_keys written private, net usershare, Sunshine's
+                    credentials (keyring, its own salted hash) and API through curl's
+                    standard input (M21)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -102,6 +106,9 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     to chpasswd, chage, deleting a removed person's home);
                     computer.rs (M12: SetComputer checks computer.json and its locales against
                     glibc's, a rebuild);
+                    sharing.rs (M21: SetSharing writes sharing.json and rebuilds;
+                    SetSharingPassword sets the caller's Samba password with smbpasswd,
+                    the password on an fd);
                     cleanup.rs (M16: RemoveSystems keeps the newest N plus the ones in use and
                     booted, rewrites the boot menu, collects garbage; CollectGarbage;
                     FreeSnapshots runs gimbal-snapshots free --yes);
@@ -145,6 +152,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     start at login, switches, Start later, Add an app…, Remove),
                     appearance_page.rs (Settings → Appearance, M20; `--appearance`: Noctalia's
                     style read only, fonts, your fonts, pointer style, title-bar buttons),
+                    sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,
+                    remote login and your keys, shared folders, remote desktop and pairing),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
