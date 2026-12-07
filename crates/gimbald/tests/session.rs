@@ -121,12 +121,24 @@ impl Setup {
             ("GIMBALD_CRYPTSETUP", "fake-cryptsetup"),
             ("GIMBALD_NTFS_PROBE", "fake-ntfs-probe"),
             ("GIMBALD_SYSTEMCTL", "fake-systemctl"),
+            ("GIMBALD_CHPASSWD", "fake-chpasswd"),
+            ("GIMBALD_CHAGE", "fake-chage"),
+            ("GIMBALD_LOGINCTL", "fake-loginctl"),
         ] {
             extra.push((var, fixture(tool)));
         }
         extra.push(("GIMBALD_BY_UUID", dir.join("by-uuid")));
         extra.push(("GIMBALD_MAPPER_DIR", dir.join("mapper")));
         extra.push(("GIMBALD_EVDEV_LST", fixture("evdev.lst")));
+        // M11: the accounts (kyle is the main one, uid 1000) and homes.
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        std::fs::write(
+            dir.join("passwd"),
+            "root:x:0:0:System administrator:/root:/bin/sh\nkyle:x:1000:100:Kyle:/home/kyle:/bin/bash\nbob:x:1005:100:Bob:/home/bob:/bin/bash\nnixbld1:x:30001:30000::/var/empty:/bin/nologin\n",
+        )
+        .unwrap();
+        extra.push(("GIMBALD_PASSWD", dir.join("passwd")));
+        extra.push(("GIMBALD_HOME_ROOT", dir.join("home")));
         let (bus, address) = start_bus(&["--session"]);
         let daemon = Command::new(env!("CARGO_BIN_EXE_gimbald"))
             .arg("--test-session")
@@ -2094,4 +2106,153 @@ fn set_power_checks_the_json_writes_the_file_and_rebuilds() {
         PowerFile::parse(&s.config_file("power.json").unwrap()).unwrap(),
         f
     );
+}
+
+// M11: people, your name, automatic login.
+
+#[test]
+fn set_users_adds_people_sets_passwords_and_removes_them() {
+    use gm_core::users::{Person, UsersFile};
+    let s = Setup::with_profile("users");
+    let ada = Person {
+        username: "ada".into(),
+        name: "Ada Test".into(),
+        admin: false,
+    };
+    let f = UsersFile {
+        version: 1,
+        name: Some("Kyle C".into()),
+        people: vec![ada.clone()],
+        autologin: None,
+    };
+    let o = s.with(async |c| {
+        c.set_users(
+            &f.to_json(),
+            "ada:test-pass-1\n",
+            &[],
+            &["ada".into()],
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "Your name: Kyle C. Added Ada Test (standard). Set a password for ada. ada chooses a new password at the next login."
+    );
+    assert_eq!(
+        UsersFile::parse(&s.config_file("users.json").unwrap()).unwrap(),
+        f
+    );
+    // The password went to chpasswd on standard input, and nowhere else.
+    let chpasswd = std::fs::read_to_string(s.dir.join("state/chpasswd")).unwrap();
+    assert_eq!(chpasswd, "ada:test-pass-1\n");
+    assert!(!s.config_file("users.json").unwrap().contains("test-pass-1"));
+    let n = s.generation();
+    let r = s.record(n);
+    assert!(r.files.iter().any(|f| f == "users.json"));
+    assert!(!r.what.join(" ").contains("test-pass-1"));
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("state/chage")).unwrap(),
+        "-d 0 ada\n"
+    );
+    assert_eq!(s.rebuild_count(), 1);
+    // Refusals before anything: bad names, an account that exists already,
+    // a password for someone else, removing someone logged in.
+    let bad = |f: &UsersFile, pw: &str, del: &[String]| {
+        let j = f.to_json();
+        s.with(async |c| c.set_users(&j, pw, del, &[], |_| {}).await.unwrap())
+    };
+    let mut x = f.clone();
+    x.people.push(Person {
+        username: "Root".into(),
+        name: "R".into(),
+        admin: true,
+    });
+    assert!(bad(&x, "", &[]).message.contains("can't be a username"));
+    let mut x = f.clone();
+    x.people.push(Person {
+        username: "bob".into(),
+        name: "Bob".into(),
+        admin: false,
+    });
+    assert_eq!(
+        bad(&x, "", &[]).message,
+        "“bob” is already an account on this computer."
+    );
+    assert!(
+        bad(&f, "root:x\n", &[])
+            .message
+            .contains("isn't someone whose password")
+    );
+    std::fs::write(s.dir.join("state/logged-in"), "1001 ada\n").unwrap();
+    let none = UsersFile {
+        people: vec![],
+        ..f.clone()
+    };
+    assert_eq!(
+        bad(&none, "", &[]).message,
+        "ada is logged in now. They need to log out first."
+    );
+    std::fs::remove_file(s.dir.join("state/logged-in")).unwrap();
+    assert!(
+        bad(&f, "", &["ada".into()])
+            .message
+            .contains("only be deleted when")
+    );
+    assert_eq!(s.rebuild_count(), 1);
+    // Ada made an administrator; then removed with her files deleted.
+    let admin = UsersFile {
+        people: vec![Person {
+            admin: true,
+            ..ada.clone()
+        }],
+        ..f.clone()
+    };
+    let o = s.with(async |c| {
+        c.set_users(&admin.to_json(), "", &[], &[], |_| {})
+            .await
+            .unwrap()
+    });
+    assert_eq!(o.message, "Ada Test is now administrator.");
+    std::fs::create_dir_all(s.dir.join("home/ada/Documents")).unwrap();
+    let o = s.with(async |c| {
+        c.set_users(&none.to_json(), "", &["ada".into()], &[], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Removed Ada Test. Deleted ada's files.");
+    assert!(!s.dir.join("home/ada").exists());
+    // A failed rebuild puts the old file back.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let auto = UsersFile {
+        autologin: Some("kyle".into()),
+        ..none.clone()
+    };
+    let o = s.with(async |c| {
+        c.set_users(&auto.to_json(), "", &[], &[], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert!(
+        o.message
+            .starts_with("Couldn't change the people on this computer.")
+    );
+    assert_eq!(
+        UsersFile::parse(&s.config_file("users.json").unwrap()).unwrap(),
+        none
+    );
+    std::fs::remove_file(s.dir.join("state/switch-fails")).unwrap();
+    // A reset password alone: no rebuild.
+    let before = s.rebuild_count();
+    let o = s.with(async |c| {
+        c.set_users(&none.to_json(), "kyle:test-pass-2\n", &[], &[], |_| {})
+            .await
+            .unwrap()
+    });
+    assert_eq!(o.message, "Set a password for kyle.");
+    assert_eq!(s.rebuild_count(), before);
 }

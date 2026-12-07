@@ -48,6 +48,9 @@
 //!   xkeyboard-config's list;
 //! - `SetPower(s json) -> u job` (M9): what the lid, the power button and
 //!   a long sleep do, through `power.json` (power.rs);
+//! - `SetUsers(s json, h passwords, as delete_homes, as expire) -> u job`
+//!   (M11): people, your name and automatic login through `users.json`
+//!   (users.rs); passwords on the file descriptor, set with chpasswd;
 //! - after every job that switched, a record of the generation in use, and
 //!   with history on, a commit (H1, H6);
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
@@ -185,6 +188,13 @@ const XML: &str = r#"
     </method>
     <method name="SetPower">
       <arg type="s" name="json" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetUsers">
+      <arg type="s" name="json" direction="in"/>
+      <arg type="h" name="passwords" direction="in"/>
+      <arg type="as" name="delete_homes" direction="in"/>
+      <arg type="as" name="expire" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Retire"/>
@@ -527,6 +537,7 @@ impl Daemon {
             "AddDrive" | "RemoveDrive" => polkit::DRIVES,
             "SetKeyboard" => polkit::KEYBOARD,
             "SetPower" => polkit::POWER,
+            "SetUsers" => polkit::USERS,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -667,6 +678,37 @@ impl Daemon {
             "SetPower" => {
                 Work::SetPower(params.child_value(0).str().unwrap_or_default().to_string())
             }
+            "SetUsers" => {
+                let fd = params
+                    .child_value(1)
+                    .get::<glib::variant::Handle>()
+                    .and_then(|h| {
+                        invocation
+                            .message()
+                            .unix_fd_list()
+                            .and_then(|list| list.get(h.0).ok())
+                    });
+                let caller = match caller_uid(&self.bus, sender).await {
+                    Some(uid) if uid != 0 => crate::drives::caller(uid)
+                        .await
+                        .map(|c| c.name)
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                Work::SetUsers(
+                    params.child_value(0).str().unwrap_or_default().to_string(),
+                    fd,
+                    params
+                        .child_value(2)
+                        .get::<Vec<String>>()
+                        .unwrap_or_default(),
+                    params
+                        .child_value(3)
+                        .get::<Vec<String>>()
+                        .unwrap_or_default(),
+                    caller,
+                )
+            }
             other => {
                 invocation.return_dbus_error(
                     "org.freedesktop.DBus.Error.UnknownMethod",
@@ -746,6 +788,9 @@ impl Daemon {
                 crate::keyboard::set(&mut job, &layout, &variant).await
             }
             Work::SetPower(json) => crate::power::set(&mut job, &json).await,
+            Work::SetUsers(json, fd, delete, expire, caller) => {
+                crate::users::set(&mut job, &json, fd, &delete, &expire, &caller).await
+            }
         };
         if records && let Ok(message) = &result {
             let what = if applied {
@@ -800,6 +845,7 @@ enum Work {
     RemoveDrive(String),
     SetKeyboard(String, String),
     SetPower(String),
+    SetUsers(String, Option<OwnedFd>, Vec<String>, Vec<String>, String),
 }
 
 /// The uid behind a bus name.

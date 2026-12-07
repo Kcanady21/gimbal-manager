@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test stand-in for `loginctl list-users --no-legend`: state/logged-in holds
+# one "UID USER" line per person logged in.
+cat "$GIMBALD_STATE_DIR/logged-in" 2>/dev/null

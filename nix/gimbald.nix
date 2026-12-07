@@ -121,6 +121,8 @@ in
         # mount, findmnt and blkid are in util-linux above.
         pkgs.cryptsetup
         pkgs.ntfs3g
+        # Users (M11): chpasswd and chage; loginctl is in systemd above.
+        pkgs.shadow
       ];
       environment.HOME = "/root";
       environment.GIMBALD_IDLE_EXIT = toString cfg.idleExitSeconds;

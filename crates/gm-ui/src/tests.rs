@@ -6716,3 +6716,299 @@ fn tailscale_signed_out_then_exit_nodes() {
     // The switch shows what Tailscale says: still on.
     assert!(page.ts_on.is_active());
 }
+
+// M11: Settings → Users.
+
+fn us_window(name: &str, reader: Option<&[&str]>) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    let accounts = vec![
+        gm_core::users::Account {
+            username: "kyle".into(),
+            name: "Kyle".into(),
+            admin: true,
+            main: true,
+            logged_in: true,
+        },
+        gm_core::users::Account {
+            username: "ada".into(),
+            name: "Ada".into(),
+            admin: false,
+            main: false,
+            logged_in: true,
+        },
+    ];
+    std::fs::write(
+        dir.join("accounts.json"),
+        serde_json::to_string(&accounts).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("me"), "kyle").unwrap();
+    std::fs::write(dir.join("passwd-current"), "old-Pass-1").unwrap();
+    if let Some(f) = reader {
+        let r = crate::users_page::FakeReader {
+            fingers: f.iter().map(|s| s.to_string()).collect(),
+        };
+        std::fs::write(dir.join("fprint.json"), serde_json::to_string(&r).unwrap()).unwrap();
+    }
+    window::show_users(&ui);
+    spin();
+    crate::users_page::refresh(&ui.users);
+    (ui, dir)
+}
+
+fn us_file(dir: &std::path::Path) -> gm_core::users::UsersFile {
+    gm_core::users::UsersFile::parse(&std::fs::read_to_string(dir.join("users.json")).unwrap())
+        .unwrap()
+}
+
+fn us_calls(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("users-calls")).unwrap_or_default()
+}
+
+#[gtk::test]
+fn you_your_name_and_automatic_login() {
+    let (ui, dir) = us_window("us-you", None);
+    let page = ui.users.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.users_row.clone()));
+    assert_eq!(page.name.text(), "Kyle");
+    assert!(!page.fp_group.is_visible(), "no reader");
+    let others: Vec<(String, String)> = page
+        .other_rows
+        .borrow()
+        .iter()
+        .map(|(_, r)| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        others,
+        vec![(
+            "Ada".to_string(),
+            "Standard · ada · logged in now".to_string()
+        )]
+    );
+    // Your name: through gimbald (NixOS would put the old one back).
+    crate::users_page::set_name(&page, "Kyle C");
+    assert!(finish(&ui).ok);
+    assert_eq!(us_file(&dir).name.as_deref(), Some("Kyle C"));
+    assert_eq!(page.name.text(), "Kyle C");
+    ui.apps.last_outcome.replace(None);
+    crate::users_page::set_name(&page, "Bad\"name");
+    assert!(page.status.label().starts_with("Your name can't"));
+    assert!(ui.apps.last_outcome.borrow().is_none());
+    // Automatic login.
+    page.autologin.set_active(true);
+    assert!(finish(&ui).ok);
+    assert_eq!(us_file(&dir).autologin.as_deref(), Some("kyle"));
+    assert!(page.autologin.is_active());
+    assert!(us_calls(&dir).contains("Automatic login: kyle"));
+}
+
+#[gtk::test]
+fn someone_else_renaming_themselves() {
+    // Seen in the build VM: a second person's "Your name" went to the main
+    // account's name in users.json.
+    let (ui, dir) = us_window("us-other-name", None);
+    std::fs::write(
+        dir.join("users.json"),
+        r#"{"version":1,"name":"Kyle","people":[{"username":"bea","name":"Bea Test","admin":false}]}"#,
+    )
+    .unwrap();
+    let mut accounts: Vec<gm_core::users::Account> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("accounts.json")).unwrap()).unwrap();
+    accounts.push(gm_core::users::Account {
+        username: "bea".into(),
+        name: "Bea Test".into(),
+        ..Default::default()
+    });
+    std::fs::write(
+        dir.join("accounts.json"),
+        serde_json::to_string(&accounts).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("me"), "bea").unwrap();
+    let page = crate::users_page::build(ui.apps.clone());
+    crate::users_page::refresh(&page);
+    assert_eq!(page.name.text(), "Bea Test");
+    crate::users_page::set_name(&page, "Bea Quinn");
+    assert!(finish(&ui).ok);
+    let f = us_file(&dir);
+    assert_eq!(
+        f.name.as_deref(),
+        Some("Kyle"),
+        "the main account's name stays"
+    );
+    assert_eq!(f.people[0].name, "Bea Quinn");
+    assert!(us_calls(&dir).contains("Renamed Bea Test to Bea Quinn"));
+    // Someone not added here (Ada) isn't renamed through users.json.
+    std::fs::write(dir.join("me"), "ada").unwrap();
+    let page = crate::users_page::build(ui.apps.clone());
+    crate::users_page::refresh(&page);
+    ui.apps.last_outcome.replace(None);
+    crate::users_page::set_name(&page, "Ada L");
+    assert!(page.status.label().starts_with("This account wasn't added"));
+    assert!(ui.apps.last_outcome.borrow().is_none());
+}
+
+#[gtk::test]
+fn changing_your_password() {
+    let (ui, dir) = us_window("us-pw", None);
+    let page = ui.users.clone();
+    page.password.emit_by_name::<()>("activated", &[]);
+    settle("the dialog", || page.pw_dialog.borrow().is_some());
+    let d = page.pw_dialog.borrow().clone().unwrap();
+    d.current.set_text("old-Pass-1");
+    d.new.set_text("New-Pass-22");
+    assert_eq!(d.strength.label(), "Good");
+    d.again.set_text("New-Pass-23");
+    crate::users_page::change_password(&page, &d);
+    assert_eq!(d.message.label(), "The new passwords don't match.");
+    d.new.set_text("short");
+    d.again.set_text("short");
+    crate::users_page::change_password(&page, &d);
+    assert_eq!(d.message.label(), "Too short: use at least 8 characters");
+    d.current.set_text("wrong-one-1");
+    d.new.set_text("New-Pass-22");
+    d.again.set_text("New-Pass-22");
+    crate::users_page::change_password(&page, &d);
+    assert_eq!(d.message.label(), "The current password isn't right.");
+    assert_eq!(d.current.text(), "", "the fields are emptied once read");
+    d.current.set_text("old-Pass-1");
+    d.new.set_text("New-Pass-22");
+    d.again.set_text("New-Pass-22");
+    crate::users_page::change_password(&page, &d);
+    settle("closed", || page.pw_dialog.borrow().is_none());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("passwd-current")).unwrap(),
+        "New-Pass-22"
+    );
+}
+
+#[gtk::test]
+fn adding_changing_and_removing_someone() {
+    let (ui, dir) = us_window("us-people", None);
+    let page = ui.users.clone();
+    page.add.emit_by_name::<()>("activated", &[]);
+    settle("the dialog", || page.add_dialog.borrow().is_some());
+    let a = page.add_dialog.borrow().clone().unwrap();
+    a.name.set_text("Bea Test");
+    assert_eq!(a.username.text(), "bea", "made from the name");
+    a.password.set_text("password12");
+    a.again.set_text("password12");
+    crate::users_page::add_person(&page, &a);
+    assert_eq!(a.message.label(), "Too easy to guess");
+    a.password.set_text("Start-Pass-77");
+    a.again.set_text("Start-Pass-77");
+    crate::users_page::add_person(&page, &a);
+    assert!(finish(&ui).ok);
+    let f = us_file(&dir);
+    assert_eq!(f.people.len(), 1);
+    assert_eq!(f.people[0].username, "bea");
+    assert!(!f.people[0].admin);
+    let calls = us_calls(&dir);
+    assert!(calls.contains("Added Bea Test (standard)"), "{calls}");
+    assert!(calls.contains("Set a password for bea"), "{calls}");
+    assert!(
+        !calls.contains("chooses a new password"),
+        "no expired password: the greeter can't take a new one"
+    );
+    assert!(!calls.contains("Start-Pass-77"), "no password recorded");
+    assert!(
+        page.other_rows
+            .borrow()
+            .iter()
+            .any(|(a, _)| a.username == "bea")
+    );
+    // Bea: administrator, a reset password, then removed with her files.
+    let bea = page
+        .accounts
+        .borrow()
+        .iter()
+        .find(|a| a.username == "bea")
+        .cloned()
+        .unwrap();
+    crate::users_page::show_person(&page, &bea);
+    let d = page.person.borrow().clone().unwrap();
+    ui.apps.last_outcome.replace(None);
+    d.admin.set_active(true);
+    assert!(finish(&ui).ok);
+    assert!(us_file(&dir).people[0].admin);
+    ui.apps.last_outcome.replace(None);
+    d.new_password.set_text("Reset-Pass-9");
+    crate::users_page::reset_password(&page, &d);
+    assert!(finish(&ui).ok);
+    assert!(
+        us_calls(&dir)
+            .lines()
+            .last()
+            .unwrap()
+            .contains("Set a password for bea")
+    );
+    assert_eq!(
+        d.message.label(),
+        "Bea Test's password was reset. Tell them the new one."
+    );
+    ui.apps.last_outcome.replace(None);
+    d.keep_files.set_active(false);
+    crate::users_page::remove_person(&page, &d);
+    assert!(finish(&ui).ok);
+    let last = us_calls(&dir).lines().last().unwrap().to_string();
+    assert_eq!(last, "Removed Bea Test; Deleted bea's files");
+    assert!(us_file(&dir).people.is_empty());
+    // Ada wasn't added here: Gimbal doesn't change or remove her, and she's
+    // logged in, so she couldn't be removed anyway.
+    let ada = page
+        .accounts
+        .borrow()
+        .iter()
+        .find(|a| a.username == "ada")
+        .cloned()
+        .unwrap();
+    crate::users_page::show_person(&page, &ada);
+    let d = page.person.borrow().clone().unwrap();
+    assert!(!d.remove.is_sensitive());
+    assert!(d.keep_files.subtitle().unwrap().contains("logged in"));
+}
+
+#[gtk::test]
+fn fingerprints_added_and_removed() {
+    let (ui, dir) = us_window("us-fp", Some(&[]));
+    let page = ui.users.clone();
+    assert!(page.fp_group.is_visible());
+    assert!(!page.fp_remove.is_visible());
+    page.fp_add.emit_by_name::<()>("activated", &[]);
+    settle("the dialog", || page.enroll.borrow().is_some());
+    let e = page.enroll.borrow().clone().unwrap();
+    assert_eq!(e.finger, "right-index-finger");
+    crate::users_page::enroll_step(&page, "enroll-stage-passed");
+    assert_eq!(
+        e.words.label(),
+        "Good. Lift your finger and touch the sensor again."
+    );
+    crate::users_page::enroll_step(&page, "enroll-finger-not-centered");
+    assert_eq!(
+        e.words.label(),
+        "Put your finger in the middle of the sensor."
+    );
+    crate::users_page::enroll_step(&page, "enroll-completed");
+    assert_eq!(
+        e.words.label(),
+        "Done. This finger can unlock the computer."
+    );
+    let titles: Vec<String> = page
+        .fp_rows
+        .borrow()
+        .iter()
+        .map(|r| r.title().to_string())
+        .collect();
+    assert_eq!(titles, vec!["Right index finger"]);
+    assert!(page.fp_remove.is_visible());
+    page.fp_remove.emit_by_name::<()>("activated", &[]);
+    assert!(page.fp_rows.borrow().is_empty());
+    let r: crate::users_page::FakeReader =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("fprint.json")).unwrap()).unwrap();
+    assert!(r.fingers.is_empty());
+}

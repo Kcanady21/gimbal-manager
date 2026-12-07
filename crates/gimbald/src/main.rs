@@ -21,6 +21,7 @@ mod power;
 mod run;
 mod service;
 mod update;
+mod users;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -95,6 +96,13 @@ pub struct Config {
     /// xkeyboard-config's `evdev.lst`, the layouts `SetKeyboard` accepts
     /// (M6 KB4; `GIMBALD_EVDEV_LST`, which the NixOS module sets).
     pub evdev_lst: PathBuf,
+    /// The accounts (M11: the main one is uid 1000).
+    pub passwd_file: PathBuf,
+    /// `chpasswd`, `chage`, `loginctl`, and where homes are (M11).
+    pub chpasswd: String,
+    pub chage: String,
+    pub loginctl: String,
+    pub home_root: PathBuf,
 }
 
 /// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
@@ -162,6 +170,11 @@ impl Config {
             mapper_dir: PathBuf::from("/dev/mapper"),
             systemctl: "systemctl".into(),
             evdev_lst: env_or("GIMBALD_EVDEV_LST", gm_core::keyboard::EVDEV_PATHS[0]).into(),
+            passwd_file: env_or("GIMBALD_PASSWD", "/etc/passwd").into(),
+            chpasswd: env_or("GIMBALD_CHPASSWD", "chpasswd"),
+            chage: env_or("GIMBALD_CHAGE", "chage"),
+            loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
+            home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
         }
     }
 
@@ -207,6 +220,11 @@ impl Config {
             mapper_dir: env_or("GIMBALD_MAPPER_DIR", "/dev/mapper").into(),
             systemctl: env_or("GIMBALD_SYSTEMCTL", "systemctl"),
             evdev_lst: env_or("GIMBALD_EVDEV_LST", gm_core::keyboard::EVDEV_PATHS[0]).into(),
+            passwd_file: env_or("GIMBALD_PASSWD", "/etc/passwd").into(),
+            chpasswd: env_or("GIMBALD_CHPASSWD", "chpasswd"),
+            chage: env_or("GIMBALD_CHAGE", "chage"),
+            loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
+            home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
         })
     }
 }

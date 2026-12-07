@@ -1875,6 +1875,14 @@ pub enum Job {
     /// Settings → Power (M9 PW2): what the lid, the power button and a long
     /// sleep do, as `power.json`.
     SetPower(gm_core::power::PowerFile),
+    /// Settings → Users (M11 UA2): people, your name, automatic login;
+    /// passwords as `username:password` lines (never shown).
+    SetUsers {
+        file: gm_core::users::UsersFile,
+        passwords: gm_core::users::Secret,
+        delete_homes: Vec<String>,
+        expire: Vec<String>,
+    },
     /// "Check now" for a `.deb` whose link never names its version (U6):
     /// download, read, install only if newer.
     CheckDebNow {
@@ -1924,6 +1932,7 @@ impl Job {
             Job::RemoveDrive { label, .. } => format!("Changing {label}"),
             Job::SetKeyboard { name, .. } => format!("Changing the keyboard layout to {name}"),
             Job::SetPower(_) => "Changing what the lid and the power button do".into(),
+            Job::SetUsers { .. } => "Changing the people on this computer".into(),
         }
     }
 
@@ -1948,6 +1957,9 @@ impl Job {
             }
             Job::SetPower(_) => {
                 "Gimbal rebuilds the system with the change, so it works on the login screen too. Your password may be asked for first."
+            }
+            Job::SetUsers { .. } => {
+                "Gimbal saves the change and rebuilds the system if it needs to. An administrator's password is asked first."
             }
             _ => {
                 "Gimbal rebuilds the system with the change. Your password may be asked for first."
@@ -2017,7 +2029,8 @@ impl Job {
             Job::AddDrive { .. }
             | Job::RemoveDrive { .. }
             | Job::SetKeyboard { .. }
-            | Job::SetPower(_) => None,
+            | Job::SetPower(_)
+            | Job::SetUsers { .. } => None,
         }
     }
 }
@@ -2179,7 +2192,8 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::AddDrive { .. }
         | Job::RemoveDrive { .. }
         | Job::SetKeyboard { .. }
-        | Job::SetPower(_) = &job
+        | Job::SetPower(_)
+        | Job::SetUsers { .. } = &job
         {
             // The Gimbal OS rows, Settings → History and the toast say it;
             // the note belongs to the apps list (seen in the build VM).
@@ -2361,6 +2375,16 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
             layout, variant, ..
         } => client.set_keyboard(layout, variant, on).await,
         Job::SetPower(f) => client.set_power(&f.to_json(), on).await,
+        Job::SetUsers {
+            file,
+            passwords,
+            delete_homes,
+            expire,
+        } => {
+            client
+                .set_users(&file.to_json(), &passwords.0, delete_homes, expire, on)
+                .await
+        }
     }
 }
 
@@ -2668,6 +2692,76 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
             }
             ok(&format!("Power: {w}."))
         }
+        // As gimbald: users.json, the stand-in's accounts, passwords noted by
+        // name only.
+        Job::SetUsers {
+            file,
+            passwords,
+            delete_homes,
+            expire,
+        } => {
+            if let Ok(text) = std::fs::read_to_string(dir.join("users-fails")) {
+                return Some(Outcome {
+                    ok: false,
+                    message: text.trim().to_string(),
+                });
+            }
+            let old = std::fs::read_to_string(dir.join(gm_core::users::FILE_NAME))
+                .ok()
+                .and_then(|t| gm_core::users::UsersFile::parse(&t).ok())
+                .unwrap_or_default();
+            let mut words = gm_core::users::UsersFile::changes(&old, file);
+            let _ = std::fs::write(dir.join(gm_core::users::FILE_NAME), file.to_json());
+            let path = dir.join("accounts.json");
+            let mut accounts: Vec<gm_core::users::Account> = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            // Only the people taken out of users.json go; accounts made
+            // elsewhere stay.
+            accounts.retain(|a| {
+                file.people.iter().any(|p| p.username == a.username)
+                    || !old.people.iter().any(|p| p.username == a.username)
+            });
+            for p in &file.people {
+                match accounts.iter_mut().find(|a| a.username == p.username) {
+                    Some(a) => {
+                        a.admin = p.admin;
+                        a.name = p.name.clone();
+                    }
+                    None => accounts.push(gm_core::users::Account {
+                        username: p.username.clone(),
+                        name: p.name.clone(),
+                        admin: p.admin,
+                        ..Default::default()
+                    }),
+                }
+            }
+            if let (Some(n), Some(m)) = (&file.name, accounts.iter_mut().find(|a| a.main)) {
+                m.name = n.clone();
+            }
+            let _ = std::fs::write(&path, serde_json::to_string(&accounts).unwrap_or_default());
+            for line in passwords.0.lines() {
+                if let Some((u, _)) = line.split_once(':') {
+                    words.push(format!("Set a password for {u}"));
+                }
+            }
+            for u in expire {
+                words.push(format!("{u} chooses a new password at the next login"));
+            }
+            for d in delete_homes {
+                words.push(format!("Deleted {d}'s files"));
+            }
+            let calls = dir.join("users-calls");
+            let mut log = std::fs::read_to_string(&calls).unwrap_or_default();
+            log.push_str(&format!("{}\n", words.join("; ")));
+            let _ = std::fs::write(&calls, log);
+            ok(&if words.is_empty() {
+                "Nothing to change.".to_string()
+            } else {
+                format!("{}.", words.join(". "))
+            })
+        }
         _ => return None,
     })
 }
@@ -2933,7 +3027,8 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         | Job::AddDrive { .. }
         | Job::RemoveDrive { .. }
         | Job::SetKeyboard { .. }
-        | Job::SetPower(_) => {
+        | Job::SetPower(_)
+        | Job::SetUsers { .. } => {
             unreachable!("handled above")
         }
     };

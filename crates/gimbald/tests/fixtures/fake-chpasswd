@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stand-in for chpasswd: records the lines it got on standard input.
+cat >> "$GIMBALD_STATE_DIR/chpasswd"

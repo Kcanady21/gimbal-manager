@@ -26,6 +26,8 @@ pub const DRIVES: &str = "io.github.kcanady21.gimbal.drives";
 pub const KEYBOARD: &str = "io.github.kcanady21.gimbal.keyboard";
 /// Change what the lid, the power button and a long sleep do (M9).
 pub const POWER: &str = "io.github.kcanady21.gimbal.power";
+/// Add, change or remove people; your name; automatic login (M11).
+pub const USERS: &str = "io.github.kcanady21.gimbal.users";
 /// Turn the history on or off, or delete it (H1, H8).
 pub const HISTORY: &str = "io.github.kcanady21.gimbal.history";
 

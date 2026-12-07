@@ -20,6 +20,7 @@ pub mod screenshots;
 pub mod sound;
 pub mod tailscale;
 pub mod udisks;
+pub mod users;
 
 pub use appimage::{AppImagePreview, inspect_appimage, is_appimage};
 
@@ -284,6 +285,35 @@ impl Client {
     pub async fn set_power(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("SetPower", Some((json,).to_variant()), None, on)
             .await
+    }
+
+    /// People, your name and automatic login (M11 UA2). `passwords` are
+    /// `username:password` lines, sent through a pipe: never a file, argv
+    /// or the JSON.
+    pub async fn set_users(
+        &self,
+        json: &str,
+        passwords: &str,
+        delete_homes: &[String],
+        expire: &[String],
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        use std::io::Write;
+        let (reader, mut writer) =
+            std::io::pipe().map_err(|e| format!("couldn't pass the passwords: {e}"))?;
+        writer
+            .write_all(passwords.as_bytes())
+            .map_err(|e| format!("couldn't pass the passwords: {e}"))?;
+        drop(writer);
+        let file = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+        let args = (
+            json,
+            glib::variant::Handle(0),
+            delete_homes.to_vec(),
+            expire.to_vec(),
+        )
+            .to_variant();
+        self.job("SetUsers", Some(args), Some(&file), on).await
     }
 
     /// Deletes the history (H8); only while it's off.

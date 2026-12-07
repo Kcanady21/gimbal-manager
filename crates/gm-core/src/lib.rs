@@ -37,5 +37,6 @@ pub mod switch;
 pub mod sysupdate;
 pub mod tailscale;
 pub mod translate;
+pub mod users;
 pub mod vpn;
 pub mod wifi;

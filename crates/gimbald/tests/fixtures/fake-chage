@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stand-in for chage: records its arguments.
+echo "$*" >> "$GIMBALD_STATE_DIR/chage"

@@ -5,7 +5,7 @@
 # test apps named "broken" (always), "needs-fhs" (until mode is fhs) and
 # "no-fhs" (in fhs mode).
 apps="$GIMBALD_CONFIG_DIR/apps.json"
-{ echo "--- rebuild"; cat "$apps" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/drives.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/keyboard.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/power.json" 2>/dev/null; } >> "$GIMBALD_STATE_DIR/rebuilds"
+{ echo "--- rebuild"; cat "$apps" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/drives.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/keyboard.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/power.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/users.json" 2>/dev/null; } >> "$GIMBALD_STATE_DIR/rebuilds"
 echo "building '/nix/store/00000000000000000000000000000000-gimbal-system.drv'..."
 if [ -e "$GIMBALD_STATE_DIR/slow" ]; then sleep 2; fi
 if [ -e "$GIMBALD_STATE_DIR/switch-fails" ]; then
@@ -30,7 +30,7 @@ echo "activating the configuration..."
 if [ -n "$GIMBALD_PROFILE" ]; then
   here=$(dirname "$0")
   kernel=$(cat "$GIMBALD_STATE_DIR/kernel" 2>/dev/null || echo linux-1)
-  sum=$( { cat "$apps" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/flake.lock" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/drives.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/keyboard.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/power.json" 2>/dev/null; echo "$kernel"; } | sha256sum | cut -c1-16)
+  sum=$( { cat "$apps" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/flake.lock" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/drives.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/keyboard.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/power.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/users.json" 2>/dev/null; echo "$kernel"; } | sha256sum | cut -c1-16)
   sys="$GIMBALD_STATE_DIR/systems/$sum-gimbal-system"
   "$here/fake-system" "$sys" "$kernel"
   if [ "$(readlink -f "$GIMBALD_PROFILE")" != "$sys" ]; then
