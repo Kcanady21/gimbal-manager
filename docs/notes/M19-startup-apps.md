@@ -5,8 +5,11 @@ Gimbal's own pieces hidden). The brief is
 `../gimbal-manager-prompts/M19-startup-apps.md`. Logs and screenshots are in
 `../gimbal-nix-prompts/m19-logs/`.
 
-Version: Gimbal Manager 0.28.0, built locally, not released. No gimbal-nix
-change.
+Version: Gimbal Manager 0.28.0, released Dec 7 (Kyle: "Release 0.28.0"): tag
+`v0.28.0` at `2cd8e10`; gimbal-nix main=stable=`dc4c38c` (input bump only)
+with `m19-logs/relock.log`, `deploy-release.log`, `publish-cache-dc4c38c.log`.
+The VM's QEMU display aborted while the system powered off, after its sync.
+`qemu-img check` found only leaked clusters (wasted space, no harm).
 
 ## What was built
 
