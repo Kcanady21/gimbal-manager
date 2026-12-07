@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "gimbal-portal"
+description = "Gimbal's Background portal backend: which apps have windows, and asking about apps left running in the background (M23)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gm-core.workspace = true
+gio.workspace = true
+glib.workspace = true

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stand-in for mmsg: `get all-clients` prints the test's client list.
+[ "$1 $2" = "get all-clients" ] && cat "$GIMBAL_PORTAL_TEST_CLIENTS"

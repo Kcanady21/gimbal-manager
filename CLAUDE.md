@@ -49,7 +49,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     appearance.conf, the X11 pointer file, Xcursor previews, pointer theme and
                     Noctalia's answers in words, M20; and the window look (borders, gaps
                     with their modes, see-through, the default layout and Mango's layouts
-                    in words) in the same file, M22; sharing = sharing.json, authorized_keys
+                    in words) in the same file, M22; background = Mango's clients as the
+                    Background portal's app states, the "running in the background"
+                    question and its answers, portal-written autostart files, M23; sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
@@ -162,11 +164,16 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
                     P5e's Saturday notification; no window). `--library` opens the Library tab.
+crates/gimbal-portal  the Background portal's backend (M23): a session-bus service started by
+                    D-Bus (org.freedesktop.impl.portal.desktop.gimbal-manager): GetAppState from
+                    mmsg's client list, RunningApplicationsChanged, NotifyBackground as a
+                    notification with Let it run / Stop it; no GTK; tests on a private bus
 crates/gimbal-accents  hold a key for accents (M7): a Wayland input method (input-method-v2,
                     virtual-keyboard-v1, xkbcommon), the popup drawn with cairo and Pango; a
                     user service from gimbal-nix; no GTK
 nix/                gimbald's NixOS module and its NixOS VM test (checks.gimbald)
-packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions
+packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions;
+                    portal/: gimbal-portal's portal file and D-Bus service (M23)
 scripts/            check.sh, headless.sh
 tests/fixtures/     the Mango config for headless.sh
 tests/assistant-bench/   the assistant providers' scored test (P6c3)

@@ -9760,3 +9760,25 @@ fn appearance_windows_borders_gaps_see_through_and_layout() {
     assert!(wn_layout(&ui, "dwindle").is_active());
     assert_vanilla(&ui, "appearance windows");
 }
+
+// M23: an app that added itself through the Background portal.
+
+#[gtk::test]
+fn startup_shows_apps_that_added_themselves() {
+    let (ui, dir) = su_window("su-portal");
+    std::fs::create_dir_all(dir.join("startup-person")).unwrap();
+    std::fs::write(
+        dir.join("startup-person/org.example.Chat.desktop"),
+        "[Desktop Entry]\nType=Application\nName=org.example.Chat\nExec=flatpak run --command=chat org.example.Chat\nX-Flatpak=org.example.Chat\n",
+    )
+    .unwrap();
+    crate::startup_page::refresh(&ui.startup);
+    spin();
+    let r = su_row(&ui, "org.example.Chat");
+    assert_eq!(
+        r.row.subtitle().unwrap_or_default(),
+        "Added by the app · Starts at login"
+    );
+    assert!(r.remove.is_some(), "the person's own: Remove");
+    assert_vanilla(&ui, "startup apps, portal");
+}

@@ -21,7 +21,9 @@
         # gimbal-client (gm-system) is what `gimbal update` and the nightly
         # prepare use to ask gimbald (P5e).
         # gimbal-accents: hold a key for accents (M7), a user service.
-        cargoBuildFlags = [ "-p" "gm-ui" "-p" "gimbald" "-p" "gm-system" "-p" "gimbal-accents" ];
+        # gimbal-portal: the Background portal's backend (M23), started by
+        # D-Bus.
+        cargoBuildFlags = [ "-p" "gm-ui" "-p" "gimbald" "-p" "gm-system" "-p" "gimbal-accents" "-p" "gimbal-portal" ];
         nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook4 ];
         # libpulseaudio: Settings → Sound talks to PipeWire's PulseAudio
         # server through libpulse (M4).
@@ -63,6 +65,14 @@
           substitute packaging/gimbald/io.github.kcanady21.Gimbal1.service.in \
             "$out/share/dbus-1/system-services/io.github.kcanady21.Gimbal1.service" \
             --replace-fail @gimbald@ "$out/bin/gimbald"
+          # The Background portal's backend (M23): its portal file, and the
+          # session-bus service that starts it.
+          install -Dm644 packaging/portal/gimbal-manager.portal \
+            "$out/share/xdg-desktop-portal/portals/gimbal-manager.portal"
+          mkdir -p "$out/share/dbus-1/services"
+          substitute packaging/portal/org.freedesktop.impl.portal.desktop.gimbal-manager.service.in \
+            "$out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.gimbal-manager.service" \
+            --replace-fail @gimbal-portal@ "$out/bin/gimbal-portal"
         '';
         meta = {
           description = "Settings and app manager for Gimbal OS";

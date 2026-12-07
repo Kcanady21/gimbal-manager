@@ -35,7 +35,7 @@ pub const SWITCHES: [(&str, &str, &str); 6] = [
     (
         "background",
         "Run in the background",
-        "Keep running after its windows close",
+        "Keep running with no window open, and start at login if it asks. Off: stopped when its last window closes.",
     ),
 ];
 

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Gimbal's Background portal backend (gimbal-portal, M23). gimbal-nix
+# selects it for Mango in mango-portals.conf.
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.gimbal-manager
+Interfaces=org.freedesktop.impl.portal.Background;

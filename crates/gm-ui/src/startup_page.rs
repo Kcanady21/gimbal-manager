@@ -189,21 +189,44 @@ fn subtitle(e: &Entry, delay: u32, running: bool) -> String {
     if running {
         s.push_str(" · Running");
     }
+    if e.flatpak.is_some() {
+        s = format!("{} · {s}", gm_core::background::ADDED_BY_APP);
+    }
     s
 }
 
+/// A portal-written entry is named after the app's id: its real name and
+/// icon from the app's own `.desktop` file, when it's installed (M23).
+fn shown(e: &Entry) -> (String, String) {
+    let wanted = e.flatpak.as_ref().map(|id| format!("{id}.desktop"));
+    if let Some(wanted) = wanted
+        && let Some(info) = gio::AppInfo::all()
+            .into_iter()
+            .find(|a| a.id().is_some_and(|i| i == wanted.as_str()))
+    {
+        let icon = info
+            .icon()
+            .and_then(|i| gio::prelude::IconExt::to_string(&i))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| e.icon.clone());
+        return (info.display_name().to_string(), icon);
+    }
+    (e.name.clone(), e.icon.clone())
+}
+
 fn row(page: &Rc<StartupPage>, e: &Entry, delay: u32, running: bool) -> Rc<StartRow> {
+    let (name, icon_name) = shown(e);
     let r = adw::ActionRow::builder()
-        .title(&e.name)
+        .title(&name)
         .subtitle(subtitle(e, delay, running))
         .subtitle_lines(0)
         .use_markup(false)
         .build();
     r.set_widget_name(&format!("su-{}", e.file));
-    let icon = if e.icon.is_empty() {
+    let icon = if icon_name.is_empty() {
         "application-x-executable"
     } else {
-        &e.icon
+        &icon_name
     };
     let img = gtk::Image::from_icon_name(icon);
     img.set_pixel_size(32);

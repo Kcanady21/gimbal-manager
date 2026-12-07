@@ -108,6 +108,9 @@ pub struct Entry {
     pub person: bool,
     /// The app's own off switch is set, but it starts anyway.
     pub gnome_disabled: bool,
+    /// Written by the Background portal for this Flatpak app (`X-Flatpak`,
+    /// M23): "Added by the app".
+    pub flatpak: Option<String>,
 }
 
 impl Entry {
@@ -158,10 +161,26 @@ pub fn entries(person: &[(String, String)], system: &[(String, String)]) -> Vec<
             system: s.is_some(),
             person: p.is_some(),
             gnome_disabled: !effective.hidden && effective.gnome_disabled,
+            flatpak: person
+                .iter()
+                .find(|(x, _)| x == f)
+                .and_then(|(_, t)| flatpak_id(t)),
         });
     }
     out.sort_by_key(|e| e.name.to_lowercase());
     out
+}
+
+/// The Flatpak app a portal-written autostart file is for (`X-Flatpak`).
+pub fn flatpak_id(text: &str) -> Option<String> {
+    if !crate::background::added_by_app(text) {
+        return None;
+    }
+    text.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix("X-Flatpak=")
+            .map(|v| v.trim().to_string())
+    })
 }
 
 /// A system entry's override that turns it off.
@@ -281,6 +300,20 @@ mod tests {
 
     fn f(n: &str, t: &str) -> (String, String) {
         (n.to_string(), t.to_string())
+    }
+
+    #[test]
+    fn portal_written_entries() {
+        // As xdg-desktop-portal 1.22 writes them (M23).
+        let portal = "[Desktop Entry]\nType=Application\nName=com.github.tchx84.Flatseal\nExec=flatpak run --command=flatseal com.github.tchx84.Flatseal\nX-Flatpak=com.github.tchx84.Flatseal\n";
+        let e = entries(&[f("com.github.tchx84.Flatseal.desktop", portal)], &[]);
+        assert_eq!(e[0].flatpak.as_deref(), Some("com.github.tchx84.Flatseal"));
+        assert!(e[0].removable());
+        let e = entries(
+            &[f("mine.desktop", "[Desktop Entry]\nName=Mine\nExec=mine\n")],
+            &[],
+        );
+        assert_eq!(e[0].flatpak, None);
     }
 
     #[test]
