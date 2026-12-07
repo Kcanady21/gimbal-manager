@@ -4,9 +4,10 @@ Built by Claude, Dec 7, 2026. Kyle: "Build as written" (AP2 and AP6 as
 written). The brief is `../gimbal-manager-prompts/M20-appearance.md`. Logs and
 screenshots are in `../gimbal-nix-prompts/m20-logs/`.
 
-Version: Gimbal Manager 0.29.0, built locally, not released. gimbal-nix
-`f25f732` (local), with the fonts and Mango's source line. The input bump
-comes at release.
+Version: Gimbal Manager 0.29.0, released Dec 7 (Kyle: "Release 0.29.0"): tag
+`v0.29.0` at `55e6e80`; gimbal-nix main=stable=`9800dbd`, with `f25f732`
+(the fonts and Mango's source line), and `m20-logs/relock.log`,
+`deploy-release.log` and `publish-cache-9800dbd.log`.
 
 ## What was built
 
