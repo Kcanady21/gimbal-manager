@@ -88,7 +88,7 @@ impl Record {
 }
 
 /// One generation in the profile folder.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Generation {
     pub number: u32,
     /// Where its link points: the system's store path.

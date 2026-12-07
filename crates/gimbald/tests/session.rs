@@ -124,6 +124,7 @@ impl Setup {
             ("GIMBALD_CHPASSWD", "fake-chpasswd"),
             ("GIMBALD_CHAGE", "fake-chage"),
             ("GIMBALD_LOGINCTL", "fake-loginctl"),
+            ("GIMBALD_SNAPSHOTS_TOOL", "fake-gimbal-snapshots"),
         ] {
             extra.push((var, fixture(tool)));
         }
@@ -2349,4 +2350,147 @@ fn set_users_adds_people_sets_passwords_and_removes_them() {
     });
     assert_eq!(o.message, "Set a password for kyle.");
     assert_eq!(s.rebuild_count(), before);
+}
+
+// M16: freeing space.
+
+impl Setup {
+    /// `n` more generations (2..=n+1), each its own fake system, made a day
+    /// apart in the links' names only; the profile points at the newest.
+    fn more_generations(&self, n: u32) {
+        let profiles = self.dir.join("profiles");
+        for g in 2..=n + 1 {
+            let sys = self.dir.join(format!("state/systems/{g:04}-gimbal-system"));
+            assert!(
+                Command::new(fixture("fake-system"))
+                    .arg(&sys)
+                    .arg("linux-1")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            std::os::unix::fs::symlink(&sys, profiles.join(format!("system-{g}-link"))).unwrap();
+        }
+        let _ = std::fs::remove_file(profiles.join("system"));
+        std::os::unix::fs::symlink(format!("system-{}-link", n + 1), profiles.join("system"))
+            .unwrap();
+    }
+
+    fn numbers(&self) -> Vec<u32> {
+        gm_core::generations::list(&self.profile())
+            .iter()
+            .map(|g| g.number)
+            .collect()
+    }
+}
+
+#[test]
+fn removing_earlier_systems_keeps_the_newest_the_one_in_use_and_the_booted_one() {
+    let s = Setup::with_profile("remove-systems");
+    s.more_generations(19);
+    assert_eq!(s.numbers().len(), 20);
+    // A record of a generation that goes, and of one that stays.
+    for n in [5u32, 18] {
+        let dir = s.dir.join(format!("state/generations/{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("record.json"),
+            format!(r#"{{"version":1,"generation":{n},"time":1,"system":"x","what":["x"]}}"#),
+        )
+        .unwrap();
+        std::fs::create_dir_all(s.dir.join(format!("gcroots/generations/{n}"))).unwrap();
+    }
+    let o = s.with(async |c| c.remove_systems(12, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Removed 7 earlier systems. Freed 1.6 GB.");
+    // 1 is the booted one (the computer started it): kept with 9..=20.
+    assert_eq!(
+        s.numbers(),
+        [1].into_iter().chain(9..=20).collect::<Vec<_>>()
+    );
+    assert_eq!(s.generation(), 20);
+    // One nix-env call; History's record and roots of 5 went, 18's stayed.
+    let calls = std::fs::read_to_string(s.dir.join("state/nix-env-calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+    assert!(
+        calls.contains("--delete-generations 8 7 6 5 4 3 2"),
+        "{calls}"
+    );
+    assert!(!s.dir.join("state/generations/5").exists());
+    assert!(!s.dir.join("gcroots/generations/5").exists());
+    assert!(s.dir.join("state/generations/18").exists());
+    // The boot menu was written once, from the system in use; then a GC.
+    let switches = std::fs::read_to_string(s.dir.join("state/switches")).unwrap();
+    assert_eq!(switches.lines().count(), 1, "{switches}");
+    assert!(
+        switches.contains("0020-gimbal-system/bin/switch-to-configuration boot"),
+        "{switches}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("state/gc")).unwrap(),
+        "gc\n"
+    );
+    // Nothing more to remove at 12.
+    let o = s.with(async |c| c.remove_systems(12, |_| {}).await.unwrap());
+    assert!(o.ok);
+    assert_eq!(o.message, "There were no earlier systems to remove.");
+    // Keeping 3: the one in use (20), 19, 18, and the booted 1.
+    let o = s.with(async |c| c.remove_systems(3, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.numbers(), vec![1, 18, 19, 20]);
+}
+
+#[test]
+fn collecting_garbage_reports_what_it_freed() {
+    let s = Setup::new("gc");
+    let mut lines = Vec::new();
+    let o = s.with(async |c| {
+        c.collect_garbage(|e| {
+            if let gm_system::Event::Log(l) = e {
+                lines.push(l)
+            }
+        })
+        .await
+        .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Freed 1.6 GB.");
+    // The paths aren't logged one by one; their count is.
+    assert!(
+        !lines.iter().any(|l| l.starts_with("deleting '")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l == "2 store paths deleted"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn freeing_snapshots_runs_the_tool_and_says_what_it_said() {
+    let s = Setup::new("free-snapshots");
+    let o = s.with(async |c| c.free_snapshots("models", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "Deleted 1 snapshot. Snapshots now use 1.0 GB (was 12.0 GB)."
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("state/snapshot-calls")).unwrap(),
+        "free models --yes\n"
+    );
+    // The tool's refusal, in its words; ".." never reaches it.
+    let o = s.with(async |c| c.free_snapshots("outside", |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert_eq!(o.message, "outside isn't inside your home folder.");
+    let o = s.with(async |c| c.free_snapshots("../etc", |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert_eq!(o.message, "That folder can't be freed.");
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("state/snapshot-calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
 }

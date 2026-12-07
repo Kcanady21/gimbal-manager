@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Stand-in for gimbal-nix's gimbal-snapshots in gimbald's tests (M16 ST7):
+# `free FOLDER --yes` logs its call to $GIMBALD_STATE_DIR/snapshot-calls and
+# answers like the tool; a FOLDER named "outside" is refused as it would be.
+echo "$*" >> "$GIMBALD_STATE_DIR/snapshot-calls"
+[ "$1" = free ] && [ "$3" = --yes ] || { echo "gimbal: Usage: gimbal snapshots free FOLDER" >&2; exit 2; }
+if [ "$2" = outside ]; then
+  echo "gimbal: outside isn't inside your home folder." >&2
+  exit 1
+fi
+echo "These snapshots keep 11.0 GB of files from $2 that are deleted or changed now:"
+echo "  2026-12-06 10:00:00      keeps 11.0 GB"
+echo "Deleted 1 snapshot. Snapshots now use 1.0 GB (was 12.0 GB)."

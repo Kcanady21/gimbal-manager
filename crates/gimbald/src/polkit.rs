@@ -32,6 +32,8 @@ pub const USERS: &str = "io.github.kcanady21.gimbal.users";
 pub const COMPUTER: &str = "io.github.kcanady21.gimbal.computer";
 /// Turn the history on or off, or delete it (H1, H8).
 pub const HISTORY: &str = "io.github.kcanady21.gimbal.history";
+/// Free space: earlier systems, unused store paths, home snapshots (M16).
+pub const CLEANUP: &str = "io.github.kcanady21.gimbal.cleanup";
 
 /// `AllowUserInteraction`: polkit may show the password prompt.
 const ALLOW_USER_INTERACTION: u32 = 1;

@@ -22,6 +22,7 @@ mod sandbox_ui;
 mod search_ui;
 mod shortcuts_page;
 mod sound_page;
+mod storage_page;
 mod time_page;
 mod users_page;
 mod weekly;
@@ -125,6 +126,8 @@ fn main() -> glib::ExitCode {
     let printers = args.iter().any(|a| a == "--printers");
     // `--default-apps`: Settings → Default apps (M14).
     let default_apps = args.iter().any(|a| a == "--default-apps");
+    // `--storage`: Settings → Storage (M16).
+    let storage = args.iter().any(|a| a == "--storage");
     // `--about`: Settings → About (M15).
     let about = args.iter().any(|a| a == "--about");
     // `--shortcuts`: Settings → Keyboard → Keyboard shortcuts (M6b, Super+/).
@@ -182,6 +185,9 @@ fn main() -> glib::ExitCode {
         }
         if about {
             window::show_about(&ui);
+        }
+        if storage {
+            window::show_storage(&ui);
         }
         ui.window.present();
     });
@@ -255,6 +261,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_about);
+    let show_storage = gio::SimpleAction::new("storage", None);
+    let weak = app.downgrade();
+    show_storage.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_storage(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_storage);
     let show_network = gio::SimpleAction::new("network", None);
     let weak = app.downgrade();
     show_network.connect_activate(move |_, _| {
@@ -413,6 +429,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("about", None);
         return glib::ExitCode::SUCCESS;
     }
+    if storage && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("storage", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -445,6 +465,7 @@ fn main() -> glib::ExitCode {
                 && a != "--printers"
                 && a != "--default-apps"
                 && a != "--about"
+                && a != "--storage"
         })
         .collect();
     app.run_with_args(&rest)

@@ -1850,6 +1850,17 @@ pub enum Job {
     SetHistory(bool),
     /// Deletes the history (H8).
     DeleteHistory,
+    /// Settings → Storage (M16): earlier systems removed, keeping the
+    /// newest `keep`.
+    RemoveSystems {
+        keep: u32,
+    },
+    /// Settings → Storage: unused store paths deleted.
+    CollectGarbage,
+    /// Settings → Storage: the home snapshots keeping `folder`'s old files.
+    FreeSnapshots {
+        folder: String,
+    },
     /// Settings → Drives (M3): mount a drive at start. `fs_type` and
     /// `encrypted` are for the stand-in; gimbald reads the drive itself.
     AddDrive {
@@ -1931,6 +1942,9 @@ impl Job {
             Job::SetHistory(true) => "Turning history on".into(),
             Job::SetHistory(false) => "Turning history off".into(),
             Job::DeleteHistory => "Deleting the history".into(),
+            Job::RemoveSystems { .. } => "Removing earlier systems".into(),
+            Job::CollectGarbage => "Deleting unused system files".into(),
+            Job::FreeSnapshots { folder } => format!("Deleting the snapshots that keep {folder}"),
             Job::AddDrive { label, .. } => format!("Setting up {label}"),
             Job::RemoveDrive { label, .. } => format!("Changing {label}"),
             Job::SetKeyboard { name, .. } => format!("Changing the keyboard layout to {name}"),
@@ -1953,6 +1967,13 @@ impl Job {
                 "Gimbal switches to the earlier system and puts back its settings. Your password is asked for first."
             }
             Job::SetHistory(_) | Job::DeleteHistory => "Your password may be asked for first.",
+            Job::RemoveSystems { .. } => {
+                "Gimbal removes them, updates the boot menu and frees their space. Your password may be asked for first."
+            }
+            Job::CollectGarbage => {
+                "Gimbal deletes system files that nothing uses any more. Your password may be asked for first."
+            }
+            Job::FreeSnapshots { .. } => "Your password may be asked for first.",
             Job::AddDrive { .. } | Job::RemoveDrive { .. } => {
                 "Gimbal tries the drive, then rebuilds the system with it. Your password may be asked for first."
             }
@@ -2033,6 +2054,7 @@ impl Job {
             Job::SetDebMode { name, .. } => Some(format!("{name} runs in normal mode again.")),
             // gimbald's own words say what happened.
             Job::GoBack { .. } | Job::SetHistory(_) | Job::DeleteHistory => None,
+            Job::RemoveSystems { .. } | Job::CollectGarbage | Job::FreeSnapshots { .. } => None,
             Job::AddDrive { .. }
             | Job::RemoveDrive { .. }
             | Job::SetKeyboard { .. }
@@ -2197,6 +2219,9 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::GoBack { .. }
         | Job::SetHistory(_)
         | Job::DeleteHistory
+        | Job::RemoveSystems { .. }
+        | Job::CollectGarbage
+        | Job::FreeSnapshots { .. }
         | Job::AddDrive { .. }
         | Job::RemoveDrive { .. }
         | Job::SetKeyboard { .. }
@@ -2368,6 +2393,9 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::GoBack { generation, .. } => client.go_back(*generation, on).await,
         Job::SetHistory(on_off) => client.set_history(*on_off, on).await,
         Job::DeleteHistory => client.delete_history(on).await,
+        Job::RemoveSystems { keep } => client.remove_systems(*keep, on).await,
+        Job::CollectGarbage => client.collect_garbage(on).await,
+        Job::FreeSnapshots { folder } => client.free_snapshots(folder, on).await,
         Job::AddDrive {
             uuid,
             mount_point,
@@ -2606,6 +2634,9 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
         Job::DeleteHistory => {
             let _ = std::fs::remove_dir_all(dir.join("history.git"));
             ok("The history was deleted.")
+        }
+        Job::RemoveSystems { .. } | Job::CollectGarbage | Job::FreeSnapshots { .. } => {
+            crate::storage_page::fake_job(dir, job)
         }
         Job::AddDrive {
             uuid,
@@ -3092,6 +3123,9 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         | Job::GoBack { .. }
         | Job::SetHistory(_)
         | Job::DeleteHistory
+        | Job::RemoveSystems { .. }
+        | Job::CollectGarbage
+        | Job::FreeSnapshots { .. }
         | Job::AddDrive { .. }
         | Job::RemoveDrive { .. }
         | Job::SetKeyboard { .. }

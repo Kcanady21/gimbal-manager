@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Stand-in for nix-store in gimbald's tests: --add-fixed copies the file into
-# a fake store, --realise PATH --add-root ROOT makes the root symlink.
+# a fake store, --realise PATH --add-root ROOT makes the root symlink, --gc
+# logs its call to $GIMBALD_STATE_DIR/gc and answers like nix-store 2.35.
 store="$GIMBALD_STATE_DIR/fake-store"
 mkdir -p "$store"
 case "$1" in
@@ -13,6 +14,14 @@ case "$1" in
     ;;
   --realise)
     ln -sfn "$2" "$4" && echo "$4"
+    ;;
+  --gc)
+    echo gc >> "$GIMBALD_STATE_DIR/gc"
+    echo "deleting '/nix/store/aaaa-old-system'"
+    echo "deleting '/nix/store/bbbb-old-kernel'"
+    echo "deleting unused links..."
+    echo "note: hard linking is currently saving 1.0 GiB"
+    echo "2 store paths deleted, 1.50 GiB freed"
     ;;
   *)
     echo "fake nix-store: unexpected $*" >&2

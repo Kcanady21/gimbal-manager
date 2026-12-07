@@ -13,6 +13,7 @@
 //! `GIMBALD_*` variables (see `Config::from_env`).
 #![forbid(unsafe_code)]
 
+mod cleanup;
 mod computer;
 mod drives;
 mod history;
@@ -108,6 +109,10 @@ pub struct Config {
     /// (M12; `GIMBALD_I18N`, which the NixOS module sets). Without it only
     /// their form is checked.
     pub i18n: Option<PathBuf>,
+    /// gimbal-nix's `gimbal-snapshots`, for FreeSnapshots (M16 ST7;
+    /// `GIMBALD_SNAPSHOTS_TOOL`, set when home snapshots are on). None:
+    /// snapshots are off.
+    pub snapshots_tool: Option<String>,
 }
 
 /// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
@@ -181,6 +186,7 @@ impl Config {
             loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
             i18n: std::env::var("GIMBALD_I18N").ok().map(PathBuf::from),
+            snapshots_tool: std::env::var("GIMBALD_SNAPSHOTS_TOOL").ok(),
         }
     }
 
@@ -232,6 +238,7 @@ impl Config {
             loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
             i18n: std::env::var("GIMBALD_I18N").ok().map(PathBuf::from),
+            snapshots_tool: std::env::var("GIMBALD_SNAPSHOTS_TOOL").ok(),
         })
     }
 }

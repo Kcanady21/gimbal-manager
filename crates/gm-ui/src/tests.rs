@@ -8240,3 +8240,317 @@ fn without_fwupd_the_page_says_so_and_the_library_lists_firmware() {
     assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("settings"));
     assert_eq!(ui.pages.selected_row(), Some(ui.about_row.clone()));
 }
+
+// M16: Settings → Storage.
+
+/// A stand-in system drive: 20 systems (the one in use is 20), 3.4 GB of
+/// unused store paths, a Zen cache and a Rust build folder made for real
+/// under the stand-in's home, a big download, two unused Flatpak runtimes,
+/// snapshots with a finding, and another drive.
+fn st_window(name: &str, setup: impl FnOnce(&std::path::Path)) -> (Rc<Ui>, PathBuf) {
+    use gm_core::storage::*;
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    let home = dir.join("home");
+    let zen = home.join(".cache/zen");
+    std::fs::create_dir_all(zen.join("cache2")).unwrap();
+    std::fs::write(zen.join("cache2/entry"), "x").unwrap();
+    let proj = home.join("Code/gimbal-manager");
+    std::fs::create_dir_all(proj.join("target/debug")).unwrap();
+    std::fs::write(proj.join("Cargo.toml"), "").unwrap();
+    std::fs::write(
+        proj.join("target/CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55",
+    )
+    .unwrap();
+    std::fs::write(proj.join("target/debug/gimbal-manager"), "binary").unwrap();
+    let systems: Vec<gm_core::generations::Generation> = (1..=20)
+        .map(|n| gm_core::generations::Generation {
+            number: n,
+            system: PathBuf::from(format!("/nix/store/s{n}")),
+            time: 1_795_900_000 + i64::from(n) * 3600,
+        })
+        .collect();
+    let mut parts = std::collections::BTreeMap::new();
+    for (id, b) in [
+        ("system", 48_000_000_000u64),
+        ("snapshots", 550_000_000),
+        ("flatpak", 2_000_000_000),
+        ("caches", 109_818_000_000),
+        ("trash", 300_000_000),
+        ("files", 4_800_000_000),
+        ("logs", 505_000_000),
+    ] {
+        parts.insert(id.to_string(), b);
+    }
+    let state = StorageState {
+        size: 1_000_000_000_000,
+        free: 14_000_000_000,
+        parts,
+        unused: Some(3_400_000_000),
+        systems,
+        current: 20,
+        booted: None,
+        caches: vec![
+            Cache {
+                path: proj.join("target"),
+                bytes: 109_000_000_000,
+            },
+            Cache {
+                path: zen.clone(),
+                bytes: 818_000_000,
+            },
+            Cache {
+                path: home.join(".cache/fontconfig"),
+                bytes: 2_000_000,
+            },
+        ],
+        downloads: vec![(home.join("Downloads/ubuntu.iso"), 6_000_000_000)],
+        flatpak: vec![
+            UnusedRuntime {
+                id: "org.freedesktop.Platform.GL.default".into(),
+                branch: "25.08".into(),
+                size: Some(462_000_000),
+                user: false,
+            },
+            UnusedRuntime {
+                id: "org.gnome.Platform".into(),
+                branch: "50".into(),
+                size: Some(1_100_000_000),
+                user: false,
+            },
+        ],
+        snapshots: Some(SnapshotSpace {
+            bytes: 12_000_000_000,
+            snapshots: 27,
+            measured: true,
+            time: 1,
+        }),
+        findings: vec![Finding {
+            id: "growth-1".into(),
+            kind: "growth".into(),
+            bytes: 12_000_000_000,
+            folder: "models".into(),
+            kept_bytes: 11_000_000_000,
+            time: 1,
+            ..Finding::default()
+        }],
+        other_drives: vec![OtherDrive {
+            mount: "/home/kyle/Games".into(),
+            size: 2_000_000_000_000,
+            free: 1_500_000_000_000,
+        }],
+    };
+    std::fs::write(
+        dir.join("storage-state.json"),
+        serde_json::to_string(&state).unwrap(),
+    )
+    .unwrap();
+    setup(&dir);
+    window::show_storage(&ui);
+    spin();
+    crate::storage_page::refresh(&ui.storage);
+    spin();
+    (ui, dir)
+}
+
+fn st_calls(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("storage-calls")).unwrap_or_default()
+}
+
+fn st_part(ui: &Ui, id: &str) -> String {
+    ui.storage
+        .parts
+        .iter()
+        .find(|(i, _)| i == id)
+        .map(|(_, r)| r.subtitle().unwrap_or_default().to_string())
+        .unwrap()
+}
+
+fn sub(r: &adw::ActionRow) -> String {
+    r.subtitle().unwrap_or_default().to_string()
+}
+
+#[gtk::test]
+fn storage_shows_the_drives_parts_and_what_can_be_freed() {
+    let (ui, _) = st_window("st-show", |_| {});
+    assert_eq!(ui.pages.selected_row(), Some(ui.storage_row.clone()));
+    let p = ui.storage.clone();
+    assert_eq!(
+        p.drive.description().unwrap_or_default(),
+        "14 GB free of 1.0 TB"
+    );
+    assert_eq!(st_part(&ui, "system"), "48 GB");
+    assert_eq!(st_part(&ui, "caches"), "110 GB");
+    assert_eq!(st_part(&ui, "logs"), "505 MB");
+    assert_eq!(
+        sub(&p.systems),
+        "19 earlier systems, the oldest from Nov 28"
+    );
+    assert!(p.remove.is_sensitive());
+    assert_eq!(sub(&p.unused), "Up to 3.4 GB can be freed");
+    assert!(p.clean.is_sensitive());
+    assert_eq!(sub(&p.trash), "300 MB");
+    assert!(
+        sub(&p.flatpak)
+            .starts_with("2 unused runtimes, 1.6 GB: org.freedesktop.Platform.GL.default 25.08"),
+        "{}",
+        sub(&p.flatpak)
+    );
+    // Caches: the build folder first, then Zen; fontconfig is small.
+    let caches: Vec<(String, String)> = p
+        .cache_rows
+        .borrow()
+        .iter()
+        .map(|(_, r, _)| (r.title().to_string(), sub(r)))
+        .collect();
+    assert_eq!(caches[0].0, "Rust build folder: gimbal-manager");
+    assert_eq!(caches[0].1, "~/Code/gimbal-manager/target · 109 GB");
+    assert_eq!(caches[1].0, "Zen Browser");
+    assert_eq!(
+        caches[2],
+        (
+            "Other caches".to_string(),
+            "1 smaller folder · 2.0 MB".to_string()
+        )
+    );
+    assert!(p.downloads.is_visible());
+    assert_eq!(p.download_rows.borrow()[0].1.title(), "ubuntu.iso");
+    assert!(p.snapshots.is_visible());
+    assert!(
+        p.snapshots
+            .description()
+            .unwrap_or_default()
+            .starts_with("27 snapshots keep 12 GB")
+    );
+    let finding = &p.snapshot_rows.borrow()[0];
+    assert_eq!(finding.1.title(), "Snapshots grew by 12 GB");
+    assert!(finding.2.is_some(), "Free… is offered");
+    assert!(p.others.is_visible());
+    assert_vanilla(&ui, "storage");
+}
+
+#[gtk::test]
+fn removing_earlier_systems_and_cleaning_up_unused_files() {
+    let (ui, dir) = st_window("st-remove", |_| {});
+    let p = ui.storage.clone();
+    crate::storage_page::remove_systems(&p, 12);
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Removed 8 earlier systems. Freed 1.2 GB.");
+    assert!(st_calls(&dir).contains("remove-systems 12"));
+    settle("the page", || sub(&p.systems).starts_with("11 earlier"));
+    assert_eq!(p.status.label(), "Removed 8 earlier systems. Freed 1.2 GB.");
+    // Keeping 3 after that; then nothing more at 12.
+    ui.apps.last_outcome.replace(None);
+    crate::storage_page::remove_systems(&p, 3);
+    assert!(finish(&ui).ok);
+    settle("the page", || sub(&p.systems).starts_with("2 earlier"));
+    // Clean up: the unused files go.
+    ui.apps.last_outcome.replace(None);
+    crate::storage_page::clean_up(&p);
+    let o = finish(&ui);
+    assert_eq!(o.message, "Freed 3.4 GB.");
+    settle("the page", || sub(&p.unused) == "Nothing to free right now");
+    assert!(!p.clean.is_sensitive());
+    // A failure says so and changes nothing.
+    std::fs::write(
+        dir.join("storage-fails"),
+        "Not allowed: the password wasn't given.",
+    )
+    .unwrap();
+    ui.apps.last_outcome.replace(None);
+    crate::storage_page::remove_systems(&p, 3);
+    let o = finish(&ui);
+    assert!(!o.ok);
+    assert_eq!(o.message, "Not allowed: the password wasn't given.");
+    assert!(sub(&p.systems).starts_with("2 earlier"));
+}
+
+#[gtk::test]
+fn clearing_a_build_folder_and_a_cache_trash_flatpak_and_downloads() {
+    let (ui, dir) = st_window("st-clear", |_| {});
+    let p = ui.storage.clone();
+    let home = dir.join("home");
+    let target = home.join("Code/gimbal-manager/target");
+    crate::storage_page::clear(&p, &target);
+    spin();
+    // The contents go; the tag stays, so it's still a cache folder.
+    assert!(target.join("CACHEDIR.TAG").exists());
+    assert!(!target.join("debug").exists());
+    assert_eq!(p.status.label(), "Cleared.");
+    crate::storage_page::clear(&p, &home.join(".cache/zen"));
+    spin();
+    assert!(home.join(".cache/zen").exists() && !home.join(".cache/zen/cache2").exists());
+    // Outside home: refused.
+    crate::storage_page::clear(&p, &dir);
+    spin();
+    assert_eq!(
+        p.status.label(),
+        "Only folders inside your home folder can be cleared."
+    );
+    // Trash.
+    crate::storage_page::empty_trash(&p);
+    spin();
+    assert_eq!(sub(&p.trash), "Empty");
+    assert!(!p.empty.is_sensitive());
+    // Flatpak's unused runtimes.
+    crate::storage_page::remove_unused_runtimes(&p);
+    spin();
+    assert_eq!(sub(&p.flatpak), "No unused runtimes");
+    assert_eq!(p.status.label(), "Freed 1.6 GB.");
+    // Show in Files.
+    let file = p.download_rows.borrow()[0].0.clone();
+    crate::storage_page::show_in_files(&p, &file);
+    let calls = st_calls(&dir);
+    assert!(
+        calls.contains(&format!("clear {}", target.display())),
+        "{calls}"
+    );
+    assert!(calls.contains("empty-trash"), "{calls}");
+    assert!(calls.contains("flatpak-remove-unused --system"), "{calls}");
+    assert!(
+        calls.contains("show ") && calls.contains("ubuntu.iso"),
+        "{calls}"
+    );
+}
+
+#[gtk::test]
+fn freeing_snapshots_and_opening_drives() {
+    let (ui, dir) = st_window("st-snap", |_| {});
+    let p = ui.storage.clone();
+    crate::storage_page::free_snapshots(&p, "models");
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Deleted 1 snapshot. Snapshots now use 1.0 GB.");
+    assert!(st_calls(&dir).contains("free-snapshots models"));
+    settle("the page", || p.snapshot_rows.borrow().is_empty());
+    // Other drives open Settings → Drives.
+    let b = find_widget(p.others.upcast_ref(), "storage-open-drives")
+        .and_downcast::<gtk::Button>()
+        .unwrap();
+    b.emit_clicked();
+    spin();
+    assert_eq!(ui.pages.selected_row(), Some(ui.drives_row.clone()));
+    // Without the snapshot tool: no snapshots group or part.
+    let mut s: gm_core::storage::StorageState =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("storage-state.json")).unwrap())
+            .unwrap();
+    s.snapshots = None;
+    s.findings.clear();
+    std::fs::write(
+        dir.join("storage-state.json"),
+        serde_json::to_string(&s).unwrap(),
+    )
+    .unwrap();
+    crate::storage_page::refresh(&p);
+    spin();
+    assert!(!p.snapshots.is_visible());
+    assert!(
+        !p.parts
+            .iter()
+            .find(|(i, _)| i == "snapshots")
+            .unwrap()
+            .1
+            .is_visible()
+    );
+}

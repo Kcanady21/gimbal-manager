@@ -22,6 +22,7 @@ pub mod printers;
 pub mod sandbox;
 pub mod screenshots;
 pub mod sound;
+pub mod storage;
 pub mod tailscale;
 pub mod timedate;
 pub mod udisks;
@@ -331,6 +332,32 @@ impl Client {
     /// Deletes the history (H8); only while it's off.
     pub async fn delete_history(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("DeleteHistory", None, None, on).await
+    }
+
+    /// Removes earlier systems, keeping the newest `keep` (and the ones in
+    /// use and booted), then frees their space (M16 ST2).
+    pub async fn remove_systems(
+        &self,
+        keep: u32,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job("RemoveSystems", Some((keep,).to_variant()), None, on)
+            .await
+    }
+
+    /// Deletes store paths nothing uses any more (M16 ST4).
+    pub async fn collect_garbage(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("CollectGarbage", None, None, on).await
+    }
+
+    /// Deletes the home snapshots that keep `folder`'s old files (M16 ST7).
+    pub async fn free_snapshots(
+        &self,
+        folder: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job("FreeSnapshots", Some((folder,).to_variant()), None, on)
+            .await
     }
 
     /// Calls `method` (which may wait for the password), then follows the

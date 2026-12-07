@@ -23,6 +23,7 @@ use crate::pointer_page::{self, PointerPage};
 use crate::power_page::{self, PowerPage};
 use crate::printers_page::{self, PrintersPage};
 use crate::sound_page::{self, SoundPage};
+use crate::storage_page::{self, StoragePage};
 use crate::time_page::{self, TimePage};
 use crate::users_page::{self, UsersPage};
 use crate::wifi_page::{self, WifiPage};
@@ -74,6 +75,8 @@ pub struct Ui {
     pub defaults_row: gtk::ListBoxRow,
     pub about: Rc<AboutPage>,
     pub about_row: gtk::ListBoxRow,
+    pub storage: Rc<StoragePage>,
+    pub storage_row: gtk::ListBoxRow,
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -111,6 +114,12 @@ pub fn show_users(ui: &Ui) {
 pub fn show_defaults(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.defaults_row));
+}
+
+/// Settings → Storage (`gimbal-manager --storage`, M16).
+pub fn show_storage(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.storage_row));
 }
 
 /// Settings → About (`gimbal-manager --about`, M15).
@@ -215,6 +224,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let printers = printers_page::build(apps.clone());
     let defaults = defaults_page::build(apps.clone());
     let about = about_page::build(apps.clone());
+    let storage = storage_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -268,6 +278,9 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&defaults_row);
     let drives_row = sidebar_row("drive-harddisk-symbolic", "Drives");
     pages.append(&drives_row);
+    // M16: what fills the system drive, and freeing space.
+    let storage_row = sidebar_row("drive-harddisk-system-symbolic", "Storage");
+    pages.append(&storage_row);
     // H1: going back and the history, away from the Library (Kyle).
     let history_row = sidebar_row("document-open-recent-symbolic", "History");
     pages.append(&history_row);
@@ -349,6 +362,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("default-apps")
         .child(&defaults.root)
         .build();
+    let storage_content = adw::NavigationPage::builder()
+        .title("Storage")
+        .tag("storage")
+        .child(&storage.root)
+        .build();
     let about_content = adw::NavigationPage::builder()
         .title("About")
         .tag("about")
@@ -391,6 +409,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let t_row = time_row.clone();
         let da_row = defaults_row.clone();
         let ab_row = about_row.clone();
+        let st_row = storage_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -418,6 +437,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &defaults_content
             } else if row == Some(&ab_row) {
                 &about_content
+            } else if row == Some(&st_row) {
+                &storage_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -470,6 +491,14 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     {
         let (tabs, pages, row) = (tabs.clone(), pages.clone(), time_row.clone());
         about.on_name.replace(Some(Box::new(move || {
+            tabs.set_visible_child_name("settings");
+            pages.select_row(Some(&row));
+        })));
+    }
+    // Storage's other drives open Settings → Drives.
+    {
+        let (tabs, pages, row) = (tabs.clone(), pages.clone(), drives_row.clone());
+        storage.on_drives.replace(Some(Box::new(move || {
             tabs.set_visible_child_name("settings");
             pages.select_row(Some(&row));
         })));
@@ -535,5 +564,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         defaults_row,
         about,
         about_row,
+        storage,
+        storage_row,
     })
 }

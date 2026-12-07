@@ -37,7 +37,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     their types, mimeapps.list as text, which apps a kind offers and what its
                     row says, M14; about = DMI, cpuinfo, meminfo, lspci and drives in words,
                     Copy details; firmware = fwupd's devices, releases and remotes as plain
-                    data, flags, notes, where a file comes from, errors in words, M15).
+                    data, flags, notes, where a file comes from, errors in words, M15;
+                    storage = the drive's parts, which earlier systems go, gc lines, caches by
+                    name, snapshot findings, Flatpak's unused runtimes, M16).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -69,7 +71,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     GIO's apps and defaults, the person's choices set and reset through GIO,
                     mango-mimeapps.list kept from winning over them (M14); about.rs: what
                     Settings → About reads (M15); firmware.rs: fwupd over D-Bus (GIO): devices,
-                    Check now (UpdateMetadata), Install with a file descriptor and progress (M15)
+                    Check now (UpdateMetadata), Install with a file descriptor and progress (M15);
+                    storage.rs: du under nice/ionice, the GC dry run, caches and CACHEDIR.TAG
+                    folders, clearing, the Trash, big downloads, Flatpak's unused runtimes (M16)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -81,6 +85,9 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     to chpasswd, chage, deleting a removed person's home);
                     computer.rs (M12: SetComputer checks computer.json and its locales against
                     glibc's, a rebuild);
+                    cleanup.rs (M16: RemoveSystems keeps the newest N plus the ones in use and
+                    booted, rewrites the boot menu, collects garbage; CollectGarbage;
+                    FreeSnapshots runs gimbal-snapshots free --yes);
                     history.rs (H1: a record of each generation, GoBack, D2's history in a bare
                     repo outside /etc/nixos, SetHistory/DeleteHistory); drives.rs (M3: AddDrive
                     tries the drive first, then drives.json and a rebuild; RemoveDrive);
@@ -110,7 +117,9 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     printer's dialog, adding one), defaults_page.rs (Settings → Default apps,
                     M14; `--default-apps`: a drop-down per kind, Other file types…, Back to
                     Gimbal's choices), about_page.rs (Settings → About, M15; `--about`: this
-                    computer, software, Copy details, firmware through fwupd),
+                    computer, software, Copy details, firmware through fwupd), storage_page.rs
+                    (Settings → Storage, M16; `--storage`: the drive's parts, earlier systems,
+                    unused files, caches, Trash, downloads, snapshots, Flatpak),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

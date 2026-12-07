@@ -88,6 +88,17 @@ fn state(c: &Config) -> Option<(Vec<Generation>, u32, BTreeMap<u32, Record>)> {
     Some((gens, current, gen_::records(&records_dir(c))))
 }
 
+/// Records whose generation is gone are removed with their roots (H1;
+/// also after RemoveSystems, M16).
+pub fn prune(c: &Config) {
+    if let Some((gens, _, records)) = state(c) {
+        for n in gen_::stale(&records, &gens) {
+            let _ = std::fs::remove_dir_all(records_dir(c).join(n.to_string()));
+            let _ = std::fs::remove_dir_all(roots_dir(c, n));
+        }
+    }
+}
+
 pub fn current(c: &Config) -> Option<u32> {
     gen_::current(c.profile.as_ref()?)
 }
@@ -96,12 +107,7 @@ pub fn current(c: &Config) -> Option<u32> {
 /// roots (H1), and hand edits are committed when history is on (H6).
 pub async fn before_job(job: &mut Job) {
     let c = job.config().clone();
-    if let Some((gens, _, records)) = state(&c) {
-        for n in gen_::stale(&records, &gens) {
-            let _ = std::fs::remove_dir_all(records_dir(&c).join(n.to_string()));
-            let _ = std::fs::remove_dir_all(roots_dir(&c, n));
-        }
-    }
+    prune(&c);
     if history_on(&c) {
         match commit(&c, "Changes made outside Gimbal Manager").await {
             Ok(Some(id)) => job.log(&format!(

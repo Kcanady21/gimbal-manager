@@ -204,6 +204,17 @@ const XML: &str = r#"
       <arg type="as" name="expire" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
+    <method name="RemoveSystems">
+      <arg type="u" name="keep" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="CollectGarbage">
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="FreeSnapshots">
+      <arg type="s" name="folder" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
     <method name="Retire"/>
     <signal name="Progress">
       <arg type="u" name="job"/>
@@ -546,6 +557,7 @@ impl Daemon {
             "SetPower" => polkit::POWER,
             "SetUsers" => polkit::USERS,
             "SetComputer" => polkit::COMPUTER,
+            "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -652,6 +664,13 @@ impl Daemon {
             "GoBack" => Work::GoBack(params.child_value(0).get::<u32>().unwrap_or(0)),
             "SetHistory" => Work::SetHistory(params.child_value(0).get::<bool>().unwrap_or(false)),
             "DeleteHistory" => Work::DeleteHistory,
+            "RemoveSystems" => {
+                Work::RemoveSystems(params.child_value(0).get::<u32>().unwrap_or(12))
+            }
+            "CollectGarbage" => Work::CollectGarbage,
+            "FreeSnapshots" => {
+                Work::FreeSnapshots(params.child_value(0).str().unwrap_or_default().to_string())
+            }
             "AddDrive" => {
                 let who = match caller_uid(&self.bus, sender).await {
                     Some(uid) if uid != 0 => crate::drives::caller(uid).await,
@@ -751,7 +770,12 @@ impl Daemon {
         // it can switch, and whether its line is added to an unchanged
         // system's record.
         let (records, append) = match &work {
-            Work::Prepare | Work::SetHistory(_) | Work::DeleteHistory => (false, false),
+            Work::Prepare
+            | Work::SetHistory(_)
+            | Work::DeleteHistory
+            | Work::RemoveSystems(_)
+            | Work::CollectGarbage
+            | Work::FreeSnapshots(_) => (false, false),
             Work::Apply | Work::Update(_) => (true, false),
             _ => (true, true),
         };
@@ -793,6 +817,9 @@ impl Daemon {
             },
             Work::SetHistory(on) => crate::history::set_history(&mut job, on).await,
             Work::DeleteHistory => crate::history::delete_history(&mut job).await,
+            Work::RemoveSystems(keep) => crate::cleanup::remove_systems(&mut job, keep).await,
+            Work::CollectGarbage => crate::cleanup::collect_garbage(&mut job).await,
+            Work::FreeSnapshots(folder) => crate::cleanup::free_snapshots(&mut job, &folder).await,
             Work::AddDrive(wanted, who) => crate::drives::add(&mut job, wanted, who).await,
             Work::RemoveDrive(uuid) => crate::drives::remove(&mut job, &uuid).await,
             Work::SetKeyboard(layout, variant) => {
@@ -853,6 +880,9 @@ enum Work {
     GoBack(u32),
     SetHistory(bool),
     DeleteHistory,
+    RemoveSystems(u32),
+    CollectGarbage,
+    FreeSnapshots(String),
     AddDrive(crate::drives::Wanted, crate::drives::Caller),
     RemoveDrive(String),
     SetKeyboard(String, String),
