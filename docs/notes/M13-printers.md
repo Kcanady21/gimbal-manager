@@ -4,7 +4,9 @@ Built by Claude, Dec 6, 2026. Kyle: "Build as written" (PR3 and PR5 as
 written). The brief is `../gimbal-manager-prompts/M13-printers.md`. Logs and
 screenshots are in `../gimbal-nix-prompts/m13-logs/`.
 
-Version: Gimbal Manager 0.22.0, **not released** (committed locally).
+Version: Gimbal Manager 0.22.0, released Dec 6 (Kyle: "Release 0.22.0"): tag
+`v0.22.0` at `0b80ffb`; gimbal-nix main=stable=`ecc213d` (`printing.nix` with
+ipp-usb) with `m13-logs/deploy-release.log`, `publish-cache-ecc213d.log`.
 
 ## What was built
 
@@ -153,7 +155,9 @@ Version: Gimbal Manager 0.22.0, **not released** (committed locally).
      that address."
   - Afterwards: the virtual printers, their queues and kyle's `lpoptions`
     removed, the test mouse removed, the VM back on gimbal-nix `df9d657`
-    (0.21.0) and powered off (`restore.log`, `deploy-normal.log`).
+    (0.21.0) (`restore.log`, `deploy-normal.log`). It wasn't powered off:
+    `lpstat` exits with an error when there are no printers, which ended that
+    command before `poweroff`. Found at the release, powered off then.
 - **Not checked:**
   - **A standard person's password prompt** for adding or removing. Kyle is
     in wheel; the UI tests cover the refusal's words.
