@@ -3,6 +3,7 @@
 //! prompts/SCOPE.md): the Settings, Store and Library tabs.
 
 mod about_page;
+mod accessibility_page;
 mod agents_page;
 mod app_page;
 mod apps_page;
@@ -126,6 +127,8 @@ fn main() -> glib::ExitCode {
     let printers = args.iter().any(|a| a == "--printers");
     // `--default-apps`: Settings → Default apps (M14).
     let default_apps = args.iter().any(|a| a == "--default-apps");
+    // `--accessibility`: Settings → Accessibility (M17).
+    let accessibility = args.iter().any(|a| a == "--accessibility");
     // `--storage`: Settings → Storage (M16).
     let storage = args.iter().any(|a| a == "--storage");
     // `--about`: Settings → About (M15).
@@ -188,6 +191,9 @@ fn main() -> glib::ExitCode {
         }
         if storage {
             window::show_storage(&ui);
+        }
+        if accessibility {
+            window::show_accessibility(&ui);
         }
         ui.window.present();
     });
@@ -271,6 +277,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_storage);
+    let show_accessibility = gio::SimpleAction::new("accessibility", None);
+    let weak = app.downgrade();
+    show_accessibility.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_accessibility(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_accessibility);
     let show_network = gio::SimpleAction::new("network", None);
     let weak = app.downgrade();
     show_network.connect_activate(move |_, _| {
@@ -433,6 +449,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("storage", None);
         return glib::ExitCode::SUCCESS;
     }
+    if accessibility && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("accessibility", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -466,6 +486,7 @@ fn main() -> glib::ExitCode {
                 && a != "--default-apps"
                 && a != "--about"
                 && a != "--storage"
+                && a != "--accessibility"
         })
         .collect();
     app.run_with_args(&rest)

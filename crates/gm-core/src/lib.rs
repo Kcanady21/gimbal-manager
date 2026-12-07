@@ -4,6 +4,7 @@
 
 pub mod about;
 pub mod accents;
+pub mod accessibility;
 pub mod agents;
 pub mod appimage;
 pub mod appimage_update;

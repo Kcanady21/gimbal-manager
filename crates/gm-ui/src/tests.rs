@@ -8554,3 +8554,95 @@ fn freeing_snapshots_and_opening_drives() {
             .is_visible()
     );
 }
+
+// M17: Settings → Accessibility.
+
+fn ax_gtk(dir: &std::path::Path) -> gm_core::accessibility::Gtk {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("accessibility-gtk.json")).unwrap())
+        .unwrap()
+}
+
+fn ax_file(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("mango/accessibility.conf")).unwrap_or_default()
+}
+
+#[gtk::test]
+fn accessibility_writes_gtk_and_mango_and_reads_back() {
+    let (ui, _, dir) = window_with_apps("ax", "no-device\n");
+    window::show_accessibility(&ui);
+    spin();
+    assert_eq!(ui.pages.selected_row(), Some(ui.accessibility_row.clone()));
+    let p = ui.accessibility.clone();
+    // Gimbal's defaults: normal sizes, shake on, animations on.
+    assert_eq!(p.text.selected(), 0);
+    assert_eq!(p.pointer.selected(), 0);
+    assert!(p.shake.is_active() && !p.reduce.is_active() && !p.contrast.is_active());
+
+    p.text.set_selected(2);
+    spin();
+    assert_eq!(ax_gtk(&dir).text_scale, 1.5);
+    p.contrast.set_active(true);
+    spin();
+    assert!(ax_gtk(&dir).high_contrast);
+    // The pointer size goes to both sides.
+    p.pointer.set_selected(2);
+    spin();
+    assert_eq!(ax_gtk(&dir).cursor_size, 48);
+    assert!(
+        ax_file(&dir).contains("cursor_size=48\n"),
+        "{}",
+        ax_file(&dir)
+    );
+    // Reduce animation: GTK's and Mango's.
+    p.reduce.set_active(true);
+    spin();
+    assert!(!ax_gtk(&dir).animations);
+    assert!(ax_file(&dir).contains("animations=0\nlayer_animations=0\n"));
+    // Shake to find off: Mango's file.
+    p.shake.set_active(false);
+    spin();
+    assert!(ax_file(&dir).contains("cursor_shake=0\n"));
+    // Back on, animation back: Gimbal's config decides animation again.
+    p.shake.set_active(true);
+    p.reduce.set_active(false);
+    spin();
+    let f = ax_file(&dir);
+    assert!(
+        f.contains("cursor_shake=1\n") && !f.contains("animations="),
+        "{f}"
+    );
+
+    // Changed elsewhere: the page shows it next time.
+    let mut g = ax_gtk(&dir);
+    g.text_scale = 1.25;
+    g.high_contrast = false;
+    std::fs::write(
+        dir.join("accessibility-gtk.json"),
+        serde_json::to_string(&g).unwrap(),
+    )
+    .unwrap();
+    crate::accessibility_page::refresh(&p);
+    assert_eq!(p.text.selected(), 1);
+    assert!(!p.contrast.is_active());
+
+    // A failed save says so and shows what's in effect.
+    std::fs::write(
+        dir.join("accessibility-fails"),
+        "Couldn't save the setting.",
+    )
+    .unwrap();
+    p.pointer.set_selected(3);
+    spin();
+    assert!(p.status.is_visible());
+    assert_eq!(p.status.label(), "Couldn't save the setting.");
+    assert_eq!(p.pointer.selected(), 2, "back to what's in effect");
+    std::fs::remove_file(dir.join("accessibility-fails")).unwrap();
+
+    // Noctalia's own settings (D17).
+    p.noctalia.emit_clicked();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("accessibility-calls")).unwrap(),
+        "noctalia\n"
+    );
+    assert_vanilla(&ui, "accessibility");
+}
