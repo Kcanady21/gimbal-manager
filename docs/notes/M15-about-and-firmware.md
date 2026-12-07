@@ -4,8 +4,10 @@ Built by Claude, Dec 7, 2026. Kyle: "Build as written" (AF3 and AF4 as
 written). The brief is `../gimbal-manager-prompts/M15-about-and-firmware.md`.
 Logs and screenshots are in `../gimbal-nix-prompts/m15-logs/`.
 
-Version: Gimbal Manager 0.24.0 (not released). gimbal-nix needs no change
-(below).
+Version: Gimbal Manager 0.24.0, released Dec 7 (Kyle: "Release 0.24.0"): tag
+`v0.24.0` at `1b4be92`; gimbal-nix main=stable=`5aecc11` (input bump only)
+with `m15-logs/relock.log`, `deploy-release.log`, `publish-cache-5aecc11.log`.
+gimbal-nix needed no other change (below).
 
 ## What was built
 
