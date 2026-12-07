@@ -4,7 +4,9 @@ Built by Claude, Dec 7, 2026. Kyle: "Build as written" (DA3 and DA5 as
 written). The brief is `../gimbal-manager-prompts/M14-default-apps.md`. Logs
 and screenshots are in `../gimbal-nix-prompts/m14-logs/`.
 
-Version: Gimbal Manager 0.23.0, local (not tagged or released).
+Version: Gimbal Manager 0.23.0, released Dec 7 (Kyle: "Release 0.23.0"): tag
+`v0.23.0` at `f67e21a`; gimbal-nix main=stable=`0561fd2` (input bump only) with
+`m14-logs/deploy-release.log`, `publish-cache-0561fd2.log`.
 
 ## What was built
 
