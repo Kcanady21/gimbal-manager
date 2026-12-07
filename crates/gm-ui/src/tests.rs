@@ -7012,3 +7012,202 @@ fn fingerprints_added_and_removed() {
         serde_json::from_str(&std::fs::read_to_string(dir.join("fprint.json")).unwrap()).unwrap();
     assert!(r.fingers.is_empty());
 }
+
+// M12: Settings → Time & language.
+
+fn tm_window(name: &str) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gm-core/testdata");
+    std::os::unix::fs::symlink(data.join("i18n"), dir.join("i18n")).unwrap();
+    std::os::unix::fs::symlink(data.join("zoneinfo"), dir.join("zoneinfo")).unwrap();
+    let state = gm_core::computer::TimeState {
+        zone: "America/New_York".into(),
+        ntp: true,
+        synced: true,
+        automatic: false,
+    };
+    std::fs::write(
+        dir.join("time-state.json"),
+        serde_json::to_string(&state).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("locale.conf"), "LANG=en_US.UTF-8\n").unwrap();
+    std::fs::write(dir.join("hostname"), "kyle-framework\n").unwrap();
+    window::show_time(&ui);
+    spin();
+    crate::time_page::refresh(&ui.time);
+    (ui, dir)
+}
+
+fn tm_file(dir: &std::path::Path) -> gm_core::computer::ComputerFile {
+    gm_core::computer::ComputerFile::parse(
+        &std::fs::read_to_string(dir.join("computer.json")).unwrap(),
+    )
+    .unwrap()
+}
+
+fn tm_zone(dir: &std::path::Path) -> String {
+    serde_json::from_str::<gm_core::computer::TimeState>(
+        &std::fs::read_to_string(dir.join("time-state.json")).unwrap(),
+    )
+    .unwrap()
+    .zone
+}
+
+#[gtk::test]
+fn time_zone_picked_and_set_automatically() {
+    let (ui, dir) = tm_window("tm-zone");
+    let page = ui.time.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.time_row.clone()));
+    let sub = page.zone_row.subtitle().unwrap_or_default();
+    assert!(sub.starts_with("New York, United States · UTC"), "{sub}");
+    assert!(page.zone_row.is_sensitive());
+    assert!(!page.automatic.is_active());
+    assert_eq!(
+        page.clock_row.subtitle().as_deref(),
+        Some("Set from the internet")
+    );
+    // The clock row: today in the formats in use.
+    assert!(
+        page.now_row.title().contains(" · "),
+        "{}",
+        page.now_row.title()
+    );
+    // The list, searched by country, by glibc's name for it, and by city.
+    crate::time_page::show_zones(&page);
+    let c = page.chooser.borrow().clone().unwrap();
+    for (q, want) in [
+        ("sweden", vec!["Europe/Stockholm"]),
+        ("united kingdom", vec!["Europe/London"]),
+        ("deutschland", vec!["Europe/Berlin", "Europe/Busingen"]),
+        ("buenos", vec!["America/Argentina/Buenos_Aires"]),
+    ] {
+        c.search.set_text(q);
+        settle(q, || c.shown() == want);
+    }
+    c.search.set_text("");
+    settle("all again", || c.shown().len() == c.rows.len());
+    // Picked: at once, no rebuild (timedated).
+    crate::time_page::pick_zone(&page, "Europe/Paris");
+    assert!(page.chooser.borrow().is_none(), "the list closes");
+    assert_eq!(tm_zone(&dir), "Europe/Paris");
+    let sub = page.zone_row.subtitle().unwrap_or_default();
+    assert!(sub.starts_with("Paris, France · UTC"), "{sub}");
+    assert!(ui.apps.last_outcome.borrow().is_none(), "no job");
+    // Automatic: through gimbald; the zone can't be picked then.
+    page.automatic.set_active(true);
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "Time zone set automatically.");
+    assert_eq!(tm_file(&dir).automatic_time_zone, Some(true));
+    assert!(!page.zone_row.is_sensitive());
+    assert!(
+        page.zone_row
+            .subtitle()
+            .unwrap_or_default()
+            .ends_with("set automatically")
+    );
+    ui.apps.last_outcome.replace(None);
+    page.automatic.set_active(false);
+    assert!(finish(&ui).ok);
+    assert_eq!(tm_file(&dir).automatic_time_zone, Some(false));
+    assert!(page.zone_row.is_sensitive());
+}
+
+#[gtk::test]
+fn language_and_formats_with_their_preview() {
+    let (ui, dir) = tm_window("tm-lang");
+    let page = ui.time.clone();
+    let sub = |r: &adw::ActionRow| r.subtitle().unwrap_or_default().to_string();
+    assert_eq!(sub(&page.language_row), "American English (United States)");
+    assert_eq!(sub(&page.formats_row), "American English (United States)");
+    assert_eq!(sub(&page.preview[2]), "1,234,567.89");
+    assert_eq!(sub(&page.preview[3]), "$1,234.56");
+    assert_eq!(sub(&page.preview[4]), "Letter");
+    assert!(sub(&page.preview[5]).starts_with("US"));
+    assert_eq!(sub(&page.preview[6]), "Sunday");
+    assert!(sub(&page.preview[1]).contains(['A', 'P']), "12-hour");
+    assert!(!page.restart.is_visible());
+    // Formats: by country.
+    crate::time_page::show_locales(&page, true);
+    let c = page.chooser.borrow().clone().unwrap();
+    c.search.set_text("germany");
+    settle("Germany", || c.shown() == vec!["de_DE"]);
+    c.search.set_text("canada");
+    settle("Canada", || c.shown().len() == 2);
+    crate::time_page::pick_formats(&page, "de_DE");
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "Formats: German (Germany). Apps use the new language and formats after the computer restarts."
+    );
+    assert_eq!(tm_file(&dir).formats.as_deref(), Some("de_DE.UTF-8"));
+    assert_eq!(tm_file(&dir).language, None, "the language stays");
+    assert_eq!(sub(&page.formats_row), "German (Germany)");
+    assert_eq!(sub(&page.language_row), "American English (United States)");
+    assert_eq!(sub(&page.preview[2]), "1.234.567,89");
+    assert_eq!(sub(&page.preview[3]), "1.234,56\u{a0}€");
+    assert_eq!(sub(&page.preview[4]), "A4");
+    assert!(sub(&page.preview[5]).starts_with("Metric"));
+    assert_eq!(sub(&page.preview[6]), "Montag");
+    assert!(page.restart.is_visible());
+    // The language: searched in itself.
+    if let Some(c) = page.chooser.take() {
+        c.dialog.close();
+    }
+    crate::time_page::show_locales(&page, false);
+    let c = page.chooser.borrow().clone().unwrap();
+    c.search.set_text("deutsch");
+    settle("Deutsch", || c.shown() == vec!["de_DE"]);
+    ui.apps.last_outcome.replace(None);
+    crate::time_page::pick_language(&page, "en_GB");
+    assert!(page.chooser.borrow().is_none());
+    assert!(finish(&ui).ok);
+    assert_eq!(tm_file(&dir).language.as_deref(), Some("en_GB.UTF-8"));
+    assert_eq!(sub(&page.language_row), "British English (United Kingdom)");
+    // Restart (after asking), Noctalia's clock settings.
+    crate::time_page::restart(&page);
+    assert!(dir.join("restarted").exists());
+    page.noctalia_clock.emit_by_name::<()>("activated", &[]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("noctalia-opened")).unwrap(),
+        "clock"
+    );
+    // A failure says so and changes nothing.
+    std::fs::write(
+        dir.join("computer-fails"),
+        "Couldn't change these settings.",
+    )
+    .unwrap();
+    ui.apps.last_outcome.replace(None);
+    crate::time_page::pick_formats(&page, "fr_FR");
+    assert!(!finish(&ui).ok);
+    assert_eq!(page.status.label(), "Couldn't change these settings.");
+    assert_eq!(tm_file(&dir).formats.as_deref(), Some("de_DE.UTF-8"));
+}
+
+#[gtk::test]
+fn this_computers_name() {
+    let (ui, dir) = tm_window("tm-name");
+    let page = ui.time.clone();
+    assert_eq!(page.name.text(), "kyle-framework");
+    // Typed words become a name the system takes.
+    crate::time_page::set_name(&page, "Den's Laptop");
+    assert_eq!(page.name.text(), "dens-laptop");
+    // A refresh while the change is on its way keeps the new name.
+    crate::time_page::refresh(&page);
+    assert_eq!(page.name.text(), "dens-laptop");
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "This computer's name: dens-laptop.");
+    assert_eq!(tm_file(&dir).name.as_deref(), Some("dens-laptop"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("hostname")).unwrap(),
+        "dens-laptop"
+    );
+    ui.apps.last_outcome.replace(None);
+    crate::time_page::set_name(&page, "---");
+    assert_eq!(page.status.label(), "The name can't be empty.");
+    assert!(ui.apps.last_outcome.borrow().is_none(), "no job");
+}

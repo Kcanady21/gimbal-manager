@@ -40,6 +40,10 @@
           # Settings → Keyboard's layout list (M6): xkeyboard-config's own,
           # since an installed system has none on its path.
           gappsWrapperArgs+=(--set-default GIMBAL_EVDEV_LST "${pkgs.xkeyboard_config}/share/X11/xkb/rules/evdev.lst")
+          # Settings → Time & language (M12): glibc's locale sources for the
+          # languages, formats and their preview, and tzdata's zone tables.
+          gappsWrapperArgs+=(--set-default GIMBAL_I18N "${pkgs.glibc}/share/i18n")
+          gappsWrapperArgs+=(--set-default GIMBAL_ZONEINFO "${pkgs.tzdata}/share/zoneinfo")
         '';
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \

@@ -13,6 +13,7 @@
 //! `GIMBALD_*` variables (see `Config::from_env`).
 #![forbid(unsafe_code)]
 
+mod computer;
 mod drives;
 mod history;
 mod keyboard;
@@ -103,6 +104,10 @@ pub struct Config {
     pub chage: String,
     pub loginctl: String,
     pub home_root: PathBuf,
+    /// glibc's `share/i18n`, to check the locales `SetComputer` is given
+    /// (M12; `GIMBALD_I18N`, which the NixOS module sets). Without it only
+    /// their form is checked.
+    pub i18n: Option<PathBuf>,
 }
 
 /// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
@@ -175,6 +180,7 @@ impl Config {
             chage: env_or("GIMBALD_CHAGE", "chage"),
             loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
+            i18n: std::env::var("GIMBALD_I18N").ok().map(PathBuf::from),
         }
     }
 
@@ -225,6 +231,7 @@ impl Config {
             chage: env_or("GIMBALD_CHAGE", "chage"),
             loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
+            i18n: std::env::var("GIMBALD_I18N").ok().map(PathBuf::from),
         })
     }
 }

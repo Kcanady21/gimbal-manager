@@ -1875,6 +1875,9 @@ pub enum Job {
     /// Settings → Power (M9 PW2): what the lid, the power button and a long
     /// sleep do, as `power.json`.
     SetPower(gm_core::power::PowerFile),
+    /// Settings → Time & language (M12 LT2): the automatic time zone, the
+    /// language, the formats, the name, as `computer.json`.
+    SetComputer(gm_core::computer::ComputerFile),
     /// Settings → Users (M11 UA2): people, your name, automatic login;
     /// passwords as `username:password` lines (never shown).
     SetUsers {
@@ -1932,6 +1935,7 @@ impl Job {
             Job::RemoveDrive { label, .. } => format!("Changing {label}"),
             Job::SetKeyboard { name, .. } => format!("Changing the keyboard layout to {name}"),
             Job::SetPower(_) => "Changing what the lid and the power button do".into(),
+            Job::SetComputer(_) => "Changing the time and language settings".into(),
             Job::SetUsers { .. } => "Changing the people on this computer".into(),
         }
     }
@@ -1960,6 +1964,9 @@ impl Job {
             }
             Job::SetUsers { .. } => {
                 "Gimbal saves the change and rebuilds the system if it needs to. An administrator's password is asked first."
+            }
+            Job::SetComputer(_) => {
+                "Gimbal rebuilds the system with the change. A new language or formats restart some of the computer's services, so the network may drop for a moment. An administrator's password is asked first."
             }
             _ => {
                 "Gimbal rebuilds the system with the change. Your password may be asked for first."
@@ -2030,6 +2037,7 @@ impl Job {
             | Job::RemoveDrive { .. }
             | Job::SetKeyboard { .. }
             | Job::SetPower(_)
+            | Job::SetComputer(_)
             | Job::SetUsers { .. } => None,
         }
     }
@@ -2193,6 +2201,7 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::RemoveDrive { .. }
         | Job::SetKeyboard { .. }
         | Job::SetPower(_)
+        | Job::SetComputer(_)
         | Job::SetUsers { .. } = &job
         {
             // The Gimbal OS rows, Settings → History and the toast say it;
@@ -2375,6 +2384,7 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
             layout, variant, ..
         } => client.set_keyboard(layout, variant, on).await,
         Job::SetPower(f) => client.set_power(&f.to_json(), on).await,
+        Job::SetComputer(f) => client.set_computer(&f.to_json(), on).await,
         Job::SetUsers {
             file,
             passwords,
@@ -2691,6 +2701,64 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
                 first.make_ascii_uppercase();
             }
             ok(&format!("Power: {w}."))
+        }
+        // As gimbald: computer.json; then the stand-in's hostname,
+        // time-state.json and locale.conf follow, as a rebuild would.
+        Job::SetComputer(f) => {
+            if let Ok(text) = std::fs::read_to_string(dir.join("computer-fails")) {
+                return Some(Outcome {
+                    ok: false,
+                    message: text.trim().to_string(),
+                });
+            }
+            let path = dir.join(gm_core::computer::FILE_NAME);
+            let old = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| gm_core::computer::ComputerFile::parse(&t).ok())
+                .unwrap_or(gm_core::computer::ComputerFile {
+                    version: 1,
+                    ..Default::default()
+                });
+            let _ = std::fs::write(&path, f.to_json());
+            if let Some(n) = &f.name {
+                let _ = std::fs::write(dir.join("hostname"), n);
+            }
+            let state = dir.join("time-state.json");
+            if let (Some(a), Some(mut st)) = (
+                f.automatic_time_zone,
+                std::fs::read_to_string(&state)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<gm_core::computer::TimeState>(&t).ok()),
+            ) {
+                st.automatic = a;
+                let _ = std::fs::write(&state, serde_json::to_string(&st).unwrap_or_default());
+            }
+            if f.language.is_some() || f.formats.is_some() {
+                let lang = f.language.clone().unwrap_or_else(|| "en_US.UTF-8".into());
+                let mut conf = format!("LANG={lang}\n");
+                if let Some(fm) = &f.formats {
+                    for k in [
+                        "LC_TIME",
+                        "LC_NUMERIC",
+                        "LC_MONETARY",
+                        "LC_PAPER",
+                        "LC_MEASUREMENT",
+                    ] {
+                        conf.push_str(&format!("{k}={fm}\n"));
+                    }
+                }
+                let _ = std::fs::write(dir.join("locale.conf"), conf);
+            }
+            let mut reader = gm_core::locales::Reader::new(&dir.join("i18n"));
+            let words =
+                gm_core::computer::ComputerFile::changes(&old, f, &mut |l| reader.describe(l));
+            let mut message = format!("{}.", words.join(". "));
+            if gm_core::computer::ComputerFile::needs_login(&old, f) {
+                message.push_str(
+                    " Apps use the new language and formats after the computer restarts.",
+                );
+            }
+            ok(&message)
         }
         // As gimbald: users.json, the stand-in's accounts, passwords noted by
         // name only.
@@ -3028,6 +3096,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         | Job::RemoveDrive { .. }
         | Job::SetKeyboard { .. }
         | Job::SetPower(_)
+        | Job::SetComputer(_)
         | Job::SetUsers { .. } => {
             unreachable!("handled above")
         }

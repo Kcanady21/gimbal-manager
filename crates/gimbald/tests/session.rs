@@ -139,6 +139,10 @@ impl Setup {
         .unwrap();
         extra.push(("GIMBALD_PASSWD", dir.join("passwd")));
         extra.push(("GIMBALD_HOME_ROOT", dir.join("home")));
+        extra.push((
+            "GIMBALD_I18N",
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gm-core/testdata/i18n"),
+        ));
         let (bus, address) = start_bus(&["--session"]);
         let daemon = Command::new(env!("CARGO_BIN_EXE_gimbald"))
             .arg("--test-session")
@@ -2034,6 +2038,96 @@ fn set_keyboard_checks_the_name_writes_the_file_and_rebuilds() {
     let o = s.with(async |c| c.go_back(n, |_| {}).await.unwrap());
     assert!(o.ok, "{}", o.message);
     assert!(s.config_file("keyboard.json").unwrap().contains("workman"));
+}
+
+// M12: the automatic time zone, the language, the formats, the name.
+
+#[test]
+fn set_computer_checks_the_json_writes_the_file_and_rebuilds() {
+    use gm_core::computer::ComputerFile;
+    let s = Setup::with_profile("computer");
+    let f = ComputerFile {
+        version: 1,
+        automatic_time_zone: Some(false),
+        language: Some("de_DE.UTF-8".into()),
+        formats: Some("en_GB.UTF-8".into()),
+        name: Some("den-pc".into()),
+    };
+    let o = s.with(async |c| c.set_computer(&f.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "Time zone picked by hand. Language: German (Germany). Formats: British English (United Kingdom). This computer's name: den-pc. Apps use the new language and formats after the computer restarts."
+    );
+    assert_eq!(
+        ComputerFile::parse(&s.config_file("computer.json").unwrap()).unwrap(),
+        f
+    );
+    assert_eq!(s.rebuild_count(), 1);
+    let n = s.generation();
+    assert!(s.record(n).files.iter().any(|f| f == "computer.json"));
+    assert_eq!(s.record(n).what, vec![o.message.clone()]);
+    // The same again: nothing to rebuild.
+    let o = s.with(async |c| c.set_computer(&f.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok);
+    assert_eq!(o.message, "Nothing to change.");
+    assert_eq!(s.rebuild_count(), 1);
+    // Refused before anything: not JSON, a bad name, a locale glibc
+    // doesn't have, a locale in the wrong form.
+    for (bad, words) in [
+        ("{".to_string(), "That isn't a setting Gimbal knows"),
+        (
+            f.to_json().replace("den-pc", "Den PC"),
+            "That isn't a setting Gimbal knows",
+        ),
+        (
+            f.to_json().replace("de_DE", "xx_YY"),
+            "“xx_YY.UTF-8” isn't a language or format this computer has.",
+        ),
+        (
+            f.to_json().replace("en_GB.UTF-8", "en_GB"),
+            "That isn't a setting Gimbal knows",
+        ),
+    ] {
+        let o = s.with(async |c| c.set_computer(&bad, |_| {}).await.unwrap());
+        assert!(!o.ok, "{bad}");
+        assert!(o.message.starts_with(words), "{}", o.message);
+    }
+    assert_eq!(s.rebuild_count(), 1);
+    // Only the name: no logging in again.
+    let renamed = ComputerFile {
+        name: Some("den-laptop".into()),
+        ..f.clone()
+    };
+    let o = s.with(async |c| c.set_computer(&renamed.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "This computer's name: den-laptop.");
+    // A failed rebuild puts the old file back.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let auto = ComputerFile {
+        automatic_time_zone: Some(true),
+        ..renamed.clone()
+    };
+    let o = s.with(async |c| c.set_computer(&auto.to_json(), |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(
+        o.message.starts_with("Couldn't change these settings."),
+        "{}",
+        o.message
+    );
+    assert_eq!(
+        ComputerFile::parse(&s.config_file("computer.json").unwrap()).unwrap(),
+        renamed,
+        "put back"
+    );
+    std::fs::remove_file(s.dir.join("state/switch-fails")).unwrap();
+    // Back to the first system: its file comes back.
+    let o = s.with(async |c| c.go_back(n, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        ComputerFile::parse(&s.config_file("computer.json").unwrap()).unwrap(),
+        f
+    );
 }
 
 // M9: what the lid, the power button and a long sleep do.

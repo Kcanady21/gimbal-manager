@@ -51,6 +51,9 @@
 //! - `SetUsers(s json, h passwords, as delete_homes, as expire) -> u job`
 //!   (M11): people, your name and automatic login through `users.json`
 //!   (users.rs); passwords on the file descriptor, set with chpasswd;
+//! - `SetComputer(s json) -> u job` (M12): the automatic time zone, the
+//!   language and formats and the computer's name, through `computer.json`
+//!   (computer.rs);
 //! - after every job that switched, a record of the generation in use, and
 //!   with history on, a commit (H1, H6);
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
@@ -187,6 +190,10 @@ const XML: &str = r#"
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="SetPower">
+      <arg type="s" name="json" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetComputer">
       <arg type="s" name="json" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
@@ -538,6 +545,7 @@ impl Daemon {
             "SetKeyboard" => polkit::KEYBOARD,
             "SetPower" => polkit::POWER,
             "SetUsers" => polkit::USERS,
+            "SetComputer" => polkit::COMPUTER,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -678,6 +686,9 @@ impl Daemon {
             "SetPower" => {
                 Work::SetPower(params.child_value(0).str().unwrap_or_default().to_string())
             }
+            "SetComputer" => {
+                Work::SetComputer(params.child_value(0).str().unwrap_or_default().to_string())
+            }
             "SetUsers" => {
                 let fd = params
                     .child_value(1)
@@ -788,6 +799,7 @@ impl Daemon {
                 crate::keyboard::set(&mut job, &layout, &variant).await
             }
             Work::SetPower(json) => crate::power::set(&mut job, &json).await,
+            Work::SetComputer(json) => crate::computer::set(&mut job, &json).await,
             Work::SetUsers(json, fd, delete, expire, caller) => {
                 crate::users::set(&mut job, &json, fd, &delete, &expire, &caller).await
             }
@@ -845,6 +857,7 @@ enum Work {
     RemoveDrive(String),
     SetKeyboard(String, String),
     SetPower(String),
+    SetComputer(String),
     SetUsers(String, Option<OwnedFd>, Vec<String>, Vec<String>, String),
 }
 

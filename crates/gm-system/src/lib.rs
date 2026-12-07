@@ -19,6 +19,7 @@ pub mod sandbox;
 pub mod screenshots;
 pub mod sound;
 pub mod tailscale;
+pub mod timedate;
 pub mod udisks;
 pub mod users;
 
@@ -284,6 +285,13 @@ impl Client {
     /// JSON is checked by gimbald, then `power.json` and a rebuild.
     pub async fn set_power(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("SetPower", Some((json,).to_variant()), None, on)
+            .await
+    }
+
+    /// The automatic time zone, the language and formats, the computer's
+    /// name (M12 LT2): `computer.json`, a rebuild.
+    pub async fn set_computer(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("SetComputer", Some((json,).to_variant()), None, on)
             .await
     }
 

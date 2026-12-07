@@ -128,6 +128,9 @@ in
       environment.GIMBALD_IDLE_EXIT = toString cfg.idleExitSeconds;
       # SetKeyboard (M6) checks layouts against xkeyboard-config's list.
       environment.GIMBALD_EVDEV_LST = "${pkgs.xkeyboard_config}/share/X11/xkb/rules/evdev.lst";
+      # SetComputer (M12) checks languages and formats against glibc's own
+      # locale sources (in glibc itself, already on every system).
+      environment.GIMBALD_I18N = "${pkgs.glibc}/share/i18n";
     };
   };
 }

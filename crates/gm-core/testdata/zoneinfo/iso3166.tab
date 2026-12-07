@@ -1,0 +1,15 @@
+# ISO 3166 alpha-2 country codes
+#
+# This file is in the public domain, so clarified as of
+# 2009-05-17 by Arthur David Olson.
+#
+# From Paul Eggert (2025-07-01):
+AR	Argentina
+DE	Germany
+FR	France
+GB	Britain (UK)
+IN	India
+JP	Japan
+NP	Nepal
+SE	Sweden
+US	United States

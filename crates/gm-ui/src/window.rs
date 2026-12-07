@@ -19,6 +19,7 @@ use crate::network_page::{self, NetworkPage};
 use crate::pointer_page::{self, PointerPage};
 use crate::power_page::{self, PowerPage};
 use crate::sound_page::{self, SoundPage};
+use crate::time_page::{self, TimePage};
 use crate::users_page::{self, UsersPage};
 use crate::wifi_page::{self, WifiPage};
 
@@ -61,6 +62,8 @@ pub struct Ui {
     pub network_row: gtk::ListBoxRow,
     pub users: Rc<UsersPage>,
     pub users_row: gtk::ListBoxRow,
+    pub time: Rc<TimePage>,
+    pub time_row: gtk::ListBoxRow,
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -86,6 +89,12 @@ pub fn show_mouse(ui: &Ui) {
 pub fn show_users(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.users_row));
+}
+
+/// Settings → Time & language (`gimbal-manager --time`, M12).
+pub fn show_time(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.time_row));
 }
 
 /// Settings → Network (`gimbal-manager --network`, M10).
@@ -174,6 +183,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let power = power_page::build(apps.clone());
     let network = network_page::build(&apps.source);
     let users = users_page::build(apps.clone());
+    let time = time_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -219,6 +229,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&power_row);
     let users_row = sidebar_row("system-users-symbolic", "Users");
     pages.append(&users_row);
+    let time_row = sidebar_row("preferences-system-time-symbolic", "Time & language");
+    pages.append(&time_row);
     let drives_row = sidebar_row("drive-harddisk-symbolic", "Drives");
     pages.append(&drives_row);
     // H1: going back and the history, away from the Library (Kyle).
@@ -284,6 +296,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("users")
         .child(&users.root)
         .build();
+    let time_content = adw::NavigationPage::builder()
+        .title("Time & language")
+        .tag("time")
+        .child(&time.root)
+        .build();
     let network_content = adw::NavigationPage::builder()
         .title("Network")
         .tag("network")
@@ -317,6 +334,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let pw_row = power_row.clone();
         let n_row = network_row.clone();
         let u_row = users_row.clone();
+        let t_row = time_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -336,6 +354,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &network_content
             } else if row == Some(&u_row) {
                 &users_content
+            } else if row == Some(&t_row) {
+                &time_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -428,5 +448,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         network_row,
         users,
         users_row,
+        time,
+        time_row,
     })
 }

@@ -28,7 +28,10 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     the battery, modes and Noctalia's idle timers in words, M9; vpn = VPN kinds,
                     WireGuard files, the IPsec/OpenConnect forms and their NM settings; ipconfig =
                     details and IPv4 settings; tailscale = its status and exit nodes, M10; users =
-                    users.json, usernames, password strength, fingerprints and passwd in words, M11).
+                    users.json, usernames, password strength, fingerprints and passwd in words, M11;
+                    computer = computer.json, the name's rules, the clock in words; locales = glibc's
+                    locale sources: the list, names, formats and the preview; zones = tzdata's
+                    zone.tab searched, offsets in words, M12).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -53,7 +56,8 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     power-profiles-daemon, UPower (charge limit), logind, Noctalia's idle values (M9);
                     tailscale.rs: the `tailscale` command as its operator (M10); users.rs: the
                     accounts, your picture (AccountsService), your password (`passwd` in a pty
-                    through `script`), fingerprints (fprintd) (M11)
+                    through `script`), fingerprints (fprintd) (M11); timedate.rs: timedated's zone and
+                    clock, automatic-timezoned's state, logging out, Noctalia's clock settings (M12)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -63,6 +67,8 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     power.rs (M9: SetPower checks power.json, a rebuild);
                     users.rs (M11: SetUsers checks users.json, a rebuild, passwords on an fd
                     to chpasswd, chage, deleting a removed person's home);
+                    computer.rs (M12: SetComputer checks computer.json and its locales against
+                    glibc's, a rebuild);
                     history.rs (H1: a record of each generation, GoBack, D2's history in a bare
                     repo outside /etc/nixos, SetHistory/DeleteHistory); drives.rs (M3: AddDrive
                     tries the drive first, then drives.json and a rebuild; RemoveDrive);
@@ -86,7 +92,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     network_page.rs (Settings → Network, M10; `--network`: connections and IP
                     settings, VPNs, Tailscale's exit nodes),
                     users_page.rs (Settings → Users, M11; `--users`: you, fingerprints, other
-                    people),
+                    people), time_page.rs (Settings → Time & language, M12; `--time`: the zone,
+                    automatic or picked, language and formats with a preview, the name),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

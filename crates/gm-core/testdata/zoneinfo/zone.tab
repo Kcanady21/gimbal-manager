@@ -1,0 +1,22 @@
+# tzdb timezone descriptions (deprecated version)
+#
+# This file is in the public domain, so clarified as of
+# 2009-05-17 by Arthur David Olson.
+AR	-3436-05827	America/Argentina/Buenos_Aires	Buenos Aires (BA, CF)
+AR	-3124-06411	America/Argentina/Cordoba	Argentina (most areas: CB, CC, CN, ER, FM, MN, SE, SF)
+DE	+5230+01322	Europe/Berlin	most of Germany
+DE	+4742+00841	Europe/Busingen	Busingen
+FR	+4852+00220	Europe/Paris
+GB	+513030-0000731	Europe/London
+IN	+2232+08822	Asia/Kolkata
+JP	+353916+1394441	Asia/Tokyo
+NP	+2743+08519	Asia/Kathmandu
+SE	+5920+01803	Europe/Stockholm
+US	+404251-0740023	America/New_York	Eastern (most areas)
+US	+421953-0830245	America/Detroit	Eastern - MI (most areas)
+US	+415100-0873900	America/Chicago	Central (most areas)
+US	+394421-1045903	America/Denver	Mountain (most areas)
+US	+332654-1120424	America/Phoenix	MST - AZ (except Navajo)
+US	+340308-1181434	America/Los_Angeles	Pacific
+US	+611305-1495401	America/Anchorage	Alaska (most areas)
+US	+211825-1575130	Pacific/Honolulu	Hawaii
