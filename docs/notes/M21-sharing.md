@@ -5,9 +5,10 @@ written: shares need the sharing password; Sunshine; one release built in
 two parts). The brief is `../gimbal-manager-prompts/M21-sharing.md`. Logs
 and screenshots are in `../gimbal-nix-prompts/m21-logs/`.
 
-Version: Gimbal Manager 0.30.0, built locally, not released. gimbal-nix
-`f63fe0a` (local): `sharing.nix` and the flake's `sharingFile`. The input
-bump comes at release.
+Version: Gimbal Manager 0.30.0, released Dec 7 (Kyle: "Release 0.30.0"): tag
+`v0.30.0` at `73d23bd`; gimbal-nix main=stable=`d493580`, with `f63fe0a`
+(`sharing.nix` and the flake's `sharingFile`), and `m21-logs/relock.log`,
+`deploy-release.log` and `publish-cache-d493580.log`.
 
 ## What was built
 
