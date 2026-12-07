@@ -66,6 +66,11 @@ pub struct SystemUi {
     pub kernel: adw::ActionRow,
     pub keep: gtk::Button,
     pub apply: gtk::Button,
+    /// "A firmware update is ready for …" with "Show" (M15 AF4).
+    pub firmware: adw::ActionRow,
+    pub show_firmware: gtk::Button,
+    /// Opens Settings → About (set by the window).
+    pub on_firmware: RefCell<Option<Box<dyn Fn()>>>,
     pub state: RefCell<SystemState>,
     /// Bumped by each read, so a slow `git ls-remote` can't overwrite a
     /// newer answer.
@@ -139,6 +144,19 @@ impl SystemUi {
             .use_markup(false)
             .build();
         apply_row.add_suffix(&apply);
+        let show_firmware = gtk::Button::builder()
+            .label("Show")
+            .valign(gtk::Align::Center)
+            .build();
+        show_firmware.set_widget_name("library-firmware-show");
+        let firmware = wrapping_row("");
+        firmware.add_prefix(&gtk::Image::from_icon_name(
+            "application-x-firmware-symbolic",
+        ));
+        firmware.add_suffix(&show_firmware);
+        firmware.set_subtitle("Firmware is updated from Settings → About.");
+        firmware.set_visible(false);
+        firmware.set_widget_name("library-firmware");
         let advanced = adw::ExpanderRow::builder().title("Advanced").build();
         advanced.add_row(&apply_row);
         let group = adw::PreferencesGroup::builder().title("Gimbal OS").build();
@@ -146,6 +164,7 @@ impl SystemUi {
         group.add(&prepared);
         group.add(&failed);
         group.add(&kernel);
+        group.add(&firmware);
         group.add(&advanced);
         SystemUi {
             group,
@@ -157,6 +176,9 @@ impl SystemUi {
             kernel,
             keep,
             apply,
+            firmware,
+            show_firmware,
+            on_firmware: RefCell::default(),
             state: RefCell::default(),
             generation: std::cell::Cell::new(0),
         }
@@ -177,6 +199,12 @@ pub fn connect(page: &Rc<AppsPage>) {
     page.system
         .apply
         .connect_clicked(move |_| crate::apps_page::run(&p, Job::Apply));
+    let p = page.clone();
+    page.system.show_firmware.connect_clicked(move |_| {
+        if let Some(f) = p.system.on_firmware.borrow().as_ref() {
+            f();
+        }
+    });
 }
 
 fn lock_path(source: &Source) -> PathBuf {
@@ -267,6 +295,15 @@ pub fn refresh(page: &Rc<AppsPage>) {
         }
     }
     draw(page);
+    // Firmware waiting (AF4), from fwupd's last check; nothing if it isn't there.
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let waiting = crate::about_page::waiting(&p.source).await;
+        let refs: Vec<&gm_core::firmware::Device> = waiting.iter().collect();
+        let words = gm_core::firmware::library_words(&refs);
+        p.system.firmware.set_visible(words.is_some());
+        p.system.firmware.set_title(words.as_deref().unwrap_or(""));
+    });
     let p = page.clone();
     glib::spawn_future_local(async move {
         let found = latest(&p.source, current.as_ref()).await;

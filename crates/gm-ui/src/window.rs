@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a tab switcher in the header (Settings, Store and
 //! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, Displays, M2,
-//! Sound, M4, Bluetooth, M5, Keyboard, M6, Default apps, M14, Drives, M3, History, H1, and AI
+//! Sound, M4, Bluetooth, M5, Keyboard, M6, Default apps, M14, Drives, M3, History, H1, AI
 //! & Agents, D16).
 
 use std::rc::Rc;
@@ -9,6 +9,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gm_network::Source;
 
+use crate::about_page::{self, AboutPage};
 use crate::agents_page::{self, AgentsPage};
 use crate::apps_page::{self, AppsPage};
 use crate::bluetooth_page::{self, BluetoothPage};
@@ -71,6 +72,8 @@ pub struct Ui {
     pub time_row: gtk::ListBoxRow,
     pub defaults: Rc<DefaultsPage>,
     pub defaults_row: gtk::ListBoxRow,
+    pub about: Rc<AboutPage>,
+    pub about_row: gtk::ListBoxRow,
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -108,6 +111,12 @@ pub fn show_users(ui: &Ui) {
 pub fn show_defaults(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.defaults_row));
+}
+
+/// Settings → About (`gimbal-manager --about`, M15).
+pub fn show_about(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.about_row));
 }
 
 /// Settings → Time & language (`gimbal-manager --time`, M12).
@@ -205,6 +214,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let time = time_page::build(apps.clone());
     let printers = printers_page::build(apps.clone());
     let defaults = defaults_page::build(apps.clone());
+    let about = about_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -264,6 +274,9 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     // D16: everything agentic, in one place.
     let agents_row = sidebar_row("dialog-information-symbolic", "AI & Agents");
     pages.append(&agents_row);
+    // M15: what this computer is, and its firmware; last.
+    let about_row = sidebar_row("help-about-symbolic", "About");
+    pages.append(&about_row);
     pages.select_row(Some(&wifi_row));
 
     let sidebar = adw::NavigationPage::builder()
@@ -336,6 +349,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("default-apps")
         .child(&defaults.root)
         .build();
+    let about_content = adw::NavigationPage::builder()
+        .title("About")
+        .tag("about")
+        .child(&about.root)
+        .build();
     let network_content = adw::NavigationPage::builder()
         .title("Network")
         .tag("network")
@@ -372,6 +390,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let u_row = users_row.clone();
         let t_row = time_row.clone();
         let da_row = defaults_row.clone();
+        let ab_row = about_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -397,6 +416,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &time_content
             } else if row == Some(&da_row) {
                 &defaults_content
+            } else if row == Some(&ab_row) {
+                &about_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -440,6 +461,23 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     {
         let (tabs, pages, row) = (tabs.clone(), pages.clone(), sound_row.clone());
         bluetooth.on_sound.replace(Some(Box::new(move || {
+            tabs.set_visible_child_name("settings");
+            pages.select_row(Some(&row));
+        })));
+    }
+
+    // About's "Change…" by the name opens Time & language, where it's set.
+    {
+        let (tabs, pages, row) = (tabs.clone(), pages.clone(), time_row.clone());
+        about.on_name.replace(Some(Box::new(move || {
+            tabs.set_visible_child_name("settings");
+            pages.select_row(Some(&row));
+        })));
+    }
+    // The Library's firmware line opens Settings → About (AF4).
+    {
+        let (tabs, pages, row) = (tabs.clone(), pages.clone(), about_row.clone());
+        apps.system.on_firmware.replace(Some(Box::new(move || {
             tabs.set_visible_child_name("settings");
             pages.select_row(Some(&row));
         })));
@@ -495,5 +533,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         time_row,
         defaults,
         defaults_row,
+        about,
+        about_row,
     })
 }

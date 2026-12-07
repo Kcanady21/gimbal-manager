@@ -473,7 +473,12 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
         .with_thread_default(|| ctx.block_on(system_waiting()))
         .unwrap_or(false);
     let apps = apps_waiting();
-    let Some(text) = gm_core::sysupdate::ready_text(system, apps) else {
+    // Firmware waiting, from fwupd's hourly check (M15 AF4).
+    let firmware = ctx
+        .with_thread_default(|| ctx.block_on(gm_system::firmware::waiting()))
+        .map(|w| w.len())
+        .unwrap_or(0);
+    let Some(text) = gm_core::sysupdate::ready_text(system, apps, firmware) else {
         println!("gimbal-manager: nothing is waiting; no notification");
         return glib::ExitCode::SUCCESS;
     };

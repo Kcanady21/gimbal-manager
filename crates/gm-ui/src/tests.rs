@@ -7845,3 +7845,398 @@ fn changes_made_elsewhere_and_apps_installed_show_up_while_shown() {
     // it isn't offered for the web (it doesn't open http).
     assert_eq!(combo_shows(&da_row(&ui, "web").combo), "Half Browser");
 }
+
+// M15: Settings → About & firmware.
+
+fn ab_details() -> gm_core::about::Details {
+    use gm_core::about::{Details, Disk};
+    Details {
+        name: "kyle-framework".into(),
+        model: "Framework Laptop 13 (AMD Ryzen 7040Series)".into(),
+        bios: Some("03.20 (June 23, 2026)".into()),
+        cpu: "AMD Ryzen 5 7640U, 6 cores (12 threads)".into(),
+        memory: "64 GB".into(),
+        graphics: vec![
+            "AMD Radeon 740M / 760M / 780M Graphics".into(),
+            "AMD Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M".into(),
+        ],
+        disks: vec![
+            Disk {
+                device: "nvme0n1".into(),
+                model: "CT1000P310SSD8".into(),
+                bytes: 1_000_204_886_016,
+                system: true,
+                free: Some(412_000_000_000),
+                ..Disk::default()
+            },
+            Disk {
+                device: "sda".into(),
+                model: "USB stick".into(),
+                bytes: 64_000_000_000,
+                usb: true,
+                ..Disk::default()
+            },
+        ],
+        gimbal: ("Gimbal OS, Dec 6, 2026".into(), "Version df196ac".into()),
+        nixos: Some("NixOS 26.11 (Zokor)".into()),
+        kernel: "7.3.6".into(),
+        mango: Some("0.19.3".into()),
+        noctalia: Some("5.6.0".into()),
+        manager: "0.24.0".into(),
+    }
+}
+
+/// A webcam with an update (fwupd's test device), the BIOS up to date and
+/// a processor fwupd can't update.
+fn ab_devices() -> Vec<gm_core::firmware::Device> {
+    use gm_core::firmware::{Device, Release, device_flag as f, release_flag as r};
+    vec![
+        Device {
+            id: "webcam".into(),
+            name: "Integrated Webcam™".into(),
+            vendor: "ACME Corp.".into(),
+            version: "1.2.2".into(),
+            icon: "camera-web".into(),
+            flags: f::UPDATABLE | f::SUPPORTED,
+            releases: vec![Release {
+                remote: "lvfs".into(),
+                version: "1.2.4".into(),
+                description: "<p>Fixes another bug with the flux capacitor.</p>".into(),
+                checksums: vec!["a".repeat(64)],
+                locations: vec!["https://fwupd.org/downloads/x-fakedevice124.cab".into()],
+                size: 10,
+                flags: r::IS_UPGRADE | r::TRUSTED_METADATA | r::TRUSTED_PAYLOAD,
+                ..Release::default()
+            }],
+            ..Device::default()
+        },
+        Device {
+            id: "bios".into(),
+            name: "System Firmware".into(),
+            vendor: "Framework".into(),
+            version: "0.0.3.20".into(),
+            flags: f::INTERNAL | f::UPDATABLE | f::REQUIRE_AC | f::NEEDS_REBOOT,
+            ..Device::default()
+        },
+        Device {
+            id: "cpu".into(),
+            name: "Ryzen 5 7640U".into(),
+            vendor: "AMD".into(),
+            flags: f::INTERNAL,
+            ..Device::default()
+        },
+    ]
+}
+
+fn ab_write_devices(dir: &std::path::Path, d: &[gm_core::firmware::Device]) {
+    std::fs::write(
+        dir.join("firmware-devices.json"),
+        serde_json::to_string(d).unwrap(),
+    )
+    .unwrap();
+}
+
+fn ab_window(name: &str, setup: impl FnOnce(&std::path::Path)) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    std::fs::write(
+        dir.join("about.json"),
+        serde_json::to_string(&ab_details()).unwrap(),
+    )
+    .unwrap();
+    ab_write_devices(&dir, &ab_devices());
+    let checked = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 20 * 60;
+    std::fs::write(
+        dir.join("firmware-remotes.json"),
+        format!(r#"[{{"id":"lvfs","kind":1,"enabled":true,"mtime":{checked},"uri":"https://cdn.fwupd.org/downloads/firmware.xml.zst","base":"https://fwupd.org/downloads"}}]"#),
+    )
+    .unwrap();
+    setup(&dir);
+    window::show_about(&ui);
+    let page = ui.about.clone();
+    settle("the details", || page.details.borrow().is_some());
+    settle("fwupd's answer", || {
+        page.fw_status.label() != "Reading…" && page.busy.borrow().is_none()
+    });
+    spin();
+    (ui, dir)
+}
+
+fn ab_calls(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("firmware-calls")).unwrap_or_default()
+}
+
+fn ab_row(ui: &Ui, id: &str) -> Rc<crate::about_page::FwRow> {
+    ui.about
+        .rows
+        .borrow()
+        .iter()
+        .find(|r| r.id == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no firmware row {id}"))
+}
+
+fn ab_titles(ui: &Ui) -> Vec<String> {
+    ui.about
+        .rows
+        .borrow()
+        .iter()
+        .map(|r| r.row.title().to_string())
+        .collect()
+}
+
+#[gtk::test]
+fn about_shows_this_computer_and_its_software_and_copies_them() {
+    let (ui, _) = ab_window("ab-about", |_| {});
+    assert_eq!(ui.pages.selected_row(), Some(ui.about_row.clone()));
+    let a = ui.about.clone();
+    let sub = |r: &adw::ActionRow| r.subtitle().unwrap_or_default().to_string();
+    assert_eq!(sub(&a.name), "kyle-framework");
+    assert_eq!(sub(&a.model), "Framework Laptop 13 (AMD Ryzen 7040Series)");
+    assert_eq!(sub(&a.bios), "03.20 (June 23, 2026)");
+    assert_eq!(sub(&a.cpu), "AMD Ryzen 5 7640U, 6 cores (12 threads)");
+    assert_eq!(sub(&a.memory), "64 GB");
+    assert_eq!(a.graphics.title(), "Graphics cards");
+    assert_eq!(
+        sub(&a.graphics),
+        "AMD Radeon 740M / 760M / 780M Graphics\nAMD Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M"
+    );
+    // The USB stick isn't this computer's storage.
+    assert_eq!(sub(&a.storage), "CT1000P310SSD8, 1.0 TB (412 GB free)");
+    assert_eq!(a.gimbal.title(), "Gimbal OS, Dec 6, 2026");
+    assert_eq!(sub(&a.gimbal), "Version df196ac");
+    assert_eq!(sub(&a.nixos), "NixOS 26.11 (Zokor)");
+    assert_eq!(sub(&a.kernel), "Linux 7.3.6");
+    assert_eq!(sub(&a.desktop), "Mango 0.19.3, Noctalia 5.6.0");
+    assert_eq!(sub(&a.manager), "0.24.0");
+
+    // Copy details puts the text on the clipboard.
+    a.copy.emit_activate();
+    assert!(a.copied.is_visible());
+    let clip = a.root.clipboard();
+    let got: Rc<std::cell::RefCell<Option<String>>> = Rc::default();
+    let g = got.clone();
+    glib::spawn_future_local(async move {
+        let t = clip.read_text_future().await.ok().flatten();
+        g.replace(Some(t.map(|t| t.to_string()).unwrap_or_default()));
+    });
+    settle("the clipboard", || got.borrow().is_some());
+    let text = got.borrow().clone().unwrap();
+    assert_eq!(text, gm_core::about::copy_text(&ab_details()));
+    assert!(text.contains("Storage: CT1000P310SSD8") && !text.contains("USB stick"));
+    assert!(!text.to_lowercase().contains("serial"));
+
+    // "Change…" by the name goes to Time & language.
+    a.change_name.emit_clicked();
+    spin();
+    assert_eq!(ui.pages.selected_row(), Some(ui.time_row.clone()));
+    window::show_about(&ui);
+    spin();
+    assert_vanilla(&ui, "about");
+}
+
+#[gtk::test]
+fn firmware_up_to_date_an_update_with_progress_and_check_now() {
+    let (ui, dir) = ab_window("ab-fw", |_| {});
+    let a = ui.about.clone();
+    assert_eq!(
+        a.fw_status.label(),
+        "1 update is available. Checked 20 minutes ago."
+    );
+    // The update first, then the BIOS; the processor only with Show all.
+    assert_eq!(
+        ab_titles(&ui),
+        vec!["Integrated Webcam™", "System firmware (BIOS)"]
+    );
+    let bios = ab_row(&ui, "bios");
+    assert_eq!(
+        bios.row.subtitle().to_string(),
+        "Version 0.0.3.20 · Up to date"
+    );
+    assert!(!bios.update.is_visible() || bios.update.parent().is_none());
+    a.show_all.set_active(true);
+    spin();
+    assert_eq!(
+        ab_titles(&ui),
+        vec![
+            "Integrated Webcam™",
+            "System firmware (BIOS)",
+            "Ryzen 5 7640U"
+        ]
+    );
+    a.show_all.set_active(false);
+    spin();
+
+    let cam = ab_row(&ui, "webcam");
+    assert_eq!(
+        cam.row.subtitle().to_string(),
+        "Version 1.2.2 · 1.2.4 is available"
+    );
+    assert!(
+        cam.notes
+            .label()
+            .contains("Fixes another bug with the flux capacitor.")
+    );
+    assert!(
+        cam.notes
+            .label()
+            .contains("The device can't be used while it updates.")
+    );
+    assert!(cam.update.is_sensitive());
+    cam.update.emit_clicked();
+    // Progress shows while it runs, and nothing else can start.
+    let seen: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+    settle("the install", || {
+        if let Some(r) = ui.about.rows.borrow().iter().find(|r| r.id == "webcam")
+            && r.progress_row.is_visible()
+        {
+            let t = r.progress_row.title().to_string();
+            if !seen.borrow().contains(&t) {
+                seen.borrow_mut().push(t);
+            }
+        }
+        ui.about.busy.borrow().is_none()
+    });
+    assert!(
+        seen.borrow().iter().any(|t| t == "Writing…"),
+        "{:?}",
+        seen.borrow()
+    );
+    assert!(ab_calls(&dir).contains("install webcam 1.2.4"));
+    settle("the new state", || {
+        a.fw_status.label().starts_with("Everything is up to date.")
+    });
+    assert_eq!(
+        ab_row(&ui, "webcam").row.subtitle().to_string(),
+        "Version 1.2.4 · Up to date"
+    );
+    assert!(!a.restart.is_visible(), "the webcam needs no restart");
+
+    // Check now.
+    a.check.emit_clicked();
+    settle("the check", || ab_calls(&dir).contains("refresh"));
+    settle("the check's end", || {
+        a.busy.borrow().is_none() && a.fw_status.label().contains("Checked just now.")
+    });
+}
+
+#[gtk::test]
+fn an_update_that_needs_a_restart_and_one_refused_on_battery() {
+    use gm_core::firmware::{Release, problem, release_flag as r};
+    let (ui, dir) = ab_window("ab-restart", |dir| {
+        let mut d = ab_devices();
+        d[1].releases = vec![Release {
+            remote: "lvfs".into(),
+            version: "0.0.3.21".into(),
+            description: "<p>Fixes sleep.</p><ul><li>Better fans</li></ul>".into(),
+            checksums: vec!["b".repeat(64)],
+            locations: vec!["https://fwupd.org/downloads/bios.cab".into()],
+            flags: r::IS_UPGRADE,
+            ..Release::default()
+        }];
+        // A dock that can't update while it's in use.
+        d.push(gm_core::firmware::Device {
+            id: "dock".into(),
+            name: "USB-C Dock".into(),
+            version: "1.0".into(),
+            flags: gm_core::firmware::device_flag::UPDATABLE,
+            problems: problem::IN_USE,
+            releases: vec![Release {
+                version: "1.1".into(),
+                flags: r::IS_UPGRADE,
+                ..Release::default()
+            }],
+            ..gm_core::firmware::Device::default()
+        });
+        ab_write_devices(dir, &d);
+    });
+    let a = ui.about.clone();
+    assert_eq!(
+        a.fw_status.label(),
+        "3 updates are available. Checked 20 minutes ago."
+    );
+    let dock = ab_row(&ui, "dock");
+    assert!(!dock.update.is_sensitive(), "the dock is in use");
+    assert!(
+        dock.row
+            .subtitle()
+            .to_string()
+            .contains("The device is in use.")
+    );
+    let bios = ab_row(&ui, "bios");
+    assert!(bios.notes.label().contains("Fixes sleep.\n\n• Better fans"));
+    assert!(
+        bios.notes
+            .label()
+            .contains("Finishes when the computer restarts.")
+    );
+    assert!(bios.notes.label().contains("Keep the charger plugged in."));
+
+    // On battery, fwupd refuses: its reason in words, nothing changed.
+    std::fs::write(
+        dir.join("firmware-fails"),
+        "org.freedesktop.fwupd.AcPowerRequired: Cannot install update when not on AC power unless forced",
+    )
+    .unwrap();
+    bios.update.emit_clicked();
+    settle("the refusal", || {
+        a.busy.borrow().is_none()
+            && a.fw_status.label() == "Plug in the charger first, then try again."
+    });
+    assert!(!a.restart.is_visible());
+    assert!(
+        ab_row(&ui, "bios")
+            .row
+            .subtitle()
+            .to_string()
+            .contains("0.0.3.21 is available")
+    );
+
+    // Plugged in: it installs and waits for a restart.
+    ab_row(&ui, "bios").update.emit_clicked();
+    settle("the restart line", || a.restart.is_visible());
+    assert_eq!(
+        a.restart.title(),
+        "Restart to finish updating System firmware (BIOS)."
+    );
+    assert_eq!(
+        ab_row(&ui, "bios").row.subtitle().to_string(),
+        "Version 0.0.3.20 · An update is waiting for a restart."
+    );
+    assert!(a.fw_status.label().starts_with("2 updates are available."));
+    a.restart_now.emit_clicked();
+    spin();
+    assert!(ab_calls(&dir).contains("restart"), "{}", ab_calls(&dir));
+}
+
+#[gtk::test]
+fn without_fwupd_the_page_says_so_and_the_library_lists_firmware() {
+    let (ui, dir) = ab_window("ab-none", |dir| {
+        std::fs::write(dir.join("firmware-none"), "").unwrap();
+    });
+    let a = ui.about.clone();
+    assert_eq!(a.fw_status.label(), "fwupd isn't running on this computer.");
+    assert!(!a.check.is_visible());
+    assert!(a.rows.borrow().is_empty());
+    // The Library says nothing about firmware either.
+    crate::library_page::refresh(&ui.apps);
+    spin();
+    assert!(!ui.apps.system.firmware.is_visible());
+
+    // With fwupd and an update waiting: the Library's line, and Show.
+    std::fs::remove_file(dir.join("firmware-none")).unwrap();
+    crate::library_page::refresh(&ui.apps);
+    settle("the firmware line", || ui.apps.system.firmware.is_visible());
+    assert_eq!(
+        ui.apps.system.firmware.title(),
+        "A firmware update is ready for Integrated Webcam™."
+    );
+    ui.tabs.set_visible_child_name("library");
+    ui.apps.system.show_firmware.emit_clicked();
+    spin();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("settings"));
+    assert_eq!(ui.pages.selected_row(), Some(ui.about_row.clone()));
+}

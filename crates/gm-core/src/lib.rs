@@ -2,6 +2,7 @@
 //! Gimbal Manager's settings logic: no toolkit, no D-Bus, all testable.
 #![forbid(unsafe_code)]
 
+pub mod about;
 pub mod accents;
 pub mod agents;
 pub mod appimage;
@@ -20,6 +21,7 @@ pub mod defaults;
 pub mod displays;
 pub mod drives;
 pub mod failure;
+pub mod firmware;
 pub mod flatpak;
 pub mod generations;
 pub mod homeapps;

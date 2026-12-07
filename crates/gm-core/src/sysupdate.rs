@@ -295,19 +295,27 @@ pub fn notify_due(
         && (now < saturday_6am + 3600 || active)
 }
 
-/// "Updates are ready: Gimbal OS and 2 apps."
-pub fn ready_text(system: bool, apps: usize) -> Option<String> {
-    let apps_text = match apps {
-        0 => None,
-        1 => Some("1 app".to_string()),
-        n => Some(format!("{n} apps")),
-    };
-    match (system, apps_text) {
-        (false, None) => None,
-        (true, None) => Some("Updates are ready: Gimbal OS.".into()),
-        (false, Some(a)) => Some(format!("Updates are ready: {a}.")),
-        (true, Some(a)) => Some(format!("Updates are ready: Gimbal OS and {a}.")),
+/// "Updates are ready: Gimbal OS, 2 apps and firmware for 1 device."
+/// `firmware` counts devices with a firmware update (M15 AF4).
+pub fn ready_text(system: bool, apps: usize, firmware: usize) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if system {
+        parts.push("Gimbal OS".into());
     }
+    match apps {
+        0 => {}
+        1 => parts.push("1 app".into()),
+        n => parts.push(format!("{n} apps")),
+    }
+    if let Some(f) = crate::firmware::count_words(firmware) {
+        parts.push(f);
+    }
+    let list = match parts.as_slice() {
+        [] => return None,
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    Some(format!("Updates are ready: {list}."))
 }
 
 #[cfg(test)]
@@ -434,13 +442,21 @@ mod tests {
         // Nothing waiting: never.
         assert!(!notify_due(sat6 + 60, sat6, 0, false, true));
         assert_eq!(
-            ready_text(true, 2).as_deref(),
+            ready_text(true, 2, 0).as_deref(),
             Some("Updates are ready: Gimbal OS and 2 apps.")
         );
         assert_eq!(
-            ready_text(false, 1).as_deref(),
+            ready_text(false, 1, 0).as_deref(),
             Some("Updates are ready: 1 app.")
         );
-        assert_eq!(ready_text(false, 0), None);
+        assert_eq!(ready_text(false, 0, 0), None);
+        assert_eq!(
+            ready_text(true, 2, 1).as_deref(),
+            Some("Updates are ready: Gimbal OS, 2 apps and firmware for 1 device.")
+        );
+        assert_eq!(
+            ready_text(false, 0, 2).as_deref(),
+            Some("Updates are ready: firmware for 2 devices.")
+        );
     }
 }

@@ -4,6 +4,7 @@
 //! Gimbal Manager's Apps tab and the `gm-apps` example use it. No GTK.
 #![forbid(unsafe_code)]
 
+pub mod about;
 pub mod appimage;
 pub mod appimage_update;
 pub mod assistant;
@@ -12,6 +13,7 @@ pub mod deb_update;
 pub mod defaults;
 pub mod desktop;
 pub mod displays;
+pub mod firmware;
 pub mod flatpak;
 pub mod keyboard;
 pub mod pointer;

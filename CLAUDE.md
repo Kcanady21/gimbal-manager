@@ -35,7 +35,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     (ipptool CSV, lpoptions) in words: states, reasons, ink, jobs, choices,
                     addresses and queue names, M13; defaults = the kinds of file and
                     their types, mimeapps.list as text, which apps a kind offers and what its
-                    row says, M14).
+                    row says, M14; about = DMI, cpuinfo, meminfo, lspci and drives in words,
+                    Copy details; firmware = fwupd's devices, releases and remotes as plain
+                    data, flags, notes, where a file comes from, errors in words, M15).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -65,7 +67,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     printers.rs: CUPS read with ipptool, lpoptions, lp, cancel, ippfind, and
                     cups-pk-helper over D-Bus for adding, removing, pausing (M13); defaults.rs:
                     GIO's apps and defaults, the person's choices set and reset through GIO,
-                    mango-mimeapps.list kept from winning over them (M14)
+                    mango-mimeapps.list kept from winning over them (M14); about.rs: what
+                    Settings → About reads (M15); firmware.rs: fwupd over D-Bus (GIO): devices,
+                    Check now (UpdateMetadata), Install with a file descriptor and progress (M15)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -105,7 +109,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     printers_page.rs (Settings → Printers, M13; `--printers`: printers, a
                     printer's dialog, adding one), defaults_page.rs (Settings → Default apps,
                     M14; `--default-apps`: a drop-down per kind, Other file types…, Back to
-                    Gimbal's choices),
+                    Gimbal's choices), about_page.rs (Settings → About, M15; `--about`: this
+                    computer, software, Copy details, firmware through fwupd),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
