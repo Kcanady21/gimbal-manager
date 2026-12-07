@@ -41,7 +41,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     storage = the drive's parts, which earlier systems go, gc lines, caches by
                     name, snapshot findings, Flatpak's unused runtimes, M16; accessibility =
                     the text and pointer sizes, accessibility.conf both ways, what the page
-                    shows from GTK's settings and the file, M17).
+                    shows from GTK's settings and the file, M17; privacy = Flatpak permissions as
+                    switches, overrides and store entries, the Trash cleanup's tmpfiles rules,
+                    history ages, M18).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -77,7 +79,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     storage.rs: du under nice/ionice, the GC dry run, caches and CACHEDIR.TAG
                     folders, clearing, the Trash, big downloads, Flatpak's unused runtimes (M16);
                     accessibility.rs: GTK's accessibility settings through GSettings and
-                    ~/.config/mango/accessibility.conf (M17)
+                    ~/.config/mango/accessibility.conf (M17); privacy.rs: flatpak info/override
+                    --user, the portal permission store, GNOME's privacy keys, recently-used.xbel,
+                    ~/.config/user-tmpfiles.d (M18)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -126,7 +130,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     unused files, caches, Trash, downloads, snapshots, Flatpak),
                     accessibility_page.rs (Settings → Accessibility, M17; `--accessibility`: text
                     size, high contrast, pointer size, shake to find (Mango's cursor_shake),
-                    reduce animation),
+                    reduce animation), privacy_page.rs (Settings → Privacy, M18; `--privacy`:
+                    sandboxed apps' permissions, history, the Trash cleanup, location),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

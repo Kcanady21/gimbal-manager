@@ -8646,3 +8646,210 @@ fn accessibility_writes_gtk_and_mango_and_reads_back() {
     );
     assert_vanilla(&ui, "accessibility");
 }
+
+// M18: Settings → Privacy.
+
+const PV_MOONLIGHT: &str = "[Context]\nshared=ipc;network;\nsockets=fallback-x11;pulseaudio;wayland;\ndevices=all;\nfilesystems=host-os:ro;xdg-config/kdeglobals:ro;\n";
+const PV_ML: &str = "com.moonlight_stream.Moonlight";
+
+fn pv_window(name: &str) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    let apps = vec![
+        crate::privacy_page::FakeApp {
+            id: PV_ML.into(),
+            name: "Moonlight".into(),
+            permissions: PV_MOONLIGHT.into(),
+        },
+        crate::privacy_page::FakeApp {
+            id: "com.github.tchx84.Flatseal".into(),
+            name: "Flatseal".into(),
+            permissions: "[Context]\nshared=ipc;\nsockets=wayland;\ndevices=dri;\n".into(),
+        },
+    ];
+    std::fs::write(
+        dir.join("privacy-apps.json"),
+        serde_json::to_string(&apps).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("recently-used.xbel"),
+        "<xbel><bookmark href=\"file:///a\"/><bookmark href=\"file:///b\"/></xbel>",
+    )
+    .unwrap();
+    window::show_privacy(&ui);
+    let p = ui.privacy.clone();
+    crate::privacy_page::refresh(&p);
+    settle("the apps", || p.apps.borrow().len() == 2);
+    spin();
+    (ui, dir)
+}
+
+fn pv_calls(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("privacy-calls")).unwrap_or_default()
+}
+
+fn pv_switch(ui: &Ui, id: &str) -> adw::SwitchRow {
+    let d = ui.privacy.dialog.borrow().clone().expect("a dialog");
+    d.switches.iter().find(|(s, _)| *s == id).unwrap().1.clone()
+}
+
+#[gtk::test]
+fn privacy_limits_a_sandboxed_app_and_puts_it_back() {
+    let (ui, dir) = pv_window("pv-apps");
+    let p = ui.privacy.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.privacy_row.clone()));
+    let rows: Vec<(String, String)> = p
+        .app_rows
+        .borrow()
+        .iter()
+        .map(|(_, r)| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows[0],
+        (
+            "Moonlight".to_string(),
+            "Uses camera and devices, sound and microphone and network".to_string()
+        )
+    );
+    assert_eq!(rows[1].1, "Uses none of these");
+
+    crate::privacy_page::open_app(&p, PV_ML);
+    spin();
+    for (id, on) in [
+        ("devices", true),
+        ("sound", true),
+        ("network", true),
+        ("files", false),
+        ("location", false),
+        ("background", true),
+    ] {
+        assert_eq!(pv_switch(&ui, id).is_active(), on, "{id}");
+    }
+    // Camera off: an override for this person.
+    pv_switch(&ui, "devices").set_active(false);
+    settle("the override", || {
+        pv_calls(&dir).contains("override --nodevice=all")
+    });
+    settle("the new state", || !p.apps.borrow()[0].permissions.devices);
+    spin();
+    assert!(!pv_switch(&ui, "devices").is_active());
+    assert!(
+        p.app_rows.borrow()[0]
+            .1
+            .subtitle()
+            .unwrap_or_default()
+            .starts_with("Uses sound and microphone")
+    );
+    // Location allowed: the permission store.
+    pv_switch(&ui, "location").set_active(true);
+    settle("the store", || {
+        pv_calls(&dir).contains(&format!("store-set location {PV_ML} EXACT,0"))
+    });
+    settle("location on", || {
+        p.apps.borrow()[0].permissions.get("location")
+    });
+    // Back to the app's own.
+    crate::privacy_page::reset_app(&p, PV_ML);
+    settle("the reset", || {
+        pv_calls(&dir).contains(&format!("reset {PV_ML}"))
+    });
+    settle("its own again", || {
+        let a = &p.apps.borrow()[0].permissions;
+        a.devices && !a.get("location")
+    });
+    spin();
+    assert!(pv_switch(&ui, "devices").is_active());
+    let d = p.dialog.borrow().clone().unwrap();
+    d.dialog.force_close();
+    spin();
+    assert!(p.dialog.borrow().is_none());
+    assert_vanilla(&ui, "privacy");
+}
+
+#[gtk::test]
+fn privacy_history_trash_cleanup_and_location() {
+    let (ui, dir) = pv_window("pv-history");
+    let p = ui.privacy.clone();
+    assert!(p.remember.is_active());
+    assert_eq!(
+        p.remember.subtitle().unwrap_or_default(),
+        "2 files remembered"
+    );
+    assert_eq!(p.keep.selected(), 2, "always");
+    // Remember off: the key, and Keep greys out.
+    p.remember.set_active(false);
+    spin();
+    let keys: gm_system::privacy::Keys =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("privacy-keys.json")).unwrap())
+            .unwrap();
+    assert!(!keys.remember_recent);
+    assert!(!p.keep.is_sensitive());
+    p.remember.set_active(true);
+    p.keep.set_selected(0);
+    spin();
+    let keys: gm_system::privacy::Keys =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("privacy-keys.json")).unwrap())
+            .unwrap();
+    assert_eq!((keys.remember_recent, keys.recent_age), (true, 7));
+    // Clear history.
+    crate::privacy_page::clear_history(&p);
+    assert_eq!(
+        p.remember.subtitle().unwrap_or_default(),
+        "Nothing remembered"
+    );
+    assert_eq!(
+        gm_core::privacy::recent_count(
+            &std::fs::read_to_string(dir.join("recently-used.xbel")).unwrap()
+        ),
+        0
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.join("recently-used.xbel"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "the list stays private");
+    }
+    // The Trash cleanup: on at 30 days, then 7, then off.
+    let rules = dir.join("user-tmpfiles.d/gimbal-trash.conf");
+    assert!(!p.trash.is_active() && !p.trash_days.is_sensitive());
+    p.trash.set_active(true);
+    spin();
+    assert_eq!(
+        gm_core::privacy::trash_days(&std::fs::read_to_string(&rules).unwrap()),
+        Some(30)
+    );
+    p.trash_days.set_selected(0);
+    spin();
+    assert_eq!(
+        gm_core::privacy::trash_days(&std::fs::read_to_string(&rules).unwrap()),
+        Some(7)
+    );
+    p.trash.set_active(false);
+    spin();
+    assert!(!rules.exists());
+    // Location.
+    assert_eq!(p.location.title(), "Location services are on");
+    std::fs::write(dir.join("privacy-location-off"), "").unwrap();
+    crate::privacy_page::refresh(&p);
+    assert_eq!(p.location.title(), "Location services are off");
+    // A failed change says so and shows what's in effect.
+    std::fs::write(dir.join("privacy-fails"), "Couldn't save the setting.").unwrap();
+    p.trash.set_active(true);
+    spin();
+    assert!(
+        p.status.is_visible(),
+        "label {:?} fails file there: {} trash {}",
+        p.status.label(),
+        dir.join("privacy-fails").exists(),
+        p.trash.is_active()
+    );
+    assert_eq!(p.status.label(), "Couldn't save the setting.");
+    assert!(!p.trash.is_active());
+}

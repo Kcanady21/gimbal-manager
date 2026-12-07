@@ -23,6 +23,7 @@ use crate::network_page::{self, NetworkPage};
 use crate::pointer_page::{self, PointerPage};
 use crate::power_page::{self, PowerPage};
 use crate::printers_page::{self, PrintersPage};
+use crate::privacy_page::{self, PrivacyPage};
 use crate::sound_page::{self, SoundPage};
 use crate::storage_page::{self, StoragePage};
 use crate::time_page::{self, TimePage};
@@ -80,6 +81,8 @@ pub struct Ui {
     pub storage_row: gtk::ListBoxRow,
     pub accessibility: Rc<AccessibilityPage>,
     pub accessibility_row: gtk::ListBoxRow,
+    pub privacy: Rc<PrivacyPage>,
+    pub privacy_row: gtk::ListBoxRow,
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -117,6 +120,12 @@ pub fn show_users(ui: &Ui) {
 pub fn show_defaults(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.defaults_row));
+}
+
+/// Settings → Privacy (`gimbal-manager --privacy`, M18).
+pub fn show_privacy(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.privacy_row));
 }
 
 /// Settings → Accessibility (`gimbal-manager --accessibility`, M17).
@@ -235,6 +244,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let about = about_page::build(apps.clone());
     let storage = storage_page::build(apps.clone());
     let accessibility = accessibility_page::build(apps.clone());
+    let privacy = privacy_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -284,6 +294,9 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         "Accessibility",
     );
     pages.append(&accessibility_row);
+    // M18: sandboxed apps' permissions, history, the Trash cleanup, location.
+    let privacy_row = sidebar_row("preferences-system-privacy-symbolic", "Privacy");
+    pages.append(&privacy_row);
     let power_row = sidebar_row("system-shutdown-symbolic", "Power");
     pages.append(&power_row);
     let users_row = sidebar_row("system-users-symbolic", "Users");
@@ -378,6 +391,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("default-apps")
         .child(&defaults.root)
         .build();
+    let privacy_content = adw::NavigationPage::builder()
+        .title("Privacy")
+        .tag("privacy")
+        .child(&privacy.root)
+        .build();
     let accessibility_content = adw::NavigationPage::builder()
         .title("Accessibility")
         .tag("accessibility")
@@ -432,6 +450,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let ab_row = about_row.clone();
         let st_row = storage_row.clone();
         let ax_row = accessibility_row.clone();
+        let pv_row = privacy_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -463,6 +482,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &storage_content
             } else if row == Some(&ax_row) {
                 &accessibility_content
+            } else if row == Some(&pv_row) {
+                &privacy_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -592,5 +613,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         storage_row,
         accessibility,
         accessibility_row,
+        privacy,
+        privacy_row,
     })
 }

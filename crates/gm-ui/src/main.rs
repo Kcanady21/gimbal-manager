@@ -19,6 +19,7 @@ mod network_page;
 mod pointer_page;
 mod power_page;
 mod printers_page;
+mod privacy_page;
 mod sandbox_ui;
 mod search_ui;
 mod shortcuts_page;
@@ -127,6 +128,8 @@ fn main() -> glib::ExitCode {
     let printers = args.iter().any(|a| a == "--printers");
     // `--default-apps`: Settings → Default apps (M14).
     let default_apps = args.iter().any(|a| a == "--default-apps");
+    // `--privacy`: Settings → Privacy (M18).
+    let privacy = args.iter().any(|a| a == "--privacy");
     // `--accessibility`: Settings → Accessibility (M17).
     let accessibility = args.iter().any(|a| a == "--accessibility");
     // `--storage`: Settings → Storage (M16).
@@ -194,6 +197,9 @@ fn main() -> glib::ExitCode {
         }
         if accessibility {
             window::show_accessibility(&ui);
+        }
+        if privacy {
+            window::show_privacy(&ui);
         }
         ui.window.present();
     });
@@ -287,6 +293,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_accessibility);
+    let show_privacy = gio::SimpleAction::new("privacy", None);
+    let weak = app.downgrade();
+    show_privacy.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_privacy(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_privacy);
     let show_network = gio::SimpleAction::new("network", None);
     let weak = app.downgrade();
     show_network.connect_activate(move |_, _| {
@@ -453,6 +469,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("accessibility", None);
         return glib::ExitCode::SUCCESS;
     }
+    if privacy && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("privacy", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -487,6 +507,7 @@ fn main() -> glib::ExitCode {
                 && a != "--about"
                 && a != "--storage"
                 && a != "--accessibility"
+                && a != "--privacy"
         })
         .collect();
     app.run_with_args(&rest)
