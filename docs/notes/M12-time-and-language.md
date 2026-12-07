@@ -4,7 +4,10 @@ Built by Claude, Dec 6, 2026. Kyle: "Build as written" (LT4 and LT5 as
 written). The brief is `../gimbal-manager-prompts/M12-time-and-language.md`.
 Logs and screenshots are in `../gimbal-nix-prompts/m12-logs/`.
 
-Version: Gimbal Manager 0.21.0, **not released** (committed locally).
+Version: Gimbal Manager 0.21.0, released Dec 6 (Kyle: "Release 0.21.0"):
+tag `v0.21.0` at `afe60ad`; gimbal-nix main=stable=`df9d657` (`computer.nix`,
+the runtime time zone) with `m12-logs/deploy-release.log`,
+`publish-cache-df9d657.log`.
 
 ## What was built
 
