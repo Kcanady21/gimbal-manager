@@ -5,7 +5,10 @@ password. otherwise everything else sounds fine" (UA6 and UA2 as written).
 The brief is `../gimbal-manager-prompts/M11-users.md`. Logs and screenshots
 are in `../gimbal-nix-prompts/m11-logs/`.
 
-Version: Gimbal Manager 0.20.0, **not released** (committed locally).
+Version: Gimbal Manager 0.20.0, released Dec 6 (Kyle: "Keep the handoff as
+is, release 0.20.0"): tag `v0.20.0` at `6012911`; gimbal-nix
+main=stable=`bb22fa6` (`users.nix`, the shared desktop modules) with
+`m11-logs/deploy-release.log`, `publish-cache-bb22fa6.log`.
 
 ## What was built
 
@@ -112,7 +115,8 @@ Version: Gimbal Manager 0.20.0, **not released** (committed locally).
   - The page doesn't offer it. The Add dialog says "Tell them their
     password. They can change it in Settings → Users."
   - gimbald still can (`expire`, tested), for when a greeter can.
-  - **Kyle's call** whether to keep it this way.
+  - Kyle, Dec 6: "Keep the handoff as is". A passwordless first login
+    was discussed and not chosen.
 - **Other people get the Gimbal desktop.** Not in the brief, found in the
   VM: the desktop (Mango's config, Noctalia's settings, the shortcuts) was
   home-manager config for the installer's user only. A second person got
