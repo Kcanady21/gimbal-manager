@@ -4,7 +4,9 @@ Built by Claude, Dec 7, 2026. Kyle: "Build as written" (PR4 and PR5 as
 written). The brief is `../gimbal-manager-prompts/M18-privacy.md`. Logs and
 screenshots are in `../gimbal-nix-prompts/m18-logs/`.
 
-Version: Gimbal Manager 0.27.0 (not released). gimbal-nix needs no change.
+Version: Gimbal Manager 0.27.0, released Dec 7 (Kyle: "Release 0.27.0"): tag
+`v0.27.0` at `690e627`; gimbal-nix main=stable=`0b24c15` (input bump only)
+with `m18-logs/relock.log`, `deploy-release.log`, `publish-cache-0b24c15.log`.
 
 ## What was built
 
