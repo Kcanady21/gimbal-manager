@@ -43,7 +43,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     the text and pointer sizes, accessibility.conf both ways, what the page
                     shows from GTK's settings and the file, M17; privacy = Flatpak permissions as
                     switches, overrides and store entries, the Trash cleanup's tmpfiles rules,
-                    history ages, M18).
+                    history ages, M18; startup = autostart entries over the system's, Gimbal's
+                    own left out, Mango's OnlyShowIn/NotShowIn, overrides, unit names and the
+                    delay drop-in, M19).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -81,7 +83,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     accessibility.rs: GTK's accessibility settings through GSettings and
                     ~/.config/mango/accessibility.conf (M17); privacy.rs: flatpak info/override
                     --user, the portal permission store, GNOME's privacy keys, recently-used.xbel,
-                    ~/.config/user-tmpfiles.d (M18)
+                    ~/.config/user-tmpfiles.d (M18); startup.rs: the autostart folders, the
+                    person's files and delay drop-ins, systemctl --user daemon-reload and
+                    is-active, GIO's apps for Add (M19)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -132,6 +136,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     size, high contrast, pointer size, shake to find (Mango's cursor_shake),
                     reduce animation), privacy_page.rs (Settings → Privacy, M18; `--privacy`:
                     sandboxed apps' permissions, history, the Trash cleanup, location),
+                    startup_page.rs (Settings → Startup apps, M19; `--startup`: the apps that
+                    start at login, switches, Start later, Add an app…, Remove),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

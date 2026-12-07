@@ -8853,3 +8853,254 @@ fn privacy_history_trash_cleanup_and_location() {
     assert_eq!(p.status.label(), "Couldn't save the setting.");
     assert!(!p.trash.is_active());
 }
+
+// M19: Settings → Startup apps.
+
+const SU_PRINT: &str = "[Desktop Entry]\nName=Print Queue Applet\nExec=system-config-printer-applet\nType=Application\nIcon=printer\nNotShowIn=KDE;GNOME;\n";
+const SU_DISKS: &str = "[Desktop Entry]\nType=Application\nName=Disks notices\nExec=gsd-disk-utility-notify\nX-GNOME-Autostart-enabled=false\n";
+const SU_KEYRING: &str = "[Desktop Entry]\nType=Application\nName=Secret Storage Service\nExec=gnome-keyring-daemon --start --components=secrets\n";
+const SU_KDE: &str =
+    "[Desktop Entry]\nType=Application\nName=KDE thing\nExec=kthing\nOnlyShowIn=KDE;\n";
+const SU_TEXT: &str = "[Desktop Entry]\nType=Application\nName=Gimbal Text\nExec=gimbal-text %F\nIcon=io.github.kcanady21.GimbalText\n";
+
+fn su_window(name: &str) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps(name, "no-device\n");
+    let system = dir.join("startup-system");
+    std::fs::create_dir_all(&system).unwrap();
+    for (f, t) in [
+        ("print-applet.desktop", SU_PRINT),
+        (
+            "org.gnome.SettingsDaemon.DiskUtilityNotify.desktop",
+            SU_DISKS,
+        ),
+        ("gnome-keyring-secrets.desktop", SU_KEYRING),
+        ("kthing.desktop", SU_KDE),
+    ] {
+        std::fs::write(system.join(f), t).unwrap();
+    }
+    std::fs::write(
+        dir.join("startup-running"),
+        "app-print\\x2dapplet@autostart.service\n",
+    )
+    .unwrap();
+    let apps = vec![gm_system::startup::App {
+        id: "io.github.kcanady21.GimbalText.desktop".into(),
+        name: "Gimbal Text".into(),
+        text: SU_TEXT.into(),
+    }];
+    std::fs::write(
+        dir.join("startup-apps.json"),
+        serde_json::to_string(&apps).unwrap(),
+    )
+    .unwrap();
+    window::show_startup(&ui);
+    let p = ui.startup.clone();
+    crate::startup_page::refresh(&p);
+    spin();
+    (ui, dir)
+}
+
+fn su_rows(ui: &Ui) -> Vec<(String, String, bool)> {
+    ui.startup
+        .rows
+        .borrow()
+        .iter()
+        .map(|r| {
+            (
+                r.row.title().to_string(),
+                r.row.subtitle().unwrap_or_default().to_string(),
+                r.switch.is_active(),
+            )
+        })
+        .collect()
+}
+
+fn su_row(ui: &Ui, name: &str) -> Rc<crate::startup_page::StartRow> {
+    ui.startup
+        .rows
+        .borrow()
+        .iter()
+        .find(|r| r.row.title() == name)
+        .cloned()
+        .unwrap_or_else(|| panic!("no row {name}"))
+}
+
+fn su_reloads(dir: &std::path::Path) -> usize {
+    std::fs::read_to_string(dir.join("startup-calls"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| *l == "daemon-reload")
+        .count()
+}
+
+#[gtk::test]
+fn startup_lists_turns_off_delays_adds_and_removes() {
+    let (ui, dir) = su_window("su-list");
+    let p = ui.startup.clone();
+    assert_eq!(ui.pages.selected_row(), Some(ui.startup_row.clone()));
+    // Gimbal's own (the keyring) and the KDE-only entry aren't listed; the
+    // print applet is running; Disks' own switch says off but it starts.
+    assert_eq!(
+        su_rows(&ui),
+        vec![
+            (
+                "Disks notices".to_string(),
+                gm_core::startup::GNOME_DISABLED_NOTE.to_string(),
+                true
+            ),
+            (
+                "Print Queue Applet".to_string(),
+                "Starts at login · Running".to_string(),
+                true
+            ),
+        ]
+    );
+    assert!(su_row(&ui, "Print Queue Applet").remove.is_none());
+
+    // A system entry off: an override in the person's folder.
+    let over = dir.join("startup-person/print-applet.desktop");
+    su_row(&ui, "Print Queue Applet").switch.set_active(false);
+    settle("the override", || over.exists());
+    spin();
+    let text = std::fs::read_to_string(&over).unwrap();
+    assert!(text.contains("Hidden=true"), "{text}");
+    assert_eq!(su_reloads(&dir), 1);
+    let r = su_row(&ui, "Print Queue Applet");
+    assert!(!r.switch.is_active());
+    assert_eq!(
+        r.row.subtitle().unwrap_or_default(),
+        "Doesn't start at login"
+    );
+    // Back on: the override goes.
+    r.switch.set_active(true);
+    settle("the override gone", || !over.exists());
+    spin();
+    assert!(su_row(&ui, "Print Queue Applet").switch.is_active());
+    assert_eq!(su_reloads(&dir), 2);
+
+    // Disks: off here writes Hidden=true, which does stop it.
+    let disks = dir.join("startup-person/org.gnome.SettingsDaemon.DiskUtilityNotify.desktop");
+    su_row(&ui, "Disks notices").switch.set_active(false);
+    settle("Disks off", || disks.exists());
+    spin();
+    assert_eq!(
+        su_row(&ui, "Disks notices")
+            .row
+            .subtitle()
+            .unwrap_or_default(),
+        "Doesn't start at login"
+    );
+    su_row(&ui, "Disks notices").switch.set_active(true);
+    settle("Disks back", || !disks.exists());
+    spin();
+
+    // Start later: 30 seconds, then right away.
+    let dropin = dir
+        .join("startup-units")
+        .join("app-print\\x2dapplet@autostart.service.d")
+        .join("gimbal-delay.conf");
+    let r = su_row(&ui, "Print Queue Applet");
+    r.delays
+        .iter()
+        .find(|(s, _)| *s == 30)
+        .unwrap()
+        .1
+        .emit_clicked();
+    spin();
+    assert_eq!(
+        gm_core::startup::dropin_delay(&std::fs::read_to_string(&dropin).unwrap()),
+        Some(30)
+    );
+    assert_eq!(
+        su_row(&ui, "Print Queue Applet")
+            .row
+            .subtitle()
+            .unwrap_or_default(),
+        "Starts 30 seconds after login · Running"
+    );
+    let r = su_row(&ui, "Print Queue Applet");
+    r.delays
+        .iter()
+        .find(|(s, _)| *s == 0)
+        .unwrap()
+        .1
+        .emit_clicked();
+    spin();
+    assert!(!dropin.exists());
+    assert!(!dropin.parent().unwrap().exists());
+
+    // Add an app: its file copied to the person's folder.
+    crate::startup_page::open_add(&p);
+    spin();
+    let d = p.adding.borrow().clone().expect("the dialog");
+    assert_eq!(d.rows.borrow().len(), 1);
+    d.search.set_text("zzz");
+    settle("the search", || !d.rows.borrow()[0].1.is_visible());
+    d.search.set_text("text");
+    settle("the search", || d.rows.borrow()[0].1.is_visible());
+    d.rows.borrow()[0].1.emit_activate();
+    spin();
+    assert!(p.adding.borrow().is_none(), "the dialog closes");
+    let own = dir.join("startup-person/io.github.kcanady21.GimbalText.desktop");
+    assert!(
+        std::fs::read_to_string(&own)
+            .unwrap()
+            .contains("Exec=gimbal-text")
+    );
+    let r = su_row(&ui, "Gimbal Text");
+    assert!(r.switch.is_active() && r.remove.is_some());
+    assert_eq!(r.row.subtitle().unwrap_or_default(), "Starts at login");
+    // The person's own off: the key in their file, still listed.
+    r.switch.set_active(false);
+    settle("Hidden in their file", || {
+        std::fs::read_to_string(&own)
+            .unwrap()
+            .contains("Hidden=true")
+    });
+    spin();
+    let r = su_row(&ui, "Gimbal Text");
+    assert!(!r.switch.is_active());
+    r.switch.set_active(true);
+    settle("Hidden gone", || {
+        !std::fs::read_to_string(&own).unwrap().contains("Hidden")
+    });
+    spin();
+    // A delay, then Remove takes the file and the drop-in.
+    let r = su_row(&ui, "Gimbal Text");
+    r.delays
+        .iter()
+        .find(|(s, _)| *s == 10)
+        .unwrap()
+        .1
+        .emit_clicked();
+    spin();
+    let text_dropin = dir
+        .join("startup-units")
+        .join("app-io.github.kcanady21.GimbalText@autostart.service.d")
+        .join("gimbal-delay.conf");
+    assert!(text_dropin.exists());
+    su_row(&ui, "Gimbal Text")
+        .remove
+        .clone()
+        .unwrap()
+        .emit_clicked();
+    spin();
+    assert!(!own.exists() && !text_dropin.exists());
+    assert!(
+        ui.startup
+            .rows
+            .borrow()
+            .iter()
+            .all(|r| r.row.title() != "Gimbal Text")
+    );
+
+    // A failed change says so and shows what's in effect.
+    std::fs::write(dir.join("startup-fails"), "Couldn't save the startup app.").unwrap();
+    su_row(&ui, "Print Queue Applet").switch.set_active(false);
+    spin();
+    assert!(p.status.is_visible());
+    assert_eq!(p.status.label(), "Couldn't save the startup app.");
+    assert!(su_row(&ui, "Print Queue Applet").switch.is_active());
+    assert!(!over.exists());
+    assert_vanilla(&ui, "startup apps");
+}

@@ -24,6 +24,7 @@ pub mod privacy;
 pub mod sandbox;
 pub mod screenshots;
 pub mod sound;
+pub mod startup;
 pub mod storage;
 pub mod tailscale;
 pub mod timedate;

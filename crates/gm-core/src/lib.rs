@@ -41,6 +41,7 @@ pub mod search;
 pub mod settings;
 pub mod shortcuts;
 pub mod sound;
+pub mod startup;
 pub mod storage;
 pub mod switch;
 pub mod sysupdate;

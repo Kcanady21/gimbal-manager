@@ -25,6 +25,7 @@ use crate::power_page::{self, PowerPage};
 use crate::printers_page::{self, PrintersPage};
 use crate::privacy_page::{self, PrivacyPage};
 use crate::sound_page::{self, SoundPage};
+use crate::startup_page::{self, StartupPage};
 use crate::storage_page::{self, StoragePage};
 use crate::time_page::{self, TimePage};
 use crate::users_page::{self, UsersPage};
@@ -83,6 +84,8 @@ pub struct Ui {
     pub accessibility_row: gtk::ListBoxRow,
     pub privacy: Rc<PrivacyPage>,
     pub privacy_row: gtk::ListBoxRow,
+    pub startup: Rc<StartupPage>,
+    pub startup_row: gtk::ListBoxRow,
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -120,6 +123,12 @@ pub fn show_users(ui: &Ui) {
 pub fn show_defaults(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.defaults_row));
+}
+
+/// Settings → Startup apps (`gimbal-manager --startup`, M19).
+pub fn show_startup(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.startup_row));
 }
 
 /// Settings → Privacy (`gimbal-manager --privacy`, M18).
@@ -245,6 +254,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let storage = storage_page::build(apps.clone());
     let accessibility = accessibility_page::build(apps.clone());
     let privacy = privacy_page::build(apps.clone());
+    let startup = startup_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -305,6 +315,9 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&time_row);
     let defaults_row = sidebar_row("applications-system-symbolic", "Default apps");
     pages.append(&defaults_row);
+    // M19: what starts at login.
+    let startup_row = sidebar_row("system-run-symbolic", "Startup apps");
+    pages.append(&startup_row);
     let drives_row = sidebar_row("drive-harddisk-symbolic", "Drives");
     pages.append(&drives_row);
     // M16: what fills the system drive, and freeing space.
@@ -391,6 +404,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("default-apps")
         .child(&defaults.root)
         .build();
+    let startup_content = adw::NavigationPage::builder()
+        .title("Startup apps")
+        .tag("startup")
+        .child(&startup.root)
+        .build();
     let privacy_content = adw::NavigationPage::builder()
         .title("Privacy")
         .tag("privacy")
@@ -451,6 +469,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let st_row = storage_row.clone();
         let ax_row = accessibility_row.clone();
         let pv_row = privacy_row.clone();
+        let su_row = startup_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -484,6 +503,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &accessibility_content
             } else if row == Some(&pv_row) {
                 &privacy_content
+            } else if row == Some(&su_row) {
+                &startup_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -615,5 +636,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         accessibility_row,
         privacy,
         privacy_row,
+        startup,
+        startup_row,
     })
 }

@@ -24,6 +24,7 @@ mod sandbox_ui;
 mod search_ui;
 mod shortcuts_page;
 mod sound_page;
+mod startup_page;
 mod storage_page;
 mod time_page;
 mod users_page;
@@ -128,6 +129,8 @@ fn main() -> glib::ExitCode {
     let printers = args.iter().any(|a| a == "--printers");
     // `--default-apps`: Settings → Default apps (M14).
     let default_apps = args.iter().any(|a| a == "--default-apps");
+    // `--startup`: Settings → Startup apps (M19).
+    let startup = args.iter().any(|a| a == "--startup");
     // `--privacy`: Settings → Privacy (M18).
     let privacy = args.iter().any(|a| a == "--privacy");
     // `--accessibility`: Settings → Accessibility (M17).
@@ -200,6 +203,9 @@ fn main() -> glib::ExitCode {
         }
         if privacy {
             window::show_privacy(&ui);
+        }
+        if startup {
+            window::show_startup(&ui);
         }
         ui.window.present();
     });
@@ -303,6 +309,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_privacy);
+    let show_startup = gio::SimpleAction::new("startup", None);
+    let weak = app.downgrade();
+    show_startup.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_startup(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_startup);
     let show_network = gio::SimpleAction::new("network", None);
     let weak = app.downgrade();
     show_network.connect_activate(move |_, _| {
@@ -473,6 +489,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("privacy", None);
         return glib::ExitCode::SUCCESS;
     }
+    if startup && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("startup", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -508,6 +528,7 @@ fn main() -> glib::ExitCode {
                 && a != "--storage"
                 && a != "--accessibility"
                 && a != "--privacy"
+                && a != "--startup"
         })
         .collect();
     app.run_with_args(&rest)
