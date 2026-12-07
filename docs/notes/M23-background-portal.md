@@ -5,7 +5,12 @@ BG4 the first request allowed and remembered, both as written). The brief is
 `../gimbal-manager-prompts/M23-background-portal.md`. Logs and screenshots
 are in `../gimbal-nix-prompts/m23-logs/`.
 
-Version: Gimbal Manager 0.32.0 (not released yet).
+Version: Gimbal Manager 0.32.0, released Dec 7 (Kyle: "Release 0.32.0"):
+- tag `v0.32.0` at `f0e2ba8`;
+- gimbal-nix main=stable=`2a0134b` (with `f06e8fc`), and
+  `m23-logs/relock.log`, `deploy-release.log` and
+  `publish-cache-2a0134b.log` (gimbal-manager signed). The release build is
+  the same store path the VM checks used (`bvn8510…-gimbal-manager-0.32.0`).
 
 ## What was built
 
