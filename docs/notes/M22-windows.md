@@ -7,11 +7,12 @@ intuitive GUI with no text input; and a default-layout picker. The Mango side
 is `../mango-prompts/A2-side-gaps.md`. Logs and screenshots are in
 `../gimbal-nix-prompts/m22-logs/`.
 
-Version: Gimbal Manager 0.31.0, built locally, not released.
-- **Mango:** `local/side-gaps` = `bcc6ac7b` (local).
-- **gimbal-nix:** its Mango input moves to `local/side-gaps` at release,
-  once the branch is pushed. Committed locally without the relock, as
-  with A1.
+Version: Gimbal Manager 0.31.0, released Dec 7 (Kyle: "Release 0.31.0"):
+- tag `v0.31.0` at `5fc881f`;
+- Mango `local/side-gaps` = `bcc6ac7b`, pushed to Kcanady21/mango;
+- gimbal-nix main=stable=`86bf04f` (with `3975641`), with Mango relocked to
+  it, and `m22-logs/relock.log`, `deploy-release.log` and
+  `publish-cache-86bf04f.log` (signed: gimbal-manager and Mango).
 
 ## What was built
 
