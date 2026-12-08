@@ -401,6 +401,11 @@ pub(crate) struct Job {
     /// Units a switch left not started (gm_core::switch): the change is in,
     /// and the job's message says which.
     pub(crate) failed_units: Vec<String>,
+    /// The system the switch started activating, from its log.
+    switched_to: Option<String>,
+    /// The switch ended with an error after that system was in place: the
+    /// change is kept and the message says so.
+    pub(crate) rough_switch: bool,
 }
 
 impl Job {
@@ -869,6 +874,8 @@ impl Daemon {
             log,
             built: Cell::new(0),
             failed_units: Vec::new(),
+            switched_to: None,
+            rough_switch: false,
         };
         // What the record and history get after the job (H1, H6): whether
         // it can switch, and whether its line is added to an unchanged
@@ -971,12 +978,21 @@ impl Daemon {
         } else {
             message
         };
+        let message = if ok && job.rough_switch {
+            format!("{message} {}", gm_core::switch::ROUGH_SWITCH)
+        } else {
+            message
+        };
         job.log(&message);
         job.progress(1.0, if ok { "Done" } else { "Failed" });
+        // Not busy before Finished goes out: a client that answers Finished
+        // with its next call (gimbal-client, the tests) must not find this
+        // job still holding the lock while the flush below runs (the old
+        // order was a race: "Gimbal is already making a change").
+        self.set_busy(false);
         job.signal("Finished", (id, ok, message.as_str()).to_variant());
         // Out before gimbald may exit (it can, right after this).
         let _ = self.bus.flush_future().await;
-        self.set_busy(false);
     }
 }
 
@@ -1150,10 +1166,34 @@ pub(crate) async fn rebuild(job: &mut Job) -> Result<bool, String> {
         if let Some(units) = gm_core::switch::failed_units(line) {
             job.failed_units.extend(units);
         }
+        if let Some(path) = gm_core::switch::switching_to(line) {
+            job.switched_to = Some(path.to_string());
+        }
         job.log(line);
     })
     .await
-    .map(|ok| ok || !job_cell.borrow().failed_units.is_empty())
+    .map(|ok| {
+        let mut job = job_cell.borrow_mut();
+        if ok || !job.failed_units.is_empty() {
+            return true;
+        }
+        // A switch that failed after the new system was in place (status 4
+        // without failed units, e.g. a user manager going away mid-switch,
+        // seen in M28's VM checks): the system profile points at it, so the
+        // change is in. Putting the old file back would leave the file and
+        // the running system out of step.
+        let in_place = match (&job.switched_to, &job.d.config.profile) {
+            (Some(to), Some(profile)) => {
+                std::fs::canonicalize(profile).ok() == std::fs::canonicalize(to).ok()
+            }
+            _ => false,
+        };
+        if in_place {
+            job.rough_switch = true;
+            job.log("The switch ended with an error after the new system was in place; keeping the change.");
+        }
+        in_place
+    })
 }
 
 /// Copies the passed `.deb` into gimbald's own folder (capped at MAX_DEB).

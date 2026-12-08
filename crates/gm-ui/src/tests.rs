@@ -699,9 +699,7 @@ fn sandbox_fixture_with(dir: &std::path::Path, events: &str) {
     std::fs::create_dir_all(home.join(".local/bin")).unwrap();
     std::fs::create_dir_all(home.join(".cache")).unwrap();
     let demo = home.join(".demo/bin/demo");
-    std::fs::write(&demo, "#!/bin/sh\necho demo\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&demo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    gm_system::write_script(&demo, "#!/bin/sh\necho demo\n").unwrap();
     std::os::unix::fs::symlink(
         dir.join("home/.demo/bin/demo"),
         home.join(".local/bin/demo"),

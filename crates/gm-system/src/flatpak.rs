@@ -444,12 +444,10 @@ esac
 
     /// Writes the stand-in into `dir` and returns its path.
     pub fn install(dir: &Path) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir.join("system")).unwrap();
         std::fs::create_dir_all(dir.join("user")).unwrap();
         let path = dir.join("flatpak");
-        std::fs::write(&path, SCRIPT).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_script(&path, SCRIPT).unwrap();
         path
     }
 

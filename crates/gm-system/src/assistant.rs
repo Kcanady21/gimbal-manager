@@ -624,22 +624,20 @@ mod tests {
     /// A stand-in agent program: records its arguments, standard input,
     /// folder and OpenCode config into `rec`, then prints `reply`.
     fn fake_agent(dir: &Path, reply: &str, exit: i32) -> (PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::remove_dir_all(dir);
         std::fs::create_dir_all(dir).unwrap();
         let rec = dir.join("rec");
         std::fs::write(dir.join("reply"), reply).unwrap();
         let program = dir.join("agent");
-        std::fs::write(
+        crate::write_script(
             &program,
-            format!(
+            &format!(
                 "#!/bin/sh\nrec='{rec}'\nmkdir -p \"$rec\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$rec/args\"\ncat > \"$rec/stdin\"\npwd > \"$rec/cwd\"\nls -A > \"$rec/ls\"\n[ -n \"$OPENCODE_CONFIG\" ] && cp \"$OPENCODE_CONFIG\" \"$rec/config\" && echo \"$OPENCODE_CONFIG\" > \"$rec/config-path\"\necho 'not logged in' >&2\ncat '{reply}'\nexit {exit}\n",
                 rec = rec.display(),
                 reply = dir.join("reply").display(),
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         (program, rec)
     }
 

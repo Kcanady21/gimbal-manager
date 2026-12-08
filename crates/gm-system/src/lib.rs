@@ -742,6 +742,34 @@ pub fn installed(config_dir: &Path) -> Result<gm_core::apps::Apps, String> {
     gm_core::apps::Apps::parse(text.as_deref())
 }
 
+/// Writes an executable script for a test stand-in through `sh`, so this
+/// process never holds the file open for writing. With `std::fs::write`, a
+/// thread of the same test binary that forks at that moment hands the open
+/// handle to its child until the child's exec, and running the script then
+/// fails with "Text file busy" (seen as a flaky Flatpak test, M28).
+pub fn write_script(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "umask 022 && cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("no stdin"))?
+        .write_all(text.as_bytes())?;
+    let status = child.wait()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "writing {}: {status}",
+            path.display()
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

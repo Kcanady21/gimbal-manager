@@ -37,6 +37,21 @@ if [ -n "$GIMBALD_PROFILE" ]; then
     "$here/fake-nix-env" -p "$GIMBALD_PROFILE" --set "$sys" > /dev/null
   fi
 fi
+# A switch that failed after the new system was in place (status 4 with no
+# failed units, as when a user manager goes away mid-switch; M28's VM):
+# $GIMBALD_STATE_DIR/activation-partial. With activation-elsewhere the log
+# names a system the profile doesn't point at.
+if [ -e "$GIMBALD_STATE_DIR/activation-partial" ]; then
+  echo "switching to system configuration $(readlink -f "$GIMBALD_PROFILE")"
+  echo "Failed to reload user unit dbus-broker.service: Transaction is destructive"
+  echo "warning: user activation for root failed"
+  echo "switching to system configuration $(readlink -f "$GIMBALD_PROFILE") failed (status 4)"
+  exit 4
+fi
+if [ -e "$GIMBALD_STATE_DIR/activation-elsewhere" ]; then
+  echo "switching to system configuration /nix/store/zzzzzzzz-nixos-system-other"
+  exit 4
+fi
 # A switch that left units not started (status 4, as NixOS's switch):
 # $GIMBALD_STATE_DIR/units-fail holds their names.
 if [ -e "$GIMBALD_STATE_DIR/units-fail" ]; then

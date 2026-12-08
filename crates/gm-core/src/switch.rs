@@ -44,6 +44,21 @@ fn unescape(s: &str) -> String {
     out
 }
 
+/// The system a switch log line names: `switching to system configuration
+/// /nix/store/…-nixos-system-…` (also the line ending in `failed (status 4)`).
+pub fn switching_to(line: &str) -> Option<&str> {
+    let rest = line
+        .trim()
+        .strip_prefix("switching to system configuration ")?;
+    let path = rest.split_whitespace().next()?;
+    path.starts_with('/').then_some(path)
+}
+
+/// When the switch ended with an error after the new system was in place
+/// (activation steps that didn't finish, e.g. a user manager going away):
+/// the change is kept and the message says so.
+pub const ROUGH_SWITCH: &str = "Some parts of the system didn't restart cleanly, but the change is in place. The details are under Details.";
+
 /// What the job's message adds, in plain words: an encrypted drive of
 /// Settings → Drives whose unlock step failed is named (its password wasn't
 /// given); any other unit is listed.
@@ -117,5 +132,20 @@ mod tests {
             "Vault is locked: its password wasn't given. Unlock it in Settings → Drives. Some services didn't start: foo.service. Restarting the computer may fix this; the details are under Details."
         );
         assert_eq!(unescape("gimbal\\x2dabc\\xZZ"), "gimbal-abc\\xZZ");
+    }
+
+    #[test]
+    fn the_system_a_switch_names() {
+        assert_eq!(
+            switching_to("switching to system configuration /nix/store/abc-nixos-system-x"),
+            Some("/nix/store/abc-nixos-system-x")
+        );
+        assert_eq!(
+            switching_to(
+                "switching to system configuration /nix/store/abc-nixos-system-x failed (status 4)"
+            ),
+            Some("/nix/store/abc-nixos-system-x")
+        );
+        assert_eq!(switching_to("activating the configuration..."), None);
     }
 }

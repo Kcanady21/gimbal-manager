@@ -234,9 +234,7 @@ impl Setup {
             env!("CARGO_BIN_EXE_gimbald")
         ));
         let wrapper = dir.join("gimbald.sh");
-        std::fs::write(&wrapper, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        gm_system::write_script(&wrapper, &script).unwrap();
         std::fs::write(
             dir.join("services/io.github.kcanady21.Gimbal1.service"),
             format!(
@@ -2466,6 +2464,50 @@ fn set_gaming_writes_the_file_rebuilds_and_undoes() {
     assert_eq!(
         GamingFile::parse(&s.config_file("gaming.json").unwrap()).unwrap(),
         f,
+        "put back"
+    );
+}
+
+// A switch that ended with an error after the new system was in place
+// (M28's VM: root's user manager going away): the change is kept, and the
+// message says so; an error before that still puts the file back.
+
+#[test]
+fn a_switch_that_failed_after_activating_keeps_the_change() {
+    use gm_core::graphics::GamingFile;
+    let s = Setup::with_profile("rough-switch");
+    std::fs::write(s.dir.join("state/activation-partial"), "").unwrap();
+    let on = GamingFile {
+        version: 1,
+        gamemode: true,
+        ..GamingFile::default()
+    };
+    let o = s.with(async |c| c.set_gaming(&on.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(o.message.starts_with("GameMode on."), "{}", o.message);
+    assert!(
+        o.message.ends_with(gm_core::switch::ROUGH_SWITCH),
+        "{}",
+        o.message
+    );
+    assert_eq!(
+        GamingFile::parse(&s.config_file("gaming.json").unwrap()).unwrap(),
+        on
+    );
+    let n = s.generation();
+    assert!(s.record(n).files.iter().any(|f| f == "gaming.json"));
+    // The log names a system the profile doesn't point at: undone as before.
+    std::fs::remove_file(s.dir.join("state/activation-partial")).unwrap();
+    std::fs::write(s.dir.join("state/activation-elsewhere"), "").unwrap();
+    let off = GamingFile {
+        version: 1,
+        ..GamingFile::default()
+    };
+    let o = s.with(async |c| c.set_gaming(&off.to_json(), |_| {}).await.unwrap());
+    assert!(!o.ok, "{}", o.message);
+    assert_eq!(
+        GamingFile::parse(&s.config_file("gaming.json").unwrap()).unwrap(),
+        on,
         "put back"
     );
 }
