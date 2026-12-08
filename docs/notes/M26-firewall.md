@@ -140,15 +140,18 @@ instead of rebooting. Two VM lessons for the probes:
 - The probe's `pkill -f` matched its own shell and killed the listener;
   it's now anchored on the store path.
 
-## Release (to do, on Kyle's word)
+## Released
 
-1. Tag v0.35.0 and push.
-2. Set gimbal-nix `flake.nix` line 58 to v0.35.0 and relock gimbal-manager.
-3. Deploy; check the store path against `6xbxccn0…`, that firewalld is
-   active, and that there are no failed units.
-4. Push main and stable.
-5. Publish the cache.
-6. Power off the VM.
+Dec 8 as v0.35.0 (Kyle: "Release 0.35.0"):
+- tag `v0.35.0` at `bb716d6`;
+- gimbal-nix main=stable=`4bab494` (with `d984641`), relocked
+  (`m26-logs/relock.log`);
+- `deploy-release.log`: the release config switched the VM from iptables
+  to firewalld live. The release build is the tested
+  `6xbxccn0…-gimbal-manager-0.35.0`; firewalld is active; no failed units;
+  the polkit action is installed;
+- `publish-cache-4bab494.log`: gimbal-manager signed (`gimbal-cache-1`);
+- the VM powered off.
 
-The laptop changes firewall backend at its next update. A restart
-afterwards clears the old iptables tables.
+Not on the laptop or the ISO yet (UPDATE-QUEUE.md). Restart once after the
+laptop's update.
