@@ -16,6 +16,7 @@
 mod cleanup;
 mod computer;
 mod drives;
+mod firewall;
 mod history;
 mod keyboard;
 mod polkit;

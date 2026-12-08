@@ -56,12 +56,16 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     out; restore = staging, another Linux's clashing settings, bundled apps'
                     profile moves, apps.json and drives.json merges, pending and the report,
                     M24; theming = theming.json and the person's global Flatpak override's
-                    two read-only GTK entries, M25; sharing = sharing.json, authorized_keys
+                    two read-only GTK entries, M25; firewall = firewall.json (openings on
+                    every network or home networks only, the checks), presets, typed ports,
+                    Gimbal's own openings from firewall-open.json in words, M26;
+                    sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
-                    import through nmcli, a watch (M10)
+                    import through nmcli, a watch (M10); zones.rs: saved networks'
+                    connection.zone (home networks, set as the user and reapplied, M26)
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
                     (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
                     examples/gm-displays), and
@@ -122,6 +126,7 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     glibc's, a rebuild);
                     restore.rs (M24: RestoreChoices takes an export's choice files and
                     imported apps' files as fds, checks and merges them, one rebuild);
+                    firewall.rs (M26: SetFirewall checks firewall.json, a rebuild, undo);
                     sharing.rs (M21: SetSharing writes sharing.json and rebuilds;
                     SetSharingPassword sets the caller's Samba password with smbpasswd,
                     the password on an fd);
@@ -172,6 +177,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     gap modes, see-through switches, layout pictures),
                     export_page.rs (Settings → Export & restore, M24; `--export`: Export…,
                     Restore…, a restore waiting for the restart, the report and Put back),
+                    firewall_page.rs (Settings → Firewall, M26; `--firewall`: this network,
+                    Gimbal's openings, your openings and "Open a port…", home networks),
                     sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,
                     remote login and your keys, shared folders, remote desktop and pairing),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app

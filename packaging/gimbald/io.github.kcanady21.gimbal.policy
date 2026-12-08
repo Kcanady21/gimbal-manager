@@ -127,6 +127,16 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="io.github.kcanady21.gimbal.firewall">
+    <description>Change the firewall's openings</description>
+    <message>Authentication is required to open or close ports in the firewall.</message>
+    <icon_name>security-high</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
   <action id="io.github.kcanady21.gimbal.computer">
     <description>Change the time zone setting, language, formats or name</description>
     <message>Authentication is required to change how the time zone is set, the language and formats, or this computer's name.</message>

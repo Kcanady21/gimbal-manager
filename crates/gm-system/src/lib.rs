@@ -303,6 +303,12 @@ impl Client {
     }
 
     /// Remote login, shared folders and remote desktop (M21 SR3):
+    /// The person's firewall openings, `firewall.json` (M26 FW3).
+    pub async fn set_firewall(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("SetFirewall", Some((json,).to_variant()), &[], on)
+            .await
+    }
+
     /// `sharing.json`, a rebuild.
     pub async fn set_sharing(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("SetSharing", Some((json,).to_variant()), &[], on)

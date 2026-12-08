@@ -9371,6 +9371,190 @@ fn appearance_flatpak_apps_follow_the_style() {
     assert_vanilla(&ui, "appearance");
 }
 
+// M26: Settings → Firewall.
+
+const FW_OPEN: &str = r#"{"opened":[
+  {"module":"/nix/store/x-source/nixos/modules/services/networking/ssh/sshd.nix","tcp":[[22,22]]},
+  {"module":"/nix/store/x-source/nixos/modules/services/networking/avahi-daemon.nix","udp":[[5353,5353]]}
+]}"#;
+
+const FW_PLACES: &str = r#"[
+  {"settings":"/s/1","name":"Smores","wifi":true,"zone":"","active":true},
+  {"settings":"/s/2","name":"eduroam","wifi":true,"zone":""},
+  {"settings":"/s/3","name":"Wired connection 1","wifi":false,"zone":"gimbal-home"}
+]"#;
+
+fn fw_file(dir: &std::path::Path) -> gm_core::firewall::FirewallFile {
+    std::fs::read_to_string(dir.join("firewall.json"))
+        .ok()
+        .and_then(|t| gm_core::firewall::FirewallFile::parse(&t).ok())
+        .unwrap_or_default()
+}
+
+#[gtk::test]
+fn firewall_openings_and_home_networks() {
+    use gm_core::firewall::Where;
+    let (ui, _, dir) = window_with_apps("fw-all", "no-device\n");
+    std::fs::write(dir.join("firewall-open.json"), FW_OPEN).unwrap();
+    std::fs::write(dir.join("firewall-places.json"), FW_PLACES).unwrap();
+    window::show_firewall(&ui);
+    let p = ui.firewall.clone();
+    crate::firewall_page::refresh(&p);
+    spin();
+    assert_eq!(ui.pages.selected_row(), Some(ui.firewall_row.clone()));
+    // Gimbal's own openings, in words. SSH isn't from Sharing here: this
+    // computer's own settings (FW8).
+    let sys: Vec<(String, String)> = p
+        .system_rows
+        .borrow()
+        .iter()
+        .map(|r| {
+            (
+                r.title().to_string(),
+                r.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(sys[0].0, "Remote login (SSH)");
+    assert!(
+        sys[0]
+            .1
+            .starts_with("TCP 22 · Turned on by this computer's own settings"),
+        "{}",
+        sys[0].1
+    );
+    assert_eq!(sys[1].0, "Finding printers and devices");
+    assert_eq!(sys[1].1, "UDP 5353 · On every network.");
+    // From Sharing: it says where to change it.
+    std::fs::write(dir.join("sharing.json"), "{\"ssh\":true}").unwrap();
+    crate::firewall_page::refresh(&p);
+    assert!(
+        p.system_rows.borrow()[0]
+            .subtitle()
+            .unwrap_or_default()
+            .ends_with("Change it in Sharing.")
+    );
+
+    // This network and the home networks.
+    assert_eq!(p.this_home.subtitle().unwrap_or_default(), "Smores (Wi-Fi)");
+    assert!(!p.this_home.is_active());
+    let homes: Vec<(String, bool)> = p
+        .home_rows
+        .borrow()
+        .iter()
+        .map(|(_, r)| (r.title().to_string(), r.is_active()))
+        .collect();
+    assert_eq!(
+        homes,
+        vec![
+            ("Smores".to_string(), false),
+            ("eduroam".to_string(), false),
+            ("Wired connection 1".to_string(), true)
+        ]
+    );
+    p.this_home.set_active(true);
+    spin();
+    assert!(p.home_rows.borrow()[0].1.is_active());
+    let edu = p.home_rows.borrow()[1].1.clone();
+    edu.set_active(true);
+    spin();
+    let edu = p.home_rows.borrow()[1].1.clone();
+    edu.set_active(false);
+    spin();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("firewall-zone-calls")).unwrap(),
+        "Smores home\neduroam home\neduroam other\n"
+    );
+    // A refused change is said.
+    std::fs::write(
+        dir.join("firewall-zone-fails"),
+        "Couldn't change the network.",
+    )
+    .unwrap();
+    let wired = p.home_rows.borrow()[2].1.clone();
+    wired.set_active(false);
+    spin();
+    assert_eq!(p.status.label(), "Couldn't change the network.");
+    std::fs::remove_file(dir.join("firewall-zone-fails")).unwrap();
+
+    // Openings: a preset from the dialog, home only.
+    let d = crate::firewall_page::add_dialog(&p);
+    let mut ws = Vec::new();
+    all_widgets(&d.child().unwrap(), &mut ws);
+    let named = |n: &str| ws.iter().find(|w| w.widget_name() == n).cloned().expect(n);
+    named("fw-preset-kde-connect")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    assert!(finish(&ui).ok);
+    let f = fw_file(&dir);
+    assert_eq!(f.openings.len(), 1);
+    assert_eq!(f.openings[0].name, "KDE Connect");
+    assert_eq!(f.openings[0].place, Where::Home);
+    crate::firewall_page::refresh(&p);
+    assert_eq!(
+        p.own_rows.borrow()[0].0.subtitle().unwrap_or_default(),
+        "TCP and UDP 1714–1764"
+    );
+    // A custom one on every network; a bad port is said in the dialog.
+    let d = crate::firewall_page::add_dialog(&p);
+    let mut ws = Vec::new();
+    all_widgets(&d.child().unwrap(), &mut ws);
+    let named = |n: &str| ws.iter().find(|w| w.widget_name() == n).cloned().expect(n);
+    assert!(
+        ws.iter()
+            .all(|w| w.widget_name() != "fw-preset-kde-connect"),
+        "already open"
+    );
+    named("fw-dialog-where")
+        .downcast::<adw::ComboRow>()
+        .unwrap()
+        .set_selected(1);
+    named("fw-dialog-name")
+        .downcast::<adw::EntryRow>()
+        .unwrap()
+        .set_text("Web");
+    let tcp = named("fw-dialog-tcp").downcast::<adw::EntryRow>().unwrap();
+    tcp.set_text("80, web");
+    let go = named("fw-dialog-open")
+        .downcast::<adw::ButtonRow>()
+        .unwrap();
+    go.emit_by_name::<()>("activated", &[]);
+    let error = named("fw-dialog-error").downcast::<gtk::Label>().unwrap();
+    assert!(error.is_visible());
+    assert!(error.label().contains("“web”"), "{}", error.label());
+    tcp.set_text("8080");
+    go.emit_by_name::<()>("activated", &[]);
+    assert!(finish(&ui).ok);
+    let f = fw_file(&dir);
+    assert_eq!(f.openings.len(), 2);
+    assert_eq!(f.openings[1].tcp, vec![[8080, 8080]]);
+    assert_eq!(f.openings[1].place, Where::Everywhere);
+    crate::firewall_page::refresh(&p);
+    // KDE Connect to every network, then removed.
+    p.own_rows.borrow()[0].1.set_selected(1);
+    assert!(finish(&ui).ok);
+    assert_eq!(fw_file(&dir).openings[0].place, Where::Everywhere);
+    crate::firewall_page::refresh(&p);
+    p.own_rows.borrow()[0].2.emit_clicked();
+    assert!(finish(&ui).ok);
+    let f = fw_file(&dir);
+    assert_eq!(f.openings.len(), 1);
+    assert_eq!(f.openings[0].name, "Web");
+    // A failed change keeps the file and says why.
+    std::fs::write(
+        dir.join("firewall-job-fails"),
+        "Couldn't change the firewall.",
+    )
+    .unwrap();
+    crate::firewall_page::refresh(&p);
+    p.own_rows.borrow()[0].2.emit_clicked();
+    assert!(!finish(&ui).ok);
+    assert_eq!(fw_file(&dir).openings.len(), 1);
+    assert_eq!(p.status.label(), "Couldn't change the firewall.");
+    assert_vanilla(&ui, "firewall");
+}
+
 // M21: Settings → Sharing.
 
 const SH_KEY: &str =

@@ -25,6 +25,7 @@ pub mod displays;
 pub mod drives;
 pub mod export;
 pub mod failure;
+pub mod firewall;
 pub mod firmware;
 pub mod flatpak;
 pub mod generations;

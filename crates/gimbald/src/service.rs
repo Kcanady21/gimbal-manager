@@ -56,6 +56,9 @@
 //!   (computer.rs);
 //! - `SetSharing(s json) -> u job` (M21): remote login, shared folders and
 //!   remote desktop, through `sharing.json` (sharing.rs);
+//! - `SetFirewall(s json) -> u job` (M26): the person's firewall openings,
+//!   on every network or home networks only, through `firewall.json`
+//!   (firewall.rs);
 //! - `SetSharingPassword(h password) -> u job` (M21): the caller's Samba
 //!   password, on the file descriptor, with `smbpasswd`;
 //! - `RestoreChoices(a{sh} choices, ah apps) -> u job` (M24): an export's
@@ -210,6 +213,10 @@ const XML: &str = r#"
       <arg name="job" type="u" direction="out"/>
     </method>
     <method name="SetSharing">
+      <arg type="s" name="json" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetFirewall">
       <arg type="s" name="json" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
@@ -582,6 +589,7 @@ impl Daemon {
             "SetUsers" => polkit::USERS,
             "SetComputer" => polkit::COMPUTER,
             "SetSharing" | "SetSharingPassword" => polkit::SHARING,
+            "SetFirewall" => polkit::FIREWALL,
             "RestoreChoices" => polkit::RESTORE,
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
             _ => polkit::MANAGE_APPS,
@@ -736,6 +744,9 @@ impl Daemon {
             }
             "SetSharing" => {
                 Work::SetSharing(params.child_value(0).str().unwrap_or_default().to_string())
+            }
+            "SetFirewall" => {
+                Work::SetFirewall(params.child_value(0).str().unwrap_or_default().to_string())
             }
             "SetSharingPassword" => {
                 let fd = params
@@ -912,6 +923,7 @@ impl Daemon {
             Work::SetPower(json) => crate::power::set(&mut job, &json).await,
             Work::SetComputer(json) => crate::computer::set(&mut job, &json).await,
             Work::SetSharing(json) => crate::sharing::set(&mut job, &json).await,
+            Work::SetFirewall(json) => crate::firewall::set(&mut job, &json).await,
             Work::RestoreChoices(choices, apps, caller) => {
                 crate::restore::restore_choices(&mut job, choices, apps, caller).await
             }
@@ -980,6 +992,7 @@ enum Work {
     SetPower(String),
     SetComputer(String),
     SetSharing(String),
+    SetFirewall(String),
     RestoreChoices(Vec<(String, OwnedFd)>, Vec<OwnedFd>, crate::drives::Caller),
     SetSharingPassword(Option<OwnedFd>, String),
     SetUsers(String, Option<OwnedFd>, Vec<String>, Vec<String>, String),

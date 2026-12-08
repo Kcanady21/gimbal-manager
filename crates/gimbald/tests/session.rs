@@ -2300,6 +2300,80 @@ fn set_sharing_writes_the_file_rebuilds_and_sets_the_password() {
     );
 }
 
+// M26: the firewall's openings.
+
+#[test]
+fn set_firewall_writes_the_file_rebuilds_and_undoes() {
+    use gm_core::firewall::{FirewallFile, Opening, Where, preset};
+    let s = Setup::with_profile("firewall");
+    let f = FirewallFile {
+        version: 1,
+        openings: vec![
+            preset("kde-connect").unwrap().opening(Where::Home),
+            Opening {
+                name: "Web".into(),
+                preset: None,
+                tcp: vec![[8080, 8080]],
+                udp: vec![],
+                place: Where::Everywhere,
+            },
+        ],
+    };
+    let o = s.with(async |c| c.set_firewall(&f.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "Firewall: KDE Connect (home networks only), Web (every network)."
+    );
+    assert_eq!(
+        FirewallFile::parse(&s.config_file("firewall.json").unwrap()).unwrap(),
+        f
+    );
+    assert_eq!(s.rebuild_count(), 1);
+    let n = s.generation();
+    assert!(s.record(n).files.iter().any(|f| f == "firewall.json"));
+    // The same again: nothing to do.
+    let o = s.with(async |c| c.set_firewall(&f.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok);
+    assert_eq!(o.message, "Nothing to change.");
+    assert_eq!(s.rebuild_count(), 1);
+    // Not a setting Gimbal knows: refused before anything.
+    for bad in [
+        "{",
+        r#"{"version":1,"openings":[{"name":"x","tcp":[[0,10]]}]}"#,
+        r#"{"version":1,"openings":[{"name":"x","tcp":[[1,5000]]}]}"#,
+        r#"{"version":1,"openings":[{"name":"x","tcp":[[22,22]],"where":"work"}]}"#,
+    ] {
+        let o = s.with(async |c| c.set_firewall(bad, |_| {}).await.unwrap());
+        assert!(!o.ok, "{bad}");
+        assert!(
+            o.message
+                .starts_with("That isn't a firewall setting Gimbal knows"),
+            "{}",
+            o.message
+        );
+    }
+    assert_eq!(s.rebuild_count(), 1);
+    // A failed rebuild puts the old file back.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let other = FirewallFile {
+        version: 1,
+        openings: vec![],
+    };
+    let o = s.with(async |c| c.set_firewall(&other.to_json(), |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(
+        o.message.starts_with("Couldn't change the firewall."),
+        "{}",
+        o.message
+    );
+    assert_eq!(
+        FirewallFile::parse(&s.config_file("firewall.json").unwrap()).unwrap(),
+        f,
+        "put back"
+    );
+}
+
 // M11: people, your name, automatic login.
 
 #[test]

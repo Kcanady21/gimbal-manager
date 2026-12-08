@@ -486,6 +486,7 @@ pub fn choice_words(file: &str) -> &'static str {
         "power.json" => "Power settings",
         "computer.json" => "Language, formats, time zone and the computer's name",
         "sharing.json" => "Sharing settings",
+        "firewall.json" => "Firewall openings",
         "drives.json" => "Drives mounted at start",
         _ => "Other settings",
     }

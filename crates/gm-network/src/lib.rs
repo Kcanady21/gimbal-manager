@@ -17,6 +17,7 @@
 
 pub mod fake;
 pub mod net;
+pub mod zones;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

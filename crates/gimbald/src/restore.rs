@@ -25,6 +25,7 @@ use gm_core::apps::Apps;
 use gm_core::computer::ComputerFile;
 use gm_core::drives::DrivesFile;
 use gm_core::export::{self as ex};
+use gm_core::firewall::FirewallFile;
 use gm_core::keyboard::{self as kb, KeyboardFile};
 use gm_core::locales::{self, Reader};
 use gm_core::power::PowerFile;
@@ -153,6 +154,11 @@ pub async fn restore_choices(
             "sharing.json" => {
                 let f = SharingFile::parse(text)
                     .map_err(|e| format!("The sharing setting can't be used ({e})."))?;
+                new_files.push((name.clone(), f.to_json()));
+            }
+            "firewall.json" => {
+                let f = FirewallFile::parse(text)
+                    .map_err(|e| format!("The firewall setting can't be used ({e})."))?;
                 new_files.push((name.clone(), f.to_json()));
             }
             "drives.json" => {

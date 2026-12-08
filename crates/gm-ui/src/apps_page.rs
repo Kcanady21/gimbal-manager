@@ -1892,6 +1892,9 @@ pub enum Job {
     /// Settings → Sharing (M21 SR3): remote login, shared folders, remote
     /// desktop, as `sharing.json`.
     SetSharing(gm_core::sharing::SharingFile),
+    /// Settings → Firewall (M26 FW3): the person's openings, as
+    /// `firewall.json`.
+    SetFirewall(gm_core::firewall::FirewallFile),
     /// Settings → Sharing (M21 SR5): your sharing password (never shown).
     SetSharingPassword(gm_core::users::Secret),
     /// Settings → Export & restore (M24 ER8): an export's choice files
@@ -1962,6 +1965,7 @@ impl Job {
             Job::SetPower(_) => "Changing what the lid and the power button do".into(),
             Job::SetComputer(_) => "Changing the time and language settings".into(),
             Job::SetSharing(_) => "Changing what this computer shares".into(),
+            Job::SetFirewall(_) => "Changing the firewall".into(),
             Job::RestoreChoices { .. } => "Bringing your settings and apps over".into(),
             Job::SetSharingPassword(_) => "Setting your sharing password".into(),
             Job::SetUsers { .. } => "Changing the people on this computer".into(),
@@ -2081,6 +2085,7 @@ impl Job {
             | Job::SetPower(_)
             | Job::SetComputer(_)
             | Job::SetSharing(_)
+            | Job::SetFirewall(_)
             | Job::RestoreChoices { .. }
             | Job::SetSharingPassword(_)
             | Job::SetUsers { .. } => None,
@@ -2251,6 +2256,7 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::SetPower(_)
         | Job::SetComputer(_)
         | Job::SetSharing(_)
+        | Job::SetFirewall(_)
         | Job::RestoreChoices { .. }
         | Job::SetSharingPassword(_)
         | Job::SetUsers { .. } = &job
@@ -2440,6 +2446,7 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::SetPower(f) => client.set_power(&f.to_json(), on).await,
         Job::SetComputer(f) => client.set_computer(&f.to_json(), on).await,
         Job::SetSharing(f) => client.set_sharing(&f.to_json(), on).await,
+        Job::SetFirewall(f) => client.set_firewall(&f.to_json(), on).await,
         Job::SetSharingPassword(pw) => client.set_sharing_password(&pw.0, on).await,
         Job::RestoreChoices { choices, apps } => {
             let mut c = Vec::new();
@@ -2834,6 +2841,22 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
                 );
             }
             ok(&message)
+        }
+        // As gimbald: firewall.json beside the others (the page reads it).
+        Job::SetFirewall(f) => {
+            if let Ok(text) = std::fs::read_to_string(dir.join("firewall-job-fails")) {
+                return Some(Outcome {
+                    ok: false,
+                    message: text.trim().to_string(),
+                });
+            }
+            let _ = std::fs::write(dir.join(gm_core::firewall::FILE_NAME), f.to_json());
+            let _ = append_line(&dir.join("firewall-calls"), &f.words());
+            let mut w = f.words();
+            if let Some(first) = w.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            ok(&format!("Firewall: {w}."))
         }
         // As gimbald: sharing.json; the stand-in's sharing-state.json follows,
         // as a rebuild would.
@@ -3258,6 +3281,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         | Job::SetPower(_)
         | Job::SetComputer(_)
         | Job::SetSharing(_)
+        | Job::SetFirewall(_)
         | Job::RestoreChoices { .. }
         | Job::SetSharingPassword(_)
         | Job::SetUsers { .. } => {
