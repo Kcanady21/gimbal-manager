@@ -9371,6 +9371,242 @@ fn appearance_flatpak_apps_follow_the_style() {
     assert_vanilla(&ui, "appearance");
 }
 
+// M28: Settings → Graphics & gaming.
+
+/// A machine like Kyle's desktop: the AI card (03:00.0) has the screens,
+/// the boot card (11:00.0) has none, and Mango still draws on 11:00.0.
+fn gr_fixture(dir: &std::path::Path) {
+    let w = |p: std::path::PathBuf, v: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, v).unwrap();
+    };
+    for (n, pci, boot, busy, render, conn) in [
+        (1, "0000:03:00.0", "0", "12", "renderD128", Some("DP-2")),
+        (2, "0000:11:00.0", "1", "3", "renderD129", None),
+    ] {
+        let dev = dir.join("devices").join(pci);
+        for (f, v) in [
+            ("vendor", "0x1002"),
+            ("device", "0x744c"),
+            ("boot_vga", boot),
+            ("gpu_busy_percent", busy),
+            ("mem_info_vram_used", "1073741824"),
+            ("mem_info_vram_total", "21458059264"),
+            ("hwmon/hwmon1/temp1_input", "50000"),
+            ("hwmon/hwmon1/temp1_label", "edge"),
+            ("hwmon/hwmon1/power1_average", "30000000"),
+        ] {
+            w(dev.join(f), v);
+        }
+        std::fs::create_dir_all(dev.join("drm").join(render)).unwrap();
+        let card = dir.join("drm").join(format!("card{n}"));
+        std::fs::create_dir_all(&card).unwrap();
+        std::os::unix::fs::symlink(&dev, card.join("device")).unwrap();
+        if let Some(k) = conn {
+            w(
+                dir.join("drm").join(format!("card{n}-{k}")).join("status"),
+                "connected\n",
+            );
+        }
+    }
+    let line = |slot: &str| {
+        format!(
+            "{slot} \"VGA compatible controller\" \"Advanced Micro Devices, Inc. [AMD/ATI]\" \"Navi 31 [Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M]\" -rcc -p00 \"XFX Limited\" \"Device 7905\"\n"
+        )
+    };
+    w(
+        dir.join("lspci.txt"),
+        &(line("0000:03:00.0") + &line("0000:11:00.0")),
+    );
+    w(
+        dir.join("vainfo-renderD128.txt"),
+        "      VAProfileH264Main : VAEntrypointVLD\n      VAProfileAV1Profile0 : VAEntrypointVLD\n      VAProfileAV1Profile0 : VAEntrypointEncSlice\n",
+    );
+    w(dir.join("x-mesa-26.3.1/lib/libGLX_mesa.so.0"), "");
+    std::fs::create_dir_all(dir.join("opengl-driver/lib")).unwrap();
+    std::os::unix::fs::symlink(
+        dir.join("x-mesa-26.3.1/lib/libGLX_mesa.so.0"),
+        dir.join("opengl-driver/lib/libGLX_mesa.so.0"),
+    )
+    .unwrap();
+    w(dir.join("proc/100/comm"), "mango\n");
+    std::fs::create_dir_all(dir.join("proc/100/fd")).unwrap();
+    std::os::unix::fs::symlink("/dev/dri/renderD129", dir.join("proc/100/fd/5")).unwrap();
+    w(
+        dir.join("proc/100/fdinfo/5"),
+        "drm-pdev:\t0000:11:00.0\ndrm-engine-gfx:\t1000 ns\n",
+    );
+}
+
+fn gr_dialog(ui: &Ui) -> adw::AlertDialog {
+    ui.graphics
+        .dialog
+        .borrow()
+        .clone()
+        .expect("the switch popup")
+}
+
+#[gtk::test]
+fn graphics_cards_the_desktop_card_and_gaming() {
+    let (ui, _, dir) = window_with_apps("gr-all", "no-device\n");
+    gr_fixture(&dir);
+    window::show_graphics(&ui);
+    let p = ui.graphics.clone();
+    crate::graphics_page::refresh(&p);
+    spin();
+    assert_eq!(ui.pages.selected_row(), Some(ui.graphics_row.clone()));
+    // Two of the same card stay apart by slot.
+    let cards: Vec<(String, String)> = p
+        .cards
+        .borrow()
+        .iter()
+        .map(|r| {
+            (
+                r.expander.title().to_string(),
+                r.expander.subtitle().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(cards.len(), 2);
+    assert!(cards[0].0.starts_with("Slot 03:00.0: "), "{}", cards[0].0);
+    assert_eq!(cards[0].1, "Screens: DP-2");
+    assert_eq!(cards[1].1, "No screens connected");
+    assert_eq!(
+        p.cards.borrow()[0].now.subtitle().unwrap_or_default(),
+        "Busy 12% · Memory 1 GB of 20 GB · 50 °C · 30 W"
+    );
+    // Live: a new value at the next tick.
+    std::fs::write(dir.join("devices/0000:03:00.0/gpu_busy_percent"), "77").unwrap();
+    crate::graphics_page::tick(&p);
+    assert!(
+        p.cards.borrow()[0]
+            .now
+            .subtitle()
+            .unwrap_or_default()
+            .starts_with("Busy 77%")
+    );
+    let mut ws = Vec::new();
+    all_widgets(ui.graphics.root.upcast_ref(), &mut ws);
+    let texts: Vec<String> = ws
+        .iter()
+        .filter_map(|w| w.downcast_ref::<adw::ActionRow>())
+        .map(|r| r.subtitle().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Mesa 26.3.1 · RADV (Vulkan), radeonsi (OpenGL)"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Plays H.264, AV1 · records AV1"),
+        "{texts:?}"
+    );
+
+    // The desktop draws on 11:00.0 but the screens are on 03:00.0.
+    assert!(p.desktop_group.is_visible());
+    assert_eq!(p.choice.selected(), 0);
+    assert!(
+        p.drawing
+            .subtitle()
+            .unwrap_or_default()
+            .starts_with("Slot 11:00.0: ")
+    );
+    assert!(p.switch_cards.is_visible());
+    assert!(
+        p.drawing.title().contains("Your screens are on"),
+        "{}",
+        p.drawing.title()
+    );
+    // Switch cards… asks first; Cancel does nothing.
+    p.switch_cards.emit_clicked();
+    let d = gr_dialog(&ui);
+    assert!(
+        d.heading()
+            .unwrap_or_default()
+            .starts_with("Switch the desktop to ")
+    );
+    assert_eq!(
+        d.heading().unwrap_or_default(),
+        "Switch the desktop to the card in slot 03:00.0?"
+    );
+    let body = d.body().to_lowercase();
+    assert!(
+        body.contains("apps and windows will close") && body.contains("computer keeps running")
+    );
+    assert!(!body.contains("restart") && !body.contains("reboot"));
+    d.emit_by_name::<()>("response", &[&"cancel"]);
+    spin();
+    assert!(!dir.join("switch-calls").exists());
+    assert!(!dir.join("gimbal/graphics.json").exists());
+    // A named card, Next time I log in: saved only.
+    p.choice.set_selected(2);
+    gr_dialog(&ui).emit_by_name::<()>("response", &[&"later"]);
+    spin();
+    assert!(
+        std::fs::read_to_string(dir.join("gimbal/graphics.json"))
+            .unwrap()
+            .contains("pci-0000:11:00.0")
+    );
+    assert!(!dir.join("switch-calls").exists());
+    assert_eq!(p.choice.selected(), 2);
+    // The AI card, Close apps and switch: saved and asked of the session.
+    p.choice.set_selected(1);
+    gr_dialog(&ui).emit_by_name::<()>("response", &[&"switch"]);
+    spin();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("switch-calls")).unwrap(),
+        "pci-0000:03:00.0\n"
+    );
+    // Back to automatic, then Cancel: the choice goes back as it was.
+    p.choice.set_selected(0);
+    gr_dialog(&ui).emit_by_name::<()>("response", &[&"cancel"]);
+    spin();
+    assert_eq!(p.choice.selected(), 1);
+    // A refused switch is said.
+    std::fs::write(
+        dir.join("switch-fails"),
+        "The session couldn't switch cards.",
+    )
+    .unwrap();
+    p.switch_cards.emit_clicked();
+    gr_dialog(&ui).emit_by_name::<()>("response", &[&"switch"]);
+    spin();
+    assert_eq!(p.status.label(), "The session couldn't switch cards.");
+
+    // Gaming: Steam's switches wait for Steam.
+    assert!(!p.overlay.is_sensitive());
+    assert_eq!(
+        p.overlay.subtitle().unwrap_or_default(),
+        "Set up Steam first, from the Store."
+    );
+    assert!(!p.gamemode_launch.is_visible());
+    p.gamemode.set_active(true);
+    assert!(finish(&ui).ok);
+    let g = gm_core::graphics::GamingFile::parse(
+        &std::fs::read_to_string(dir.join("gaming.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(g.gamemode && !g.overlay);
+    crate::graphics_page::refresh(&p);
+    assert!(p.gamemode_launch.is_visible());
+    std::fs::write(
+        dir.join("apps.json"),
+        r#"{"version":1,"recipes":[{"id":"steam","users":["kyle"]}]}"#,
+    )
+    .unwrap();
+    crate::graphics_page::refresh(&p);
+    assert!(p.overlay.is_sensitive());
+    p.overlay.set_active(true);
+    assert!(finish(&ui).ok);
+    let g = gm_core::graphics::GamingFile::parse(
+        &std::fs::read_to_string(dir.join("gaming.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(g.gamemode && g.overlay);
+    assert_vanilla(&ui, "graphics");
+}
+
 // M26: Settings → Firewall.
 
 const FW_OPEN: &str = r#"{"opened":[

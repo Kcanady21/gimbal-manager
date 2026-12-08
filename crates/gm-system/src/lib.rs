@@ -18,6 +18,7 @@ pub mod displays;
 pub mod export;
 pub mod firmware;
 pub mod flatpak;
+pub mod graphics;
 pub mod keyboard;
 pub mod pointer;
 pub mod power;
@@ -303,6 +304,12 @@ impl Client {
     }
 
     /// Remote login, shared folders and remote desktop (M21 SR3):
+    /// GameMode, the Steam overlay, GE-Proton, Gamescope (M28 GG4).
+    pub async fn set_gaming(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
+        self.job("SetGaming", Some((json,).to_variant()), &[], on)
+            .await
+    }
+
     /// The person's firewall openings, `firewall.json` (M26 FW3).
     pub async fn set_firewall(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("SetFirewall", Some((json,).to_variant()), &[], on)

@@ -15,6 +15,7 @@ mod drives_page;
 mod export_page;
 mod firewall_page;
 mod flatpak_ui;
+mod graphics_page;
 mod history_page;
 mod keyboard_page;
 mod library_page;
@@ -159,6 +160,8 @@ fn main() -> glib::ExitCode {
     let sharing = args.iter().any(|a| a == "--sharing");
     // `--firewall`: Settings → Firewall (M26).
     let firewall = args.iter().any(|a| a == "--firewall");
+    // `--graphics`: Settings → Graphics & gaming (M28).
+    let graphics = args.iter().any(|a| a == "--graphics");
     // `--privacy`: Settings → Privacy (M18).
     let privacy = args.iter().any(|a| a == "--privacy");
     // `--accessibility`: Settings → Accessibility (M17).
@@ -246,6 +249,9 @@ fn main() -> glib::ExitCode {
         }
         if firewall {
             window::show_firewall(&ui);
+        }
+        if graphics {
+            window::show_graphics(&ui);
         }
         ui.window.present();
     });
@@ -399,6 +405,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_firewall);
+    let show_graphics = gio::SimpleAction::new("graphics", None);
+    let weak = app.downgrade();
+    show_graphics.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_graphics(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_graphics);
     let show_network = gio::SimpleAction::new("network", None);
     let weak = app.downgrade();
     show_network.connect_activate(move |_, _| {
@@ -589,6 +605,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("firewall", None);
         return glib::ExitCode::SUCCESS;
     }
+    if graphics && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("graphics", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -629,6 +649,7 @@ fn main() -> glib::ExitCode {
                 && a != "--appearance"
                 && a != "--sharing"
                 && a != "--firewall"
+                && a != "--graphics"
         })
         .collect();
     app.run_with_args(&rest)

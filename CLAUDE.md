@@ -60,7 +60,10 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     every network or home networks only, the checks), presets, typed ports,
                     Gimbal's own openings from firewall-open.json in words, M26; bootmenu =
                     limine.conf's earlier systems renamed (titles, comments, heading only)
-                    from the profile and gimbald's records, ASCII plus ·, M27;
+                    from the profile and gimbald's records, ASCII plus ·, M27; graphics =
+                    cards and readings in words, drivers, vainfo codecs, Mango's drawing
+                    card from fdinfo, graphics.json (the desktop's card), the switch
+                    popup's words (never "restart"), gaming.json, M28;
                     sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
@@ -115,7 +118,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     age (its library) | pieces with SHA-256, the export run; restore.rs:
                     finding exports and other drives' home folders (udisks mounts them
                     read-only), staging, the restart's swap (`gimbal-client
-                    finish-restore`), Put back (M24); theming.rs: theming.json and
+                    finish-restore`), Put back (M24); graphics.rs: /sys/class/drm cards and
+                    hwmon, lspci -mm -D, vainfo, the Mesa version, Mango's fdinfo,
+                    graphics.json, `gimbal-session switch-card` (M28); theming.rs: theming.json and
                     ~/.local/share/flatpak/overrides/global, `--apply-theming` (M25)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
@@ -131,6 +136,7 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     restore.rs (M24: RestoreChoices takes an export's choice files and
                     imported apps' files as fds, checks and merges them, one rebuild);
                     firewall.rs (M26: SetFirewall checks firewall.json, a rebuild, undo);
+                    gaming.rs (M28: SetGaming checks gaming.json, a rebuild, undo);
                     sharing.rs (M21: SetSharing writes sharing.json and rebuilds;
                     SetSharingPassword sets the caller's Samba password with smbpasswd,
                     the password on an fd);
@@ -182,6 +188,9 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     gap modes, see-through switches, layout pictures),
                     export_page.rs (Settings → Export & restore, M24; `--export`: Export…,
                     Restore…, a restore waiting for the restart, the report and Put back),
+                    graphics_page.rs (Settings → Graphics & gaming, M28; `--graphics`: the
+                    desktop's card with Switch cards and its popup, cards with live
+                    readings, gaming switches),
                     firewall_page.rs (Settings → Firewall, M26; `--firewall`: this network,
                     Gimbal's openings, your openings and "Open a port…", home networks),
                     sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,

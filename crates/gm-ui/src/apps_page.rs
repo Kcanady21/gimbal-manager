@@ -1895,6 +1895,9 @@ pub enum Job {
     /// Settings → Firewall (M26 FW3): the person's openings, as
     /// `firewall.json`.
     SetFirewall(gm_core::firewall::FirewallFile),
+    /// Settings → Graphics & gaming (M28 GG4): the gaming switches, as
+    /// `gaming.json`.
+    SetGaming(gm_core::graphics::GamingFile),
     /// Settings → Sharing (M21 SR5): your sharing password (never shown).
     SetSharingPassword(gm_core::users::Secret),
     /// Settings → Export & restore (M24 ER8): an export's choice files
@@ -1966,6 +1969,7 @@ impl Job {
             Job::SetComputer(_) => "Changing the time and language settings".into(),
             Job::SetSharing(_) => "Changing what this computer shares".into(),
             Job::SetFirewall(_) => "Changing the firewall".into(),
+            Job::SetGaming(_) => "Changing the gaming settings".into(),
             Job::RestoreChoices { .. } => "Bringing your settings and apps over".into(),
             Job::SetSharingPassword(_) => "Setting your sharing password".into(),
             Job::SetUsers { .. } => "Changing the people on this computer".into(),
@@ -2086,6 +2090,7 @@ impl Job {
             | Job::SetComputer(_)
             | Job::SetSharing(_)
             | Job::SetFirewall(_)
+            | Job::SetGaming(_)
             | Job::RestoreChoices { .. }
             | Job::SetSharingPassword(_)
             | Job::SetUsers { .. } => None,
@@ -2257,6 +2262,7 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::SetComputer(_)
         | Job::SetSharing(_)
         | Job::SetFirewall(_)
+        | Job::SetGaming(_)
         | Job::RestoreChoices { .. }
         | Job::SetSharingPassword(_)
         | Job::SetUsers { .. } = &job
@@ -2447,6 +2453,7 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::SetComputer(f) => client.set_computer(&f.to_json(), on).await,
         Job::SetSharing(f) => client.set_sharing(&f.to_json(), on).await,
         Job::SetFirewall(f) => client.set_firewall(&f.to_json(), on).await,
+        Job::SetGaming(f) => client.set_gaming(&f.to_json(), on).await,
         Job::SetSharingPassword(pw) => client.set_sharing_password(&pw.0, on).await,
         Job::RestoreChoices { choices, apps } => {
             let mut c = Vec::new();
@@ -2841,6 +2848,30 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
                 );
             }
             ok(&message)
+        }
+        // As gimbald: gaming.json beside the others (the page reads it).
+        Job::SetGaming(f) => {
+            if let Ok(text) = std::fs::read_to_string(dir.join("gaming-job-fails")) {
+                return Some(Outcome {
+                    ok: false,
+                    message: text.trim().to_string(),
+                });
+            }
+            let old = std::fs::read_to_string(dir.join(gm_core::graphics::GAMING_FILE))
+                .ok()
+                .and_then(|t| gm_core::graphics::GamingFile::parse(&t).ok())
+                .unwrap_or(gm_core::graphics::GamingFile {
+                    version: 1,
+                    ..Default::default()
+                });
+            let _ = std::fs::write(dir.join(gm_core::graphics::GAMING_FILE), f.to_json());
+            let words = gm_core::graphics::GamingFile::changes(&old, f).join(", ");
+            let _ = append_line(&dir.join("gaming-calls"), &words);
+            let mut w = words;
+            if let Some(first) = w.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            ok(&format!("{w}."))
         }
         // As gimbald: firewall.json beside the others (the page reads it).
         Job::SetFirewall(f) => {
@@ -3282,6 +3313,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         | Job::SetComputer(_)
         | Job::SetSharing(_)
         | Job::SetFirewall(_)
+        | Job::SetGaming(_)
         | Job::RestoreChoices { .. }
         | Job::SetSharingPassword(_)
         | Job::SetUsers { .. } => {

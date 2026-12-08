@@ -32,6 +32,8 @@ pub const USERS: &str = "io.github.kcanady21.gimbal.users";
 pub const COMPUTER: &str = "io.github.kcanady21.gimbal.computer";
 /// Remote login, shared folders, remote desktop and the sharing password (M21).
 pub const SHARING: &str = "io.github.kcanady21.gimbal.sharing";
+/// GameMode, the Steam overlay, GE-Proton, Gamescope (M28).
+pub const GAMING: &str = "io.github.kcanady21.gimbal.gaming";
 /// The person's firewall openings (M26).
 pub const FIREWALL: &str = "io.github.kcanady21.gimbal.firewall";
 /// Bring Gimbal's settings and imported apps over from an export (M24).

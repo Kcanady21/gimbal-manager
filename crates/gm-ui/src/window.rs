@@ -20,6 +20,7 @@ use crate::displays_page::{self, DisplaysPage};
 use crate::drives_page::{self, DrivesPage};
 use crate::export_page::{self, ExportPage};
 use crate::firewall_page::{self, FirewallPage};
+use crate::graphics_page::{self, GraphicsPage};
 use crate::history_page::{self, HistoryPage};
 use crate::keyboard_page::{self, KeyboardPage};
 use crate::network_page::{self, NetworkPage};
@@ -98,6 +99,8 @@ pub struct Ui {
     pub sharing_row: gtk::ListBoxRow,
     pub firewall: Rc<FirewallPage>,
     pub firewall_row: gtk::ListBoxRow,
+    pub graphics: Rc<GraphicsPage>,
+    pub graphics_row: gtk::ListBoxRow,
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -141,6 +144,12 @@ pub fn show_defaults(ui: &Ui) {
 pub fn show_sharing(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.sharing_row));
+}
+
+/// Settings → Graphics & gaming (`gimbal-manager --graphics`, M28).
+pub fn show_graphics(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.graphics_row));
 }
 
 /// Settings → Firewall (`gimbal-manager --firewall`, M26).
@@ -295,6 +304,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let appearance = appearance_page::build(apps.clone());
     let sharing = sharing_page::build(apps.clone());
     let firewall = firewall_page::build(apps.clone());
+    let graphics = graphics_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
     // The real sound system is connected only while the page is shown.
     let sound = match &apps.source {
@@ -332,6 +342,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&firewall_row);
     let displays_row = sidebar_row("video-display-symbolic", "Displays");
     pages.append(&displays_row);
+    let graphics_row = sidebar_row("applications-games-symbolic", "Graphics & gaming");
+    pages.append(&graphics_row);
     let appearance_row = sidebar_row("applications-graphics-symbolic", "Appearance");
     pages.append(&appearance_row);
     let sound_row = sidebar_row("audio-volume-high-symbolic", "Sound");
@@ -458,6 +470,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("sharing")
         .child(&sharing.root)
         .build();
+    let graphics_content = adw::NavigationPage::builder()
+        .title("Graphics & gaming")
+        .tag("graphics")
+        .child(&graphics.root)
+        .build();
     let firewall_content = adw::NavigationPage::builder()
         .title("Firewall")
         .tag("firewall")
@@ -543,6 +560,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let ap_row = appearance_row.clone();
         let sh_row = sharing_row.clone();
         let fw_row = firewall_row.clone();
+        let gr_row = graphics_row.clone();
         pages.connect_row_selected(move |_, row| {
             let page = if row == Some(&wifi_row) {
                 &content
@@ -586,6 +604,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &sharing_content
             } else if row == Some(&fw_row) {
                 &firewall_content
+            } else if row == Some(&gr_row) {
+                &graphics_content
             } else if row == Some(&dr_row) {
                 &drives_content
             } else if row == Some(&h_row) {
@@ -727,5 +747,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         sharing_row,
         firewall,
         firewall_row,
+        graphics,
+        graphics_row,
     })
 }

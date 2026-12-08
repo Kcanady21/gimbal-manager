@@ -26,6 +26,7 @@ use gm_core::computer::ComputerFile;
 use gm_core::drives::DrivesFile;
 use gm_core::export::{self as ex};
 use gm_core::firewall::FirewallFile;
+use gm_core::graphics::GamingFile;
 use gm_core::keyboard::{self as kb, KeyboardFile};
 use gm_core::locales::{self, Reader};
 use gm_core::power::PowerFile;
@@ -159,6 +160,11 @@ pub async fn restore_choices(
             "firewall.json" => {
                 let f = FirewallFile::parse(text)
                     .map_err(|e| format!("The firewall setting can't be used ({e})."))?;
+                new_files.push((name.clone(), f.to_json()));
+            }
+            "gaming.json" => {
+                let f = GamingFile::parse(text)
+                    .map_err(|e| format!("The gaming setting can't be used ({e})."))?;
                 new_files.push((name.clone(), f.to_json()));
             }
             "drives.json" => {

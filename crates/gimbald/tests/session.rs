@@ -2406,6 +2406,70 @@ fn set_firewall_writes_the_file_rebuilds_and_undoes() {
     );
 }
 
+// M28: the gaming switches.
+
+#[test]
+fn set_gaming_writes_the_file_rebuilds_and_undoes() {
+    use gm_core::graphics::GamingFile;
+    let s = Setup::with_profile("gaming");
+    let f = GamingFile {
+        version: 1,
+        gamemode: true,
+        overlay: true,
+        ..GamingFile::default()
+    };
+    let o = s.with(async |c| c.set_gaming(&f.to_json(), |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "GameMode on, the frame rate overlay in Steam games on."
+    );
+    assert_eq!(
+        GamingFile::parse(&s.config_file("gaming.json").unwrap()).unwrap(),
+        f
+    );
+    assert_eq!(s.rebuild_count(), 1);
+    let n = s.generation();
+    assert!(s.record(n).files.iter().any(|f| f == "gaming.json"));
+    let o = s.with(async |c| c.set_gaming(&f.to_json(), |_| {}).await.unwrap());
+    assert_eq!(o.message, "Nothing to change.");
+    assert_eq!(s.rebuild_count(), 1);
+    for bad in [
+        "{",
+        r#"{"version":2}"#,
+        r#"{"version":1,"cheats":true}"#,
+        r#"{"version":1,"gamemode":"yes"}"#,
+    ] {
+        let o = s.with(async |c| c.set_gaming(bad, |_| {}).await.unwrap());
+        assert!(!o.ok, "{bad}");
+        assert!(
+            o.message
+                .starts_with("That isn't a gaming setting Gimbal knows"),
+            "{}",
+            o.message
+        );
+    }
+    assert_eq!(s.rebuild_count(), 1);
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let other = GamingFile {
+        version: 1,
+        ..GamingFile::default()
+    };
+    let o = s.with(async |c| c.set_gaming(&other.to_json(), |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(
+        o.message
+            .starts_with("Couldn't change the gaming settings."),
+        "{}",
+        o.message
+    );
+    assert_eq!(
+        GamingFile::parse(&s.config_file("gaming.json").unwrap()).unwrap(),
+        f,
+        "put back"
+    );
+}
+
 // M11: people, your name, automatic login.
 
 #[test]

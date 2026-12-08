@@ -127,6 +127,16 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="io.github.kcanady21.gimbal.gaming">
+    <description>Change the gaming settings</description>
+    <message>Authentication is required to turn GameMode, the frame rate overlay, GE-Proton or Gamescope on or off.</message>
+    <icon_name>input-gaming</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
   <action id="io.github.kcanady21.gimbal.firewall">
     <description>Change the firewall's openings</description>
     <message>Authentication is required to open or close ports in the firewall.</message>

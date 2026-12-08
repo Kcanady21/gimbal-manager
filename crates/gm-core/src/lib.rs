@@ -30,6 +30,7 @@ pub mod firewall;
 pub mod firmware;
 pub mod flatpak;
 pub mod generations;
+pub mod graphics;
 pub mod homeapps;
 pub mod ipconfig;
 pub mod keyboard;

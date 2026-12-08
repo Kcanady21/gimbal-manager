@@ -349,6 +349,22 @@ pub fn graphics(lspci_mm: &str) -> Vec<String> {
         .collect()
 }
 
+/// The graphics cards in `lspci -mm -D`'s list, by slot (`0000:03:00.0`)
+/// and name as `graphics` words them (M28: two of the same card stay apart).
+pub fn graphics_by_slot(lspci_mm_d: &str) -> Vec<(String, String)> {
+    lspci_mm_d
+        .lines()
+        .filter_map(|line| {
+            let f = lspci_fields(line);
+            if f.len() < 4 {
+                return None;
+            }
+            let one = format!("x \"{}\" \"{}\" \"{}\"", f[1], f[2], f[3]);
+            graphics(&one).pop().map(|name| (f[0].clone(), name))
+        })
+        .collect()
+}
+
 /// A drive, from `/sys/block`.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Disk {
@@ -828,5 +844,18 @@ mod tests {
             ..d
         };
         assert_eq!(desktop_words(&no_versions), "Mango, Noctalia");
+    }
+
+    #[test]
+    fn graphics_by_slot_keeps_two_of_the_same_apart() {
+        let text = "0000:03:00.0 \"VGA compatible controller\" \"Advanced Micro Devices, Inc. [AMD/ATI]\" \"Navi 31 [Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M]\" -rcc -p00 \"XFX Limited\" \"Device 7905\"
+0000:07:00.0 \"Non-Volatile memory controller\" \"Sandisk Corp\" \"SanDisk Ultra 3D\" -r01 -p02 \"Sandisk Corp\" \"WD Blue\"
+0000:11:00.0 \"VGA compatible controller\" \"Advanced Micro Devices, Inc. [AMD/ATI]\" \"Navi 31 [Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M]\" -rcc -p00 \"XFX Limited\" \"Device 7905\"";
+        let by = graphics_by_slot(text);
+        assert_eq!(by.len(), 2);
+        assert_eq!(by[0].0, "0000:03:00.0");
+        assert_eq!(by[1].0, "0000:11:00.0");
+        assert_eq!(by[0].1, by[1].1);
+        assert!(by[0].1.contains("Radeon RX 7900 XT"), "{}", by[0].1);
     }
 }

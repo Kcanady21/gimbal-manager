@@ -56,6 +56,8 @@
 //!   (computer.rs);
 //! - `SetSharing(s json) -> u job` (M21): remote login, shared folders and
 //!   remote desktop, through `sharing.json` (sharing.rs);
+//! - `SetGaming(s json) -> u job` (M28): GameMode, the Steam overlay,
+//!   GE-Proton and Gamescope, through `gaming.json` (gaming.rs);
 //! - `SetFirewall(s json) -> u job` (M26): the person's firewall openings,
 //!   on every network or home networks only, through `firewall.json`
 //!   (firewall.rs);
@@ -213,6 +215,10 @@ const XML: &str = r#"
       <arg name="job" type="u" direction="out"/>
     </method>
     <method name="SetSharing">
+      <arg type="s" name="json" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetGaming">
       <arg type="s" name="json" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
@@ -590,6 +596,7 @@ impl Daemon {
             "SetComputer" => polkit::COMPUTER,
             "SetSharing" | "SetSharingPassword" => polkit::SHARING,
             "SetFirewall" => polkit::FIREWALL,
+            "SetGaming" => polkit::GAMING,
             "RestoreChoices" => polkit::RESTORE,
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
             _ => polkit::MANAGE_APPS,
@@ -747,6 +754,9 @@ impl Daemon {
             }
             "SetFirewall" => {
                 Work::SetFirewall(params.child_value(0).str().unwrap_or_default().to_string())
+            }
+            "SetGaming" => {
+                Work::SetGaming(params.child_value(0).str().unwrap_or_default().to_string())
             }
             "SetSharingPassword" => {
                 let fd = params
@@ -924,6 +934,7 @@ impl Daemon {
             Work::SetComputer(json) => crate::computer::set(&mut job, &json).await,
             Work::SetSharing(json) => crate::sharing::set(&mut job, &json).await,
             Work::SetFirewall(json) => crate::firewall::set(&mut job, &json).await,
+            Work::SetGaming(json) => crate::gaming::set(&mut job, &json).await,
             Work::RestoreChoices(choices, apps, caller) => {
                 crate::restore::restore_choices(&mut job, choices, apps, caller).await
             }
@@ -993,6 +1004,7 @@ enum Work {
     SetComputer(String),
     SetSharing(String),
     SetFirewall(String),
+    SetGaming(String),
     RestoreChoices(Vec<(String, OwnedFd)>, Vec<OwnedFd>, crate::drives::Caller),
     SetSharingPassword(Option<OwnedFd>, String),
     SetUsers(String, Option<OwnedFd>, Vec<String>, Vec<String>, String),
