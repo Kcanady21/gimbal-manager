@@ -10415,3 +10415,33 @@ fn export_then_restore_from_the_page() {
     assert!(!ui.export.report.is_visible());
     assert!(!home.join(".local/share/gimbal-restore").exists());
 }
+
+/// `gimbal-manager --windows` (Handoff 14): Settings → Appearance, scrolled
+/// down so the Windows group is at the top.
+#[gtk::test]
+fn windows_option_opens_appearance_at_the_windows_group() {
+    let (ui, _dir) = ap_window("wn-option");
+    ui.tabs.set_visible_child_name("store");
+    ui.window.set_default_size(900, 600);
+    ui.window.present();
+    spin();
+    window::show_windows(&ui);
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("settings"));
+    assert_eq!(ui.pages.selected_row(), Some(ui.appearance_row.clone()));
+    let group = ui.appearance.windows.group.clone();
+    let scrolled = group
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+        .expect("the page scrolls");
+    settle("the page to scroll", || {
+        scrolled.vadjustment().value() > 0.0
+    });
+    let child = scrolled.child().unwrap();
+    settle("the Windows group to reach the top", || {
+        let y = group
+            .compute_point(&child, &gtk::graphene::Point::new(0.0, 0.0))
+            .map(|p| p.y())
+            .unwrap_or(f32::MAX);
+        (0.0..=40.0).contains(&y)
+    });
+}

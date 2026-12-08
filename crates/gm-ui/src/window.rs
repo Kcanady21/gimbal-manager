@@ -164,6 +164,37 @@ pub fn show_appearance(ui: &Ui) {
     ui.pages.select_row(Some(&ui.appearance_row));
 }
 
+/// Settings → Appearance, scrolled to its Windows group (`gimbal-manager
+/// --windows`, Handoff 14: the bar's Gimbal Layouts tile). The page may not
+/// be laid out yet when it's first shown, so the scroll waits a moment.
+pub fn show_windows(ui: &Ui) {
+    show_appearance(ui);
+    let group = ui.appearance.windows.group.clone();
+    scroll_into_view(&group);
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+        scroll_into_view(&group);
+    });
+}
+
+/// Scrolls the nearest scrolled window around `widget` so that `widget`'s
+/// top is just below the top edge. Does nothing before it's laid out.
+pub fn scroll_into_view(widget: &impl IsA<gtk::Widget>) {
+    let Some(scrolled) = widget
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+    else {
+        return;
+    };
+    let Some(child) = scrolled.child() else {
+        return;
+    };
+    let Some(point) = widget.compute_point(&child, &gtk::graphene::Point::new(0.0, 0.0)) else {
+        return;
+    };
+    let adjustment = scrolled.vadjustment();
+    adjustment.set_value(adjustment.value() + f64::from(point.y()) - 12.0);
+}
+
 /// Settings → Export & restore (`gimbal-manager --export`, M24).
 pub fn show_export(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");

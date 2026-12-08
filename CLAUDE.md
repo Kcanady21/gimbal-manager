@@ -182,7 +182,7 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     sandboxed apps' permissions, history, the Trash cleanup, location),
                     startup_page.rs (Settings → Startup apps, M19; `--startup`: the apps that
                     start at login, switches, Start later, Add an app…, Remove),
-                    appearance_page.rs (Settings → Appearance, M20; `--appearance`: Noctalia's
+                    appearance_page.rs (Settings → Appearance, M20; `--appearance`, and `--windows` scrolled to its Windows group for the bar's Gimbal Layouts tile, Handoff 14: Noctalia's
                     style read only, the Flatpak apps switch (M25), fonts, your fonts, pointer style, title-bar buttons;
                     its Windows group is windows_group.rs, M22: a live preview, sliders,
                     gap modes, see-through switches, layout pictures),

@@ -162,6 +162,9 @@ fn main() -> glib::ExitCode {
     let firewall = args.iter().any(|a| a == "--firewall");
     // `--graphics`: Settings → Graphics & gaming (M28).
     let graphics = args.iter().any(|a| a == "--graphics");
+    // `--windows`: Settings → Appearance, scrolled to its Windows group
+    // (Handoff 14: the bar's Gimbal Layouts tile opens it).
+    let windows = args.iter().any(|a| a == "--windows");
     // `--privacy`: Settings → Privacy (M18).
     let privacy = args.iter().any(|a| a == "--privacy");
     // `--accessibility`: Settings → Accessibility (M17).
@@ -252,6 +255,9 @@ fn main() -> glib::ExitCode {
         }
         if graphics {
             window::show_graphics(&ui);
+        }
+        if windows {
+            window::show_windows(&ui);
         }
         ui.window.present();
     });
@@ -415,6 +421,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_graphics);
+    let show_windows = gio::SimpleAction::new("windows", None);
+    let weak = app.downgrade();
+    show_windows.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_windows(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_windows);
     let show_network = gio::SimpleAction::new("network", None);
     let weak = app.downgrade();
     show_network.connect_activate(move |_, _| {
@@ -609,6 +625,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("graphics", None);
         return glib::ExitCode::SUCCESS;
     }
+    if windows && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("windows", None);
+        return glib::ExitCode::SUCCESS;
+    }
     // Opening a .deb or an AppImage (double-click in Gimbal Files, or
     // `gimbal-manager FILE`): the Apps tab with its preview (P4, P5a B8).
     app.connect_open(|app, files, _| {
@@ -650,6 +670,7 @@ fn main() -> glib::ExitCode {
                 && a != "--sharing"
                 && a != "--firewall"
                 && a != "--graphics"
+                && a != "--windows"
         })
         .collect();
     app.run_with_args(&rest)
