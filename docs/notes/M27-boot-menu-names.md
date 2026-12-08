@@ -116,13 +116,16 @@ and "not busy". It passed 8 times in a row on its own.
 - The QEMU display can die during shutdown; `system_powerdown`, then
   `quit`.
 
-## Release (to do, on Kyle's word)
+## Released
 
-1. Tag v0.36.0 and push.
-2. Set gimbal-nix `flake.nix` line 58 to v0.36.0 and relock gimbal-manager.
-3. Deploy, then check:
-   - the store path against `x0vh4wfg…`;
-   - that `limine.conf` has "Earlier systems".
-4. Push main and stable.
-5. Publish the cache.
-6. Power off the VM, waiting on QEMU by PID.
+Dec 8 as v0.36.0 (Kyle: "Release 0.36.0"):
+- tag `v0.36.0` at `fc07115`;
+- gimbal-nix main=stable=`08a5bda` (with `9ed3b63`), relocked
+  (`m27-logs/relock.log`);
+- `deploy-release.log`: the release build is the tested
+  `x0vh4wfg…-gimbal-manager-0.36.0`; no failed units; the menu says
+  "Earlier systems", and System 348's go-back still shows its words;
+- `publish-cache-08a5bda.log`: gimbal-manager signed (`gimbal-cache-1`);
+- the VM powered off normally.
+
+Not on the laptop or the ISO yet (UPDATE-QUEUE.md).
