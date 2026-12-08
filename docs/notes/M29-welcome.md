@@ -5,8 +5,7 @@ answered, so "A few choices" is History and AI as written). The brief is
 `../gimbal-manager-prompts/M29-welcome.md`. Logs and screenshots are in
 `../gimbal-nix-prompts/m29-logs/`.
 
-Version: Gimbal Manager 0.38.0, local and not released. gimbal-nix has a
-local commit too.
+Version: Gimbal Manager 0.38.0, released Dec 8 (below).
 
 **Kyle, mid-build:** "Sorry, you don't actually need to do any of the
 screenshot stuff. I want to have a proper background before that." So the
@@ -151,3 +150,20 @@ build VM once the background is in; each card then gets `Some(include_bytes!(…
 Flatpak or an install command through the welcome in the VM (Kdenlive and
 Hermes; tests cover the plan), a real fresh install, and the tour's
 pictures.
+
+
+## Released
+
+Dec 8 as v0.38.0 (Kyle: "Release 0.38.0"):
+- tag `v0.38.0` at `f9cebe4`, main pushed;
+- gimbal-nix main=stable=`60974c3` (with `2988dc4`), relocked
+  (`m29-logs/relock.log`);
+- `deploy-release.log`: `jqvdwha0…-gimbal-manager-0.38.0`, no failed units,
+  the changelog, the welcome service and Mango's rule in place. That build
+  is the committed code; the last VM-tested build was the same code before
+  `cargo fmt` and two clippy fixes;
+- `publish-cache-60974c3.log`: signed (`gimbal-cache-1`);
+- the VM powered off.
+
+CHANGELOG.md's 0.38.0 section has no "Gimbal OS <commit>." line: a commit
+can't name itself. The next release adds `60974c3` there.
