@@ -1,0 +1,135 @@
+# M25: Flatpak apps follow Noctalia's style
+
+Built by Claude on Dec 8, 2026, after Kyle said "Build as written". The
+brief is `../gimbal-manager-prompts/M25-flatpak-theming.md`. Kyle left Qt
+out on Dec 8 ("For now actually we can just leave out the QT theming"); the
+brief's "Later: Qt" section keeps what step 0 found. Logs and screenshots
+are in `../gimbal-nix-prompts/m25-logs/`.
+
+Version: Gimbal Manager 0.34.0, local and not released. gimbal-nix has a
+local commit too. At release, relock only the gimbal-manager input.
+
+## What was built
+
+- **gm-core `theming.rs`:**
+  - `theming.json`: `{"flatpak": true}`. No file, or an unreadable one,
+    counts as on.
+  - The override file both ways (`with_entries`). Only
+    `xdg-config/gtk-3.0:ro` and `xdg-config/gtk-4.0:ro` in `[Context]
+    filesystems` are added or removed. Everything else stays where it was.
+  - If the file already names either folder in any way, that entry is left
+    alone and not added again. That covers the person's own
+    `!xdg-config/gtk-4.0` block and a read-write entry that already gives
+    more.
+  - An emptied `filesystems` line, an emptied `[Context]` section and an
+    emptied file all go.
+  - `blocked()`: the folders the person blocked for every app. The switch's
+    subtitle names them.
+  - The page's words.
+- **gm-system `theming.rs`:**
+  - the two paths: `~/.config/gimbal/theming.json` and
+    `~/.local/share/flatpak/overrides/global`;
+  - reading and writing them; a file left empty is removed;
+  - `apply_theming` for `gimbal-manager --apply-theming`.
+- **gm-ui:**
+  - the **"Flatpak apps use this style"** switch row, last in Appearance →
+    Style, with the subtitle "GTK apps from Flathub follow Noctalia's
+    colors. Apps already open change when they start again.";
+  - `--apply-theming`, which opens no window.
+- **gimbal-nix `laptop-apps.nix`:**
+  - **`gimbal-flathub`** no longer stops early when Flathub is already set
+    up. After setting up the remote (or finding it), it installs
+    `runtime/org.gtk.Gtk3theme.adw-gtk3{,-dark}/<arch>/3.22` system-wide
+    when missing. It retries 5 times; on failure it tries again at the next
+    boot.
+  - **`home.activation.gimbalFlatpakTheme`** runs `gimbal-manager
+    --apply-theming || true` after every switch, which includes every boot
+    through `home-manager-<user>.service`. A failure only leaves Flatpak
+    apps in Adwaita's look.
+
+## Different from the brief
+
+- **TH5:** "a user service at login" became a Home Manager activation step,
+  the way `--apply-shortcuts` already runs. It runs at every boot and after
+  every switch, for every person.
+- **The switch ignores a "change" to the value it already has.** Without
+  that, the switch re-reported being put back after a failed save, and the
+  error message vanished; the headless test caught it. The title-bar
+  switches already work this way.
+
+## Checks
+
+`scripts/check.sh` passes (`m25-logs/check.log`): fmt, clippy, 307 gm-core
+tests (7 new), 48 gm-system tests (1 new), 161 UI tests (1 new:
+`appearance_flatpak_apps_follow_the_style`), the release build and cargo
+deny.
+
+**Build VM** (a `#gimbal` stage with autologin; gimbal-manager
+`hg3jwrzc…-0.34.0`):
+
+1. **Boot path** (`deploy-vm.log`, `vm-1-boot.log`):
+   - the switch to the stage installed `adw-gtk3-dark`; `adw-gtk3` was
+     already there;
+   - Home Manager wrote the override with no `theming.json` (on by
+     default);
+   - after a reboot, `gimbal-flathub` did nothing in 0.1 s and the override
+     was still in place.
+2. **Apps** (`screens/m25-b.png`):
+   - gedit (GTK 3, GNOME 51 runtime) and Flatseal (GTK 4, GNOME 50) in
+     Noctalia's colours in dark: navy, with a yellow accent in Flatseal.
+   - `noctalia msg theme-mode-set light` while both were open:
+     - **Flatseal switched live**;
+     - **gedit switched only partly** (light header, dark window);
+     - after a restart, both were fully light in Noctalia's colours.
+3. **The switch** (`screens/m25-gm.png`, `vm-2-switch.log`), clicked in
+   Gimbal Manager:
+   - **Off** with only our entries: `theming.json` said false and the
+     override file was removed.
+   - With a foreign entry written by `flatpak override --user
+     --filesystem=xdg-music:ro`:
+     - on gave `xdg-music:ro;xdg-config/gtk-3.0:ro;xdg-config/gtk-4.0:ro;`,
+       which `flatpak override --user --show` reads back;
+     - off gave `xdg-music:ro;` again.
+   - **Off, apps restarted** (`screens/m25-off-apps.png`): Flatseal and
+     gedit were back to Adwaita's dark grey. The gedit header measured
+     34,34,38; it had been 21,22,46 with the switch on.
+4. **The login hook** (`home-manager-kyle` restarted, as at boot):
+   - off: the override was unchanged (foreign entry only);
+   - `theming.json` removed, as for a new person: our entries were added
+     back next to the foreign one.
+5. **Afterwards** (`vm-3-cleanup.log`):
+   - test apps removed, plus the portal's background entries for them;
+   - the VM back on `e174fc2` (the same system as before) and powered off.
+   - The two GTK 3 themes stay installed; the release installs them anyway.
+
+**Not seen:**
+- the blocked-folder subtitle in the VM (only in the headless test);
+- a Flatpak from another remote;
+- the laptop.
+
+## Found on the way
+
+- **M23 Background portal: wrong question for gedit.** gedit's Wayland app
+  id is `gedit`, but its Flatpak id is `org.gnome.gedit`. The portal
+  matches windows by Flatpak id, so it decided gedit had no window and
+  showed "gedit is running in the background" while the window was open
+  (`m25-logs/m23-gedit-appid.json`, `screens/m25-b.png`). M23's notes
+  listed this as unseen. A fix could match on the window's process: Mango
+  gives a pid, and the Flatpak instance shows in the process's cgroup
+  (`app-flatpak-<id>-….scope`) or `/.flatpak-info`.
+- **The VM:**
+  - QEMU died twice today on the guest restarting its graphics (`systemctl
+    restart greetd` and a reboot), with an EGL `epoxy_get_proc_address`
+    assertion. Starting it again worked.
+  - The VM's session idles into the lock screen during long checks.
+    `loginctl unlock-sessions` (root) and `noctalia msg caffeine-enable`
+    fix it.
+
+## Release (to do, on Kyle's word)
+
+1. Tag v0.34.0 and push.
+2. Set gimbal-nix `flake.nix` line 58 to v0.34.0 and relock gimbal-manager.
+3. Deploy, then check the store path against `hg3jwrzc…`.
+4. Push main and stable.
+5. Publish the cache.
+6. Power off the VM.

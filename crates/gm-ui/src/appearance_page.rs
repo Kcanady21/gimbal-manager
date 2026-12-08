@@ -25,6 +25,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gm_core::appearance::{self as ap, Buttons, Keys, MangoFile, Noctalia};
 use gm_system::appearance as sa;
+use gm_system::theming as st;
 
 use crate::apps_page::{AppsPage, Source};
 
@@ -55,6 +56,8 @@ pub struct AppearancePage {
     pub fonts_note: gtk::Label,
     pub pointer_group: adw::PreferencesGroup,
     pub pointer_rows: RefCell<Vec<(String, adw::ActionRow, gtk::Image)>>,
+    /// "Flatpak apps use this style" (M25).
+    pub flatpak_theme: adw::SwitchRow,
     pub minimize: adw::SwitchRow,
     pub maximize: adw::SwitchRow,
     pub side: adw::ComboRow,
@@ -117,7 +120,19 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<AppearancePage> {
         .build();
     wallpaper.add_prefix(&wallpaper_pic);
     wallpaper.add_suffix(&change_wallpaper);
-    for r in [&mode, &colors, &wallpaper] {
+    // M25 TH4: Flatpak apps may read Noctalia's GTK colours.
+    let flatpak_theme = adw::SwitchRow::builder()
+        .title(gm_core::theming::FLATPAK_TITLE)
+        .subtitle(gm_core::theming::FLATPAK_NOTE)
+        .use_markup(false)
+        .build();
+    flatpak_theme.set_widget_name("ap-flatpak-theme");
+    for r in [
+        mode.upcast_ref::<gtk::Widget>(),
+        colors.upcast_ref(),
+        wallpaper.upcast_ref(),
+        flatpak_theme.upcast_ref(),
+    ] {
         style.add(r);
     }
 
@@ -229,6 +244,7 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<AppearancePage> {
         fonts_note,
         pointer_group,
         pointer_rows: RefCell::default(),
+        flatpak_theme,
         minimize,
         maximize,
         side,
@@ -260,6 +276,9 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<AppearancePage> {
     ap.fonts_reset.connect_activated(move |_| reset_fonts(&p));
     let p = ap.clone();
     ap.add_fonts.connect_activated(move |_| choose_fonts(&p));
+    let p = ap.clone();
+    ap.flatpak_theme
+        .connect_active_notify(move |_| flatpak_theme_changed(&p));
     for s in [&ap.minimize, &ap.maximize] {
         let p = ap.clone();
         s.connect_active_notify(move |_| buttons_changed(&p));
@@ -408,6 +427,11 @@ pub fn refresh(page: &Rc<AppearancePage>) {
     page.minimize.set_active(b.minimize);
     page.maximize.set_active(b.maximize);
     page.side.set_selected(u32::from(b.left));
+    let on = st::read_settings(&theming_path(page)).flatpak;
+    page.flatpak_theme.set_active(on);
+    let blocked = gm_core::theming::blocked(&st::read_override(&override_path(page)));
+    page.flatpak_theme
+        .set_subtitle(&gm_core::theming::flatpak_words(on, &blocked));
     page.keys.replace(k);
     page.filling.set(false);
     refresh_pointers(page);
@@ -594,6 +618,52 @@ pub fn reset_fonts(page: &Rc<AppearancePage>) {
             reset_keys(
                 page,
                 &["font-name", "document-font-name", "monospace-font-name"],
+            );
+            say(page, "");
+        }
+        Err(e) => say(page, &e),
+    }
+    refresh(page);
+}
+
+fn theming_path(page: &AppearancePage) -> PathBuf {
+    match &page.fake {
+        Some(dir) => dir.join("gimbal").join(gm_core::theming::FILE_NAME),
+        None => st::settings_path(),
+    }
+}
+
+fn override_path(page: &AppearancePage) -> PathBuf {
+    match &page.fake {
+        Some(dir) => dir.join("flatpak-overrides").join("global"),
+        None => st::override_path(),
+    }
+}
+
+/// M25: the Flatpak switch moved. The choice is kept, then the override
+/// follows it; Flatpak reads it when an app starts.
+fn flatpak_theme_changed(page: &Rc<AppearancePage>) {
+    if page.filling.get() {
+        return;
+    }
+    let on = page.flatpak_theme.is_active();
+    // The switch also reports being put back after a failed save; nothing
+    // changed then (as the title-bar switches, buttons_changed).
+    if on == st::read_settings(&theming_path(page)).flatpak {
+        return;
+    }
+    let r = fake_fail(page).and_then(|()| {
+        st::write_settings(
+            &theming_path(page),
+            &gm_core::theming::Theming { flatpak: on },
+        )?;
+        st::apply(&override_path(page), on)
+    });
+    match r {
+        Ok(_) => {
+            calls(
+                page,
+                &format!("flatpak-theme {}", if on { "on" } else { "off" }),
             );
             say(page, "");
         }

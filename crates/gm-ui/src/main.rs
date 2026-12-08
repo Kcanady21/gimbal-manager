@@ -99,6 +99,20 @@ fn main() -> glib::ExitCode {
             }
         };
     }
+    // M25 TH5: the person's Flatpak override as the Appearance switch says
+    // (home-manager runs it after each switch, so at every boot too).
+    if args.first().is_some_and(|a| a == "--apply-theming") {
+        return match gm_system::theming::apply_theming(
+            &gm_system::theming::settings_path(),
+            &gm_system::theming::override_path(),
+        ) {
+            Ok(_) => glib::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
     // H4: once per boot, if it was started on an older system.
     if args.first().is_some_and(|a| a == "--check-boot") {
         return history_page::check_boot(&apps_source_from_env());

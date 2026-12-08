@@ -9318,6 +9318,59 @@ fn appearance_fonts_pointer_buttons_and_noctalia() {
     assert_vanilla(&ui, "appearance");
 }
 
+// M25: Flatpak apps follow Noctalia's style.
+
+#[gtk::test]
+fn appearance_flatpak_apps_follow_the_style() {
+    let (ui, dir) = ap_window("ap-flatpak");
+    let p = ui.appearance.clone();
+    let global = dir.join("flatpak-overrides").join("global");
+    let settings = dir.join("gimbal").join(gm_core::theming::FILE_NAME);
+    // No file: on (what --apply-theming writes at login is the same).
+    assert!(p.flatpak_theme.is_active());
+    assert_eq!(
+        p.flatpak_theme.subtitle().unwrap_or_default(),
+        gm_core::theming::FLATPAK_NOTE
+    );
+    // Someone else's entry in the override stays through off and on.
+    std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+    std::fs::write(
+        &global,
+        "[Context]\nfilesystems=home;xdg-config/gtk-3.0:ro;xdg-config/gtk-4.0:ro;\n",
+    )
+    .unwrap();
+    p.flatpak_theme.set_active(false);
+    spin();
+    assert_eq!(
+        std::fs::read_to_string(&global).unwrap(),
+        "[Context]\nfilesystems=home;\n"
+    );
+    assert!(!gm_system::theming::read_settings(&settings).flatpak);
+    p.flatpak_theme.set_active(true);
+    spin();
+    assert_eq!(
+        std::fs::read_to_string(&global).unwrap(),
+        "[Context]\nfilesystems=home;xdg-config/gtk-3.0:ro;xdg-config/gtk-4.0:ro;\n"
+    );
+    assert!(ap_calls(&dir).ends_with("flatpak-theme off\nflatpak-theme on\n"));
+    // A folder the person blocked themselves: left alone, and said.
+    std::fs::write(&global, "[Context]\nfilesystems=!xdg-config/gtk-4.0;\n").unwrap();
+    crate::appearance_page::refresh(&p);
+    assert!(
+        p.flatpak_theme
+            .subtitle()
+            .unwrap_or_default()
+            .contains("~/.config/gtk-4.0")
+    );
+    // A failed save: the switch goes back and the page says why.
+    std::fs::write(dir.join("appearance-fails"), "Couldn't save the setting.").unwrap();
+    p.flatpak_theme.set_active(false);
+    spin();
+    assert!(p.flatpak_theme.is_active());
+    assert_eq!(p.status.label(), "Couldn't save the setting.");
+    assert_vanilla(&ui, "appearance");
+}
+
 // M21: Settings → Sharing.
 
 const SH_KEY: &str =

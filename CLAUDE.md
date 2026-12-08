@@ -55,7 +55,8 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     export's form (manifest, choice files, pieces, sums), what's always left
                     out; restore = staging, another Linux's clashing settings, bundled apps'
                     profile moves, apps.json and drives.json merges, pending and the report,
-                    M24; sharing = sharing.json, authorized_keys
+                    M24; theming = theming.json and the person's global Flatpak override's
+                    two read-only GTK entries, M25; sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
@@ -106,7 +107,8 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     age (its library) | pieces with SHA-256, the export run; restore.rs:
                     finding exports and other drives' home folders (udisks mounts them
                     read-only), staging, the restart's swap (`gimbal-client
-                    finish-restore`), Put back (M24)
+                    finish-restore`), Put back (M24); theming.rs: theming.json and
+                    ~/.local/share/flatpak/overrides/global, `--apply-theming` (M25)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -165,7 +167,7 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     startup_page.rs (Settings → Startup apps, M19; `--startup`: the apps that
                     start at login, switches, Start later, Add an app…, Remove),
                     appearance_page.rs (Settings → Appearance, M20; `--appearance`: Noctalia's
-                    style read only, fonts, your fonts, pointer style, title-bar buttons;
+                    style read only, the Flatpak apps switch (M25), fonts, your fonts, pointer style, title-bar buttons;
                     its Windows group is windows_group.rs, M22: a live preview, sliders,
                     gap modes, see-through switches, layout pictures),
                     export_page.rs (Settings → Export & restore, M24; `--export`: Export…,
