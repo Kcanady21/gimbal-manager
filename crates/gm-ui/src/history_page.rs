@@ -635,6 +635,9 @@ pub fn show_earlier(page: &Rc<HistoryPage>) {
     }
     if state.gens.is_empty() {
         group.set_description(Some("No earlier systems are kept."));
+    } else {
+        // M27 BM8: the menu at start uses the same words.
+        group.set_description(Some("The boot menu shows these names too."));
     }
     let prefs = adw::PreferencesPage::new();
     prefs.add(&group);

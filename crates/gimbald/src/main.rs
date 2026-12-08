@@ -120,6 +120,9 @@ pub struct Config {
     /// `GIMBALD_SNAPSHOTS_TOOL`, set when home snapshots are on). None:
     /// snapshots are off.
     pub snapshots_tool: Option<String>,
+    /// The boot menu gimbald renames after writing a record (M27 BM6;
+    /// `GIMBALD_LIMINE_CONF` in tests). None: left alone.
+    pub limine_conf: Option<PathBuf>,
 }
 
 /// The idle time when `GIMBALD_IDLE_EXIT` isn't set: 10 minutes (Kyle).
@@ -195,6 +198,7 @@ impl Config {
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
             i18n: std::env::var("GIMBALD_I18N").ok().map(PathBuf::from),
             snapshots_tool: std::env::var("GIMBALD_SNAPSHOTS_TOOL").ok(),
+            limine_conf: Some(PathBuf::from(gm_core::bootmenu::CONF)),
         }
     }
 
@@ -248,6 +252,7 @@ impl Config {
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
             i18n: std::env::var("GIMBALD_I18N").ok().map(PathBuf::from),
             snapshots_tool: std::env::var("GIMBALD_SNAPSHOTS_TOOL").ok(),
+            limine_conf: std::env::var("GIMBALD_LIMINE_CONF").ok().map(PathBuf::from),
         })
     }
 }

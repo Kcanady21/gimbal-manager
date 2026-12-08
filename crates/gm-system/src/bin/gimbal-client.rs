@@ -10,6 +10,7 @@
 //! gimbal-client prepare
 //! gimbal-client back [--list | GENERATION]
 //! gimbal-client finish-restore
+//! gimbal-client boot-names
 //!
 //! `back` goes back to the previous system (H1, H9): from a text console
 //! too, for a system whose desktop doesn't start. `--list` prints the
@@ -20,6 +21,11 @@
 //! and the login screen, when a restore is waiting. It never runs while the
 //! person's own systemd is up (a later switch could start the unit): the
 //! files would change under a running session.
+//!
+//! `boot-names` (M27 BM6) puts plain names in the boot menu: gimbal-nix's
+//! Limine hook runs it as root right after every bootloader install. It
+//! changes only the earlier systems' titles, comments and heading in
+//! `/boot/limine/limine.conf`.
 //!
 //! Exit status: 0 done, 1 failed, 3 the kernel guard stopped the update.
 //! With GM_APPS_SESSION=1 it talks to a test gimbald on the session bus.
@@ -150,6 +156,9 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
     if let ["finish-restore"] = a.as_slice() {
         return Ok(finish_restore());
     }
+    if let ["boot-names"] = a.as_slice() {
+        return Ok(boot_names());
+    }
     if let ["back", "--list"] = a.as_slice() {
         list_systems(&systems()?);
         return Ok(ExitCode::SUCCESS);
@@ -194,7 +203,7 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         _ => {
             eprintln!(
-                "usage: gimbal-client update [--keep-kernel] | apply | prepare | back [--list | GENERATION] | finish-restore"
+                "usage: gimbal-client update [--keep-kernel] | apply | prepare | back [--list | GENERATION] | finish-restore | boot-names"
             );
             return Ok(ExitCode::from(2));
         }
@@ -212,6 +221,34 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::from(3))
         } else {
             Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// "Dec 8 08:25" for the boot menu (M27 BM4), in the system's time zone.
+fn menu_date(seconds: i64) -> String {
+    glib::DateTime::from_unix_local(seconds)
+        .ok()
+        .and_then(|d| d.format("%b %-d %H:%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "Date unknown".into())
+}
+
+/// `boot-names` (M27 BM6): the menu renamed from the profile and gimbald's
+/// records. Never fails the install that called it in a way that matters:
+/// the hook ignores the status, and the menu keeps nixpkgs' names.
+fn boot_names() -> ExitCode {
+    let records = std::path::Path::new(generations::STATE_DIR).join(generations::RECORDS);
+    match gm_core::bootmenu::apply(
+        std::path::Path::new(gm_core::bootmenu::CONF),
+        std::path::Path::new(generations::PROFILE),
+        &records,
+        &menu_date,
+    ) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("gimbal: the boot menu keeps its numbers: {e}");
+            ExitCode::FAILURE
         }
     }
 }

@@ -58,7 +58,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     M24; theming = theming.json and the person's global Flatpak override's
                     two read-only GTK entries, M25; firewall = firewall.json (openings on
                     every network or home networks only, the checks), presets, typed ports,
-                    Gimbal's own openings from firewall-open.json in words, M26;
+                    Gimbal's own openings from firewall-open.json in words, M26; bootmenu =
+                    limine.conf's earlier systems renamed (titles, comments, heading only)
+                    from the profile and gimbald's records, ASCII plus ·, M27;
                     sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
@@ -69,7 +71,9 @@ crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
                     (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
                     examples/gm-displays), and
-                    src/bin/gimbal-client (`gimbal update|apply`, the nightly prepare, P5e); sandbox.rs runs
+                    src/bin/gimbal-client (`gimbal update|apply`, the nightly prepare, P5e;
+                    `boot-names`, run by gimbal-nix's Limine hook after every bootloader
+                    install, M27); sandbox.rs runs
                     install commands in bubblewrap as the user, under a terminal of their own so
                     their questions are answered in the run dialog, with `| sudo bash` scripts run
                     as a fake root that records (P6d; examples/gm-sandbox);
@@ -133,7 +137,8 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     cleanup.rs (M16: RemoveSystems keeps the newest N plus the ones in use and
                     booted, rewrites the boot menu, collects garbage; CollectGarbage;
                     FreeSnapshots runs gimbal-snapshots free --yes);
-                    history.rs (H1: a record of each generation, GoBack, D2's history in a bare
+                    history.rs (H1: a record of each generation, then the boot menu's names
+                    again (M27), GoBack, D2's history in a bare
                     repo outside /etc/nixos, SetHistory/DeleteHistory); drives.rs (M3: AddDrive
                     tries the drive first, then drives.json and a rebuild; RemoveDrive);
                     tests/ run it on a private dbus-daemon with fake nix-store, nixos-rebuild,

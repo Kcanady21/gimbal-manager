@@ -110,6 +110,17 @@ impl Setup {
             std::os::unix::fs::symlink("system-1-link", dir.join("profiles/system")).unwrap();
             std::os::unix::fs::symlink(&first, dir.join("booted")).unwrap();
             extra.push(("GIMBALD_PROFILE", dir.join("profiles/system")));
+            // A boot menu as nixpkgs writes it (M27): gimbald names its
+            // entries after each record.
+            let mut menu = String::from(
+                "timeout: 5\n\n# Gimbal OS boot entries start here\n/Gimbal OS\ncomment: Generation 1, Gimbal OS (Linux 7.3.6), built on x\nprotocol: linux\n/+Gimbal OS generations\n",
+            );
+            for n in (1..=4).rev() {
+                menu.push_str(&format!("//Generation {n}\ncomment: Gimbal OS (Linux 7.3.6), built on x\nprotocol: linux\n"));
+            }
+            menu.push_str("\n# Gimbal OS boot entries end here\n");
+            std::fs::write(dir.join("limine.conf"), menu).unwrap();
+            extra.push(("GIMBALD_LIMINE_CONF", dir.join("limine.conf")));
             extra.push(("GIMBALD_BOOTED", dir.join("booted")));
             extra.push(("GIMBALD_NIX_ENV", fixture("fake-nix-env")));
         }
@@ -2332,6 +2343,27 @@ fn set_firewall_writes_the_file_rebuilds_and_undoes() {
     assert_eq!(s.rebuild_count(), 1);
     let n = s.generation();
     assert!(s.record(n).files.iter().any(|f| f == "firewall.json"));
+    // M27: the boot menu names that system with the job's words.
+    let menu = std::fs::read_to_string(s.dir.join("limine.conf")).unwrap();
+    assert!(menu.contains("/+Earlier systems\n"), "{menu}");
+    let title = menu
+        .lines()
+        .skip_while(|l| *l != "/+Earlier systems")
+        .find(|l| l.starts_with("//") && l.contains("Firewall"))
+        .unwrap_or_else(|| panic!("{menu}"));
+    assert!(title.contains(" · Firewall: KDE Connect (home"), "{title}");
+    assert!(
+        title.trim_start_matches('/').chars().count() <= 60,
+        "{title}"
+    );
+    assert!(
+        menu.contains(&format!("comment: System {n} · Linux 7.3.6")),
+        "{menu}"
+    );
+    assert!(
+        menu.contains("//Generation") || !menu.contains("Generation 4"),
+        "{menu}"
+    );
     // The same again: nothing to do.
     let o = s.with(async |c| c.set_firewall(&f.to_json(), |_| {}).await.unwrap());
     assert!(o.ok);

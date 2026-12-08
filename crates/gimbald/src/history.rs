@@ -188,6 +188,29 @@ pub async fn after_job(
     if let Err(e) = write_record(job, &c, &dir, &mut record).await {
         job.log(&format!("Couldn't record this system: {e}"));
     }
+    rename_menu(job, &c);
+}
+
+/// "Dec 8 08:25" for the boot menu (M27 BM4), in the system's time zone.
+fn menu_date(seconds: i64) -> String {
+    glib::DateTime::from_unix_local(seconds)
+        .ok()
+        .and_then(|d| d.format("%b %-d %H:%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "Date unknown".into())
+}
+
+/// The boot menu was installed before this record existed (M27 BM6): its
+/// names again, now with this system's words. Never fails the job.
+fn rename_menu(job: &mut Job, c: &Config) {
+    let (Some(conf), Some(profile)) = (&c.limine_conf, &c.profile) else {
+        return;
+    };
+    match gm_core::bootmenu::apply(conf, profile, &records_dir(c), &menu_date) {
+        Ok(true) => job.log("The boot menu shows this system's name."),
+        Ok(false) => {}
+        Err(e) => job.log(&format!("The boot menu keeps its numbers: {e}")),
+    }
 }
 
 fn now_or(link_time: i64) -> i64 {

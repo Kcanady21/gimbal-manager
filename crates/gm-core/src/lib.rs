@@ -13,6 +13,7 @@ pub mod apps;
 pub mod assistant;
 pub mod background;
 pub mod bluetooth;
+pub mod bootmenu;
 pub mod catalog;
 pub mod choices;
 pub mod command;
