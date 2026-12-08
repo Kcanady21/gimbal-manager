@@ -36,6 +36,7 @@ local commit too. At release, relock only the gimbal-manager input.
     Style, with the subtitle "GTK apps from Flathub follow Noctalia's
     colors. Apps already open change when they start again.";
   - `--apply-theming`, which opens no window.
+- **M23's portal fix** (see "Found on the way").
 - **gimbal-nix `laptop-apps.nix`:**
   - **`gimbal-flathub`** no longer stops early when Flathub is already set
     up. After setting up the remote (or finding it), it installs
@@ -59,7 +60,7 @@ local commit too. At release, relock only the gimbal-manager input.
 
 ## Checks
 
-`scripts/check.sh` passes (`m25-logs/check.log`): fmt, clippy, 307 gm-core
+`scripts/check.sh` passes (`m25-logs/check.log`; again with the portal fix, `check-portal-fix.log`): fmt, clippy, 307 gm-core
 tests (7 new), 48 gm-system tests (1 new), 161 UI tests (1 new:
 `appearance_flatpak_apps_follow_the_style`), the release build and cargo
 deny.
@@ -109,14 +110,30 @@ deny.
 
 ## Found on the way
 
-- **M23 Background portal: wrong question for gedit.** gedit's Wayland app
-  id is `gedit`, but its Flatpak id is `org.gnome.gedit`. The portal
-  matches windows by Flatpak id, so it decided gedit had no window and
-  showed "gedit is running in the background" while the window was open
-  (`m25-logs/m23-gedit-appid.json`, `screens/m25-b.png`). M23's notes
-  listed this as unseen. A fix could match on the window's process: Mango
-  gives a pid, and the Flatpak instance shows in the process's cgroup
-  (`app-flatpak-<id>-….scope`) or `/.flatpak-info`.
+- **M23 Background portal: wrong question for gedit. Fixed in 0.34.0**
+  (Kyle: "Fix portal bug first"). gedit's Wayland app id is `gedit`; its
+  Flatpak id is `org.gnome.gedit`. The portal matched windows by app id
+  only, so it decided gedit had no window and showed "gedit is running in
+  the background" while the window was open (`m23-gedit-appid.json`,
+  `screens/m25-b.png`). M23's notes had listed this as unseen.
+  - **The fix:**
+    - gm-core `background.rs`: `app_states_with` counts a window under its
+      Wayland app id **and** under the Flatpak id of its process.
+      `flatpak_id_from_cgroup` reads the id from the process's scope,
+      `app-flatpak-<id>-<n>.scope`; `flatpak_id_from_info` reads it from
+      the sandbox's `/.flatpak-info` (`[Application] name=`).
+    - gimbal-portal looks each window's pid up in `/proc`. Tests use
+      `GIMBAL_PORTAL_PROC` in place of `/proc`.
+  - **Tests:** gm-core (both ids, ids with dashes, non-Flatpak scopes); the
+    portal's own test now includes a gedit window whose pid is in
+    `org.gnome.gedit`'s scope.
+  - **VM** (`vm-4-portal-fix.log`, `screens/m25-fix-gedit.png`;
+    gimbal-manager `gr1lcf9d…-0.34.0`):
+    - gedit's process was in
+      `app-flatpak-org.gnome.gedit-3395643086.scope`;
+    - `GetAppState` gave `{'org.gnome.gedit': 2, 'gedit': 2}`;
+    - no question in 60 s with the window open. Before the fix, the
+      question came within seconds.
 - **The VM:**
   - QEMU died twice today on the guest restarting its graphics (`systemctl
     restart greetd` and a reboot), with an EGL `epoxy_get_proc_address`
@@ -129,7 +146,7 @@ deny.
 
 1. Tag v0.34.0 and push.
 2. Set gimbal-nix `flake.nix` line 58 to v0.34.0 and relock gimbal-manager.
-3. Deploy, then check the store path against `hg3jwrzc…`.
+3. Deploy, then check the store path against `gr1lcf9d…` (the build with the portal fix; the M25 checks ran on `hg3jwrzc…`, which differed only in the portal fix).
 4. Push main and stable.
 5. Publish the cache.
 6. Power off the VM.

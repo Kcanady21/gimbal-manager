@@ -5,7 +5,8 @@
 //!
 //! - **`GetAppState`:** which apps have windows, from Mango's client list
 //!   (`mmsg get all-clients`): running (1), the focused one active (2);
-//!   apps not listed are in the background.
+//!   apps not listed are in the background. A Flatpak app's window counts
+//!   under its Flatpak id too, found from the window's process.
 //! - **`RunningApplicationsChanged`:** when that list changes (checked
 //!   every few seconds while running).
 //! - **`NotifyBackground`:** a notification "X is running in the
@@ -17,8 +18,8 @@
 //! start at login (it writes the autostart file); Gimbal Manager's Startup
 //! apps and Privacy pages show and change the results.
 //!
-//! For tests: `GIMBAL_PORTAL_MMSG` (the `mmsg` to run), `GIMBAL_PORTAL_POLL_MS`
-//! and `GIMBAL_PORTAL_IDLE_S`.
+//! For tests: `GIMBAL_PORTAL_MMSG` (the `mmsg` to run), `GIMBAL_PORTAL_PROC`
+//! (in place of `/proc`), `GIMBAL_PORTAL_POLL_MS` and `GIMBAL_PORTAL_IDLE_S`.
 
 #![forbid(unsafe_code)]
 
@@ -125,7 +126,23 @@ fn app_states() -> Vec<(String, u32)> {
     else {
         return Vec::new();
     };
-    bg::app_states(&String::from_utf8_lossy(&out.stdout))
+    bg::app_states_with(&String::from_utf8_lossy(&out.stdout), flatpak_id)
+}
+
+/// The Flatpak app a window's process belongs to: its systemd scope, or the
+/// sandbox's `/.flatpak-info` (the portal asks by Flatpak id, which a
+/// window's own app id may not match).
+fn flatpak_id(pid: u32) -> Option<String> {
+    let proc = std::env::var("GIMBAL_PORTAL_PROC").unwrap_or_else(|_| "/proc".into());
+    let dir = std::path::Path::new(&proc).join(pid.to_string());
+    std::fs::read_to_string(dir.join("cgroup"))
+        .ok()
+        .and_then(|t| bg::flatpak_id_from_cgroup(&t))
+        .or_else(|| {
+            std::fs::read_to_string(dir.join("root").join(".flatpak-info"))
+                .ok()
+                .and_then(|t| bg::flatpak_id_from_info(&t))
+        })
 }
 
 fn states_variant(states: &[(String, u32)]) -> glib::Variant {

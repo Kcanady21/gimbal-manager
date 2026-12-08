@@ -140,3 +140,13 @@ login).
 3. **Watch for the question while the window is still open.** That would
    mean the app's window id differs from its Flatpak id (the one thing the
    VM couldn't check). Moonlight is a good first try.
+
+## Later fix (0.34.0, Dec 8)
+
+Seen in M25's VM checks: a Flatpak whose window app id differs from its
+Flatpak id (gedit: `gedit` vs `org.gnome.gedit`) was asked about while its
+window was open. `GetAppState` now also lists each window under the Flatpak
+id of its process (from the process's `app-flatpak-<id>-<n>.scope`, or the
+sandbox's `/.flatpak-info`). See `M25-flatpak-theming.md`, "Found on the
+way".
+

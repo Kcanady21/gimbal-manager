@@ -134,6 +134,15 @@ impl Setup {
     fn new(name: &str, clients: &str) -> Setup {
         let dir = scratch(name);
         std::fs::write(dir.join("clients.json"), clients).unwrap();
+        // A stand-in /proc: gedit's window (pid 4601) is in its Flatpak's
+        // scope, as Flatpak runs it.
+        let proc = dir.join("proc").join("4601");
+        std::fs::create_dir_all(&proc).unwrap();
+        std::fs::write(
+            proc.join("cgroup"),
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.gnome.gedit-4588.scope\n",
+        )
+        .unwrap();
         let (bus, address) = start_bus();
         let bus = Guard(bus);
         let conn = connect(&address);
@@ -235,6 +244,7 @@ impl Setup {
             .env("DBUS_SESSION_BUS_ADDRESS", &address)
             .env("GIMBAL_PORTAL_MMSG", fixture("fake-mmsg"))
             .env("GIMBAL_PORTAL_TEST_CLIENTS", dir.join("clients.json"))
+            .env("GIMBAL_PORTAL_PROC", dir.join("proc"))
             .env("GIMBAL_PORTAL_POLL_MS", "100")
             .env("GIMBAL_PORTAL_IDLE_S", "600")
             .env("XDG_RUNTIME_DIR", &dir)
@@ -338,7 +348,8 @@ impl Setup {
 
 const CLIENTS: &str = r#"{"clients":[
   {"id":4,"title":"Gimbal Manager","appid":"io.github.kcanady21.GimbalManager","is_focused":true},
-  {"id":5,"title":"Moonlight","appid":"com.moonlight_stream.Moonlight","is_focused":false,"is_minimized":true}
+  {"id":5,"title":"Moonlight","appid":"com.moonlight_stream.Moonlight","is_focused":false,"is_minimized":true},
+  {"id":7,"title":"Untitled Document 1 - gedit","appid":"gedit","pid":4601,"is_focused":false}
 ]}"#;
 
 #[test]
@@ -348,10 +359,14 @@ fn app_states_come_from_mango_and_changes_are_signalled() {
         s.app_states().unwrap(),
         vec![
             ("com.moonlight_stream.Moonlight".to_string(), 1),
+            ("gedit".to_string(), 1),
             ("io.github.kcanady21.GimbalManager".to_string(), 2),
+            // gedit's window says "gedit"; its process is org.gnome.gedit's
+            // (M25's finding): it counts under the Flatpak id too.
+            ("org.gnome.gedit".to_string(), 1),
         ]
     );
-    // Moonlight's window closes: the portal hears that the list changed.
+    // Moonlight's and gedit's windows close: the portal hears that the list changed.
     let before = s.seen().running_changed;
     std::fs::write(
         s.dir.join("clients.json"),
