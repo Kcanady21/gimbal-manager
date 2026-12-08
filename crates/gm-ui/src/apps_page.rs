@@ -1894,6 +1894,12 @@ pub enum Job {
     SetSharing(gm_core::sharing::SharingFile),
     /// Settings → Sharing (M21 SR5): your sharing password (never shown).
     SetSharingPassword(gm_core::users::Secret),
+    /// Settings → Export & restore (M24 ER8): an export's choice files
+    /// (name, file) and imported apps' files, through gimbald.
+    RestoreChoices {
+        choices: Vec<(String, PathBuf)>,
+        apps: Vec<PathBuf>,
+    },
     /// Settings → Users (M11 UA2): people, your name, automatic login;
     /// passwords as `username:password` lines (never shown).
     SetUsers {
@@ -1956,6 +1962,7 @@ impl Job {
             Job::SetPower(_) => "Changing what the lid and the power button do".into(),
             Job::SetComputer(_) => "Changing the time and language settings".into(),
             Job::SetSharing(_) => "Changing what this computer shares".into(),
+            Job::RestoreChoices { .. } => "Bringing your settings and apps over".into(),
             Job::SetSharingPassword(_) => "Setting your sharing password".into(),
             Job::SetUsers { .. } => "Changing the people on this computer".into(),
         }
@@ -1995,6 +2002,9 @@ impl Job {
             }
             Job::SetSharingPassword(_) => {
                 "Gimbal saves your sharing password. An administrator's password is asked first."
+            }
+            Job::RestoreChoices { .. } => {
+                "Gimbal adds your imported apps and settings, then rebuilds the system once. An administrator's password is asked first."
             }
             Job::SetComputer(_) => {
                 "Gimbal rebuilds the system with the change. A new language or formats restart some of the computer's services, so the network may drop for a moment. An administrator's password is asked first."
@@ -2071,6 +2081,7 @@ impl Job {
             | Job::SetPower(_)
             | Job::SetComputer(_)
             | Job::SetSharing(_)
+            | Job::RestoreChoices { .. }
             | Job::SetSharingPassword(_)
             | Job::SetUsers { .. } => None,
         }
@@ -2240,6 +2251,7 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         | Job::SetPower(_)
         | Job::SetComputer(_)
         | Job::SetSharing(_)
+        | Job::RestoreChoices { .. }
         | Job::SetSharingPassword(_)
         | Job::SetUsers { .. } = &job
         {
@@ -2429,6 +2441,22 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::SetComputer(f) => client.set_computer(&f.to_json(), on).await,
         Job::SetSharing(f) => client.set_sharing(&f.to_json(), on).await,
         Job::SetSharingPassword(pw) => client.set_sharing_password(&pw.0, on).await,
+        Job::RestoreChoices { choices, apps } => {
+            let mut c = Vec::new();
+            for (name, path) in choices {
+                let f =
+                    std::fs::File::open(path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+                c.push((name.clone(), f));
+            }
+            let mut a = Vec::new();
+            for path in apps {
+                a.push(
+                    std::fs::File::open(path)
+                        .map_err(|e| format!("Couldn't read {}: {e}", path.display()))?,
+                );
+            }
+            client.restore_choices(&c, &a, on).await
+        }
         Job::SetUsers {
             file,
             passwords,
@@ -2838,6 +2866,37 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
             }
             ok(&format!("Sharing: {w}."))
         }
+        // As gimbald: the choice files written (apps.json merged), each call
+        // recorded in restore-calls.
+        Job::RestoreChoices { choices, apps } => {
+            if let Ok(text) = std::fs::read_to_string(dir.join("restore-job-fails")) {
+                return Some(Outcome {
+                    ok: false,
+                    message: text.trim().to_string(),
+                });
+            }
+            let mut words = Vec::new();
+            for (name, path) in choices {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                let _ = std::fs::write(dir.join(format!("restored-{name}")), text);
+                let _ = append_line(&dir.join("restore-calls"), name);
+                let mut w = gm_core::restore::choice_words(name).to_string();
+                if let Some(first) = w.get_mut(0..1) {
+                    first.make_ascii_lowercase();
+                }
+                words.push(w);
+            }
+            for a in apps {
+                let _ = append_line(
+                    &dir.join("restore-calls"),
+                    &format!(
+                        "app {}",
+                        a.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                );
+            }
+            ok(&format!("Brought over: {}.", words.join(", ")))
+        }
         // As gimbald: only with shared folders on; the stand-in notes that a
         // password was set, never the password.
         Job::SetSharingPassword(pw) => {
@@ -3199,6 +3258,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         | Job::SetPower(_)
         | Job::SetComputer(_)
         | Job::SetSharing(_)
+        | Job::RestoreChoices { .. }
         | Job::SetSharingPassword(_)
         | Job::SetUsers { .. } => {
             unreachable!("handled above")

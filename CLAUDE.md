@@ -51,7 +51,11 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     with their modes, see-through, the default layout and Mango's layouts
                     in words) in the same file, M22; background = Mango's clients as the
                     Background portal's app states, the "running in the background"
-                    question and its answers, portal-written autostart files, M23; sharing = sharing.json, authorized_keys
+                    question and its answers, portal-written autostart files, M23; export = an
+                    export's form (manifest, choice files, pieces, sums), what's always left
+                    out; restore = staging, another Linux's clashing settings, bundled apps'
+                    profile moves, apps.json and drives.json merges, pending and the report,
+                    M24; sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
@@ -98,7 +102,11 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     style read with `noctalia msg` (M20); sharing.rs: what's running, the
                     addresses, authorized_keys written private, net usershare, Sunshine's
                     credentials (keyring, its own salted hash) and API through curl's
-                    standard input (M21)
+                    standard input (M21); export.rs: the home folder's walk, tar | zstd |
+                    age (its library) | pieces with SHA-256, the export run; restore.rs:
+                    finding exports and other drives' home folders (udisks mounts them
+                    read-only), staging, the restart's swap (`gimbal-client
+                    finish-restore`), Put back (M24)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -110,6 +118,8 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     to chpasswd, chage, deleting a removed person's home);
                     computer.rs (M12: SetComputer checks computer.json and its locales against
                     glibc's, a rebuild);
+                    restore.rs (M24: RestoreChoices takes an export's choice files and
+                    imported apps' files as fds, checks and merges them, one rebuild);
                     sharing.rs (M21: SetSharing writes sharing.json and rebuilds;
                     SetSharingPassword sets the caller's Samba password with smbpasswd,
                     the password on an fd);
@@ -158,6 +168,8 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     style read only, fonts, your fonts, pointer style, title-bar buttons;
                     its Windows group is windows_group.rs, M22: a live preview, sliders,
                     gap modes, see-through switches, layout pictures),
+                    export_page.rs (Settings → Export & restore, M24; `--export`: Export…,
+                    Restore…, a restore waiting for the restart, the report and Put back),
                     sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,
                     remote login and your keys, shared folders, remote desktop and pairing),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
@@ -171,7 +183,8 @@ crates/gimbal-portal  the Background portal's backend (M23): a session-bus servi
 crates/gimbal-accents  hold a key for accents (M7): a Wayland input method (input-method-v2,
                     virtual-keyboard-v1, xkbcommon), the popup drawn with cairo and Pango; a
                     user service from gimbal-nix; no GTK
-nix/                gimbald's NixOS module and its NixOS VM test (checks.gimbald)
+nix/                gimbald's NixOS module (with gimbal-restore-<user>, M24) and its NixOS VM
+                    test (checks.gimbald)
 packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions;
                     portal/: gimbal-portal's portal file and D-Bus service (M23)
 scripts/            check.sh, headless.sh

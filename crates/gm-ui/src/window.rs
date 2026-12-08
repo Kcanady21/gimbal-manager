@@ -18,6 +18,7 @@ use crate::bluetooth_page::{self, BluetoothPage};
 use crate::defaults_page::{self, DefaultsPage};
 use crate::displays_page::{self, DisplaysPage};
 use crate::drives_page::{self, DrivesPage};
+use crate::export_page::{self, ExportPage};
 use crate::history_page::{self, HistoryPage};
 use crate::keyboard_page::{self, KeyboardPage};
 use crate::network_page::{self, NetworkPage};
@@ -88,6 +89,8 @@ pub struct Ui {
     pub privacy_row: gtk::ListBoxRow,
     pub startup: Rc<StartupPage>,
     pub startup_row: gtk::ListBoxRow,
+    pub export: Rc<ExportPage>,
+    pub export_row: gtk::ListBoxRow,
     pub appearance: Rc<AppearancePage>,
     pub appearance_row: gtk::ListBoxRow,
     pub sharing: Rc<SharingPage>,
@@ -141,6 +144,12 @@ pub fn show_sharing(ui: &Ui) {
 pub fn show_appearance(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");
     ui.pages.select_row(Some(&ui.appearance_row));
+}
+
+/// Settings → Export & restore (`gimbal-manager --export`, M24).
+pub fn show_export(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.export_row));
 }
 
 /// Settings → Startup apps (`gimbal-manager --startup`, M19).
@@ -273,6 +282,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let accessibility = accessibility_page::build(apps.clone());
     let privacy = privacy_page::build(apps.clone());
     let startup = startup_page::build(apps.clone());
+    let export = export_page::build(apps.clone());
     let appearance = appearance_page::build(apps.clone());
     let sharing = sharing_page::build(apps.clone());
     // The Apps tab's stand-in brings a stand-in for the sound system too.
@@ -347,6 +357,9 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     // M16: what fills the system drive, and freeing space.
     let storage_row = sidebar_row("drive-harddisk-system-symbolic", "Storage");
     pages.append(&storage_row);
+    // M24: your files and settings to another drive, and back.
+    let export_row = sidebar_row("document-send-symbolic", "Export & restore");
+    pages.append(&export_row);
     // H1: going back and the history, away from the Library (Kyle).
     let history_row = sidebar_row("document-open-recent-symbolic", "History");
     pages.append(&history_row);
@@ -438,6 +451,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("appearance")
         .child(&appearance.root)
         .build();
+    let export_content = adw::NavigationPage::builder()
+        .title("Export & restore")
+        .tag("export")
+        .child(&export.root)
+        .build();
     let startup_content = adw::NavigationPage::builder()
         .title("Startup apps")
         .tag("startup")
@@ -504,6 +522,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let ax_row = accessibility_row.clone();
         let pv_row = privacy_row.clone();
         let su_row = startup_row.clone();
+        let ex_row = export_row.clone();
         let ap_row = appearance_row.clone();
         let sh_row = sharing_row.clone();
         pages.connect_row_selected(move |_, row| {
@@ -541,6 +560,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
                 &privacy_content
             } else if row == Some(&su_row) {
                 &startup_content
+            } else if row == Some(&ex_row) {
+                &export_content
             } else if row == Some(&ap_row) {
                 &appearance_content
             } else if row == Some(&sh_row) {
@@ -678,6 +699,8 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         privacy_row,
         startup,
         startup_row,
+        export,
+        export_row,
         appearance,
         appearance_row,
         sharing,

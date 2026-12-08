@@ -12,6 +12,7 @@ mod bluetooth_page;
 mod defaults_page;
 mod displays_page;
 mod drives_page;
+mod export_page;
 mod flatpak_ui;
 mod history_page;
 mod keyboard_page;
@@ -134,6 +135,9 @@ fn main() -> glib::ExitCode {
     let default_apps = args.iter().any(|a| a == "--default-apps");
     // `--startup`: Settings → Startup apps (M19).
     let startup = args.iter().any(|a| a == "--startup");
+    // `--export`: Settings → Export & restore (M24; the report after a
+    // restore's restart opens it).
+    let export = args.iter().any(|a| a == "--export");
     // `--appearance`: Settings → Appearance (M20).
     let appearance = args.iter().any(|a| a == "--appearance");
     // `--sharing`: Settings → Sharing (M21).
@@ -213,6 +217,9 @@ fn main() -> glib::ExitCode {
         }
         if startup {
             window::show_startup(&ui);
+        }
+        if export {
+            window::show_export(&ui);
         }
         if appearance {
             window::show_appearance(&ui);
@@ -332,6 +339,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_startup);
+    let show_export = gio::SimpleAction::new("export", None);
+    let weak = app.downgrade();
+    show_export.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_export(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_export);
     let show_appearance = gio::SimpleAction::new("appearance", None);
     let weak = app.downgrade();
     show_appearance.connect_activate(move |_, _| {
@@ -526,6 +543,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("startup", None);
         return glib::ExitCode::SUCCESS;
     }
+    if export && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("export", None);
+        return glib::ExitCode::SUCCESS;
+    }
     if appearance && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
         app.activate_action("appearance", None);
         return glib::ExitCode::SUCCESS;
@@ -570,6 +591,7 @@ fn main() -> glib::ExitCode {
                 && a != "--accessibility"
                 && a != "--privacy"
                 && a != "--startup"
+                && a != "--export"
                 && a != "--appearance"
                 && a != "--sharing"
         })

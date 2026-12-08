@@ -63,7 +63,7 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = lib.mkIf cfg.enable (lib.mkMerge [ {
     security.polkit.enable = true;
     environment.systemPackages = [ cfg.package ];
     services.dbus.packages = [ cfg.package ];
@@ -132,5 +132,36 @@ in
       # locale sources (in glibc itself, already on every system).
       environment.GIMBALD_I18N = "${pkgs.glibc}/share/i18n";
     };
-  };
+  }
+  {
+    # Export & restore (gimbal-manager-prompts/M24-export-restore.md, ER9):
+    # a restore staged by Gimbal Manager is put in place at the next start,
+    # as the person (no root), before Home Manager puts its links back,
+    # before logind starts lingering user managers, and before the login
+    # screen. Only when one is waiting; gimbal-client also refuses to run
+    # while the person's own systemd is up, so a switch never moves files
+    # under a running session.
+    systemd.services = lib.mapAttrs' (name: u:
+      lib.nameValuePair "gimbal-restore-${name}" {
+        description = "Put a restored home folder in place for ${name}";
+        wantedBy = [ "multi-user.target" ];
+        before = [
+          "home-manager-${name}.service"
+          "systemd-logind.service"
+          "systemd-user-sessions.service"
+          "display-manager.service"
+        ];
+        unitConfig = {
+          ConditionPathExists = "${u.home}/.local/share/gimbal-restore/pending";
+          RequiresMountsFor = u.home;
+        };
+        restartIfChanged = false;
+        serviceConfig = {
+          Type = "oneshot";
+          User = name;
+          ExecStart = "${cfg.package}/bin/gimbal-client finish-restore";
+        };
+      })
+      (lib.filterAttrs (_: u: u.isNormalUser && u.createHome) config.users.users);
+  } ]);
 }

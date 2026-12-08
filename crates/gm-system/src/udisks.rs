@@ -244,3 +244,21 @@ pub async fn unlock(object: &str, password: &str) -> Result<(), String> {
         }
     })
 }
+
+/// Mounts a filesystem for reading only (M24 ER3: another drive's home
+/// folder is looked at, never changed). Returns where it's mounted.
+pub async fn mount_read_only(object: &str) -> Result<String, String> {
+    let opts = glib::VariantDict::new(None);
+    opts.insert_value("options", &"ro".to_variant());
+    let reply = call(
+        object,
+        FILESYSTEM,
+        "Mount",
+        glib::Variant::tuple_from_iter([opts.end()]),
+    )
+    .await?;
+    Ok(reply
+        .try_child_value(0)
+        .and_then(|v| v.str().map(str::to_string))
+        .unwrap_or_default())
+}

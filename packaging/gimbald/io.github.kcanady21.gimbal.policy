@@ -107,6 +107,16 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="io.github.kcanady21.gimbal.restore">
+    <description>Bring settings and apps over from an export</description>
+    <message>Authentication is required to bring your settings and imported apps over from another computer.</message>
+    <icon_name>document-revert</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
   <action id="io.github.kcanady21.gimbal.users">
     <description>Change the people on this computer</description>
     <message>Authentication is required to add, change or remove people on this computer, or to change who logs in automatically.</message>

@@ -2591,3 +2591,140 @@ fn freeing_snapshots_runs_the_tool_and_says_what_it_said() {
         2
     );
 }
+
+// M24: export & restore.
+
+fn sha256_of(path: &Path) -> String {
+    let out = Command::new("sha256sum").arg(path).output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+/// An export's choices folder: keyboard, sharing, drives (one connected,
+/// one not), and apps.json with the given `.deb` (sent) and one whose file
+/// isn't sent.
+fn export_choices(s: &Setup, deb: &Path, id: &str) -> Vec<(String, std::fs::File)> {
+    let dir = s.dir.join("export-choices");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(s.dir.join("by-uuid")).unwrap();
+    std::fs::write(s.dir.join("by-uuid/aaaa-1111"), "").unwrap();
+    let file = deb.file_name().unwrap().to_string_lossy().to_string();
+    let files = [
+        (
+            "keyboard.json",
+            "{\"version\":1,\"layout\":\"us\",\"variant\":\"workman\"}\n".to_string(),
+        ),
+        ("sharing.json", "{\"ssh\":true}\n".to_string()),
+        (
+            "drives.json",
+            "{\"version\":1,\"drives\":[{\"uuid\":\"aaaa-1111\",\"fsType\":\"ext4\",\"mountPoint\":\"/mnt/games\",\"label\":\"Games\",\"uid\":1000,\"gid\":100},{\"uuid\":\"bbbb-2222\",\"fsType\":\"ext4\",\"mountPoint\":\"/mnt/old\",\"label\":\"Old\",\"uid\":1000,\"gid\":100}]}\n".to_string(),
+        ),
+        (
+            "apps.json",
+            format!(
+                "{{\"version\":1,\"debs\":[{{\"id\":\"{id}\",\"version\":\"1\",\"maintainer\":\"\",\"summary\":\"\",\"file\":\"{file}\",\"sha256\":\"{}\",\"size\":1,\"depends\":[]}},{{\"id\":\"left-behind\",\"version\":\"1\",\"maintainer\":\"\",\"summary\":\"\",\"file\":\"left_1_amd64.deb\",\"sha256\":\"{}\",\"size\":1,\"depends\":[]}}],\"recipes\":[{{\"id\":\"tailscale\",\"name\":\"Tailscale\",\"users\":[\"someone-else\"]}}]}}\n",
+                sha256_of(deb),
+                "0".repeat(64)
+            ),
+        ),
+    ];
+    files
+        .iter()
+        .map(|(name, text)| {
+            std::fs::write(dir.join(name), text).unwrap();
+            (
+                name.to_string(),
+                std::fs::File::open(dir.join(name)).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn restore_choices_merges_checks_and_rebuilds_once() {
+    let s = Setup::with_profile("restore");
+    let mine = s.deb("hello-app", "1.2-3", "amd64");
+    // This system already has an app of its own.
+    s.with(async |c| assert!(c.install_deb(&mine, "", |_| {}).await.unwrap().ok));
+    let before = s.rebuild_count();
+    let theirs = s.deb("brave-origin", "1.100", "amd64");
+    let choices = export_choices(&s, &theirs, "brave-origin");
+    let apps = vec![std::fs::File::open(&theirs).unwrap()];
+    let o = s.with(async |c| c.restore_choices(&choices, &apps, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.starts_with("Brought over: your apps, the keyboard layout, sharing settings, drives mounted at start."),
+        "{}",
+        o.message
+    );
+    assert!(o.message.contains("Old isn't connected"), "{}", o.message);
+    assert!(
+        o.message.contains("1 imported app couldn't come over"),
+        "{}",
+        o.message
+    );
+    assert_eq!(s.rebuild_count(), before + 1, "one rebuild");
+    let a = s.apps();
+    assert!(a.deb("hello-app").is_some(), "this system's app stays");
+    assert!(a.deb("brave-origin").is_some());
+    assert!(a.deb("left-behind").is_none());
+    let me = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_eq!(a.recipe("tailscale").unwrap().users, vec![me]);
+    assert!(
+        s.root("brave-origin")
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("-brave-origin_1.100_amd64.deb")
+    );
+    let drives =
+        gm_core::drives::DrivesFile::parse(s.config_file("drives.json").as_deref()).unwrap();
+    assert_eq!(drives.drives.len(), 1);
+    assert_eq!(drives.drives[0].label, "Games");
+    assert!(s.config_file("keyboard.json").unwrap().contains("workman"));
+    assert!(
+        s.config_file("sharing.json")
+            .unwrap()
+            .contains("\"ssh\": true")
+    );
+    let n = s.generation();
+    assert!(s.record(n).files.iter().any(|f| f == "keyboard.json"));
+}
+
+#[test]
+fn a_failed_restore_puts_everything_back() {
+    let s = Setup::new("restore-fails");
+    let broken = s.deb("broken", "1", "amd64");
+    let choices = export_choices(&s, &broken, "broken");
+    let apps = vec![std::fs::File::open(&broken).unwrap()];
+    let o = s.with(async |c| c.restore_choices(&choices, &apps, |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert!(
+        o.message
+            .starts_with("Couldn't bring your settings over. Nothing was changed."),
+        "{}",
+        o.message
+    );
+    for f in ["apps.json", "keyboard.json", "sharing.json", "drives.json"] {
+        assert!(s.config_file(f).is_none(), "{f} is gone again");
+    }
+    assert!(s.root("broken").is_none(), "no GC root left behind");
+    // A file name Gimbal doesn't know is refused before anything.
+    let bad = s.dir.join("evil.nix");
+    std::fs::write(&bad, "{}").unwrap();
+    let choices = vec![(
+        "configuration.nix".to_string(),
+        std::fs::File::open(&bad).unwrap(),
+    )];
+    let o = s.with(async |c| c.restore_choices(&choices, &[], |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert_eq!(
+        o.message,
+        "“configuration.nix” isn't one of Gimbal's settings files."
+    );
+}

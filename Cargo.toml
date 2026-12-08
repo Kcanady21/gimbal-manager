@@ -4,7 +4,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.32.0"
+version = "0.33.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -42,7 +42,8 @@ libpulse-glib-binding = "=2.29.0"
 # virtual-keyboard-v1 (wayland-protocols-misc, MIT), xkbcommon (MIT; links
 # libxkbcommon) for keys, cairo and pangocairo (MIT; the gtk-rs releases
 # above, already in the tree) for the popup, rustix (Apache-2.0 OR MIT) for
-# memfd and poll. (fontdue was tried first: it brings a Zlib-only crate and
+# memfd and poll (and, in gm-system, handing the export's password to age on
+# an inherited pipe, M24). (fontdue was tried first: it brings a Zlib-only crate and
 # the unmaintained ttf-parser, which cargo deny refuses.)
 wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }
 wayland-protocols = { version = "=0.32.13", features = ["client", "unstable"] }

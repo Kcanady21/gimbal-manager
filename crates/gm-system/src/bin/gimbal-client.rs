@@ -9,10 +9,17 @@
 //! gimbal-client apply
 //! gimbal-client prepare
 //! gimbal-client back [--list | GENERATION]
+//! gimbal-client finish-restore
 //!
 //! `back` goes back to the previous system (H1, H9): from a text console
 //! too, for a system whose desktop doesn't start. `--list` prints the
 //! systems still kept, as Settings → History shows them.
+//!
+//! `finish-restore` (M24 ER9) puts a staged restore in place: gimbald's
+//! NixOS module runs it as each person at start, before Home Manager, logind
+//! and the login screen, when a restore is waiting. It never runs while the
+//! person's own systemd is up (a later switch could start the unit): the
+//! files would change under a running session.
 //!
 //! Exit status: 0 done, 1 failed, 3 the kernel guard stopped the update.
 //! With GM_APPS_SESSION=1 it talks to a test gimbald on the session bus.
@@ -97,8 +104,52 @@ fn list_systems(s: &Systems) {
     }
 }
 
+/// The caller's uid, from `/proc/self/status`.
+fn my_uid() -> Option<u32> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn finish_restore() -> ExitCode {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        eprintln!("gimbal: no home folder");
+        return ExitCode::FAILURE;
+    };
+    if let Some(uid) = my_uid()
+        && std::path::Path::new(&format!("/run/user/{uid}/systemd")).exists()
+    {
+        println!("A session is running; the restore waits for the next restart.");
+        return ExitCode::SUCCESS;
+    }
+    match gm_system::restore::finish_restore(&home) {
+        Ok(Some(r)) => {
+            println!(
+                "Restored {} items ({} replaced items kept in {}/replaced).",
+                r.restored.len(),
+                r.replaced.len(),
+                gm_core::restore::DIR
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(None) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("gimbal: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 async fn run(args: &[String]) -> Result<ExitCode, String> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["finish-restore"] = a.as_slice() {
+        return Ok(finish_restore());
+    }
     if let ["back", "--list"] = a.as_slice() {
         list_systems(&systems()?);
         return Ok(ExitCode::SUCCESS);
@@ -143,7 +194,7 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         _ => {
             eprintln!(
-                "usage: gimbal-client update [--keep-kernel] | apply | prepare | back [--list | GENERATION]"
+                "usage: gimbal-client update [--keep-kernel] | apply | prepare | back [--list | GENERATION] | finish-restore"
             );
             return Ok(ExitCode::from(2));
         }

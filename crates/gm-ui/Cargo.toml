@@ -16,6 +16,7 @@ path = "src/main.rs"
 gm-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+async-channel.workspace = true
 gm-network.workspace = true
 gm-system.workspace = true
 gtk.workspace = true

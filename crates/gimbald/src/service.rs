@@ -58,6 +58,9 @@
 //!   remote desktop, through `sharing.json` (sharing.rs);
 //! - `SetSharingPassword(h password) -> u job` (M21): the caller's Samba
 //!   password, on the file descriptor, with `smbpasswd`;
+//! - `RestoreChoices(a{sh} choices, ah apps) -> u job` (M24): an export's
+//!   choice files and imported apps' files, as file descriptors, checked,
+//!   merged and rebuilt once (restore.rs);
 //! - after every job that switched, a record of the generation in use, and
 //!   with history on, a commit (H1, H6);
 //! - signals `Progress(u job, d fraction, s stage)`, `Log(u job, s line)`,
@@ -200,6 +203,11 @@ const XML: &str = r#"
     <method name="SetComputer">
       <arg type="s" name="json" direction="in"/>
       <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="RestoreChoices">
+      <arg name="choices" type="a{sh}" direction="in"/>
+      <arg name="apps" type="ah" direction="in"/>
+      <arg name="job" type="u" direction="out"/>
     </method>
     <method name="SetSharing">
       <arg type="s" name="json" direction="in"/>
@@ -383,6 +391,10 @@ pub(crate) struct Job {
 }
 
 impl Job {
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
     pub(crate) fn config(&self) -> &Config {
         &self.d.config
     }
@@ -570,6 +582,7 @@ impl Daemon {
             "SetUsers" => polkit::USERS,
             "SetComputer" => polkit::COMPUTER,
             "SetSharing" | "SetSharingPassword" => polkit::SHARING,
+            "RestoreChoices" => polkit::RESTORE,
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
             _ => polkit::MANAGE_APPS,
         };
@@ -743,6 +756,41 @@ impl Daemon {
                 };
                 Work::SetSharingPassword(fd, caller)
             }
+            "RestoreChoices" => {
+                let list = invocation.message().unix_fd_list();
+                let fd_at = |h: glib::variant::Handle| list.as_ref().and_then(|l| l.get(h.0).ok());
+                let mut choices: Vec<(String, OwnedFd)> = Vec::new();
+                let dict = params.child_value(0);
+                for i in 0..dict.n_children() {
+                    let e = dict.child_value(i);
+                    let name = e.child_value(0).str().unwrap_or_default().to_string();
+                    if let Some(fd) = e
+                        .child_value(1)
+                        .get::<glib::variant::Handle>()
+                        .and_then(fd_at)
+                    {
+                        choices.push((name, fd));
+                    }
+                }
+                let arr = params.child_value(1);
+                let apps: Vec<OwnedFd> = (0..arr.n_children())
+                    .filter_map(|i| {
+                        arr.child_value(i)
+                            .get::<glib::variant::Handle>()
+                            .and_then(fd_at)
+                    })
+                    .collect();
+                let caller = match caller_uid(&self.bus, sender).await {
+                    Some(uid) if uid != 0 => crate::drives::caller(uid).await.ok(),
+                    _ => None,
+                };
+                let Some(caller) = caller else {
+                    invocation
+                        .return_dbus_error(ERROR_FAILED, "Couldn't tell which account is asking.");
+                    return;
+                };
+                Work::RestoreChoices(choices, apps, caller)
+            }
             "SetUsers" => {
                 let fd = params
                     .child_value(1)
@@ -864,6 +912,9 @@ impl Daemon {
             Work::SetPower(json) => crate::power::set(&mut job, &json).await,
             Work::SetComputer(json) => crate::computer::set(&mut job, &json).await,
             Work::SetSharing(json) => crate::sharing::set(&mut job, &json).await,
+            Work::RestoreChoices(choices, apps, caller) => {
+                crate::restore::restore_choices(&mut job, choices, apps, caller).await
+            }
             Work::SetSharingPassword(fd, caller) => {
                 crate::sharing::set_password(&mut job, fd, &caller).await
             }
@@ -929,6 +980,7 @@ enum Work {
     SetPower(String),
     SetComputer(String),
     SetSharing(String),
+    RestoreChoices(Vec<(String, OwnedFd)>, Vec<OwnedFd>, crate::drives::Caller),
     SetSharingPassword(Option<OwnedFd>, String),
     SetUsers(String, Option<OwnedFd>, Vec<String>, Vec<String>, String),
 }
@@ -1080,7 +1132,7 @@ pub(crate) async fn rebuild(job: &mut Job) -> Result<bool, String> {
 }
 
 /// Copies the passed `.deb` into gimbald's own folder (capped at MAX_DEB).
-async fn receive(fd: OwnedFd, dest: PathBuf) -> Result<u64, String> {
+pub(crate) async fn receive(fd: OwnedFd, dest: PathBuf) -> Result<u64, String> {
     gio::spawn_blocking(move || -> Result<u64, String> {
         let mut src = File::from(fd).take(MAX_DEB + 1);
         let mut out = File::create(&dest).map_err(|e| e.to_string())?;
@@ -1096,7 +1148,11 @@ async fn receive(fd: OwnedFd, dest: PathBuf) -> Result<u64, String> {
 }
 
 /// Points the app's GC root at `target`, or removes it for `None`.
-async fn set_root(config: &Config, id: &str, target: Option<&str>) -> Result<(), String> {
+pub(crate) async fn set_root(
+    config: &Config,
+    id: &str,
+    target: Option<&str>,
+) -> Result<(), String> {
     let root = config.gcroots.join(id);
     let _ = std::fs::remove_file(&root);
     if let Some(target) = target {

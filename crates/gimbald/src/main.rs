@@ -20,6 +20,7 @@ mod history;
 mod keyboard;
 mod polkit;
 mod power;
+mod restore;
 mod run;
 mod service;
 mod sharing;

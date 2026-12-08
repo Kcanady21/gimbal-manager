@@ -9782,3 +9782,165 @@ fn startup_shows_apps_that_added_themselves() {
     assert!(r.remove.is_some(), "the person's own: Remove");
     assert_vanilla(&ui, "startup apps, portal");
 }
+
+// M24: Settings → Export & restore.
+
+fn ex_flow(ui: &Ui) -> Rc<crate::export_page::Flow> {
+    ui.export.flow.borrow().clone().expect("a dialog")
+}
+
+fn ex_widget(ui: &Ui, name: &str) -> Option<gtk::Widget> {
+    let flow = ex_flow(ui);
+    let w = flow.stack.visible_child()?;
+    find_widget(&w, name)
+}
+
+#[gtk::test]
+fn export_then_restore_from_the_page() {
+    let (ui, _, dir) = window_with_apps("ex", "no-device\n");
+    let home = dir.join("home");
+    for (f, t) in [
+        ("Documents/thesis.odt", "thesis"),
+        (".config/zen/profiles.ini", "[Profile0]\n"),
+        (".cache/thumb.png", "cache"),
+        ("Music/song.ogg", "la"),
+    ] {
+        std::fs::create_dir_all(home.join(f).parent().unwrap()).unwrap();
+        std::fs::write(home.join(f), t).unwrap();
+    }
+    std::fs::write(
+        dir.join("keyboard.json"),
+        "{\"version\":1,\"layout\":\"us\",\"variant\":\"workman\"}\n",
+    )
+    .unwrap();
+    let usb = dir.join("usb");
+    std::fs::create_dir_all(&usb).unwrap();
+    std::fs::write(
+        dir.join("export-drives.json"),
+        format!(
+            "[{{\"name\":\"USB stick\",\"path\":\"{}\",\"fsType\":\"ext4\"}}]",
+            usb.display()
+        ),
+    )
+    .unwrap();
+    crate::window::show_export(&ui);
+    spin();
+    assert!(!ui.export.waiting.is_visible());
+    assert!(!ui.export.report.is_visible());
+
+    // Export… to the USB stick, every folder.
+    ui.export.export.emit_by_name::<()>("activated", &[]);
+    settle("the drive list", || ex_widget(&ui, "ex-drive").is_some());
+    ex_widget(&ui, "ex-drive")
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    settle("the folders", || ex_widget(&ui, "ex-go").is_some());
+    let go = ex_widget(&ui, "ex-go").unwrap();
+    settle("Export can go", || go.is_sensitive());
+    let space = ex_widget(&ui, "ex-space")
+        .and_downcast::<gtk::Label>()
+        .unwrap();
+    assert!(space.label().starts_with("Up to "), "{}", space.label());
+    // A password that doesn't match stops it.
+    let flow = ex_flow(&ui);
+    {
+        let st = flow.export_state.borrow();
+        let (sw, a, b) = st.password.as_ref().unwrap();
+        sw.set_active(true);
+        a.set_text("one");
+        b.set_text("two");
+    }
+    spin();
+    assert!(!go.is_sensitive());
+    flow.export_state
+        .borrow()
+        .password
+        .as_ref()
+        .unwrap()
+        .0
+        .set_active(false);
+    spin();
+    assert!(go.is_sensitive());
+    go.downcast_ref::<gtk::Button>().unwrap().emit_clicked();
+    settle("the export", || ex_widget(&ui, "ex-done").is_some());
+    let export = std::fs::read_dir(&usb)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("Gimbal export – "))
+        })
+        .expect("an export folder");
+    assert!(export.join("home.tar.zst").is_file());
+    assert!(export.join("choices/keyboard.json").is_file());
+    flow.dialog.force_close();
+    spin();
+    assert!(ui.export.flow.borrow().is_none());
+
+    // Restore… from it.
+    ui.export.restore.emit_by_name::<()>("activated", &[]);
+    settle("the export is found", || {
+        ex_widget(&ui, "ex-found-export").is_some()
+    });
+    ex_widget(&ui, "ex-found-export")
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    settle("what comes over", || ex_widget(&ui, "ex-also").is_some());
+    let go = ex_widget(&ui, "ex-go").unwrap();
+    assert!(go.is_sensitive());
+    go.downcast_ref::<gtk::Button>().unwrap().emit_clicked();
+    settle("the staging", || {
+        ui.export
+            .flow
+            .borrow()
+            .as_ref()
+            .and_then(|f| f.stack.visible_child())
+            .is_some_and(|w| find_widget(&w, "ex-restart-now").is_some())
+    });
+    let calls = std::fs::read_to_string(dir.join("restore-calls")).unwrap_or_default();
+    assert!(calls.contains("keyboard.json"), "{calls}");
+    assert!(
+        dir.join("restored-keyboard.json").is_file(),
+        "gimbald's stand-in got the file"
+    );
+    let staged = home.join(".local/share/gimbal-restore/staged");
+    assert_eq!(
+        std::fs::read_to_string(staged.join("Documents/thesis.odt")).unwrap(),
+        "thesis"
+    );
+    assert!(!staged.join(".cache").exists());
+    ex_flow(&ui).dialog.force_close();
+    spin();
+    // The page says it's waiting for the restart.
+    crate::export_page::refresh(&ui.export);
+    assert!(ui.export.waiting.is_visible());
+    assert!(find_widget(ui.export.waiting.upcast_ref(), "ex-restart").is_some());
+    // Restore… again is refused while one waits.
+    ui.export.restore.emit_by_name::<()>("activated", &[]);
+    assert!(ui.export.flow.borrow().is_none());
+    assert!(ui.export.status.label().contains("already waiting"));
+
+    // The restart (gimbal-client finish-restore), then the report.
+    gm_system::restore::finish_restore(&home).unwrap().unwrap();
+    crate::export_page::refresh(&ui.export);
+    assert!(!ui.export.waiting.is_visible());
+    assert!(ui.export.report.is_visible());
+    let summary = ui.export.report.description().unwrap_or_default();
+    assert!(summary.starts_with("Brought over from "), "{summary}");
+    assert!(summary.contains("items of your home folder"), "{summary}");
+    assert!(find_widget(ui.export.report.upcast_ref(), "ex-clear").is_some());
+    assert!(
+        !home
+            .join(".config/autostart/gimbal-restore-report.desktop")
+            .exists(),
+        "shown once"
+    );
+    assert_vanilla(&ui, "export & restore");
+    find_widget(ui.export.report.upcast_ref(), "ex-clear")
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    spin();
+    assert!(!ui.export.report.is_visible());
+    assert!(!home.join(".local/share/gimbal-restore").exists());
+}

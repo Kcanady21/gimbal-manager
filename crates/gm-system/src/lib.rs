@@ -15,6 +15,7 @@ pub mod deb_update;
 pub mod defaults;
 pub mod desktop;
 pub mod displays;
+pub mod export;
 pub mod firmware;
 pub mod flatpak;
 pub mod keyboard;
@@ -22,6 +23,7 @@ pub mod pointer;
 pub mod power;
 pub mod printers;
 pub mod privacy;
+pub mod restore;
 pub mod sandbox;
 pub mod screenshots;
 pub mod sharing;
@@ -121,7 +123,7 @@ impl Client {
     ) -> Result<Outcome, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("Couldn't open the file: {e}"))?;
         let args = (glib::variant::Handle(0), url).to_variant();
-        self.job("InstallDeb", Some(args), Some(&file), on).await
+        self.job("InstallDeb", Some(args), &[&file], on).await
     }
 
     /// Installs (or updates) the AppImage at `path` (P5a). `url` is where it
@@ -138,8 +140,7 @@ impl Client {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let args = (glib::variant::Handle(0), url, name).to_variant();
-        self.job("InstallAppImage", Some(args), Some(&file), on)
-            .await
+        self.job("InstallAppImage", Some(args), &[&file], on).await
     }
 
     /// Installs the NixOS version of an app (an attribute from the index)
@@ -153,7 +154,7 @@ impl Client {
         self.job(
             "InstallNixpkgs",
             Some((attr, instead_of).to_variant()),
-            None,
+            &[],
             on,
         )
         .await
@@ -169,7 +170,7 @@ impl Client {
         self.job(
             "InstallRecipe",
             Some((id, instead_of).to_variant()),
-            None,
+            &[],
             on,
         )
         .await
@@ -192,11 +193,11 @@ impl Client {
             app.libraries.clone(),
         )
             .to_variant();
-        self.job("InstallTranslated", Some(args), None, on).await
+        self.job("InstallTranslated", Some(args), &[], on).await
     }
 
     pub async fn remove(&self, id: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("Remove", Some((id,).to_variant()), None, on).await
+        self.job("Remove", Some((id,).to_variant()), &[], on).await
     }
 
     /// An imported `.deb`'s mode: `"fhs"` (compatibility) or `"patch"`
@@ -207,12 +208,12 @@ impl Client {
         mode: &str,
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
-        self.job("SetDebMode", Some((id, mode).to_variant()), None, on)
+        self.job("SetDebMode", Some((id, mode).to_variant()), &[], on)
             .await
     }
 
     pub async fn apply(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("Apply", None, None, on).await
+        self.job("Apply", None, &[], on).await
     }
 
     /// Updates Gimbal OS (P5e). `keep_kernel` keeps the running kernel when
@@ -222,19 +223,19 @@ impl Client {
         keep_kernel: bool,
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
-        self.job("Update", Some((keep_kernel,).to_variant()), None, on)
+        self.job("Update", Some((keep_kernel,).to_variant()), &[], on)
             .await
     }
 
     /// Builds the next Gimbal OS ahead of time, without switching (P5e).
     pub async fn prepare(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("Prepare", None, None, on).await
+        self.job("Prepare", None, &[], on).await
     }
 
     /// Goes back to an earlier system generation (H1, H3): a new generation
     /// with its system, and its recorded files put back.
     pub async fn go_back(&self, generation: u32, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("GoBack", Some((generation,).to_variant()), None, on)
+        self.job("GoBack", Some((generation,).to_variant()), &[], on)
             .await
     }
 
@@ -244,7 +245,7 @@ impl Client {
         on: bool,
         events: impl FnMut(Event),
     ) -> Result<Outcome, String> {
-        self.job("SetHistory", Some((on,).to_variant()), None, events)
+        self.job("SetHistory", Some((on,).to_variant()), &[], events)
             .await
     }
 
@@ -262,7 +263,7 @@ impl Client {
         self.job(
             "AddDrive",
             Some((uuid, mount_point, read_only, password).to_variant()),
-            None,
+            &[],
             on,
         )
         .await
@@ -270,7 +271,7 @@ impl Client {
 
     /// Stops mounting a drive at start (M3).
     pub async fn remove_drive(&self, uuid: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("RemoveDrive", Some((uuid,).to_variant()), None, on)
+        self.job("RemoveDrive", Some((uuid,).to_variant()), &[], on)
             .await
     }
 
@@ -282,33 +283,28 @@ impl Client {
         variant: &str,
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
-        self.job(
-            "SetKeyboard",
-            Some((layout, variant).to_variant()),
-            None,
-            on,
-        )
-        .await
+        self.job("SetKeyboard", Some((layout, variant).to_variant()), &[], on)
+            .await
     }
 
     /// What the lid, the power button and a long sleep do (M9 PW2): the
     /// JSON is checked by gimbald, then `power.json` and a rebuild.
     pub async fn set_power(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("SetPower", Some((json,).to_variant()), None, on)
+        self.job("SetPower", Some((json,).to_variant()), &[], on)
             .await
     }
 
     /// The automatic time zone, the language and formats, the computer's
     /// name (M12 LT2): `computer.json`, a rebuild.
     pub async fn set_computer(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("SetComputer", Some((json,).to_variant()), None, on)
+        self.job("SetComputer", Some((json,).to_variant()), &[], on)
             .await
     }
 
     /// Remote login, shared folders and remote desktop (M21 SR3):
     /// `sharing.json`, a rebuild.
     pub async fn set_sharing(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("SetSharing", Some((json,).to_variant()), None, on)
+        self.job("SetSharing", Some((json,).to_variant()), &[], on)
             .await
     }
 
@@ -328,7 +324,7 @@ impl Client {
         drop(writer);
         let file = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
         let args = (glib::variant::Handle(0),).to_variant();
-        self.job("SetSharingPassword", Some(args), Some(&file), on)
+        self.job("SetSharingPassword", Some(args), &[&file], on)
             .await
     }
 
@@ -358,12 +354,38 @@ impl Client {
             expire.to_vec(),
         )
             .to_variant();
-        self.job("SetUsers", Some(args), Some(&file), on).await
+        self.job("SetUsers", Some(args), &[&file], on).await
+    }
+
+    /// Brings an export's choice files and imported apps' files over (M24
+    /// ER8): `choices` are (file name, open file), `apps` the `.deb` files
+    /// and AppImages. One password prompt and one rebuild.
+    pub async fn restore_choices(
+        &self,
+        choices: &[(String, std::fs::File)],
+        apps: &[std::fs::File],
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let mut files: Vec<&std::fs::File> = Vec::new();
+        let mut dict: Vec<(String, glib::variant::Handle)> = Vec::new();
+        for (name, f) in choices {
+            dict.push((name.clone(), glib::variant::Handle(files.len() as i32)));
+            files.push(f);
+        }
+        let mut handles: Vec<glib::variant::Handle> = Vec::new();
+        for f in apps {
+            handles.push(glib::variant::Handle(files.len() as i32));
+            files.push(f);
+        }
+        let map: std::collections::HashMap<String, glib::variant::Handle> =
+            dict.into_iter().collect();
+        let args = (map, handles).to_variant();
+        self.job("RestoreChoices", Some(args), &files, on).await
     }
 
     /// Deletes the history (H8); only while it's off.
     pub async fn delete_history(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("DeleteHistory", None, None, on).await
+        self.job("DeleteHistory", None, &[], on).await
     }
 
     /// Removes earlier systems, keeping the newest `keep` (and the ones in
@@ -373,13 +395,13 @@ impl Client {
         keep: u32,
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
-        self.job("RemoveSystems", Some((keep,).to_variant()), None, on)
+        self.job("RemoveSystems", Some((keep,).to_variant()), &[], on)
             .await
     }
 
     /// Deletes store paths nothing uses any more (M16 ST4).
     pub async fn collect_garbage(&self, on: impl FnMut(Event)) -> Result<Outcome, String> {
-        self.job("CollectGarbage", None, None, on).await
+        self.job("CollectGarbage", None, &[], on).await
     }
 
     /// Deletes the home snapshots that keep `folder`'s old files (M16 ST7).
@@ -388,13 +410,13 @@ impl Client {
         folder: &str,
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
-        self.job("FreeSnapshots", Some((folder,).to_variant()), None, on)
+        self.job("FreeSnapshots", Some((folder,).to_variant()), &[], on)
             .await
     }
 
     /// Calls `method` (which may wait for the password), then follows the
-    /// job's signals until it finishes. `file`, if any, goes as the call's
-    /// one file descriptor (handle 0).
+    /// job's signals until it finishes. `files` go as the call's file
+    /// descriptors, handles 0, 1….
     ///
     /// gimbald may be exiting just as the call arrives (P1b): a call that
     /// got no job id changed nothing, so it's sent once more, which starts
@@ -404,7 +426,7 @@ impl Client {
         &self,
         method: &str,
         args: Option<glib::Variant>,
-        file: Option<&std::fs::File>,
+        files: &[&std::fs::File],
         mut on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
         // Subscribe first: the job's first signals can follow the reply
@@ -461,13 +483,14 @@ impl Client {
         let mut attempt = 0;
         let reply = loop {
             attempt += 1;
-            let fds = match file {
-                Some(f) => {
-                    let list = gio::UnixFDList::new();
-                    list.append(f).map_err(|e| e.to_string())?;
-                    Some(list)
+            let fds = if files.is_empty() {
+                None
+            } else {
+                let list = gio::UnixFDList::new();
+                for f in files {
+                    list.append(*f).map_err(|e| e.to_string())?;
                 }
-                None => None,
+                Some(list)
             };
             let result = self
                 .bus

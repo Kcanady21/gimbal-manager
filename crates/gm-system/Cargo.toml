@@ -19,6 +19,7 @@ wayland-client.workspace = true
 wayland-protocols-wlr.workspace = true
 libpulse-binding.workspace = true
 libpulse-glib-binding.workspace = true
+rustix.workspace = true
 
 # A terminal driver for gimbald, for the build VM.
 [[example]]
