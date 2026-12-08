@@ -142,11 +142,16 @@ deny.
     `loginctl unlock-sessions` (root) and `noctalia msg caffeine-enable`
     fix it.
 
-## Release (to do, on Kyle's word)
+## Released
 
-1. Tag v0.34.0 and push.
-2. Set gimbal-nix `flake.nix` line 58 to v0.34.0 and relock gimbal-manager.
-3. Deploy, then check the store path against `gr1lcf9d…` (the build with the portal fix; the M25 checks ran on `hg3jwrzc…`, which differed only in the portal fix).
-4. Push main and stable.
-5. Publish the cache.
-6. Power off the VM.
+Dec 8 as v0.34.0 (Kyle: "Release 0.34.0"):
+- tag `v0.34.0` at `c1ba5d2` (with M23's portal fix);
+- gimbal-nix main=stable=`d665b85` (with `e7804fd`), relocked
+  (`m25-logs/relock.log`);
+- `deploy-release.log`: the release build is the tested
+  `gr1lcf9d…-gimbal-manager-0.34.0`; no failed units; both themes present;
+  the override written by the login hook;
+- `publish-cache-d665b85.log`: gimbal-manager signed (`gimbal-cache-1`);
+- the VM powered off.
+
+Not on the laptop or the ISO yet (UPDATE-QUEUE.md).
