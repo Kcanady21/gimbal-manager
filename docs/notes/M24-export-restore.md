@@ -11,7 +11,13 @@ are in `../gimbal-nix-prompts/m24-logs/`.
 The brief asked for three notes (M24a, M24b, M24c); the three parts ship
 together and share their checks, so they're in this one file.
 
-Version: Gimbal Manager 0.33.0 (not released yet).
+Version: Gimbal Manager 0.33.0, released Dec 7 (Kyle: "Release 0.33.0"):
+- tag `v0.33.0` at `62f2204`;
+- gimbal-nix main=stable=`e174fc2` (with `f2ef745`: age), and
+  `m24-logs/relock.log`, `deploy-release.log` and
+  `publish-cache-e174fc2.log` (gimbal-manager signed). The release build is
+  the same store path the last VM checks used
+  (`xfnvishy…-gimbal-manager-0.33.0`).
 
 ## What was built
 
