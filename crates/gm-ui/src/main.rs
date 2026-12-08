@@ -34,6 +34,7 @@ mod storage_page;
 mod time_page;
 mod users_page;
 mod weekly;
+mod welcome;
 mod wifi_page;
 mod window;
 mod windows_group;
@@ -122,6 +123,8 @@ fn main() -> glib::ExitCode {
     // `--library` (the weekly notification's "Open Library", P5e S6) opens
     // the window on the Library tab. `--updates` is the brief's old name.
     let library = args.iter().any(|a| a == "--library" || a == "--updates");
+    // `--store`: the Store tab (the welcome's tour screenshots, M29).
+    let store = args.iter().any(|a| a == "--store");
     // `--displays`: Settings → Displays (the app menu's Displays entry and
     // the bar's tile, M2).
     let displays = args.iter().any(|a| a == "--displays");
@@ -162,6 +165,15 @@ fn main() -> glib::ExitCode {
     let firewall = args.iter().any(|a| a == "--firewall");
     // `--graphics`: Settings → Graphics & gaming (M28).
     let graphics = args.iter().any(|a| a == "--graphics");
+    // `--welcome`: the welcome (M29). `--welcome-at-login` is the login's:
+    // it opens only while the welcome's "Show at every login" is on.
+    let at_login = args.iter().any(|a| a == "--welcome-at-login");
+    if at_login
+        && !welcome::read_file(&welcome::file_path_for(&apps_source_from_env())).show_at_login
+    {
+        return glib::ExitCode::SUCCESS;
+    }
+    let welcome = at_login || args.iter().any(|a| a == "--welcome");
     // `--windows`: Settings → Appearance, scrolled to its Windows group
     // (Handoff 14: the bar's Gimbal Layouts tile opens it).
     let windows = args.iter().any(|a| a == "--windows");
@@ -183,6 +195,9 @@ fn main() -> glib::ExitCode {
         let ui = ui(app);
         if library {
             ui.tabs.set_visible_child_name("library");
+        }
+        if store {
+            ui.tabs.set_visible_child_name("store");
         }
         if displays {
             window::show_displays(&ui);
@@ -258,6 +273,10 @@ fn main() -> glib::ExitCode {
         }
         if windows {
             window::show_windows(&ui);
+        }
+        if welcome {
+            welcome::open(app, &ui);
+            return;
         }
         ui.window.present();
     });
@@ -421,6 +440,15 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_graphics);
+    let show_welcome = gio::SimpleAction::new("welcome", None);
+    let weak = app.downgrade();
+    show_welcome.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            welcome::open(&app, &ui);
+        }
+    });
+    app.add_action(&show_welcome);
     let show_windows = gio::SimpleAction::new("windows", None);
     let weak = app.downgrade();
     show_windows.connect_activate(move |_, _| {
@@ -625,6 +653,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("graphics", None);
         return glib::ExitCode::SUCCESS;
     }
+    if welcome && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("welcome", None);
+        return glib::ExitCode::SUCCESS;
+    }
     if windows && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
         app.activate_action("windows", None);
         return glib::ExitCode::SUCCESS;
@@ -645,6 +677,7 @@ fn main() -> glib::ExitCode {
     let rest: Vec<String> = std::env::args()
         .filter(|a| {
             a != "--library"
+                && a != "--store"
                 && a != "--updates"
                 && a != "--displays"
                 && a != "--history"
@@ -671,6 +704,8 @@ fn main() -> glib::ExitCode {
                 && a != "--firewall"
                 && a != "--graphics"
                 && a != "--windows"
+                && a != "--welcome"
+                && a != "--welcome-at-login"
         })
         .collect();
     app.run_with_args(&rest)

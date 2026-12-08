@@ -92,6 +92,7 @@ pub struct Ui {
     pub startup: Rc<StartupPage>,
     pub startup_row: gtk::ListBoxRow,
     pub export: Rc<ExportPage>,
+    pub agents_row: gtk::ListBoxRow,
     pub export_row: gtk::ListBoxRow,
     pub appearance: Rc<AppearancePage>,
     pub appearance_row: gtk::ListBoxRow,
@@ -193,6 +194,13 @@ pub fn scroll_into_view(widget: &impl IsA<gtk::Widget>) {
     };
     let adjustment = scrolled.vadjustment();
     adjustment.set_value(adjustment.value() + f64::from(point.y()) - 12.0);
+}
+
+/// Settings → AI & Agents (D16; the welcome opens it after AI is turned on,
+/// M29).
+pub fn show_agents(ui: &Ui) {
+    ui.tabs.set_visible_child_name("settings");
+    ui.pages.select_row(Some(&ui.agents_row));
 }
 
 /// Settings → Export & restore (`gimbal-manager --export`, M24).
@@ -772,6 +780,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         startup_row,
         export,
         export_row,
+        agents_row: agents_row.clone(),
         appearance,
         appearance_row,
         sharing,

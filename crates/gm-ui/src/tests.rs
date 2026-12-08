@@ -10445,3 +10445,357 @@ fn windows_option_opens_appearance_at_the_windows_group() {
         (0.0..=40.0).contains(&y)
     });
 }
+
+// ------------------------------------------------------------ M29 welcome
+
+fn welcome_for(ui: &Rc<Ui>) -> Rc<crate::welcome::Welcome> {
+    let app = ui
+        .window
+        .application()
+        .and_downcast::<adw::Application>()
+        .unwrap();
+    let w = crate::welcome::build(&app, ui);
+    w.window.present();
+    spin();
+    w
+}
+
+fn visible_tag(w: &crate::welcome::Welcome) -> String {
+    w.nav
+        .visible_page()
+        .and_then(|p| p.tag())
+        .map(|t| t.to_string())
+        .unwrap_or_default()
+}
+
+fn wl_button(w: &crate::welcome::Welcome, name: &str) -> gtk::Button {
+    find_button(w.window.upcast_ref(), name).unwrap_or_else(|| panic!("no button {name}"))
+}
+
+fn wl_check(w: &crate::welcome::Welcome, id: &str) -> gtk::CheckButton {
+    w.rows
+        .borrow()
+        .iter()
+        .find(|r| r.app.id == id)
+        .map(|r| r.check.clone())
+        .unwrap()
+}
+
+#[gtk::test]
+fn the_welcome_walks_through_its_pages_and_installs_the_ticked_apps() {
+    let (ui, _, dir) = window_with_apps_then("welcome-walk", "no-device\n", |_| {});
+    let w = welcome_for(&ui);
+    assert!(w.walking.get());
+    assert_eq!(visible_tag(&w), "welcome");
+    assert!(w.show_at_login.is_active(), "on by default");
+    wl_button(&w, "wl-next-welcome").emit_clicked();
+    assert_eq!(visible_tag(&w), "internet");
+    assert!(w.online_line.label().contains("connected"));
+    // Skip on every page goes on without doing the step.
+    wl_button(&w, "wl-skip-internet").emit_clicked();
+    assert_eq!(visible_tag(&w), "restore");
+    wl_button(&w, "wl-next-restore").emit_clicked();
+    assert_eq!(visible_tag(&w), "choices");
+    wl_button(&w, "wl-next-choices").emit_clicked();
+    assert_eq!(visible_tag(&w), "apps");
+    // Nothing ticked: Skip.
+    assert_eq!(w.install.label().as_deref(), Some("Skip"));
+    wl_check(&w, "firefox").set_active(true);
+    wl_check(&w, "steam").set_active(true);
+    wl_check(&w, "claude").set_active(true);
+    wl_check(&w, "kdenlive").set_active(true);
+    assert_eq!(w.install.label().as_deref(), Some("Install 4 apps"));
+    w.install.emit_clicked();
+    // The welcome moves on while they install.
+    assert_eq!(visible_tag(&w), "tour");
+    settle("the installs", || !w.installing.get());
+    let apps = gm_core::apps::Apps::parse(
+        std::fs::read_to_string(dir.join("apps.json"))
+            .ok()
+            .as_deref(),
+    )
+    .unwrap();
+    assert!(apps.nix("firefox").is_some());
+    assert!(apps.recipe("steam").is_some());
+    assert!(apps.deb("claude-desktop").is_some());
+    let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
+    // One gimbald call for the system's apps, the .deb as a file.
+    assert!(
+        calls.contains("install-many recipe:steam,nix:firefox files 1"),
+        "{calls}"
+    );
+    assert!(calls.contains("flatpak org.kde.kdenlive"), "{calls}");
+    assert!(
+        w.done_line.label().starts_with("4 apps installed"),
+        "{}",
+        w.done_line.label()
+    );
+    wl_button(&w, "wl-next-tour").emit_clicked();
+    assert_eq!(visible_tag(&w), "done");
+    // Back on the apps page they're ticked, greyed and marked.
+    crate::welcome::refresh_apps(&w);
+    let firefox = wl_check(&w, "firefox");
+    assert!(firefox.is_active() && !firefox.is_sensitive());
+    wl_button(&w, "wl-finish").emit_clicked();
+    spin();
+    assert!(!w.window.is_visible());
+    let f = crate::welcome::read_file(&dir.join("welcome.json"));
+    assert!(f.walked && f.show_at_login);
+}
+
+#[gtk::test]
+fn the_welcome_names_an_app_that_didnt_install() {
+    let (ui, _, dir) = window_with_apps_then("welcome-fail", "no-device\n", |dir| {
+        std::fs::write(dir.join("welcome-fail-zoom"), "").unwrap();
+    });
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "zoom").set_active(true);
+    wl_check(&w, "vlc").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    settle("the installs", || !w.installing.get());
+    assert_eq!(w.done_line.label(), "1 app installed, Zoom didn't.");
+    let state = w
+        .states
+        .borrow()
+        .iter()
+        .find(|(id, _, _)| *id == "zoom")
+        .map(|(_, _, l)| l.label().to_string())
+        .unwrap();
+    assert!(state.starts_with("Didn't install"), "{state}");
+    let _ = dir;
+}
+
+#[gtk::test]
+fn offline_the_apps_cant_be_ticked_and_it_says_why() {
+    let (ui, _, _) = window_with_apps_then("welcome-offline", "no-device\n", |dir| {
+        std::fs::write(dir.join("offline"), "").unwrap();
+    });
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    assert!(w.offline_note.is_visible());
+    assert!(!wl_check(&w, "firefox").is_sensitive());
+    wl_button(&w, "wl-connect").emit_clicked();
+    assert_eq!(visible_tag(&w), "internet");
+    assert!(w.online_line.label().contains("not connected"));
+}
+
+#[gtk::test]
+fn search_filters_the_apps_and_their_groups() {
+    let (ui, _, _) = window_with_apps_then("welcome-search", "no-device\n", |_| {});
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    w.search.set_text("slicer");
+    settle("the filter", || {
+        w.rows
+            .borrow()
+            .iter()
+            .filter(|r| r.row.is_visible())
+            .count()
+            == 1
+    });
+    let groups = w.groups.borrow();
+    let shown: Vec<_> = groups
+        .iter()
+        .filter(|(_, g)| g.is_visible())
+        .map(|(g, _)| *g)
+        .collect();
+    assert_eq!(shown, [gm_core::starter_apps::Group::Creative]);
+    drop(groups);
+    // A second search, and an empty one, after ticking.
+    wl_check(&w, "orca-slicer").set_active(true);
+    w.search.set_text("sync");
+    let visible = |w: &crate::welcome::Welcome| {
+        w.rows
+            .borrow()
+            .iter()
+            .filter(|r| r.row.is_visible())
+            .map(|r| r.app.id)
+            .collect::<Vec<_>>()
+    };
+    settle("the second filter", || {
+        visible(&w) == ["joplin", "syncthing"]
+    });
+    w.search.set_text("");
+    settle("everything back", || {
+        visible(&w).len() == gm_core::starter_apps::LIST.len()
+    });
+}
+
+#[gtk::test]
+fn show_at_login_off_is_saved_and_the_next_time_opens_on_home() {
+    let (ui, _, dir) = window_with_apps_then("welcome-switch", "no-device\n", |dir| {
+        std::fs::write(dir.join("welcome.json"), r#"{"walked":true}"#).unwrap();
+        std::fs::write(
+            dir.join("CHANGELOG.md"),
+            "# Gimbal OS\n\n## Dec 8, 2026 · 0.38.0\n\n- **Welcome** at login.\n",
+        )
+        .unwrap();
+    });
+    let w = welcome_for(&ui);
+    assert!(!w.walking.get());
+    assert_eq!(visible_tag(&w), "home");
+    assert!(w.whats_new_badge.is_visible(), "the release is new");
+    w.show_at_login.set_active(false);
+    assert!(!crate::welcome::read_file(&dir.join("welcome.json")).show_at_login);
+    // A part from home comes back to home.
+    wl_button(&w, "wl-home-tour").emit_clicked();
+    assert_eq!(visible_tag(&w), "tour");
+    wl_button(&w, "wl-next-tour").emit_clicked();
+    assert_eq!(visible_tag(&w), "home");
+    // What's new marks the release seen.
+    wl_button(&w, "wl-home-whats-new").emit_clicked();
+    spin();
+    assert_eq!(
+        crate::welcome::read_file(&dir.join("welcome.json")).seen_release,
+        "Dec 8, 2026 · 0.38.0"
+    );
+    assert!(!w.whats_new_badge.is_visible());
+    if let Some(d) = w.window.visible_dialog() {
+        d.force_close();
+    }
+    // Turned back on from the welcome itself.
+    w.show_at_login.set_active(true);
+    assert!(crate::welcome::read_file(&dir.join("welcome.json")).show_at_login);
+}
+
+#[gtk::test]
+fn the_tour_uses_the_persons_own_keys_and_show_me_opens_the_real_thing() {
+    let (ui, _, dir) = window_with_apps_then("welcome-tour", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join(gm_core::shortcuts::DEFAULTS_NAME),
+            "bind=SUPER,space,spawn,noctalia msg panel-toggle launcher\nbind=SUPER,slash,spawn,gimbal-manager --shortcuts\n",
+        )
+        .unwrap();
+    });
+    let w = welcome_for(&ui);
+    let words = |i: usize| {
+        let mut all = Vec::new();
+        all_widgets(w.carousel.upcast_ref(), &mut all);
+        all.iter()
+            .find(|x| x.widget_name() == format!("wl-card-words-{i}"))
+            .and_then(|x| x.downcast_ref::<gtk::Label>())
+            .map(|l| l.label().to_string())
+            .unwrap()
+    };
+    assert!(words(1).contains("Super"), "{}", words(1));
+    assert!(words(5).contains("shows every shortcut"), "{}", words(5));
+    assert_eq!(w.carousel.n_pages(), 6);
+    wl_button(&w, "wl-show-windows").emit_clicked();
+    assert_eq!(ui.pages.selected_row(), Some(ui.appearance_row.clone()));
+    let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
+    assert!(calls.contains("show windows"));
+}
+
+#[gtk::test]
+fn about_has_whats_new_and_the_welcome() {
+    let (ui, _, dir) = window_with_apps_then("welcome-about", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("CHANGELOG.md"),
+            "## Dec 8, 2026 · 0.38.0\n\n- New.\n\n## Dec 7, 2026 · 0.37.0\n\n- Old.\n",
+        )
+        .unwrap();
+    });
+    window::show_about(&ui);
+    spin();
+    ui.about.whats_new.emit_clicked();
+    spin();
+    let d = ui.window.visible_dialog().expect("What's new");
+    assert_eq!(d.widget_name(), "whats-new");
+    let mut all = Vec::new();
+    all_widgets(d.upcast_ref(), &mut all);
+    let exp = |i: usize| {
+        all.iter()
+            .find(|x| x.widget_name() == format!("wl-release-{i}"))
+            .and_then(|x| x.downcast_ref::<gtk::Expander>())
+            .map(|e| e.is_expanded())
+            .unwrap()
+    };
+    assert!(exp(0) && !exp(1), "the newest open, older folded");
+    d.force_close();
+    assert_eq!(
+        crate::welcome::read_file(&dir.join("welcome.json")).seen_release,
+        "Dec 8, 2026 · 0.38.0"
+    );
+    assert_eq!(ui.about.welcome.title(), "Welcome & tour…");
+}
+
+#[gtk::test]
+fn with_ai_off_the_welcome_has_only_the_ai_switch() {
+    let (ui, _, _) = window_with_apps_then("welcome-vanilla", "no-device\n", |_| {});
+    assert!(!ui.agents.enabled.is_active());
+    let w = welcome_for(&ui);
+    for tag in crate::welcome::WALK {
+        crate::welcome::open_part(&w, tag);
+        let mut widgets = Vec::new();
+        all_widgets(w.window.upcast_ref(), &mut widgets);
+        let ai_row: &gtk::Widget = w.ai.upcast_ref();
+        for x in widgets {
+            if x == *ai_row || x.is_ancestor(ai_row) {
+                continue;
+            }
+            assert!(
+                !x.widget_name().starts_with("agent-"),
+                "{tag}: {}",
+                x.widget_name()
+            );
+            if let Some(l) = x.downcast_ref::<gtk::Label>() {
+                let t = l.label().to_string();
+                let ai_word = t.split(|c: char| !c.is_alphanumeric()).any(|w| w == "AI");
+                // The starter apps' AI group lists apps, not Gimbal's helpers.
+                if t == "AI"
+                    || t.contains("AI agent")
+                    || t.contains("AI models")
+                    || t.contains("AI coding")
+                {
+                    continue;
+                }
+                assert!(
+                    !t.to_lowercase().contains("assistant") && !ai_word,
+                    "{tag}: \"{t}\" shown with AI off"
+                );
+            }
+        }
+    }
+}
+
+#[gtk::test]
+fn sunshine_is_turned_on_in_sharing_and_started() {
+    let (ui, _, dir) = window_with_apps_then("welcome-sunshine", "no-device\n", |_| {});
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "sunshine").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    settle("the setting", || !w.installing.get());
+    let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
+    assert!(calls.contains("sunshine start"), "{calls}");
+    assert!(
+        !calls.contains("install-many"),
+        "no rebuild for a setting alone"
+    );
+    assert_eq!(w.done_line.label(), "1 app installed.");
+    crate::welcome::refresh_apps(&w);
+    assert!(!wl_check(&w, "sunshine").is_sensitive(), "on now");
+}
+
+#[gtk::test]
+fn apps_already_installed_show_ticked_without_a_crash() {
+    let (ui, _, _) = window_with_apps_then("welcome-installed", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[{"attr":"keepassxc","name":"KeePassXC","version":"2.8.0"}],"recipes":[{"id":"lact","name":"LACT","users":["kyle"]}]}"#,
+        )
+        .unwrap();
+    });
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    for id in ["keepassxc", "lact"] {
+        let c = wl_check(&w, id);
+        assert!(c.is_active() && !c.is_sensitive(), "{id}");
+    }
+    assert_eq!(
+        w.install.label().as_deref(),
+        Some("Skip"),
+        "installed ones don't count"
+    );
+}

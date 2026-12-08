@@ -44,6 +44,12 @@ pub struct AboutPage {
     pub kernel: adw::ActionRow,
     pub desktop: adw::ActionRow,
     pub manager: adw::ActionRow,
+    /// What's new: Gimbal OS's changelog (M29 WL7). Kept for the tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub whats_new: gtk::Button,
+    /// Welcome & tour… (M29 WL1).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub welcome: adw::ButtonRow,
     pub copy: adw::ButtonRow,
     pub copied: gtk::Label,
     pub firmware: adw::PreferencesGroup,
@@ -132,9 +138,37 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<AboutPage> {
     let kernel = info_row("Kernel", "about-kernel");
     let desktop = info_row("Desktop", "about-desktop");
     let manager = info_row("Gimbal Manager", "about-manager");
+    let whats_new = gtk::Button::builder()
+        .icon_name("document-open-recent-symbolic")
+        .tooltip_text("What's new")
+        .valign(gtk::Align::Center)
+        .build();
+    whats_new.add_css_class("flat");
+    whats_new.set_widget_name("about-whats-new");
+    gimbal.add_suffix(&whats_new);
     let software = adw::PreferencesGroup::builder().title("Software").build();
     for r in [&gimbal, &nixos, &kernel, &desktop, &manager] {
         software.add(r);
+    }
+    let welcome = adw::ButtonRow::builder()
+        .start_icon_name("help-browser-symbolic")
+        .build();
+    welcome.set_use_markup(false);
+    welcome.set_title("Welcome & tour…");
+    welcome.set_widget_name("about-welcome");
+    software.add(&welcome);
+    {
+        let source = apps.source.clone();
+        whats_new.connect_clicked(move |b| {
+            crate::welcome::whats_new(
+                b,
+                &crate::welcome::changelog_path_for(&source),
+                &crate::welcome::file_path_for(&source),
+            );
+        });
+        welcome.connect_activated(|row| {
+            let _ = row.activate_action("app.welcome", None);
+        });
     }
     let copy = adw::ButtonRow::builder()
         .title("Copy details")
@@ -215,6 +249,8 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<AboutPage> {
         kernel,
         desktop,
         manager,
+        whats_new,
+        welcome,
         copy,
         copied,
         firmware,

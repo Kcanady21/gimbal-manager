@@ -1120,7 +1120,7 @@ fn other_mounts(page: &ExportPage) -> Vec<(String, PathBuf)> {
     Vec::new()
 }
 
-fn open_restore(page: &Rc<ExportPage>) {
+pub(crate) fn open_restore(page: &Rc<ExportPage>) {
     if page.flow.borrow().is_some() {
         return;
     }

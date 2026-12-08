@@ -29,7 +29,7 @@ pub enum Source {
 }
 
 impl Source {
-    fn config_dir(&self) -> PathBuf {
+    pub(crate) fn config_dir(&self) -> PathBuf {
         match self {
             Source::System => PathBuf::from("/etc/nixos"),
             Source::Fake(dir) => dir.clone(),
@@ -2343,6 +2343,16 @@ fn start_progress(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
 }
 
 /// Runs one job, its events going to the dialog.
+/// A change without the progress dialog: the welcome runs its own (M29).
+pub(crate) async fn run_quiet(p: &Rc<AppsPage>, job: &Job, on: impl FnMut(Event)) -> Outcome {
+    let result = match &p.source {
+        _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, job, on).await,
+        Source::System => run_system(job, on).await,
+        Source::Fake(dir) => run_fake(dir, job, on).await,
+    };
+    result.unwrap_or_else(|message| Outcome { ok: false, message })
+}
+
 async fn perform(p: &Rc<AppsPage>, job: &Job, form: &Rc<ProgressForm>) -> Outcome {
     let f = form.clone();
     let on = move |e: Event| show_event(&f, e);

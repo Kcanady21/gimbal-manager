@@ -20,6 +20,7 @@ mod firewall;
 mod gaming;
 mod history;
 mod keyboard;
+mod many;
 mod polkit;
 mod power;
 mod restore;

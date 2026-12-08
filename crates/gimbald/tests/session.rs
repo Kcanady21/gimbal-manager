@@ -2940,3 +2940,100 @@ fn a_failed_restore_puts_everything_back() {
         "“configuration.nix” isn't one of Gimbal's settings files."
     );
 }
+
+/// M29 WL5: the welcome's starter apps go in with one rebuild; what gimbald
+/// can't take is named and the rest still go in.
+#[test]
+fn many_apps_install_in_one_rebuild() {
+    let s = Setup::new("many");
+    let deb = s.deb("hello-app", "1.0-1", "amd64");
+    let p = |k: &str, id: &str| (k.to_string(), id.to_string());
+    let outcome = s.with(async |c| {
+        c.install_many(
+            &[
+                p("nix", "vscode"),
+                p("recipe", "docker"),
+                p("nix", "hello; rm -rf /"),
+            ],
+            &[(
+                deb.clone(),
+                "deb".into(),
+                "https://example.com/hello.deb".into(),
+            )],
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(outcome.ok, "{}", outcome.message);
+    assert!(
+        outcome
+            .message
+            .starts_with("Installed 3 apps: Visual Studio Code, Docker and hello-app for tests."),
+        "{}",
+        outcome.message
+    );
+    assert!(
+        outcome
+            .message
+            .contains("isn't one of the NixOS apps Gimbal offers")
+    );
+    let apps = s.apps();
+    assert!(apps.nix("vscode").is_some() && apps.recipe("docker").is_some());
+    let d = apps.deb("hello-app").unwrap();
+    assert_eq!(d.url.as_deref(), Some("https://example.com/hello.deb"));
+    assert!(s.root("hello-app").is_some());
+    let rebuilds = std::fs::read_to_string(s.dir.join("state/rebuilds")).unwrap();
+    assert_eq!(rebuilds.matches("--- rebuild").count(), 1, "one rebuild");
+}
+
+#[test]
+fn many_apps_find_the_one_that_broke_the_rebuild() {
+    let s = Setup::new("many-broken");
+    let broken = s.deb("broken", "1", "amd64");
+    let p = |k: &str, id: &str| (k.to_string(), id.to_string());
+    let outcome = s.with(async |c| {
+        c.install_many(
+            &[p("nix", "vscode")],
+            &[(broken.clone(), "deb".into(), String::new())],
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(outcome.ok, "{}", outcome.message);
+    assert!(
+        outcome.message.starts_with("Installed Visual Studio Code.")
+            && outcome
+                .message
+                .contains("broken for tests couldn't be installed"),
+        "{}",
+        outcome.message
+    );
+    let apps = s.apps();
+    assert!(apps.nix("vscode").is_some());
+    assert!(apps.deb("broken").is_none());
+    assert!(s.root("broken").is_none(), "its root went back");
+    // Together (1), then vscode (2), then broken normally (3) and in
+    // compatibility mode (4).
+    let rebuilds = std::fs::read_to_string(s.dir.join("state/rebuilds")).unwrap();
+    assert_eq!(rebuilds.matches("--- rebuild").count(), 4);
+
+    // Only what can't go in: nothing changes, and it says so.
+    let again = s.with(async |c| {
+        c.install_many(
+            &[],
+            &[(broken.clone(), "deb".into(), String::new())],
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(!again.ok);
+    assert!(
+        again.message.ends_with("Nothing was changed."),
+        "{}",
+        again.message
+    );
+    assert!(s.apps().nix("vscode").is_some());
+}

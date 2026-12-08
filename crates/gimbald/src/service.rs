@@ -14,6 +14,11 @@
 //! - `InstallRecipe(s id, s instead_of) -> u job`: turns a verified recipe
 //!   (gimbal-nix `recipes/`, P6c1) on for the calling user; only ids in the
 //!   index;
+//! - `InstallMany(a(ss) packages, a(hsss) files) -> u job` (M29): the
+//!   welcome's starter apps in one rebuild: packages as (`nix` | `recipe`,
+//!   id) with each one's usual checks, files as (fd, `deb` | `appimage`,
+//!   url, file name); a failed rebuild is retried one item at a time, so
+//!   the rest still go in (many.rs);
 //! - `InstallTranslated(s id, s name, s instead_of, as debs, as packages,
 //!   as libraries) -> u job`: an install command's translated packages: by
 //!   Debian name (P6c2, only names in the index's `debPackages`), and
@@ -144,6 +149,11 @@ const XML: &str = r#"
     <method name="InstallRecipe">
       <arg type="s" name="id" direction="in"/>
       <arg type="s" name="instead_of" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="InstallMany">
+      <arg type="a(ss)" name="packages" direction="in"/>
+      <arg type="a(hsss)" name="files" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="InstallTranslated">
@@ -679,6 +689,43 @@ impl Daemon {
                     user,
                 )
             }
+            // The welcome's starter apps (M29): NixOS packages and recipes
+            // by name, `.deb`s and AppImages as file descriptors, one
+            // rebuild. Recipes are set up for the caller, from the bus.
+            "InstallMany" => {
+                let user = match caller_user(&self.bus, sender).await {
+                    Ok(u) => u,
+                    Err(e) => {
+                        invocation.return_dbus_error(ERROR_FAILED, &e);
+                        return;
+                    }
+                };
+                let packages = params
+                    .child_value(0)
+                    .get::<Vec<(String, String)>>()
+                    .unwrap_or_default();
+                let list = invocation.message().unix_fd_list();
+                let mut files = Vec::new();
+                for v in params.child_value(1).iter() {
+                    let Some((h, kind, url, file_name)) =
+                        v.get::<(glib::variant::Handle, String, String, String)>()
+                    else {
+                        invocation.return_dbus_error(ERROR_FAILED, "A file entry is malformed.");
+                        return;
+                    };
+                    let Some(fd) = list.as_ref().and_then(|l| l.get(h.0).ok()) else {
+                        invocation.return_dbus_error(ERROR_FAILED, "No file was passed.");
+                        return;
+                    };
+                    files.push(crate::many::ManyFile {
+                        fd,
+                        kind,
+                        url,
+                        file_name,
+                    });
+                }
+                Work::InstallMany(packages, files, user)
+            }
             "InstallTranslated" => Work::InstallTranslated(TranslatedApp {
                 id: params.child_value(0).str().unwrap_or_default().to_string(),
                 name: params.child_value(1).str().unwrap_or_default().to_string(),
@@ -909,6 +956,9 @@ impl Daemon {
                 install_recipe(&mut job, &id, &instead_of, &user).await
             }
             Work::InstallTranslated(app) => install_translated(&mut job, app).await,
+            Work::InstallMany(packages, files, user) => {
+                crate::many::install_many(&mut job, packages, files, &user).await
+            }
             Work::Remove(app, user) => remove(&mut job, &app, user.as_deref()).await,
             Work::SetDebMode(app, mode) => set_deb_mode(&mut job, &app, &mode).await,
             Work::Apply => apply(&mut job).await,
@@ -1003,6 +1053,8 @@ enum Work {
     InstallAppImage(OwnedFd, String, String),
     InstallNix(String, String),
     InstallRecipe(String, String, String),
+    /// Packages, files and the calling user (M29).
+    InstallMany(Vec<(String, String)>, Vec<crate::many::ManyFile>, String),
     InstallTranslated(TranslatedApp),
     Remove(String, Option<String>),
     SetDebMode(String, String),
@@ -1119,7 +1171,7 @@ fn apps_path(config: &Config) -> PathBuf {
 }
 
 /// The current `apps.json` text, if there is one.
-fn read_apps(config: &Config) -> Result<Option<String>, String> {
+pub(crate) fn read_apps(config: &Config) -> Result<Option<String>, String> {
     match std::fs::read_to_string(apps_path(config)) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1129,7 +1181,7 @@ fn read_apps(config: &Config) -> Result<Option<String>, String> {
 
 /// Writes `apps.json` (or removes it for `None`) through a temporary file,
 /// so a crash never leaves half a file.
-fn write_apps(config: &Config, text: Option<&str>) -> Result<(), String> {
+pub(crate) fn write_apps(config: &Config, text: Option<&str>) -> Result<(), String> {
     let path = apps_path(config);
     let Some(text) = text else {
         return match std::fs::remove_file(&path) {
@@ -1233,7 +1285,17 @@ pub(crate) async fn set_root(
     Ok(())
 }
 
-async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String> {
+/// A `.deb` received, checked and added to the store, not yet in
+/// `apps.json` (shared by `InstallDeb` and `InstallMany`).
+pub(crate) struct PreparedDeb {
+    pub control: deb::Control,
+    pub sha256: String,
+    pub file: String,
+    pub store_path: String,
+    pub size: u64,
+}
+
+pub(crate) async fn prepare_deb(job: &mut Job, fd: OwnedFd) -> Result<PreparedDeb, String> {
     let config = job.d.config.clone();
     job.progress(0.02, "Reading the package");
     let incoming = config.state_dir.join("incoming");
@@ -1279,6 +1341,24 @@ async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String
     .await;
     let _ = std::fs::remove_file(&received);
     let (control, sha256, file, store_path) = result?;
+    Ok(PreparedDeb {
+        control,
+        sha256,
+        file,
+        store_path,
+        size,
+    })
+}
+
+async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String> {
+    let config = job.d.config.clone();
+    let PreparedDeb {
+        control,
+        sha256,
+        file,
+        store_path,
+        size,
+    } = prepare_deb(job, fd).await?;
     let id = control.package.clone();
     let label = if control.summary.is_empty() {
         id.clone()
@@ -1343,19 +1423,29 @@ async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String
 }
 
 /// Only `https://` links, and nothing that could break the JSON or a log.
-fn clean_url(url: &str) -> Option<String> {
+pub(crate) fn clean_url(url: &str) -> Option<String> {
     (url.starts_with("https://")
         && url.len() < 2048
         && !url.chars().any(|c| c.is_whitespace() || c.is_control()))
     .then(|| url.to_string())
 }
 
-async fn install_appimage(
+/// An AppImage received, checked and added to the store, not yet in
+/// `apps.json` (shared by `InstallAppImage` and `InstallMany`).
+pub(crate) struct PreparedAppImage {
+    pub meta: gm_core::appimage::Meta,
+    pub sha256: String,
+    pub file: String,
+    pub store_path: String,
+    pub update_info: Option<String>,
+    pub size: u64,
+}
+
+pub(crate) async fn prepare_appimage(
     job: &mut Job,
     fd: OwnedFd,
-    url: &str,
     file_name: &str,
-) -> Result<String, String> {
+) -> Result<PreparedAppImage, String> {
     use gm_core::appimage;
     let config = job.d.config.clone();
     job.progress(0.02, "Reading the AppImage");
@@ -1436,6 +1526,31 @@ async fn install_appimage(
     let _ = std::fs::remove_file(&received);
     let _ = std::fs::remove_dir_all(&scratch);
     let (meta, sha256, file, store_path, update_info) = result?;
+    Ok(PreparedAppImage {
+        meta,
+        sha256,
+        file,
+        store_path,
+        update_info,
+        size,
+    })
+}
+
+async fn install_appimage(
+    job: &mut Job,
+    fd: OwnedFd,
+    url: &str,
+    file_name: &str,
+) -> Result<String, String> {
+    let config = job.d.config.clone();
+    let PreparedAppImage {
+        meta,
+        sha256,
+        file,
+        store_path,
+        update_info,
+        size,
+    } = prepare_appimage(job, fd, file_name).await?;
     let id = meta.id.clone();
 
     let old_text = read_apps(&config)?;
@@ -1474,8 +1589,9 @@ async fn install_appimage(
     ))
 }
 
-async fn install_nix(job: &mut Job, attr: &str, instead_of: &str) -> Result<String, String> {
-    let config = job.d.config.clone();
+/// The NixOS app for `attr`, if gimbald may install it (shared by
+/// `InstallNixpkgs` and `InstallMany`).
+pub(crate) fn nix_app(config: &Config, attr: &str, instead_of: &str) -> Result<NixApp, String> {
     // Only what gimbal-nix lists: the hand lists' apps (the index), or since
     // P5b's F14 a top-level package from the system's own package list.
     // Never an attribute the caller made up, and never one that needs
@@ -1519,6 +1635,12 @@ async fn install_nix(job: &mut Job, attr: &str, instead_of: &str) -> Result<Stri
             }
         }
     };
+    Ok(app)
+}
+
+async fn install_nix(job: &mut Job, attr: &str, instead_of: &str) -> Result<String, String> {
+    let config = job.d.config.clone();
+    let app = nix_app(&config, attr, instead_of)?;
     job.log(&format!(
         "{} {} from nixpkgs ({}){}{}",
         app.name,

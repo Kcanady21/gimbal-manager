@@ -39,7 +39,7 @@ pub mod users;
 
 pub use appimage::{AppImagePreview, inspect_appimage, is_appimage};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gio::prelude::*;
 
@@ -143,6 +143,38 @@ impl Client {
             .unwrap_or_default();
         let args = (glib::variant::Handle(0), url, name).to_variant();
         self.job("InstallAppImage", Some(args), &[&file], on).await
+    }
+
+    /// The welcome's starter apps in one rebuild (M29): `packages` as
+    /// (`nix` | `recipe`, id), `files` as (path, `deb` | `appimage`, the
+    /// https link it came from). gimbald checks each one as it would on its
+    /// own and names any that couldn't go in.
+    pub async fn install_many(
+        &self,
+        packages: &[(String, String)],
+        files: &[(PathBuf, String, String)],
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let mut opened = Vec::new();
+        let mut entries = Vec::new();
+        for (i, (path, kind, url)) in files.iter().enumerate() {
+            opened.push(
+                std::fs::File::open(path).map_err(|e| format!("Couldn't open the file: {e}"))?,
+            );
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            entries.push((
+                glib::variant::Handle(i as i32),
+                kind.clone(),
+                url.clone(),
+                name,
+            ));
+        }
+        let refs: Vec<&std::fs::File> = opened.iter().collect();
+        let args = (packages.to_vec(), entries).to_variant();
+        self.job("InstallMany", Some(args), &refs, on).await
     }
 
     /// Installs the NixOS version of an app (an attribute from the index)

@@ -64,6 +64,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     cards and readings in words, drivers, vainfo codecs, Mango's drawing
                     card from fdinfo, graphics.json (the desktop's card), the switch
                     popup's words (never "restart"), gaming.json, M28;
+                    starter_apps = the welcome's 57 apps, one source each (D13), the
+                    install plan, M29; welcome = welcome.json, the changelog for What's
+                    new, the tour's keys, M29;
                     sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
@@ -137,6 +140,8 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     imported apps' files as fds, checks and merges them, one rebuild);
                     firewall.rs (M26: SetFirewall checks firewall.json, a rebuild, undo);
                     gaming.rs (M28: SetGaming checks gaming.json, a rebuild, undo);
+                    many.rs (M29: InstallMany: packages, recipes, .debs and AppImages
+                    in one rebuild, one at a time after a failure);
                     sharing.rs (M21: SetSharing writes sharing.json and rebuilds;
                     SetSharingPassword sets the caller's Samba password with smbpasswd,
                     the password on an fd);
@@ -193,6 +198,9 @@ crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, S
                     readings, gaming switches),
                     firewall_page.rs (Settings → Firewall, M26; `--firewall`: this network,
                     Gimbal's openings, your openings and "Open a port…", home networks),
+                    welcome.rs (the welcome, M29; `--welcome`, `--welcome-at-login`: the
+                    walk-through, home page, starter apps installed together, the tour,
+                    What's new; About has What's new and Welcome & tour…; `--store`),
                     sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,
                     remote login and your keys, shared folders, remote desktop and pairing),
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
