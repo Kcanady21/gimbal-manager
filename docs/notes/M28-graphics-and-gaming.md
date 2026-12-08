@@ -175,13 +175,20 @@ gimbal-session from the working tree):
 - Steam itself installed;
 - the Steam session started from the login screen.
 
-## Release (to do, on Kyle's word)
+## Released
 
-1. Tag gimbal-manager v0.37.0 and push.
-2. Push gimbal-session `nixos` (and `master` for this desktop; Kyle
-   reinstalls it there with `install.sh`).
-3. gimbal-nix: set `flake.nix` line 58 to v0.37.0; relock gimbal-manager
-   and gimbal-session; deploy; check the store path against `54slni5w…`.
-4. Push gimbal-nix main and stable.
-5. Publish the cache.
-6. Power off the VM.
+Dec 8 as v0.37.0 (Kyle: "Release 0.37.0"):
+- gimbal-manager tag `v0.37.0` at `a696cad`;
+- gimbal-session `nixos` (`4d7e566`) and `master` (`8add686`) pushed;
+- gimbal-nix main=stable=`10091eb` (with `11ce39f`), both inputs relocked
+  (`m28-logs/relock.log`; gimbal-session's source hash is the one the VM
+  checks used);
+- `deploy-release.log`: the release builds are the tested
+  `54slni5w…-gimbal-manager-0.37.0` and `41z21vhf…-gimbal-session`; no
+  failed units; `vainfo` and the `gimbal.gaming` action are there;
+- `publish-cache-10091eb.log`: both signed (`gimbal-cache-1`);
+- the VM powered off normally.
+
+Not on the laptop or the ISO yet (UPDATE-QUEUE.md). On this desktop,
+gimbal-session `master` needs reinstalling (Kyle, `install.sh`) before
+`switch-card` works here.
