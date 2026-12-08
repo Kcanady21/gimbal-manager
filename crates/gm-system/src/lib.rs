@@ -9,6 +9,7 @@ pub mod accessibility;
 pub mod appearance;
 pub mod appimage;
 pub mod appimage_update;
+pub mod aptbridge;
 pub mod assistant;
 pub mod bluetooth;
 pub mod deb_update;
@@ -148,11 +149,13 @@ impl Client {
     /// The welcome's starter apps in one rebuild (M29): `packages` as
     /// (`nix` | `recipe`, id), `files` as (path, `deb` | `appimage`, the
     /// https link it came from). gimbald checks each one as it would on its
-    /// own and names any that couldn't go in.
+    /// own and names any that couldn't go in. `updated_by` is the apt
+    /// bridge's app (M30) or empty.
     pub async fn install_many(
         &self,
         packages: &[(String, String)],
         files: &[(PathBuf, String, String)],
+        updated_by: &str,
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
         let mut opened = Vec::new();
@@ -173,7 +176,7 @@ impl Client {
             ));
         }
         let refs: Vec<&std::fs::File> = opened.iter().collect();
-        let args = (packages.to_vec(), entries).to_variant();
+        let args = (packages.to_vec(), entries, updated_by).to_variant();
         self.job("InstallMany", Some(args), &refs, on).await
     }
 

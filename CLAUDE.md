@@ -66,7 +66,10 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     popup's words (never "restart"), gaming.json, M28;
                     starter_apps = the welcome's 57 apps, one source each (D13), the
                     install plan, M29; welcome = welcome.json, the changelog for What's
-                    new, the tour's keys, M29;
+                    new, the tour's keys, M29; aptbridge = the apt bridge's
+                    stand-ins (apt-get, dpkg, dpkg-query, pkexec): their argument
+                    forms, dpkg-query's answers from apps.json, who may remove what,
+                    History's words, M30;
                     sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21).
                     No GTK, no D-Bus.
@@ -123,7 +126,11 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     read-only), staging, the restart's swap (`gimbal-client
                     finish-restore`), Put back (M24); graphics.rs: /sys/class/drm cards and
                     hwmon, lspci -mm -D, vainfo, the Mesa version, Mango's fdinfo,
-                    graphics.json, `gimbal-session switch-card` (M28); theming.rs: theming.json and
+                    graphics.json, `gimbal-session switch-card` (M28); aptbridge.rs and
+                    src/bin/gimbal-apt-bridge (M30: `run APP -- PROGRAM` starts a bridged
+                    app in a bubblewrap view with Ubuntu's os-release, the stand-ins and
+                    copies of its own programs in /usr/bin; `stand-in NAME` answers them;
+                    installs go to InstallMany marked with the app); theming.rs: theming.json and
                     ~/.local/share/flatpak/overrides/global, `--apply-theming` (M25)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
@@ -141,7 +148,8 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     firewall.rs (M26: SetFirewall checks firewall.json, a rebuild, undo);
                     gaming.rs (M28: SetGaming checks gaming.json, a rebuild, undo);
                     many.rs (M29: InstallMany: packages, recipes, .debs and AppImages
-                    in one rebuild, one at a time after a failure);
+                    in one rebuild, one at a time after a failure; M30: `updated_by` for
+                    the apt bridge, only apps on gimbal-nix's bridge list);
                     sharing.rs (M21: SetSharing writes sharing.json and rebuilds;
                     SetSharingPassword sets the caller's Samba password with smbpasswd,
                     the password on an fd);

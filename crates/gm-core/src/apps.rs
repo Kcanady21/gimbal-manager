@@ -57,6 +57,12 @@ pub struct DebApp {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub mode_chosen: bool,
+    /// The app that installs and updates this `.deb` through Gimbal's apt
+    /// bridge (M30): its id in gimbal-nix's bridge list, such as
+    /// `artcraft-launcher`. Gimbal's weekly notification leaves it out; the
+    /// Library says who updates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
 }
 
 /// One app installed from nixpkgs instead of its `.deb` (SCOPE-APPS.md,
@@ -392,6 +398,7 @@ mod tests {
             depends: vec!["libgtk-3-0".into()],
             mode: Mode::Patch,
             mode_chosen: false,
+            updated_by: None,
         }
     }
 

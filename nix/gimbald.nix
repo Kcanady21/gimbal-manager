@@ -107,6 +107,8 @@ in
         config.system.build.nixos-rebuild
         config.nix.package
         pkgs.dpkg
+        # tar: a bridged .deb's app name from its desktop file (M30).
+        pkgs.gnutar
         pkgs.squashfsTools
         pkgs.coreutils
         pkgs.git

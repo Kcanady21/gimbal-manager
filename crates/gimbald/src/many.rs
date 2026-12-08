@@ -54,12 +54,22 @@ impl Item {
 }
 
 /// Adds `item` to `list`; a `.deb` in `mode` unless the person chose a
-/// mode for it before (P5f F4).
-fn add(list: &mut Apps, item: &Item, mode: Mode, user: &str) -> Result<(), String> {
+/// mode for it before (P5f F4), and marked as updated by `updated_by` (the
+/// apt bridge, M30) or by whoever updated it before.
+fn add(
+    list: &mut Apps,
+    item: &Item,
+    mode: Mode,
+    user: &str,
+    updated_by: Option<&str>,
+) -> Result<(), String> {
     match &item.what {
         What::Deb(p, url) => {
             let id = p.control.package.clone();
             let chosen = list.deb(&id).filter(|d| d.mode_chosen).map(|d| d.mode);
+            let by = updated_by
+                .map(str::to_string)
+                .or_else(|| list.deb(&id).and_then(|d| d.updated_by.clone()));
             let _ = list.upsert(DebApp {
                 id,
                 version: p.control.version.clone(),
@@ -72,6 +82,7 @@ fn add(list: &mut Apps, item: &Item, mode: Mode, user: &str) -> Result<(), Strin
                 depends: p.control.depends.clone(),
                 mode: chosen.unwrap_or(mode),
                 mode_chosen: chosen.is_some(),
+                updated_by: by,
             });
         }
         What::AppImage(p, url) => {
@@ -107,6 +118,22 @@ fn names(labels: &[String]) -> String {
     }
 }
 
+/// The job's message, and History's record: an install the bridge asked
+/// for says who asked ("ArtCraft Launcher installed PhotoCraft 0.24.3.").
+fn finish(done: &[String], failed: &[String], by: Option<&str>) -> String {
+    match by {
+        Some(name) if !done.is_empty() => {
+            let mut out = gm_core::aptbridge::installed_by(name, done);
+            for f in failed {
+                out.push(' ');
+                out.push_str(f);
+            }
+            out
+        }
+        _ => message(done, failed),
+    }
+}
+
 /// "Installed 3 apps: Firefox, Steam and Claude." plus what couldn't be.
 fn message(done: &[String], failed: &[String]) -> String {
     let mut out = match done.len() {
@@ -128,9 +155,20 @@ pub(crate) async fn install_many(
     packages: Vec<(String, String)>,
     files: Vec<ManyFile>,
     user: &str,
+    updated_by: &str,
 ) -> Result<String, String> {
     let config = job.config().clone();
     let index = Index::parse(std::fs::read_to_string(&config.nix_index).ok().as_deref());
+    // Only an app gimbal-nix lists for the bridge (M30), never a name the
+    // caller made up.
+    let updated_by = match updated_by {
+        "" => None,
+        id if index.apt_bridge.contains_key(id) => Some(id),
+        id => return Err(format!("“{id}” isn't an app Gimbal's apt bridge serves.")),
+    };
+    let by_name = updated_by
+        .and_then(|id| index.apt_bridge.get(id))
+        .map(|b| b.name.as_str());
     let mut items: Vec<Item> = Vec::new();
     // Items refused before any rebuild, already in words.
     let mut failed: Vec<String> = Vec::new();
@@ -172,10 +210,22 @@ pub(crate) async fn install_many(
         match f.kind.as_str() {
             "deb" => match prepare_deb(job, f.fd).await {
                 Ok(p) => {
-                    let label = if p.control.summary.is_empty() {
+                    // A short summary names it; a long one (a sentence)
+                    // doesn't read well in a list, so the package name.
+                    let s = &p.control.summary;
+                    let label = if updated_by.is_some() {
+                        // For the bridge's History line: the name people
+                        // know and the version (M30 AB4).
+                        let name = crate::service::deb_desktop_name(&config, &p.store_path)
+                            .unwrap_or_else(|| p.control.package.clone());
+                        format!(
+                            "{name} {}",
+                            gm_core::aptbridge::short_version(&p.control.version)
+                        )
+                    } else if s.is_empty() || s.len() > 40 || s.ends_with('.') {
                         p.control.package.clone()
                     } else {
-                        p.control.summary.clone()
+                        s.clone()
                     };
                     items.push(Item {
                         label,
@@ -200,7 +250,7 @@ pub(crate) async fn install_many(
         return match (done.is_empty(), failed.is_empty()) {
             (true, true) => Ok("Nothing to install.".into()),
             (true, false) => Err(message(&[], &failed)),
-            (false, _) => Ok(message(&done, &failed)),
+            (false, _) => Ok(finish(&done, &failed, by_name)),
         };
     }
     job.log(&format!(
@@ -237,7 +287,7 @@ pub(crate) async fn install_many(
     let mut list = Apps::parse(old_text.as_deref())?;
     let mut together = Vec::new();
     for item in items {
-        match add(&mut list, &item, Mode::Patch, user) {
+        match add(&mut list, &item, Mode::Patch, user, updated_by) {
             Ok(()) => together.push(item),
             Err(e) => failed.push(e),
         }
@@ -250,7 +300,7 @@ pub(crate) async fn install_many(
     write_apps(job.config(), Some(&list.to_json()))?;
     if rebuild(job).await? {
         done.extend(together.iter().map(|i| i.label.clone()));
-        return Ok(message(&done, &failed));
+        return Ok(finish(&done, &failed, by_name));
     }
     put_back(old_text.clone(), old_roots).await?;
     job.log(
@@ -279,7 +329,7 @@ pub(crate) async fn install_many(
         };
         for mode in modes {
             let mut list = Apps::parse(kept.as_deref())?;
-            if let Err(e) = add(&mut list, &item, *mode, user) {
+            if let Err(e) = add(&mut list, &item, *mode, user, updated_by) {
                 failed.push(e);
                 break;
             }
@@ -317,7 +367,7 @@ pub(crate) async fn install_many(
         // Nothing changed: the system is as it was.
         return Err(format!("{} Nothing was changed.", message(&[], &failed)));
     }
-    Ok(message(&done, &failed))
+    Ok(finish(&done, &failed, by_name))
 }
 
 #[cfg(test)]

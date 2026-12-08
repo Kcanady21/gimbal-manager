@@ -363,6 +363,7 @@ pub async fn go_back(job: &mut Job, target: u32) -> Result<(String, WentBack), S
         return Err("Going back didn't finish: the earlier system couldn't be started. The computer will start the system you had before at the next restart. The log is under Details.".into());
     }
     job.progress(0.9, "Putting back that system's settings");
+    let apps_before = std::fs::read_to_string(c.config_dir.join("apps.json")).ok();
     if let Some(r) = &record {
         let dir = records_dir(&c).join(target.to_string());
         for name in FILES {
@@ -381,7 +382,24 @@ pub async fn go_back(job: &mut Job, target: u32) -> Result<(String, WentBack), S
     } else {
         job.log("No record of that system's files: the config folder is left as it was");
     }
-    let what = gen_::go_back_what(&date, named);
+    let mut what = gen_::go_back_what(&date, named);
+    // Apps the apt bridge's launchers manage (M30 AB4): they'll see the
+    // versions this system had, and may offer their updates again.
+    if record.is_some() {
+        let apps_after = std::fs::read_to_string(c.config_dir.join("apps.json")).ok();
+        let parse =
+            |t: &Option<String>| gm_core::apps::Apps::parse(t.as_deref()).unwrap_or_default();
+        let index =
+            gm_core::nixindex::Index::parse(std::fs::read_to_string(&c.nix_index).ok().as_deref());
+        if let Some(note) = gm_core::aptbridge::went_back_note(
+            &parse(&apps_before),
+            &parse(&apps_after),
+            &index.apt_bridge,
+        ) {
+            what.push(' ');
+            what.push_str(&note);
+        }
+    }
     let mut message = what.clone();
     if restart_needed(&c, &target_gen.system) {
         message.push_str(

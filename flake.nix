@@ -51,6 +51,13 @@
           gappsWrapperArgs+=(--suffix PATH : "${lib.makeBinPath [ pkgs.cups ]}")
           gappsWrapperArgs+=(--set-default GIMBAL_CUPS_TESTPRINT "${pkgs.libcupsfilters}/share/cups/data/testprint")
         '';
+        # The apt bridge (M30) starts other apps: it isn't wrapped (below),
+        # so the wrapper's GTK settings and PATH don't reach them, and finds
+        # bubblewrap by the path built into it.
+        GIMBAL_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+        postFixup = ''
+          mv -f "$out/bin/.gimbal-apt-bridge-wrapped" "$out/bin/gimbal-apt-bridge"
+        '';
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \
             "$out/share/applications/io.github.kcanady21.GimbalManager.desktop"

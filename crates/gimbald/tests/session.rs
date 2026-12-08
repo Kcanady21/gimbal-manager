@@ -2960,6 +2960,7 @@ fn many_apps_install_in_one_rebuild() {
                 "deb".into(),
                 "https://example.com/hello.deb".into(),
             )],
+            "",
             |_| {},
         )
         .await
@@ -2996,6 +2997,7 @@ fn many_apps_find_the_one_that_broke_the_rebuild() {
         c.install_many(
             &[p("nix", "vscode")],
             &[(broken.clone(), "deb".into(), String::new())],
+            "",
             |_| {},
         )
         .await
@@ -3024,6 +3026,7 @@ fn many_apps_find_the_one_that_broke_the_rebuild() {
         c.install_many(
             &[],
             &[(broken.clone(), "deb".into(), String::new())],
+            "",
             |_| {},
         )
         .await
@@ -3036,4 +3039,60 @@ fn many_apps_find_the_one_that_broke_the_rebuild() {
         again.message
     );
     assert!(s.apps().nix("vscode").is_some());
+}
+
+/// M30: the apt bridge's installs are marked with the app that asked, and
+/// only apps gimbal-nix lists for the bridge may ask.
+#[test]
+fn bridged_installs_are_marked_and_only_listed_apps_may_ask() {
+    let s = Setup::new("bridged");
+    let deb = s.deb("photocraft", "0.24.3-1", "amd64");
+    let outcome = s.with(async |c| {
+        c.install_many(
+            &[],
+            &[(deb.clone(), "deb".into(), "https://github.com/storytold/photocraft/releases/download/v0.24.3/photocraft-0.24.3-linux-x86_64.deb".into())],
+            "artcraft-launcher",
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(outcome.ok, "{}", outcome.message);
+    // History says who asked (no desktop file in this .deb: its package name).
+    assert_eq!(
+        outcome.message,
+        "ArtCraft Launcher installed photocraft 0.24.3."
+    );
+    let apps = s.apps();
+    let d = apps.deb("photocraft").unwrap();
+    assert_eq!(d.updated_by.as_deref(), Some("artcraft-launcher"));
+    // Gimbal's own update keeps who updates it.
+    let newer = s.deb("photocraft", "0.24.4-1", "amd64");
+    let again = s.with(async |c| c.install_deb(&newer, "", |_| {}).await.unwrap());
+    assert!(again.ok, "{}", again.message);
+    let apps = s.apps();
+    let d = apps.deb("photocraft").unwrap();
+    assert_eq!(
+        (d.version.as_str(), d.updated_by.as_deref()),
+        ("0.24.4-1", Some("artcraft-launcher"))
+    );
+
+    let refused = s.with(async |c| {
+        c.install_many(
+            &[],
+            &[(deb.clone(), "deb".into(), String::new())],
+            "some-app",
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(!refused.ok);
+    assert!(
+        refused
+            .message
+            .contains("isn't an app Gimbal's apt bridge serves"),
+        "{}",
+        refused.message
+    );
 }

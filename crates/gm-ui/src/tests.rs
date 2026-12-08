@@ -10799,3 +10799,38 @@ fn apps_already_installed_show_ticked_without_a_crash() {
         "installed ones don't count"
     );
 }
+
+/// M30 AB4: an app the apt bridge installed says who updates it.
+#[gtk::test]
+fn the_library_says_who_updates_a_bridged_app() {
+    let (ui, _, _) = window_with_apps_then("bridged-row", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"debs":[{"id":"photocraft","version":"0.24.3-1","maintainer":"ArtCraft <a@b.c>","summary":"PhotoCraft","file":"f","sha256":"","size":1,"updatedBy":"artcraft-launcher"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("nixpkgs-apps.json"),
+            r#"{"version":1,"aptBridge":{"artcraft-launcher":{"name":"ArtCraft Launcher"}}}"#,
+        )
+        .unwrap();
+    });
+    ui.tabs.set_visible_child_name("library");
+    crate::apps_page::refresh(&ui.apps);
+    settle("the list", || {
+        rows(&ui.apps.list)
+            .iter()
+            .any(|r| r.title() == "PhotoCraft")
+    });
+    let row = rows(&ui.apps.list)
+        .into_iter()
+        .find(|r| r.title() == "PhotoCraft")
+        .unwrap();
+    assert!(
+        row.subtitle()
+            .unwrap_or_default()
+            .contains("Updated by ArtCraft Launcher"),
+        "{:?}",
+        row.subtitle()
+    );
+}

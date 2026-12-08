@@ -14,7 +14,8 @@
 //! - `InstallRecipe(s id, s instead_of) -> u job`: turns a verified recipe
 //!   (gimbal-nix `recipes/`, P6c1) on for the calling user; only ids in the
 //!   index;
-//! - `InstallMany(a(ss) packages, a(hsss) files) -> u job` (M29): the
+//! - `InstallMany(a(ss) packages, a(hsss) files, s updated_by) -> u job`
+//!   (M29; `updated_by` is the apt bridge's app, M30, or empty): the
 //!   welcome's starter apps in one rebuild: packages as (`nix` | `recipe`,
 //!   id) with each one's usual checks, files as (fd, `deb` | `appimage`,
 //!   url, file name); a failed rebuild is retried one item at a time, so
@@ -154,6 +155,7 @@ const XML: &str = r#"
     <method name="InstallMany">
       <arg type="a(ss)" name="packages" direction="in"/>
       <arg type="a(hsss)" name="files" direction="in"/>
+      <arg type="s" name="updated_by" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="InstallTranslated">
@@ -724,7 +726,8 @@ impl Daemon {
                         file_name,
                     });
                 }
-                Work::InstallMany(packages, files, user)
+                let updated_by = params.child_value(2).str().unwrap_or_default().to_string();
+                Work::InstallMany(packages, files, user, updated_by)
             }
             "InstallTranslated" => Work::InstallTranslated(TranslatedApp {
                 id: params.child_value(0).str().unwrap_or_default().to_string(),
@@ -956,8 +959,8 @@ impl Daemon {
                 install_recipe(&mut job, &id, &instead_of, &user).await
             }
             Work::InstallTranslated(app) => install_translated(&mut job, app).await,
-            Work::InstallMany(packages, files, user) => {
-                crate::many::install_many(&mut job, packages, files, &user).await
+            Work::InstallMany(packages, files, user, updated_by) => {
+                crate::many::install_many(&mut job, packages, files, &user, &updated_by).await
             }
             Work::Remove(app, user) => remove(&mut job, &app, user.as_deref()).await,
             Work::SetDebMode(app, mode) => set_deb_mode(&mut job, &app, &mode).await,
@@ -1053,8 +1056,14 @@ enum Work {
     InstallAppImage(OwnedFd, String, String),
     InstallNix(String, String),
     InstallRecipe(String, String, String),
-    /// Packages, files and the calling user (M29).
-    InstallMany(Vec<(String, String)>, Vec<crate::many::ManyFile>, String),
+    /// Packages, files, the calling user (M29) and the bridged app that
+    /// asked (M30, or empty).
+    InstallMany(
+        Vec<(String, String)>,
+        Vec<crate::many::ManyFile>,
+        String,
+        String,
+    ),
     InstallTranslated(TranslatedApp),
     Remove(String, Option<String>),
     SetDebMode(String, String),
@@ -1295,6 +1304,35 @@ pub(crate) struct PreparedDeb {
     pub size: u64,
 }
 
+/// The app's name from the `.deb`'s desktop files (`gm_core::deb::
+/// desktop_name`): only `usr/share/applications/*.desktop` is read, to
+/// standard output, nothing is unpacked to disk. `None` when there's none.
+pub(crate) fn deb_desktop_name(config: &crate::Config, deb: &str) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut unpack = Command::new(&config.dpkg_deb)
+        .arg("--fsys-tarfile")
+        .arg(deb)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let data = unpack.stdout.take()?;
+    let out = Command::new("tar")
+        .args(["-xOf", "-", "--wildcards"])
+        .args([
+            "./usr/share/applications/*.desktop",
+            "usr/share/applications/*.desktop",
+        ])
+        .stdin(Stdio::from(data))
+        .stderr(Stdio::null())
+        .output();
+    let _ = unpack.kill();
+    let _ = unpack.wait();
+    // tar fails when one of the two patterns matches nothing; what it
+    // printed is still the files.
+    gm_core::deb::desktop_name(&String::from_utf8_lossy(&out.ok()?.stdout))
+}
+
 pub(crate) async fn prepare_deb(job: &mut Job, fd: OwnedFd) -> Result<PreparedDeb, String> {
     let config = job.d.config.clone();
     job.progress(0.02, "Reading the package");
@@ -1386,6 +1424,9 @@ async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String
         depends: control.depends.clone(),
         mode: chosen.unwrap_or(Mode::Patch),
         mode_chosen: chosen.is_some(),
+        // Gimbal's own Update of a bridged app (M30's fallback) keeps who
+        // normally updates it.
+        updated_by: list.deb(&id).and_then(|d| d.updated_by.clone()),
     };
     list.upsert(app.clone());
     write_apps(&config, Some(&list.to_json()))?;

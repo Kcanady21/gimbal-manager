@@ -1322,7 +1322,7 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
             Some(dir) => fake_install_many(dir, &plan.packages, &files, &system),
             None => match gm_system::Client::system().await {
                 Ok(c) => c
-                    .install_many(&plan.packages, &files, |_| {})
+                    .install_many(&plan.packages, &files, "", |_| {})
                     .await
                     .unwrap_or_else(|message| gm_system::Outcome { ok: false, message }),
                 Err(message) => gm_system::Outcome { ok: false, message },
@@ -1582,6 +1582,7 @@ fn fake_install_many(
                     depends: Vec::new(),
                     mode: gm_core::apps::Mode::Patch,
                     mode_chosen: false,
+                    updated_by: None,
                 });
             }
             _ => {}

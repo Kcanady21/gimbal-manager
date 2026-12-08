@@ -58,5 +58,14 @@
       "unfree": false,
       "selfUpdating": false
     }
+  },
+  "aptBridge": {
+    "artcraft-launcher": {
+      "name": "ArtCraft Launcher",
+      "assetUrl": "https://github.com/storytold/{repo}/releases/download/v{version}/{file}",
+      "repos": {
+        "artcraft-launcher": "craft-launcher"
+      }
+    }
   }
 }

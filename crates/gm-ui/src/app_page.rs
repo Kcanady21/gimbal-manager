@@ -257,7 +257,9 @@ fn appimage_versions(page: &AppsPage) -> std::collections::BTreeMap<String, Stri
 /// What the page shows about each imported `.deb`'s updates (P5d): where
 /// it's checked (known even before the first check) and what was found.
 fn deb_infos(page: &AppsPage) -> std::collections::BTreeMap<String, model::DebInfo> {
-    let hand_list = page.source.index().deb_updates;
+    let index = page.source.index();
+    let hand_list = index.deb_updates;
+    let bridge = index.apt_bridge;
     let saved = gm_system::deb_update::read_sources(&page.source.deb_sources());
     let checks = page.deb_checks.borrow();
     page.apps
@@ -273,6 +275,12 @@ fn deb_infos(page: &AppsPage) -> std::collections::BTreeMap<String, model::DebIn
                     .get(&d.id)
                     .and_then(|c| c.available.as_ref())
                     .map(|a| a.version.clone()),
+                updated_by: d.updated_by.as_ref().map(|b| {
+                    bridge
+                        .get(b)
+                        .map(|x| x.name.clone())
+                        .unwrap_or_else(|| b.clone())
+                }),
             };
             (d.id.clone(), info)
         })

@@ -60,6 +60,9 @@ pub struct DebInfo {
     pub weekly: bool,
     /// A newer version that was found.
     pub available: Option<String>,
+    /// The app that installs and updates it through the apt bridge (M30),
+    /// by name.
+    pub updated_by: Option<String>,
 }
 
 /// The main button of a kind that isn't installed (G6, G8).
@@ -239,10 +242,11 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
         k.version = d.version.clone();
         k.title = ".deb from the developer".into();
         let info = updates.deb.get(&d.id).cloned().unwrap_or_default();
-        let how = if info.source.is_some() {
-            "Updates from the developer, through Gimbal"
-        } else {
-            "No automatic updates"
+        let by = info.updated_by.as_ref().map(|n| format!("Updated by {n}"));
+        let how = match (&by, info.source.is_some()) {
+            (Some(b), _) => b.as_str(),
+            (None, true) => "Updates from the developer, through Gimbal",
+            (None, false) => "No automatic updates",
         };
         k.subtitle = versioned(&d.version, how);
         if d.mode == crate::apps::Mode::Fhs {
@@ -633,6 +637,7 @@ mod tests {
                 source: Some("its download link at zoom.us".into()),
                 weekly: false,
                 available: Some("6.5".into()),
+                updated_by: None,
             },
         );
         let page = build(
@@ -657,6 +662,24 @@ mod tests {
             d.deb_check,
             DebCheck::Known("its download link at zoom.us".into())
         );
+        // Bridged (M30): it says who updates it; the update stays offered.
+        let mut bridged = deb.clone();
+        bridged.get_mut("zoom").unwrap().updated_by = Some("ArtCraft Launcher".into());
+        let page = build(
+            &zoom,
+            &Have {
+                apps: &apps,
+                flatpaks: &[],
+            },
+            &Updates {
+                flatpak: &[],
+                appimage: &appimage,
+                deb: &bridged,
+            },
+        );
+        let d = page.row(Kind::Deb).unwrap();
+        assert_eq!(d.subtitle, "Version 6.4 · Updated by ArtCraft Launcher");
+        assert_eq!(d.state, State::UpdateAvailable("6.5".into()));
         // An older one found is no update; a weekly source says so.
         deb.insert(
             "zoom".to_string(),
@@ -664,6 +687,7 @@ mod tests {
                 source: Some("its download link at webex.com".into()),
                 weekly: true,
                 available: Some("6.3".into()),
+                updated_by: None,
             },
         );
         let page = build(

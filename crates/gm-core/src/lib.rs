@@ -10,6 +10,7 @@ pub mod appearance;
 pub mod appimage;
 pub mod appimage_update;
 pub mod apps;
+pub mod aptbridge;
 pub mod assistant;
 pub mod background;
 pub mod bluetooth;

@@ -269,6 +269,8 @@ fn apps_waiting() -> usize {
     let mut n = apps
         .debs
         .iter()
+        // Apps the apt bridge's launcher updates (M30) tell you themselves.
+        .filter(|d| d.updated_by.is_none())
         .filter(|d| {
             debs.get(&d.id)
                 .and_then(|c| c.available.as_ref())

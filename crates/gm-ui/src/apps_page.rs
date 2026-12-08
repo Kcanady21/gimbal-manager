@@ -950,6 +950,18 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         d.version,
         publisher(&d.maintainer)
     );
+    // Installed and updated through the apt bridge (M30): Gimbal's Update
+    // stays as a fallback.
+    if let Some(by) = &d.updated_by {
+        let name = page
+            .source
+            .index()
+            .apt_bridge
+            .get(by)
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| by.clone());
+        subtitle.push_str(&format!(" · Updated by {name}"));
+    }
     if let Some(a) = &available {
         subtitle.push_str(&format!(" · Update available: version {}", a.version));
     }
@@ -3096,6 +3108,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 depends: c.depends.clone(),
                 mode: gm_core::apps::Mode::Patch,
                 mode_chosen: false,
+                updated_by: None,
             });
             Outcome {
                 ok: true,

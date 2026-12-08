@@ -151,6 +151,10 @@ pub struct Index {
     /// (gimbal-nix `lib/deb-updates.nix`, P5d).
     #[serde(default, rename = "debUpdates")]
     pub deb_updates: BTreeMap<String, crate::deb_update::SourceEntry>,
+    /// Apps that run through the apt bridge (M30; gimbal-nix
+    /// `lib/apt-bridge.nix`), by `.deb` package name.
+    #[serde(default, rename = "aptBridge")]
+    pub apt_bridge: crate::aptbridge::List,
 }
 
 impl Index {
