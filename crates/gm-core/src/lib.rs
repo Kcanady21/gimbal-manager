@@ -47,6 +47,7 @@ pub mod restore;
 pub mod sandbox;
 pub mod search;
 pub mod settings;
+pub mod settings_search;
 pub mod sharing;
 pub mod shortcuts;
 pub mod sound;

@@ -71,7 +71,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     forms, dpkg-query's answers from apps.json, who may remove what,
                     History's words, M30;
                     sharing = sharing.json, authorized_keys
-                    lines, net usershare info, Sunshine's answers and PINs, M21).
+                    lines, net usershare info, Sunshine's answers and PINs, M21;
+                    settings_search = Settings' pages and the settings on them by the
+                    titles the pages show, with other words, ranked (Dec 9)).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -164,7 +166,9 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     nix-env and system profile
 crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed apps' icons from
                     their .desktop files, 0.39.2); window.rs (tabs Settings, Store, Library;
-                    Settings sidebar), wifi_page.rs, apps_page.rs (the Store's and the Library's
+                    Settings sidebar and its search: results in the sidebar's place,
+                    a setting opened, scrolled to and marked; Ctrl+F; a setting this
+                    computer hides isn't offered), wifi_page.rs, apps_page.rs (the Store's and the Library's
                     lists, jobs, progress), library_page.rs (the Library's Gimbal OS group, P5e),
                     sandbox_ui.rs (the sandbox run, review and home-folder lists),
                     displays_page.rs (Settings → Displays, M2; `--displays`),

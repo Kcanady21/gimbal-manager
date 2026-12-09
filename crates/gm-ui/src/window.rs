@@ -2,11 +2,14 @@
 //! The main window: a tab switcher in the header (Settings, Store and
 //! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, Displays, M2,
 //! Sound, M4, Bluetooth, M5, Keyboard, M6, Default apps, M14, Drives, M3, History, H1, AI
-//! & Agents, D16).
+//! & Agents, D16), with a search above it that finds pages and the settings
+//! on them (gm-core's settings_search; Ctrl+F).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gm_core::settings_search::{self, Hit, Setting};
 use gm_network::Source;
 
 use crate::about_page::{self, AboutPage};
@@ -44,6 +47,7 @@ window.gimbal-manager headerbar { background: transparent; box-shadow: none; }
 window.gimbal-manager .navigation-sidebar { background: transparent; }
 window.gimbal-manager .boxed-list { background-color: alpha(@card_bg_color, 0.7); }
 window.gimbal-manager row.network { min-height: 56px; }
+window.gimbal-manager .search-found { background-color: alpha(@accent_bg_color, 0.25); }
 ";
 
 // `tabs` and `wifi` are read by the tests; the app itself only shows the window.
@@ -56,6 +60,11 @@ pub struct Ui {
     pub agents: Rc<AgentsPage>,
     pub displays: Rc<DisplaysPage>,
     pub pages: gtk::ListBox,
+    /// The search above the sidebar, and its results in the sidebar's place.
+    pub search: gtk::SearchEntry,
+    pub results: gtk::ListBox,
+    /// Each sidebar row with its page, in the sidebar's order.
+    pub settings_pages: Pages,
     pub displays_row: gtk::ListBoxRow,
     pub history: Rc<HistoryPage>,
     pub history_row: gtk::ListBoxRow,
@@ -189,11 +198,25 @@ pub fn scroll_into_view(widget: &impl IsA<gtk::Widget>) {
     let Some(child) = scrolled.child() else {
         return;
     };
-    let Some(point) = widget.compute_point(&child, &gtk::graphene::Point::new(0.0, 0.0)) else {
-        return;
-    };
+    let origin = gtk::graphene::Point::new(0.0, 0.0);
     let adjustment = scrolled.vadjustment();
-    adjustment.set_value(adjustment.value() + f64::from(point.y()) - 12.0);
+    // Measured from the top of what scrolls when there's a viewport, so it
+    // doesn't depend on where it's scrolled now: a second call before the
+    // next layout would otherwise scroll past it.
+    if let Some(content) = child
+        .downcast_ref::<gtk::Viewport>()
+        .and_then(gtk::Viewport::child)
+    {
+        let Some(point) = widget.compute_point(&content, &origin) else {
+            return;
+        };
+        adjustment.set_value(f64::from(point.y()) - 12.0);
+    } else {
+        let Some(point) = widget.compute_point(&child, &origin) else {
+            return;
+        };
+        adjustment.set_value(adjustment.value() + f64::from(point.y()) - 12.0);
+    }
 }
 
 /// Settings → AI & Agents (D16; the welcome opens it after AI is turned on,
@@ -309,6 +332,223 @@ fn sidebar_row(icon: &str, title: &str) -> gtk::ListBoxRow {
     line.append(&gtk::Image::from_icon_name(icon));
     line.append(&gtk::Label::new(Some(title)));
     gtk::ListBoxRow::builder().child(&line).build()
+}
+
+/// Each sidebar row with its page, in the sidebar's order.
+pub type Pages = Rc<Vec<(gtk::ListBoxRow, adw::NavigationPage)>>;
+
+/// The sidebar row and page with this tag.
+fn page_for<'a>(pages: &'a Pages, tag: &str) -> Option<&'a (gtk::ListBoxRow, adw::NavigationPage)> {
+    pages.iter().find(|(_, p)| p.tag().as_deref() == Some(tag))
+}
+
+/// A sidebar row's icon (see `sidebar_row`).
+fn row_icon(row: &gtk::ListBoxRow) -> Option<gtk::glib::GString> {
+    row.child()?
+        .first_child()?
+        .downcast::<gtk::Image>()
+        .ok()?
+        .icon_name()
+}
+
+/// A group's or row's title as shown: they take markup, so "&" is "&amp;".
+fn plain(title: &str) -> String {
+    title.replace("&amp;", "&")
+}
+
+fn descendants(widget: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        out.push(c.clone());
+        descendants(&c, out);
+        child = c.next_sibling();
+    }
+}
+
+/// Whether `widget` is shown when `page` is: it and everything between them
+/// is visible.
+fn shown_in(widget: &gtk::Widget, page: &gtk::Widget) -> bool {
+    let mut cur = Some(widget.clone());
+    while let Some(c) = cur {
+        if c == *page {
+            return true;
+        }
+        if !c.is_visible() {
+            return false;
+        }
+        cur = c.parent();
+    }
+    true
+}
+
+/// A setting's group or row on its page: the first one shown, or else the
+/// first one there.
+pub fn find_setting(page: &adw::NavigationPage, setting: &Setting) -> Option<gtk::Widget> {
+    let root: &gtk::Widget = page.upcast_ref();
+    let mut all = Vec::new();
+    descendants(root, &mut all);
+    let titled = |w: &gtk::Widget, title: &str| -> bool {
+        if let Some(g) = w.downcast_ref::<adw::PreferencesGroup>() {
+            plain(&g.title()) == title
+        } else {
+            false
+        }
+    };
+    let row_titled = |w: &gtk::Widget, title: &str| -> bool {
+        w.downcast_ref::<adw::PreferencesRow>()
+            .is_some_and(|r| plain(&r.title()) == title)
+    };
+    let found: Vec<gtk::Widget> = if setting.row.is_empty() {
+        all.into_iter()
+            .filter(|w| titled(w, setting.group))
+            .collect()
+    } else if setting.group.is_empty() {
+        all.into_iter()
+            .filter(|w| row_titled(w, setting.row))
+            .collect()
+    } else {
+        let groups: Vec<gtk::Widget> = all
+            .iter()
+            .filter(|w| titled(w, setting.group))
+            .cloned()
+            .collect();
+        all.into_iter()
+            .filter(|w| row_titled(w, setting.row) && groups.iter().any(|g| w.is_ancestor(g)))
+            .collect()
+    };
+    found
+        .iter()
+        .find(|w| shown_in(w, root))
+        .or(found.first())
+        .cloned()
+}
+
+/// One search result: the page's icon, the setting and, under it, its page.
+fn result_row(hit: &Hit, icon: &str) -> gtk::ListBoxRow {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    line.set_margin_top(8);
+    line.set_margin_bottom(8);
+    line.set_margin_start(6);
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_valign(gtk::Align::Center);
+    line.append(&image);
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    words.set_valign(gtk::Align::Center);
+    let title = gtk::Label::builder()
+        .label(hit.title())
+        .xalign(0.0)
+        .wrap(true)
+        .build();
+    words.append(&title);
+    if hit.setting.is_some() {
+        let page = gtk::Label::builder()
+            .label(hit.page.title)
+            .xalign(0.0)
+            .build();
+        page.add_css_class("caption");
+        page.add_css_class("dim-label");
+        words.append(&page);
+    }
+    line.append(&words);
+    gtk::ListBoxRow::builder().child(&line).build()
+}
+
+/// Fills the results for `text`. A setting this computer doesn't show (no
+/// battery, Tailscale not set up) isn't offered.
+fn show_hits(results: &gtk::ListBox, hits: &RefCell<Vec<Hit>>, pages: &Pages, text: &str) {
+    // Row by row: remove_all() takes the placeholder too.
+    while let Some(row) = results.row_at_index(0) {
+        results.remove(&row);
+    }
+    let found: Vec<Hit> = settings_search::query(text)
+        .into_iter()
+        .filter(|h| {
+            let Some((_, page)) = page_for(pages, h.page.tag) else {
+                return false;
+            };
+            let Some(setting) = h.setting else {
+                return true;
+            };
+            find_setting(page, &setting).is_none_or(|w| shown_in(&w, page.upcast_ref()))
+        })
+        .collect();
+    for hit in &found {
+        let icon = page_for(pages, hit.page.tag)
+            .and_then(|(row, _)| row_icon(row))
+            .unwrap_or_default();
+        results.append(&result_row(hit, &icon));
+    }
+    hits.replace(found);
+}
+
+/// Opens a result's page and, for a setting, scrolls to it and marks it for
+/// a moment.
+fn open_hit(
+    hit: &Hit,
+    sidebar: &gtk::ListBox,
+    split: &adw::NavigationSplitView,
+    pages: &Pages,
+    keyboard: &Rc<KeyboardPage>,
+) {
+    let Some((row, page)) = page_for(pages, hit.page.tag) else {
+        return;
+    };
+    sidebar.select_row(Some(row));
+    split.set_show_content(true);
+    let Some(setting) = hit.setting else {
+        return;
+    };
+    // Keyboard shortcuts is a page of its own, reached from this row.
+    if setting.page == "keyboard" && setting.row == "Keyboard shortcuts" {
+        keyboard_page::show_shortcuts(keyboard);
+        return;
+    }
+    let Some(widget) = find_setting(page, &setting) else {
+        return;
+    };
+    reveal(&widget);
+}
+
+/// Brings `widget` into view: back out of any page pushed over it, open the
+/// rows it's folded in, scroll to it, and mark it for a moment.
+fn reveal(widget: &gtk::Widget) {
+    let mut cur = widget.parent();
+    while let Some(c) = cur {
+        if let Some(expander) = c.downcast_ref::<adw::ExpanderRow>() {
+            expander.set_expanded(true);
+        }
+        if let Some(page) = c.downcast_ref::<adw::NavigationPage>()
+            && let Some(view) = c.parent().and_downcast::<adw::NavigationView>()
+        {
+            view.pop_to_page(page);
+        }
+        cur = c.parent();
+    }
+    scroll_into_view(widget);
+    // Marked, not focused: the viewport scrolls to its focus child from a
+    // place that may be out of date, past the setting.
+    widget.add_css_class("search-found");
+    // A page shown for the first time may not be laid out yet: scroll again
+    // each time it grows, while the setting is marked, once the rows in it
+    // have their places (after this layout, not during it).
+    let adjustment = widget
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+        .map(|s| s.vadjustment());
+    let grown = adjustment.as_ref().map(|a| {
+        let w = widget.clone();
+        a.connect_changed(move |_| {
+            let w = w.clone();
+            gtk::glib::idle_add_local_once(move || scroll_into_view(&w));
+        })
+    });
+    let w = widget.clone();
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1600), move || {
+        w.remove_css_class("search-found");
+        if let (Some(a), Some(id)) = (adjustment, grown) {
+            a.disconnect(id);
+        }
+    });
 }
 
 pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Source) -> Rc<Ui> {
@@ -434,14 +674,49 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     pages.append(&about_row);
     pages.select_row(Some(&wifi_row));
 
+    // The search: results take the sidebar's place while there's text.
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Search settings")
+        .margin_start(8)
+        .margin_end(8)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    search.set_widget_name("settings-search");
+    search.set_key_capture_widget(Some(&pages));
+    let results = gtk::ListBox::new();
+    results.add_css_class("navigation-sidebar");
+    let nothing = gtk::Label::builder()
+        .label("No settings match")
+        .wrap(true)
+        .margin_top(24)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    nothing.add_css_class("dim-label");
+    results.set_placeholder(Some(&nothing));
+    let side = gtk::Stack::new();
+    side.set_vexpand(true);
+    side.add_named(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&pages)
+            .build(),
+        Some("pages"),
+    );
+    side.add_named(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&results)
+            .build(),
+        Some("results"),
+    );
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    column.append(&search);
+    column.append(&side);
     let sidebar = adw::NavigationPage::builder()
         .title("Settings")
-        .child(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&pages)
-                .build(),
-        )
+        .child(&column)
         .build();
     let content = adw::NavigationPage::builder()
         .title("Wi-Fi")
@@ -574,86 +849,84 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .tag("history")
         .child(&history.root)
         .build();
+    let by_page: Pages = Rc::new(vec![
+        (wifi_row.clone(), content.clone()),
+        (network_row.clone(), network_content),
+        (sharing_row.clone(), sharing_content),
+        (firewall_row.clone(), firewall_content),
+        (displays_row.clone(), displays_content),
+        (graphics_row.clone(), graphics_content),
+        (appearance_row.clone(), appearance_content),
+        (sound_row.clone(), sound_content),
+        (bluetooth_row.clone(), bluetooth_content),
+        (printers_row.clone(), printers_content),
+        (keyboard_row.clone(), keyboard_content),
+        (mouse_row.clone(), mouse_content),
+        (accessibility_row.clone(), accessibility_content),
+        (privacy_row.clone(), privacy_content),
+        (power_row.clone(), power_content),
+        (users_row.clone(), users_content),
+        (time_row.clone(), time_content),
+        (defaults_row.clone(), defaults_content),
+        (startup_row.clone(), startup_content),
+        (drives_row.clone(), drives_content),
+        (storage_row.clone(), storage_content),
+        (export_row.clone(), export_content),
+        (history_row.clone(), history_content),
+        (agents_row.clone(), agents_content),
+        (about_row.clone(), about_content),
+    ]);
     {
-        let split = split.clone();
-        let (wifi_row, content) = (wifi_row.clone(), content.clone());
-        let d_row = displays_row.clone();
-        let h_row = history_row.clone();
-        let dr_row = drives_row.clone();
-        let so_row = sound_row.clone();
-        let bt_row = bluetooth_row.clone();
-        let pr_row = printers_row.clone();
-        let kb_row = keyboard_row.clone();
-        let m_row = mouse_row.clone();
-        let pw_row = power_row.clone();
-        let n_row = network_row.clone();
-        let u_row = users_row.clone();
-        let t_row = time_row.clone();
-        let da_row = defaults_row.clone();
-        let ab_row = about_row.clone();
-        let st_row = storage_row.clone();
-        let ax_row = accessibility_row.clone();
-        let pv_row = privacy_row.clone();
-        let su_row = startup_row.clone();
-        let ex_row = export_row.clone();
-        let ap_row = appearance_row.clone();
-        let sh_row = sharing_row.clone();
-        let fw_row = firewall_row.clone();
-        let gr_row = graphics_row.clone();
+        let (split, by_page) = (split.clone(), by_page.clone());
         pages.connect_row_selected(move |_, row| {
-            let page = if row == Some(&wifi_row) {
-                &content
-            } else if row == Some(&d_row) {
-                &displays_content
-            } else if row == Some(&so_row) {
-                &sound_content
-            } else if row == Some(&bt_row) {
-                &bluetooth_content
-            } else if row == Some(&pr_row) {
-                &printers_content
-            } else if row == Some(&kb_row) {
-                &keyboard_content
-            } else if row == Some(&m_row) {
-                &mouse_content
-            } else if row == Some(&pw_row) {
-                &power_content
-            } else if row == Some(&n_row) {
-                &network_content
-            } else if row == Some(&u_row) {
-                &users_content
-            } else if row == Some(&t_row) {
-                &time_content
-            } else if row == Some(&da_row) {
-                &defaults_content
-            } else if row == Some(&ab_row) {
-                &about_content
-            } else if row == Some(&st_row) {
-                &storage_content
-            } else if row == Some(&ax_row) {
-                &accessibility_content
-            } else if row == Some(&pv_row) {
-                &privacy_content
-            } else if row == Some(&su_row) {
-                &startup_content
-            } else if row == Some(&ex_row) {
-                &export_content
-            } else if row == Some(&ap_row) {
-                &appearance_content
-            } else if row == Some(&sh_row) {
-                &sharing_content
-            } else if row == Some(&fw_row) {
-                &firewall_content
-            } else if row == Some(&gr_row) {
-                &graphics_content
-            } else if row == Some(&dr_row) {
-                &drives_content
-            } else if row == Some(&h_row) {
-                &history_content
-            } else {
-                &agents_content
+            let Some((_, page)) = by_page
+                .iter()
+                .find(|(r, _)| Some(r) == row)
+                .or(page_for(&by_page, "agents"))
+            else {
+                return;
             };
             split.set_content(Some(page));
             split.set_show_content(true);
+        });
+    }
+    let hits: Rc<RefCell<Vec<Hit>>> = Rc::default();
+    {
+        let (results, hits, by_page) = (results.clone(), hits.clone(), by_page.clone());
+        search.connect_search_changed(move |entry| {
+            let text = entry.text();
+            show_hits(&results, &hits, &by_page, &text);
+            side.set_visible_child_name(if text.trim().is_empty() {
+                "pages"
+            } else {
+                "results"
+            });
+        });
+    }
+    search.connect_stop_search(|entry| entry.set_text(""));
+    {
+        let (pages, split, by_page, hits) =
+            (pages.clone(), split.clone(), by_page.clone(), hits.clone());
+        let keyboard = keyboard.clone();
+        results.connect_row_activated(move |_, row| {
+            let hit = usize::try_from(row.index())
+                .ok()
+                .and_then(|i| hits.borrow().get(i).copied());
+            if let Some(hit) = hit {
+                open_hit(&hit, &pages, &split, &by_page, &keyboard);
+            }
+        });
+    }
+    {
+        let (pages, split, by_page, hits) =
+            (pages.clone(), split.clone(), by_page.clone(), hits.clone());
+        let keyboard = keyboard.clone();
+        // Enter opens the first result.
+        search.connect_activate(move |_| {
+            let hit = hits.borrow().first().copied();
+            if let Some(hit) = hit {
+                open_hit(&hit, &pages, &split, &by_page, &keyboard);
+            }
         });
     }
 
@@ -729,6 +1002,24 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .build();
     window.add_css_class("gimbal-manager");
 
+    // Ctrl+F on the Settings tab goes to its search.
+    {
+        let (tabs, search, w) = (tabs.clone(), search.clone(), window.downgrade());
+        let keys = gtk::ShortcutController::new();
+        keys.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Control>f"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                let dialog_open = w.upgrade().is_some_and(|w| w.visible_dialog().is_some());
+                if dialog_open || tabs.visible_child_name().as_deref() != Some("settings") {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                search.grab_focus();
+                gtk::glib::Propagation::Stop
+            })),
+        ));
+        window.add_controller(keys);
+    }
+
     // The page refreshes on a timer only while the window is shown.
     let w = wifi.clone();
     window.connect_map(move |_| wifi_page::start(&w));
@@ -743,6 +1034,9 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         agents,
         displays,
         pages,
+        search,
+        results,
+        settings_pages: by_page,
         displays_row,
         history,
         history_row,
@@ -780,7 +1074,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         startup_row,
         export,
         export_row,
-        agents_row: agents_row.clone(),
+        agents_row,
         appearance,
         appearance_row,
         sharing,

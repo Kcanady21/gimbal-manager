@@ -10926,3 +10926,219 @@ fn the_welcomes_install_command_names_its_app_in_the_sandbox_offer() {
         "Try this installer in a sandbox?"
     );
 }
+
+// Settings search (Kyle, Dec 9).
+
+/// The results' titles, as shown.
+fn result_titles(ui: &Ui) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(row) = ui.results.row_at_index(i) {
+        let mut widgets = Vec::new();
+        all_widgets(row.upcast_ref(), &mut widgets);
+        if let Some(label) = widgets.iter().find_map(|w| w.downcast_ref::<gtk::Label>()) {
+            out.push(label.label().to_string());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Types `text` into the search and searches now, without its delay (a
+/// busy test run can take longer than any wait), then lets it draw.
+fn search_for(ui: &Ui, text: &str) {
+    ui.search.set_text(text);
+    ui.search.emit_by_name::<()>("search-changed", &[]);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(100) {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gtk::test]
+fn the_sidebar_is_the_search_index_pages_in_order() {
+    let (ui, _) = window("search-pages", "no-device\n");
+    let pages = gm_core::settings_search::PAGES;
+    assert_eq!(ui.settings_pages.len(), pages.len());
+    for (i, ((row, page), want)) in ui.settings_pages.iter().zip(pages).enumerate() {
+        assert_eq!(page.tag().as_deref(), Some(want.tag));
+        assert_eq!(page.title(), want.title);
+        assert_eq!(
+            ui.pages.row_at_index(i32::try_from(i).unwrap()).as_ref(),
+            Some(row)
+        );
+        let mut widgets = Vec::new();
+        all_widgets(row.upcast_ref(), &mut widgets);
+        assert!(
+            widgets
+                .iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .any(|l| l.label() == want.title),
+            "the sidebar row for {} says something else",
+            want.tag
+        );
+    }
+}
+
+#[gtk::test]
+fn every_searchable_setting_is_on_its_page() {
+    let (ui, _, _) = window_with_apps("search-settings", "no-device\n");
+    for setting in gm_core::settings_search::SETTINGS {
+        let (row, page) = ui
+            .settings_pages
+            .iter()
+            .find(|(_, p)| p.tag().as_deref() == Some(setting.page))
+            .unwrap();
+        ui.pages.select_row(Some(row));
+        for _ in 0..50 {
+            glib::MainContext::default().iteration(false);
+        }
+        assert!(
+            window::find_setting(page, setting).is_some(),
+            "{} isn't on {} (group \"{}\", row \"{}\")",
+            setting.title(),
+            setting.page,
+            setting.group,
+            setting.row
+        );
+    }
+}
+
+#[gtk::test]
+fn searching_opens_the_page_at_the_setting() {
+    let (ui, _) = window("search-open", "no-device\n");
+    assert!(ui.pages.is_mapped());
+    search_for(&ui, "text size");
+    assert!(
+        !ui.pages.is_mapped(),
+        "the results take the sidebar's place"
+    );
+    assert_eq!(
+        result_titles(&ui).first().map(String::as_str),
+        Some("Text size")
+    );
+
+    // Enter opens the first result.
+    ui.search.emit_activate();
+    assert_eq!(
+        ui.pages.selected_row().as_ref(),
+        Some(&ui.accessibility_row)
+    );
+    let (_, page) = ui
+        .settings_pages
+        .iter()
+        .find(|(r, _)| *r == ui.accessibility_row)
+        .unwrap();
+    let setting = gm_core::settings_search::SETTINGS
+        .iter()
+        .find(|s| s.row == "Text size")
+        .unwrap();
+    let found = window::find_setting(page, setting).unwrap();
+    assert!(found.has_css_class("search-found"), "the setting is marked");
+
+    // A result picked from the list.
+    search_for(&ui, "wallpaper");
+    ui.results.row_at_index(0).unwrap().emit_activate();
+    assert_eq!(ui.pages.selected_row().as_ref(), Some(&ui.appearance_row));
+
+    // A setting far down its page is scrolled to the top, and stays there
+    // after the second try (no scrolling past it).
+    ui.window.set_default_size(900, 600);
+    search_for(&ui, "corner roundness");
+    ui.search.emit_activate();
+    let (_, page) = ui
+        .settings_pages
+        .iter()
+        .find(|(r, _)| *r == ui.appearance_row)
+        .unwrap();
+    let setting = gm_core::settings_search::SETTINGS
+        .iter()
+        .find(|s| s.row == "Corner roundness")
+        .unwrap();
+    let row = window::find_setting(page, setting).unwrap();
+    let scrolled = row
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+        .unwrap();
+    let top = || {
+        row.compute_point(&scrolled, &gtk::graphene::Point::new(0.0, 0.0))
+            .map_or(f32::MAX, |p| p.y())
+    };
+    // Laid out (a row that isn't is at 0) and at the top.
+    settle("the row to reach the top", || {
+        scrolled.vadjustment().upper() > 0.0 && (0.0..=40.0).contains(&top())
+    });
+    search_for(&ui, "corner roundness");
+    assert!((0.0..=40.0).contains(&top()), "scrolled past it: {}", top());
+
+    // Clearing the search brings the sidebar back.
+    search_for(&ui, "");
+    assert!(ui.pages.is_mapped());
+}
+
+#[gtk::test]
+fn a_search_with_nothing_found_says_so() {
+    let (ui, _) = window("search-nothing", "no-device\n");
+    search_for(&ui, "xylophone");
+    assert!(result_titles(&ui).is_empty());
+    let mut widgets = Vec::new();
+    all_widgets(ui.results.upcast_ref(), &mut widgets);
+    assert!(
+        widgets
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .any(|l| l.label() == "No settings match" && l.is_mapped())
+    );
+}
+
+/// The stand-in computer has no battery: Power's battery rows are hidden,
+/// so the search doesn't offer them.
+#[gtk::test]
+fn settings_this_computer_doesnt_show_arent_offered() {
+    let (ui, _, _) = window_with_apps("search-hidden", "no-device\n");
+    // Power reads the computer when it's first shown.
+    ui.pages.select_row(Some(&ui.power_row));
+    settle("Power's read", || !ui.power.battery_group.is_visible());
+    search_for(&ui, "preserve battery health");
+    assert!(
+        !result_titles(&ui).contains(&"Preserve battery health".to_owned()),
+        "{:?}",
+        result_titles(&ui)
+    );
+    search_for(&ui, "light or dark");
+    assert_eq!(
+        result_titles(&ui).first().map(String::as_str),
+        Some("Light or dark")
+    );
+}
+
+#[gtk::test]
+fn searching_for_keyboard_shortcuts_opens_them() {
+    let (ui, _, _) = window_with_apps("search-shortcuts", "no-device\n");
+    search_for(&ui, "keyboard shortcuts");
+    assert_eq!(
+        result_titles(&ui).first().map(String::as_str),
+        Some("Keyboard shortcuts")
+    );
+    ui.search.emit_activate();
+    assert_eq!(ui.pages.selected_row().as_ref(), Some(&ui.keyboard_row));
+    settle("the shortcuts page", || {
+        ui.keyboard
+            .nav
+            .visible_page()
+            .and_then(|p| p.tag())
+            .as_deref()
+            == Some("shortcuts")
+    });
+}
+
+/// D16: with AI off, searching for the assistant finds only the page
+/// that turns it on.
+#[gtk::test]
+fn with_ai_off_the_search_shows_nothing_agentic() {
+    let (ui, _, _) = window_with_apps("search-vanilla", "no-device\n");
+    search_for(&ui, "assistant");
+    assert_eq!(result_titles(&ui), ["AI & Agents"]);
+    assert_vanilla(&ui, "the settings search");
+}
