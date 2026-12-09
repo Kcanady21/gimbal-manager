@@ -5,7 +5,7 @@ Built by Claude, Dec 8, 2026 (Kyle: "Build M30 as written"). The brief is
 `../gimbal-nix-prompts/m30-logs/` (step 0: `step0-*.log`; build VM:
 `vm-*.log`, `screens/`).
 
-Version: Gimbal Manager 0.39.0 (not released).
+Version: Gimbal Manager 0.39.0, released Dec 8 (below).
 
 ## What was built
 
@@ -207,3 +207,21 @@ Version: Gimbal Manager 0.39.0 (not released).
 
 **Not seen:** the real agent runs (above), Plasticity drawing a model, and
 any of this on real hardware.
+
+
+## Released
+
+Dec 8 as v0.39.0. Kyle: "You can just release", and he moves testing to a
+real Gimbal OS machine (his main desktop) instead of the VM.
+- tag `v0.39.0` at `3d02b5c`, main pushed;
+- gimbal-nix main=stable=`5a0ed30` (with `846ad70`), relocked
+  (`m30-logs/relock.log`);
+- `deploy-release.log`: `is5cdrhi4…-gimbal-manager-0.39.0`, the same build
+  as the last VM-tested one. No failed units; the VM's test rules, imports,
+  launcher files and `/usr/bin` link are gone (`vm-12-cleanup.log`);
+- `publish-cache-5a0ed30.log`: signed (`gimbal-cache-1`);
+- the VM powered off.
+
+The real Claude Code and OpenCode runs (check 7) move to real hardware with
+the rest of the field testing. CHANGELOG.md's 0.39.0 section has no "Gimbal
+OS <commit>." line yet; the next release adds `5a0ed30`.
