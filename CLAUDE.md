@@ -162,7 +162,8 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     tries the drive first, then drives.json and a rebuild; RemoveDrive);
                     tests/ run it on a private dbus-daemon with fake nix-store, nixos-rebuild,
                     nix-env and system profile
-crates/gm-ui        the app (binary gimbal-manager): window.rs (tabs Settings, Store, Library;
+crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed apps' icons from
+                    their .desktop files, 0.39.2); window.rs (tabs Settings, Store, Library;
                     Settings sidebar), wifi_page.rs, apps_page.rs (the Store's and the Library's
                     lists, jobs, progress), library_page.rs (the Library's Gimbal OS group, P5e),
                     sandbox_ui.rs (the sandbox run, review and home-folder lists),

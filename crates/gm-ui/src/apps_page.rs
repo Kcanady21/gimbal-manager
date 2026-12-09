@@ -156,6 +156,11 @@ pub struct AppsPage {
     /// Install commands run in the sandbox (P6b): the run, its review, and
     /// the apps they installed.
     pub run: RefCell<Option<Rc<crate::sandbox_ui::RunForm>>>,
+    /// The app an install command is for, when Gimbal knows it (the
+    /// welcome's Hermes): its name goes in the sandbox's questions.
+    pub command_app: RefCell<Option<String>>,
+    /// Where the last sandbox run's output was saved, for failure messages.
+    pub last_sandbox_log: RefCell<Option<std::path::PathBuf>>,
     pub review: RefCell<Option<Rc<crate::sandbox_ui::ReviewForm>>>,
     pub home_group: adw::PreferencesGroup,
     pub home_list: gtk::ListBox,
@@ -186,11 +191,21 @@ pub struct AppsPage {
     pub search: crate::search_ui::SearchUi,
     #[cfg_attr(not(test), allow(dead_code))]
     pub installed_group: adw::PreferencesGroup,
+    /// 0.39.2: what's being installed right now, at the top of the Library
+    /// (the welcome's apps and the Store's jobs): key, name, state.
+    pub installing: RefCell<Vec<(String, String, String)>>,
+    /// The installed apps' icons (0.39.2), read again with the list.
+    icons: RefCell<Rc<crate::app_icons::Icons>>,
+    job_keys: std::cell::Cell<u64>,
+    pub installing_group: adw::PreferencesGroup,
+    installing_list: gtk::ListBox,
     /// P5c: the tab's pages (G2), browsing (G13), and the open app or
     /// category page.
     pub nav: adw::NavigationView,
     pub browse_group: adw::PreferencesGroup,
     pub browse_list: gtk::ListBox,
+    /// 0.39.2: the way back to the welcome's apps from the Store.
+    pub starter_group: adw::PreferencesGroup,
     pub app_page: RefCell<Option<Rc<crate::app_page::AppPage>>>,
     pub category_page: RefCell<Option<Rc<crate::app_page::CategoryPage>>>,
     /// The open "Switch to …?" (G8), for the tests.
@@ -302,6 +317,26 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     root.add(&search.entry_group);
     root.add(&search.results_group);
     root.add(&search.more_group);
+    // The welcome's list, any time (Kyle's laptop, Dec 9: there was no way
+    // back to it from the Store).
+    let starter_group = adw::PreferencesGroup::builder()
+        .title("Starter apps")
+        .build();
+    let starter_row = adw::ActionRow::builder()
+        .title("Pick apps to install")
+        .subtitle("The welcome's list: browsers, office, creative tools, games and more, each from the best place to get it.")
+        .subtitle_lines(0)
+        .use_markup(false)
+        .activatable(true)
+        .build();
+    starter_row.set_widget_name("store-starter-apps");
+    starter_row.add_prefix(&gtk::Image::from_icon_name("view-grid-symbolic"));
+    starter_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    starter_row.connect_activated(|row| {
+        let _ = row.activate_action("app.welcome-apps", Some(&"".to_variant()));
+    });
+    starter_group.add(&starter_row);
+    root.add(&starter_group);
     root.add(&browse_group);
     root.add(&install_group);
     let pointer_group = adw::PreferencesGroup::new();
@@ -310,6 +345,16 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     let library_root = adw::PreferencesPage::new();
     let system = crate::library_page::SystemUi::new();
     library_root.add(&system.group);
+    let installing_list = gtk::ListBox::new();
+    installing_list.add_css_class("boxed-list");
+    installing_list.set_selection_mode(gtk::SelectionMode::None);
+    let installing_group = adw::PreferencesGroup::builder()
+        .title("Installing")
+        .visible(false)
+        .build();
+    installing_group.set_widget_name("library-installing");
+    installing_group.add(&installing_list);
+    library_root.add(&installing_group);
     library_root.add(&group);
     let home_list = gtk::ListBox::new();
     home_list.add_css_class("boxed-list");
@@ -377,6 +422,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         progress: RefCell::default(),
         last_outcome: RefCell::default(),
         run: RefCell::default(),
+        command_app: RefCell::default(),
+        last_sandbox_log: RefCell::default(),
         review: RefCell::default(),
         home_group,
         home_list,
@@ -397,9 +444,15 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         flatpak_remove: RefCell::default(),
         search,
         installed_group: group,
+        installing: RefCell::default(),
+        icons: RefCell::default(),
+        job_keys: std::cell::Cell::new(0),
+        installing_group,
+        installing_list,
         nav,
         browse_group,
         browse_list,
+        starter_group,
         app_page: RefCell::default(),
         category_page: RefCell::default(),
         switch_dialog: RefCell::default(),
@@ -454,6 +507,9 @@ pub(crate) fn set_note(page: &AppsPage, text: &str, error: bool) {
 /// Reads apps.json again and redraws the list, then checks the AppImages
 /// for updates when their last check is older than a day.
 pub fn refresh(page: &Rc<AppsPage>) {
+    if matches!(page.source, Source::System) {
+        page.icons.replace(Rc::new(crate::app_icons::Icons::load()));
+    }
     let dir = page.source.config_dir();
     match gm_system::installed(&dir) {
         Ok(apps) => *page.apps.borrow_mut() = apps,
@@ -463,6 +519,54 @@ pub fn refresh(page: &Rc<AppsPage>) {
     crate::flatpak_ui::refresh_flatpaks(page);
     crate::library_page::refresh(page);
     check_updates(page, false);
+}
+
+/// Shows (or updates) an app being installed in the Library's Installing
+/// group: the welcome's apps and the Store's jobs (Kyle's laptop, Dec 9: the
+/// Library showed nothing while the welcome installed).
+pub fn installing_set(page: &Rc<AppsPage>, key: &str, name: &str, state: &str) {
+    {
+        let mut list = page.installing.borrow_mut();
+        match list.iter_mut().find(|(k, _, _)| k == key) {
+            Some(entry) => {
+                entry.1 = name.to_string();
+                entry.2 = state.to_string();
+            }
+            None => list.push((key.to_string(), name.to_string(), state.to_string())),
+        }
+    }
+    draw_installing(page);
+}
+
+/// The app is in (or the job is over): its row goes.
+pub fn installing_clear(page: &Rc<AppsPage>, key: &str) {
+    page.installing.borrow_mut().retain(|(k, _, _)| k != key);
+    draw_installing(page);
+}
+
+fn draw_installing(page: &Rc<AppsPage>) {
+    while let Some(child) = page.installing_list.first_child() {
+        page.installing_list.remove(&child);
+    }
+    let list = page.installing.borrow();
+    page.installing_group.set_visible(!list.is_empty());
+    for (key, name, state) in list.iter() {
+        let row = adw::ActionRow::builder()
+            .title(name)
+            .subtitle(state)
+            .subtitle_lines(0)
+            .use_markup(false)
+            .build();
+        row.set_widget_name(&format!("installing-{key}"));
+        if state.starts_with("Didn't") {
+            row.add_prefix(&gtk::Image::from_icon_name("dialog-error-symbolic"));
+        } else {
+            let spinner = gtk::Spinner::new();
+            spinner.set_spinning(state != "Waiting");
+            row.add_prefix(&spinner);
+        }
+        page.installing_list.append(&row);
+    }
 }
 
 /// Checks the installed AppImages and Flatpaks for updates, off the main
@@ -970,7 +1074,12 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         .subtitle(subtitle)
         .use_markup(false)
         .build();
-    row.add_prefix(&gtk::Image::from_icon_name("package-x-generic-symbolic"));
+    row.add_prefix(&crate::app_icons::image(
+        &page.icons.borrow(),
+        &[&d.id],
+        title,
+        "package-x-generic-symbolic",
+    ));
     if let Some(a) = available {
         let button = gtk::Button::builder()
             .label("Update")
@@ -1023,7 +1132,10 @@ fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
         .subtitle(subtitle)
         .use_markup(false)
         .build();
-    row.add_prefix(&gtk::Image::from_icon_name(
+    row.add_prefix(&crate::app_icons::image(
+        &page.icons.borrow(),
+        &[&n.attr],
+        &n.name,
         "system-software-install-symbolic",
     ));
     row.add_suffix(&remove_button(page, &n.attr, &n.name));
@@ -1040,7 +1152,12 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
         .subtitle(subtitle)
         .use_markup(false)
         .build();
-    row.add_prefix(&gtk::Image::from_icon_name("emblem-system-symbolic"));
+    row.add_prefix(&crate::app_icons::image(
+        &page.icons.borrow(),
+        &[&r.id],
+        &r.name,
+        "emblem-system-symbolic",
+    ));
     row.add_suffix(&remove_button(page, &r.id, &r.name));
     row
 }
@@ -1077,7 +1194,10 @@ fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
         .subtitle(subtitle)
         .use_markup(false)
         .build();
-    row.add_prefix(&gtk::Image::from_icon_name(
+    row.add_prefix(&crate::app_icons::image(
+        &page.icons.borrow(),
+        &[&a.id],
+        &a.name,
         "application-x-executable-symbolic",
     ));
     if let Some(new) = available {
@@ -2235,6 +2355,15 @@ pub type Then = Box<dyn FnOnce(&Rc<AppsPage>, bool)>;
 /// `run`, then `then` with whether the change worked.
 pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
     let form = start_progress(page, &job);
+    // Installs and updates also show in the Library while they run.
+    let title = job.title();
+    let shown = ["Installing ", "Setting up ", "Updating "]
+        .iter()
+        .any(|start| title.starts_with(start));
+    let key = format!("job-{}", next_job_key(page));
+    if shown {
+        installing_set(page, &key, &title, "In progress");
+    }
     // A .deb's launcher name, read while the job runs.
     let app_name = match &job {
         Job::Deb(path, _) => {
@@ -2259,6 +2388,9 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
             outcome.message.clone()
         };
         finish_progress(&p, &form, &outcome, &text);
+        if shown {
+            installing_clear(&p, &key);
+        }
         if let Job::SystemUpdate { .. }
         | Job::Apply
         | Job::GoBack { .. }
@@ -2344,6 +2476,12 @@ pub fn run_switch(
         }
         refresh(&p);
     });
+}
+
+fn next_job_key(page: &Rc<AppsPage>) -> u64 {
+    let n = page.job_keys.get() + 1;
+    page.job_keys.set(n);
+    n
 }
 
 fn start_progress(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
@@ -3459,6 +3597,18 @@ fn copy(text: &str) {
 /// A pasted command: the NixOS choice for a known installer, or the "not
 /// known yet" note.
 pub fn check_command(page: &Rc<AppsPage>, text: &str) {
+    page.command_app.replace(None);
+    check_command_for(page, text);
+}
+
+/// `check_command` for an app Gimbal knows by name (the welcome's install
+/// commands): the sandbox's questions say which app they're about.
+pub fn check_command_named(page: &Rc<AppsPage>, text: &str, app: &str) {
+    page.command_app.replace(Some(app.to_string()));
+    check_command_for(page, text);
+}
+
+fn check_command_for(page: &Rc<AppsPage>, text: &str) {
     let text = text.trim().to_string();
     let index = page.source.index();
     if let Some((key, app)) = index.for_command(&text) {
@@ -3652,8 +3802,12 @@ fn show_unknown_command(page: &Rc<AppsPage>, command: String) {
     if parsed.uses_sudo {
         body.push_str("\n\nThis one uses sudo, so it probably expects a different Linux. The parts that need root are written down, not run.");
     }
+    let heading = match page.command_app.borrow().as_deref() {
+        Some(app) => format!("Install {app}? Its installer runs in a sandbox first"),
+        None => "Try this installer in a sandbox?".to_string(),
+    };
     let dialog = adw::AlertDialog::builder()
-        .heading("Try this installer in a sandbox?")
+        .heading(heading)
         .body(body)
         .default_response("sandbox")
         .close_response("cancel")

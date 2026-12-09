@@ -777,6 +777,16 @@ fn a_sandbox_run_is_reviewed_installed_listed_and_removed() {
     let offer = ui.apps.unknown.borrow().clone().unwrap();
     offer.emit_by_name::<()>("response", &[&"sandbox"]);
     let form = review(&ui);
+    // 0.39.2: every run's output is kept, named for the installer.
+    let logs: Vec<_> = std::fs::read_dir(dir.join("sandbox-logs"))
+        .expect("the sandbox log folder")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        logs.len() == 1 && logs[0].starts_with("installer-"),
+        "{logs:?}"
+    );
     assert_eq!(form.dialog.heading().unwrap(), "Install “demo”?");
     assert!(form.dialog.is_response_enabled("install"));
     let r = &form.report;
@@ -10832,5 +10842,87 @@ fn the_library_says_who_updates_a_bridged_app() {
             .contains("Updated by ArtCraft Launcher"),
         "{:?}",
         row.subtitle()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 0.39.2: Kyle's laptop, Dec 9
+// ---------------------------------------------------------------------------
+
+#[gtk::test]
+fn the_library_shows_the_welcomes_installs_while_they_run() {
+    let (ui, _, dir) = window_with_apps_then("welcome-library", "no-device\n", |dir| {
+        std::fs::write(dir.join("welcome-fail-zoom"), "").unwrap();
+    });
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "zoom").set_active(true);
+    wl_check(&w, "vlc").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    // Both are listed as soon as they're queued.
+    assert!(ui.apps.installing_group.is_visible());
+    let names: Vec<String> = ui
+        .apps
+        .installing
+        .borrow()
+        .iter()
+        .map(|(_, name, _)| name.clone())
+        .collect();
+    assert!(
+        names.contains(&"Zoom".to_string()) && names.contains(&"VLC".to_string()),
+        "{names:?}"
+    );
+    settle("the installs", || !w.installing.get());
+    // VLC went in and left; Zoom's failure stays with its reason.
+    let left = ui.apps.installing.borrow().clone();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].1, "Zoom");
+    assert!(left[0].2.starts_with("Didn't install"), "{left:?}");
+    let _ = dir;
+}
+
+#[gtk::test]
+fn the_store_finds_hermes_and_has_a_way_back_to_the_welcomes_apps() {
+    let (ui, _, _dir) = window_with_apps_then("store-starter", "no-device\n", |dir| {
+        search_fixture(dir);
+    });
+    assert!(ui.apps.starter_group.is_visible(), "the Starter apps entry");
+    settle("the search index", || {
+        ui.apps.search.index.borrow().is_some()
+    });
+    ui.apps.search.entry.set_text("hermes");
+    settle("the results", || {
+        result_rows(&ui)
+            .iter()
+            .any(|(title, _)| title == "Hermes Agent")
+    });
+    assert!(!ui.apps.search.status.is_visible(), "no \"No apps found\"");
+    assert!(
+        !ui.apps.starter_group.is_visible(),
+        "hidden while searching"
+    );
+}
+
+#[gtk::test]
+fn the_welcomes_install_command_names_its_app_in_the_sandbox_offer() {
+    let (ui, _, dir) = window_with_apps("cmd-named", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), COMMAND_INDEX).unwrap();
+    crate::apps_page::check_command_named(
+        &ui.apps,
+        "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+        "Hermes Agent",
+    );
+    let unknown = ui.apps.unknown.borrow().clone().expect("the sandbox offer");
+    assert_eq!(
+        unknown.heading().unwrap(),
+        "Install Hermes Agent? Its installer runs in a sandbox first"
+    );
+    unknown.emit_by_name::<()>("response", &[&"cancel"]);
+    // The Store's own command box doesn't carry the name over.
+    crate::apps_page::check_command(&ui.apps, "curl -sSL https://get.example.com | sh");
+    let unknown = ui.apps.unknown.borrow().clone().expect("the sandbox offer");
+    assert_eq!(
+        unknown.heading().unwrap(),
+        "Try this installer in a sandbox?"
     );
 }

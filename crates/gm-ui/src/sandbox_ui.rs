@@ -252,8 +252,12 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
         Ok(w) => w,
         Err(e) => return set_note(page, &e, true),
     };
+    let heading = match page.command_app.borrow().as_deref() {
+        Some(app) => format!("Trying {app}'s installer in a sandbox"),
+        None => "Trying the installer in a sandbox".to_string(),
+    };
     let dialog = adw::AlertDialog::builder()
-        .heading("Trying the installer in a sandbox")
+        .heading(heading)
         .body(format!(
             "It runs in a throwaway home folder, with the rest of the system read-only and a fake sudo. Nothing on your computer changes yet. It can use the internet.{}",
             if distro == Distro::ThisSystem {
@@ -387,6 +391,14 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
         pulse.remove();
         p.run.replace(None);
         form.dialog.force_close();
+        // Every run's output is kept, so a failure can be looked into later
+        // (Kyle's laptop, Dec 9: Hermes failed and nothing was left to read).
+        let saved = save_log(&p, &work, &result);
+        p.last_sandbox_log.replace(saved.clone());
+        let saved_line = saved
+            .as_ref()
+            .map(|path| format!(" Its output is saved in {}.", path.display()))
+            .unwrap_or_default();
         match result {
             Ok((ending, output)) => {
                 let w = work.clone();
@@ -410,10 +422,51 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
             }
             Err(e) => {
                 sb::discard(&places, &work);
-                set_note(&p, &e, true);
+                set_note(&p, &format!("{e}{saved_line}"), true);
             }
         }
     });
+}
+
+/// Save a sandbox run's output: the command, how it ended and everything
+/// it printed, in `$XDG_STATE_HOME/gimbal-manager/sandbox/` (the tests' own
+/// folder under `Source::Fake`). `None` (logged) when it can't be written.
+fn save_log(
+    page: &Rc<AppsPage>,
+    work: &Work,
+    result: &Result<(Ending, String), String>,
+) -> Option<std::path::PathBuf> {
+    let folder = match &page.source {
+        Source::System => glib::user_state_dir()
+            .join("gimbal-manager")
+            .join("sandbox"),
+        Source::Fake(dir) => dir.join("sandbox-logs"),
+    };
+    let app = page.command_app.borrow().clone();
+    let name = gm_core::sandbox::log_name(
+        app.as_deref(),
+        &glib::DateTime::now_local()
+            .and_then(|now| now.format("%Y%m%d-%H%M%S"))
+            .map(|text| text.to_string())
+            .unwrap_or_default(),
+    );
+    let (ending, output) = match result {
+        Ok((ending, output)) => (format!("{ending:?}"), output.as_str()),
+        Err(error) => (format!("didn't run: {error}"), ""),
+    };
+    let text = format!(
+        "Command: {}\nApp: {}\nEnded: {ending}\n\n{output}",
+        work.command,
+        app.as_deref().unwrap_or("(not known)")
+    );
+    let path = folder.join(name);
+    match std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, text)) {
+        Ok(()) => Some(path),
+        Err(error) => {
+            eprintln!("gimbal-manager: the sandbox log couldn't be saved: {error}");
+            None
+        }
+    }
 }
 
 async fn fake(
@@ -585,7 +638,15 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
                 "The installer didn't install anything here".to_string()
             },
         )
-        .body(ending_sentence(&report))
+        .body({
+            let mut body = ending_sentence(&report);
+            if !matches!(report.ending, Ending::Finished)
+                && let Some(path) = page.last_sandbox_log.borrow().as_ref()
+            {
+                body.push_str(&format!(" It's also saved in {}.", path.display()));
+            }
+            body
+        })
         .default_response(if installs { "install" } else { "cancel" })
         .close_response("cancel")
         .prefer_wide_layout(true)

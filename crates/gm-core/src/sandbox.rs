@@ -840,9 +840,49 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
+/// The file a sandbox run's output is saved under: the app's name made
+/// safe for a file name ("hermes-agent"), or "installer", and the time.
+pub fn log_name(app: Option<&str>, time: &str) -> String {
+    let slug: String = app
+        .unwrap_or("installer")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug = if slug.is_empty() {
+        "installer".to_string()
+    } else {
+        slug
+    };
+    match time.is_empty() {
+        true => format!("{slug}.log"),
+        false => format!("{slug}-{time}.log"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_logs_are_named_for_the_app() {
+        assert_eq!(
+            log_name(Some("Hermes Agent"), "20261209-1530"),
+            "hermes-agent-20261209-1530.log"
+        );
+        assert_eq!(log_name(None, "x"), "installer-x.log");
+        assert_eq!(log_name(Some("../..//"), ""), "installer.log");
+    }
 
     #[test]
     fn questions_are_told_from_progress() {

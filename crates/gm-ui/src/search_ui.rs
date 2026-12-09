@@ -168,6 +168,7 @@ pub fn show_browse(page: &AppsPage) {
     let searching = !page.search.entry.text().trim().is_empty();
     let ready = page.search.index.borrow().is_some() && !page.catalog.borrow().is_empty();
     page.browse_group.set_visible(!searching && ready);
+    page.starter_group.set_visible(!searching);
 }
 
 /// Shows the results for the box's text, or the lists when it's empty.
@@ -203,10 +204,17 @@ pub fn show(page: &Rc<AppsPage>) {
             recipes: &recipes,
         },
     );
-    s.status.set_visible(results.apps.is_empty());
+    // The welcome's apps Gimbal installs its own way (Hermes, RStudio…)
+    // aren't in the index; they're found by name (0.39.2).
+    let extras = gm_core::starter_apps::store_extras(&text);
+    let found = !results.apps.is_empty() || !extras.is_empty();
+    s.status.set_visible(!found);
     s.status
         .set_label(&format!("No apps found for “{}”.", text.trim()));
-    s.results.set_visible(!results.apps.is_empty());
+    s.results.set_visible(found);
+    for app in &extras {
+        s.results.append(&starter_row(app));
+    }
     for hit in &results.apps {
         s.results.append(&result_row(page, hit));
     }
@@ -232,6 +240,28 @@ fn clear_more(page: &AppsPage) {
     for r in page.search.more_rows.borrow_mut().drain(..) {
         page.search.more.remove(&r);
     }
+}
+
+/// A welcome app found by name: it opens the welcome's list with the app
+/// ticked, where it installs from its own source.
+fn starter_row(app: &'static gm_core::starter_apps::StarterApp) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(app.name)
+        .subtitle(format!("{} · {}", app.source.label(), app.line))
+        .subtitle_lines(2)
+        .use_markup(false)
+        .activatable(true)
+        .build();
+    row.set_widget_name(&format!("store-starter-{}", app.id));
+    row.add_prefix(&gtk::Image::from_icon_name(
+        "application-x-executable-symbolic",
+    ));
+    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let id = app.id;
+    row.connect_activated(move |row| {
+        let _ = row.activate_action("app.welcome-apps", Some(&id.to_variant()));
+    });
+    row
 }
 
 pub(crate) fn result_row(page: &Rc<AppsPage>, hit: &Hit) -> adw::ActionRow {

@@ -348,6 +348,24 @@ pub fn open(app: &adw::Application, ui: &Rc<Ui>) -> Rc<Welcome> {
     w
 }
 
+/// Opens the welcome straight at its apps (the Store's "Starter apps" and
+/// its search, 0.39.2), with `select` ticked and searched for when given.
+pub fn open_apps(app: &adw::Application, ui: &Rc<Ui>, select: Option<&str>) -> Rc<Welcome> {
+    let w = open(app, ui);
+    open_part(&w, "apps");
+    if let Some(id) = select
+        && let Some(starter) = sa::by_id(id)
+    {
+        for r in w.rows.borrow().iter() {
+            if r.app.id == id && !r.installed {
+                r.check.set_active(true);
+            }
+        }
+        w.search.set_text(starter.name);
+    }
+    w
+}
+
 pub fn build(app: &adw::Application, ui: &Rc<Ui>) -> Rc<Welcome> {
     let fake = fake_dir(ui);
     let file_path = file_path(ui);
@@ -1250,6 +1268,16 @@ fn set_state(w: &Rc<Welcome>, id: &str, state: AppState) {
             *s = state.clone();
         }
     }
+    // The Library shows the same while it runs (0.39.2): finished apps
+    // leave its Installing group, failures stay with their reason.
+    let key = format!("welcome-{id}");
+    match &state {
+        AppState::Done => apps_page::installing_clear(&w.ui.apps, &key),
+        _ => {
+            let name = sa::by_id(id).map(|a| a.name).unwrap_or(id);
+            apps_page::installing_set(&w.ui.apps, &key, name, &state.words());
+        }
+    }
 }
 
 /// Starts the ticked apps' installs (WL5) and fills the Done page.
@@ -1274,6 +1302,12 @@ pub fn start_installs(w: &Rc<Welcome>, ids: &[&'static str]) {
         row.add_suffix(&label);
         w.done_list.append(&row);
         states.push((*id, AppState::Waiting, label));
+        apps_page::installing_set(
+            &w.ui.apps,
+            &format!("welcome-{id}"),
+            app.name,
+            &AppState::Waiting.words(),
+        );
     }
     w.states.replace(states);
     w.done_list.set_visible(true);
@@ -1440,7 +1474,8 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
         record(w, &format!("command {}", app.id));
         w.ui.tabs.set_visible_child_name("store");
         w.ui.window.present();
-        apps_page::check_command(&w.ui.apps, cmd);
+        w.ui.apps.last_sandbox_log.replace(None);
+        apps_page::check_command_named(&w.ui.apps, cmd, app.name);
         // Wait for that run's dialogs to close before the next one.
         while w.ui.window.visible_dialog().is_some() {
             glib::timeout_future(std::time::Duration::from_millis(500)).await;
@@ -1456,7 +1491,13 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
             {
                 AppState::Done
             } else {
-                AppState::Failed("see Gimbal Manager's Store".into())
+                AppState::Failed(match w.ui.apps.last_sandbox_log.borrow().as_ref() {
+                    Some(path) => format!(
+                        "its installer didn't finish; its output is in {}",
+                        path.display()
+                    ),
+                    None => "its installer was cancelled".to_string(),
+                })
             },
         );
     }

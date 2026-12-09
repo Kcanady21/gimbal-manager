@@ -381,9 +381,54 @@ pub fn publisher(maintainer: &str) -> String {
     }
 }
 
+/// The package name a Nix store path belongs to:
+/// `/nix/store/<hash>-rstudio-2026.11.1+204/share/…` gives `rstudio`, for
+/// matching an installed `.desktop` file to its app (0.39.2's Library
+/// icons). Everything from the first `-` that starts a version goes
+/// (`artcraft-launcher-0.20.9-1` is `artcraft-launcher`).
+pub fn store_pname(path: &str) -> Option<String> {
+    let rest = path.split("/nix/store/").nth(1)?;
+    let component = rest.split('/').next()?;
+    let (_, named) = component.split_once('-')?;
+    let b = named.as_bytes();
+    let cut = (1..b.len())
+        .find(|&i| b[i - 1] == b'-' && b[i].is_ascii_digit())
+        .map_or(named.len(), |i| i - 1);
+    let pname = &named[..cut];
+    (!pname.is_empty()).then(|| pname.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_paths_name_their_package() {
+        let p = |path: &str| store_pname(path);
+        assert_eq!(
+            p(
+                "/nix/store/mvwb83wvf4655dynvxfc6kl8nnpd2hg0-rstudio-2026.11.1+204/share/applications/rstudio.desktop"
+            ),
+            Some("rstudio".into())
+        );
+        assert_eq!(
+            p("/nix/store/abc-gimp-3.2.0/share/applications/gimp.desktop"),
+            Some("gimp".into())
+        );
+        assert_eq!(
+            p("/nix/store/abc-visual-studio-code-1.99/x"),
+            Some("visual-studio-code".into())
+        );
+        assert_eq!(
+            p("/nix/store/abc-steam-1.0.0.87-fhs/x"),
+            Some("steam".into())
+        );
+        assert_eq!(
+            p("/nix/store/abc-artcraft-launcher-0.20.9-1/share/applications/x.desktop"),
+            Some("artcraft-launcher".into())
+        );
+        assert_eq!(p("/usr/share/applications/x.desktop"), None);
+    }
 
     fn app(id: &str, version: &str) -> DebApp {
         DebApp {

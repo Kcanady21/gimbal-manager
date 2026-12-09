@@ -835,10 +835,45 @@ pub fn matches(app: &StarterApp, text: &str) -> bool {
             .any(|s| s.to_lowercase().contains(&t))
 }
 
+/// The welcome's apps the Store's search can't find on its own (0.39.2): the
+/// ones Gimbal installs its own way (an install command, a developer's
+/// `.deb`, an AppImage), matched on their names. NixOS packages, recipes and
+/// Flathub apps are in the search index already.
+pub fn store_extras(text: &str) -> Vec<&'static StarterApp> {
+    let t = text.trim().to_lowercase();
+    if t.is_empty() {
+        return Vec::new();
+    }
+    LIST.iter()
+        .filter(|app| {
+            matches!(
+                app.source,
+                Source::Command(_)
+                    | Source::DebApt(..)
+                    | Source::DebGitHub(..)
+                    | Source::DebLatest(_)
+                    | Source::AppImageGitHub(..)
+            )
+        })
+        .filter(|app| app.name.to_lowercase().contains(&t) || app.id.contains(t.as_str()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn the_store_finds_the_welcomes_own_source_apps() {
+        let ids = |text: &str| store_extras(text).iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids("hermes"), ["hermes"]);
+        assert_eq!(ids("RStudio"), ["rstudio"]);
+        assert!(ids("").is_empty());
+        // NixOS and Flathub apps come from the index, not from here.
+        assert!(ids("firefox").is_empty());
+        assert!(ids("zotero").is_empty());
+    }
 
     #[test]
     fn every_group_has_apps_and_ids_are_unique() {

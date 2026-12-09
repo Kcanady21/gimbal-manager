@@ -5,6 +5,7 @@
 mod about_page;
 mod accessibility_page;
 mod agents_page;
+mod app_icons;
 mod app_page;
 mod appearance_page;
 mod apps_page;
@@ -449,6 +450,20 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_welcome);
+    // The welcome at its apps, from the Store (0.39.2): "" for the list,
+    // an app's id to tick it.
+    let welcome_apps = gio::SimpleAction::new("welcome-apps", Some(glib::VariantTy::STRING));
+    let weak = app.downgrade();
+    welcome_apps.connect_activate(move |_, parameter| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            let id = parameter
+                .and_then(|p| p.get::<String>())
+                .unwrap_or_default();
+            welcome::open_apps(&app, &ui, (!id.is_empty()).then_some(id.as_str()));
+        }
+    });
+    app.add_action(&welcome_apps);
     let show_windows = gio::SimpleAction::new("windows", None);
     let weak = app.downgrade();
     show_windows.connect_activate(move |_, _| {
