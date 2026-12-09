@@ -226,7 +226,9 @@ nix/                gimbald's NixOS module (with gimbal-restore-<user>, M24) and
                     test (checks.gimbald)
 packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions;
                     portal/: gimbal-portal's portal file and D-Bus service (M23)
-scripts/            check.sh, headless.sh
+scripts/            check.sh, headless.sh, check-starter-apps.sh (the welcome's sources: NixOS
+                    apps and recipes evaluated through gimbal-nix's checks/apps.sh, Flathub,
+                    .deb sources, install commands; run before a release that changes them)
 tests/fixtures/     the Mango config for headless.sh
 tests/assistant-bench/   the assistant providers' scored test (P6c3)
 tests/install-scripts/   real install scripts run in the build VM's sandbox, with expected

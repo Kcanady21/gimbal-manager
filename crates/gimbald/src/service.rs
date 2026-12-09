@@ -418,9 +418,19 @@ pub(crate) struct Job {
     /// The switch ended with an error after that system was in place: the
     /// change is kept and the message says so.
     pub(crate) rough_switch: bool,
+    /// The last rebuild's error lines and the file locations under them,
+    /// for what stopped it (`gm_core::switch::blocker`).
+    build_errors: Vec<String>,
 }
 
 impl Job {
+    /// What stopped the last rebuild while Nix read the configuration (an
+    /// unfree package not allowed, one marked insecure, a failed check), if
+    /// that's why it failed: trying again can't help.
+    pub(crate) fn blocker(&self) -> Option<gm_core::switch::Blocker> {
+        gm_core::switch::blocker(&self.build_errors)
+    }
+
     pub(crate) fn id(&self) -> u32 {
         self.id
     }
@@ -926,6 +936,7 @@ impl Daemon {
             failed_units: Vec::new(),
             switched_to: None,
             rough_switch: false,
+            build_errors: Vec::new(),
         };
         // What the record and history get after the job (H1, H6): whether
         // it can switch, and whether its line is added to an unchanged
@@ -1035,6 +1046,12 @@ impl Daemon {
             format!("{message} {}", gm_core::switch::ROUGH_SWITCH)
         } else {
             message
+        };
+        // A failed job says what stopped its build, also when that's an
+        // app already installed rather than the one asked for.
+        let message = match job.blocker().filter(|_| !ok) {
+            Some(b) if !message.contains(&b.name) => format!("{message} {}", b.sentence()),
+            _ => message,
         };
         job.log(&message);
         job.progress(1.0, if ok { "Done" } else { "Failed" });
@@ -1209,7 +1226,17 @@ pub(crate) fn write_apps(config: &Config, text: Option<&str>) -> Result<(), Stri
 /// Runs the rebuild, streaming its output to the job's log. True when the
 /// system switched, also when the switch left some units not started (the
 /// job's `failed_units`; the change is in, so its files are kept).
+///
+/// Each rebuild is judged on its own output. A job can rebuild several
+/// times (InstallMany's one-at-a-time pass), and an earlier rebuild's switch
+/// or failed units must never make a later failed build look like a switch
+/// that hiccupped: on Kyle's desktop (Dec 9) every app after one that
+/// failed to build was kept as installed, and the next install then failed
+/// on them.
 pub(crate) async fn rebuild(job: &mut Job) -> Result<bool, String> {
+    job.switched_to = None;
+    job.build_errors.clear();
+    let units_before = job.failed_units.len();
     job.progress(0.2, "Building the system. This can take a while.");
     let argv: Vec<String> = job.d.config.rebuild.clone();
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -1230,12 +1257,15 @@ pub(crate) async fn rebuild(job: &mut Job) -> Result<bool, String> {
         if let Some(path) = gm_core::switch::switching_to(line) {
             job.switched_to = Some(path.to_string());
         }
+        if (line.contains("error") || line.contains("/pkgs/")) && job.build_errors.len() < 400 {
+            job.build_errors.push(line.to_string());
+        }
         job.log(line);
     })
     .await
     .map(|ok| {
         let mut job = job_cell.borrow_mut();
-        if ok || !job.failed_units.is_empty() {
+        if ok || job.failed_units.len() > units_before {
             return true;
         }
         // A switch that failed after the new system was in place (status 4
@@ -1439,7 +1469,9 @@ async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String
             _ => format!("Installed {label}, version {}.", control.version),
         });
     }
-    if chosen.is_some() {
+    // Compatibility mode can't help when the build stopped before anything
+    // was built (a package Nix refused, a failed check).
+    if chosen.is_some() || job.blocker().is_some() {
         write_apps(&config, old_text.as_deref())?;
         set_root(&config, &id, old_root.as_deref()).await?;
         return Err(format!(

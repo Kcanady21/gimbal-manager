@@ -2988,6 +2988,91 @@ fn many_apps_install_in_one_rebuild() {
     assert_eq!(rebuilds.matches("--- rebuild").count(), 1, "one rebuild");
 }
 
+/// A build Nix refused while reading the configuration is named, and isn't
+/// tried again in compatibility mode (it can't help).
+#[test]
+fn a_refused_build_says_why_and_skips_compatibility_mode() {
+    let s = Setup::new("refused");
+    let refused = s.deb("refused", "1", "amd64");
+    let outcome = s.with(async |c| c.install_deb(&refused, "", |_| {}).await.unwrap());
+    assert!(!outcome.ok);
+    assert!(
+        outcome.message.ends_with(
+            "Nothing was changed. The build log is under Details. The build stopped at refused-unwrapped: it's unfree, and Gimbal OS hasn't allowed it."
+        ),
+        "{}",
+        outcome.message
+    );
+    let rebuilds = std::fs::read_to_string(s.dir.join("state/rebuilds")).unwrap();
+    assert_eq!(rebuilds.matches("--- rebuild").count(), 1, "no FHS retry");
+    assert!(s.apps().deb("refused").is_none());
+
+    // In a batch: named once, no retry, the rest go in.
+    let good = s.deb("good", "1", "amd64");
+    let many = s.with(async |c| {
+        c.install_many(
+            &[],
+            &[
+                (refused.clone(), "deb".into(), String::new()),
+                (good.clone(), "deb".into(), String::new()),
+            ],
+            "",
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(many.ok, "{}", many.message);
+    assert_eq!(
+        many.message.matches("refused-unwrapped").count(),
+        1,
+        "{}",
+        many.message
+    );
+    assert!(s.apps().deb("good").is_some() && s.apps().deb("refused").is_none());
+}
+
+/// The welcome on Kyle's desktop (Dec 9): one app went in, then every
+/// app after a failed one was kept as installed, because the failed build
+/// was taken for an earlier switch in the same job that "hiccupped".
+#[test]
+fn a_failed_build_after_an_earlier_switch_in_the_job_is_not_kept() {
+    let s = Setup::with_profile("many-broken-after-switch");
+    let broken = s.deb("broken", "1", "amd64");
+    let p = |k: &str, id: &str| (k.to_string(), id.to_string());
+    let outcome = s.with(async |c| {
+        c.install_many(
+            &[p("nix", "vscode")],
+            &[(broken.clone(), "deb".into(), String::new())],
+            "",
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(outcome.ok, "{}", outcome.message);
+    assert!(
+        outcome.message.starts_with("Installed Visual Studio Code.")
+            && outcome
+                .message
+                .contains("broken for tests couldn't be installed"),
+        "{}",
+        outcome.message
+    );
+    let apps = s.apps();
+    assert!(apps.nix("vscode").is_some());
+    assert!(
+        apps.deb("broken").is_none(),
+        "a failed build isn't installed"
+    );
+    assert!(s.root("broken").is_none());
+    // And the next install isn't blocked by it.
+    let good = s.deb("good", "1", "amd64");
+    let again = s.with(async |c| c.install_deb(&good, "", |_| {}).await.unwrap());
+    assert!(again.ok, "{}", again.message);
+    assert!(s.apps().deb("broken").is_none());
+}
+
 #[test]
 fn many_apps_find_the_one_that_broke_the_rebuild() {
     let s = Setup::new("many-broken");

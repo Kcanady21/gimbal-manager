@@ -12,6 +12,13 @@ if [ -e "$GIMBALD_STATE_DIR/switch-fails" ]; then
   echo "error: activation failed"
   exit 1
 fi
+# Refused while Nix reads the configuration (an unfree part not allowed),
+# as Discord was on Kyle's desktop (Dec 9).
+if grep -q '"id": "refused"' "$apps" 2>/dev/null; then
+  echo "error:"
+  echo "       error: Refusing to evaluate package 'refused-unwrapped-1.0' in /nix/store/x-source/pkgs/by-name/re/refused/package.nix:9 because it has an unfree license (‘unfree’)"
+  exit 1
+fi
 if grep -q '"id": "broken"' "$apps" 2>/dev/null; then
   echo "error: builder for 'broken' failed with exit code 1"
   exit 1
@@ -35,6 +42,11 @@ if [ -n "$GIMBALD_PROFILE" ]; then
   "$here/fake-system" "$sys" "$kernel"
   if [ "$(readlink -f "$GIMBALD_PROFILE")" != "$sys" ]; then
     "$here/fake-nix-env" -p "$GIMBALD_PROFILE" --set "$sys" > /dev/null
+  fi
+  # As a real switch says it (gimbald reads it to tell a switch that
+  # hiccupped from a build that never happened).
+  if [ ! -e "$GIMBALD_STATE_DIR/activation-partial" ] && [ ! -e "$GIMBALD_STATE_DIR/activation-elsewhere" ]; then
+    echo "switching to system configuration $(readlink -f "$GIMBALD_PROFILE")"
   fi
 fi
 # A switch that failed after the new system was in place (status 4 with no

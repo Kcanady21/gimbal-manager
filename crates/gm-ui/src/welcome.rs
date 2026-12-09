@@ -1569,7 +1569,7 @@ fn fake_install_many(
                 });
             }
             From::Recipe(r) => apps.add_recipe_user(r, app.name, "kyle", ""),
-            From::DebApt(..) | From::DebGitHub(..) => {
+            From::DebApt(..) | From::DebGitHub(..) | From::DebLatest(_) => {
                 let _ = apps.upsert(gm_core::apps::DebApp {
                     id: app.deb_package.into(),
                     version: "1".into(),

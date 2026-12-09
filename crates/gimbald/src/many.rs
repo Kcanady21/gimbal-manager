@@ -343,6 +343,11 @@ pub(crate) async fn install_many(
                 worked = true;
                 break;
             }
+            // Compatibility mode can't help a build that stopped before
+            // anything was built.
+            if job.blocker().is_some() {
+                break;
+            }
             if *mode == Mode::Patch && item.is_deb() {
                 job.log(&format!(
                     "{} failed. Trying again in compatibility mode (FHS environment).",
@@ -357,10 +362,16 @@ pub(crate) async fn install_many(
             if let Some((id, _, old)) = root {
                 set_root(job.config(), &id, old.as_deref()).await?;
             }
-            failed.push(format!(
-                "{} couldn't be installed; the build log is under Details.",
-                item.label
-            ));
+            failed.push(match job.blocker() {
+                Some(b) => format!(
+                    "{} couldn't be installed (the build stopped at {}: {}).",
+                    item.label, b.name, b.why
+                ),
+                None => format!(
+                    "{} couldn't be installed; the build log is under Details.",
+                    item.label
+                ),
+            });
         }
     }
     if done.is_empty() {

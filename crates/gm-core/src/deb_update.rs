@@ -565,6 +565,19 @@ pub fn weekly_go(m: &Moment) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn posits_latest_link_says_its_version() {
+        // Where rstudio.org's latest stable .deb led on Dec 9, 2026.
+        let a = super::from_redirect(
+            "https://s3.amazonaws.com/rstudio-desktop/electron/jammy/amd64/rstudio-2026.11.1-204-amd64.deb",
+        )
+        .unwrap();
+        // The build number (-204) isn't read: a same-version rebuild from
+        // Posit isn't offered, a new version is.
+        assert_eq!(a.version, "2026.11.1");
+        assert_eq!(a.file_name, "rstudio-2026.11.1-204-amd64.deb");
+    }
+
+    #[test]
     fn the_weekly_run_waits_for_a_quiet_moment() {
         let ok = Moment {
             now: 10 * WEEK,

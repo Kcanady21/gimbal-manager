@@ -91,9 +91,125 @@ pub fn failed_words(units: &[String], file: &DrivesFile) -> String {
     words.join(" ")
 }
 
+/// What stopped a build before anything was built: Nix refused a package
+/// or a check inside one failed while it read the configuration. Trying
+/// again, in compatibility mode or otherwise, can't help.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocker {
+    /// The package, without its version (`discord-unwrapped`).
+    pub name: String,
+    /// Why, in plain words, after "the build stopped at NAME: ".
+    pub why: &'static str,
+}
+
+impl Blocker {
+    /// "The build stopped at discord-unwrapped: it's unfree, and Gimbal OS
+    /// hasn't allowed it."
+    pub fn sentence(&self) -> String {
+        format!("The build stopped at {}: {}.", self.name, self.why)
+    }
+}
+
+/// A `name-version` from Nix's messages, without the version: everything
+/// before the last `-` that starts a version (a digit).
+fn without_version(full: &str) -> &str {
+    let b = full.as_bytes();
+    (1..b.len())
+        .rev()
+        .find(|&i| b[i - 1] == b'-' && b[i].is_ascii_digit())
+        .map_or(full, |i| &full[..i - 1])
+}
+
+/// The package a Nix file under `pkgs/` belongs to: the folder holding
+/// `package.nix` or `default.nix`.
+fn package_of(location: &str) -> Option<&str> {
+    let (_, rest) = location.split_once("/pkgs/")?;
+    let path = rest.split(':').next()?;
+    let parts: Vec<&str> = path.split('/').collect();
+    let n = parts.len();
+    (n >= 2).then(|| parts[n - 2]).filter(|p| !p.is_empty())
+}
+
+/// What stopped a failed build, from its output, when it stopped while
+/// Nix read the configuration (see `Blocker`).
+pub fn blocker(lines: &[String]) -> Option<Blocker> {
+    for (i, line) in lines.iter().enumerate() {
+        if let Some((_, rest)) = line.split_once("Refusing to evaluate package '") {
+            let full = rest.split('\'').next().unwrap_or("");
+            let why = if rest.contains("unfree license") {
+                "it's unfree, and Gimbal OS hasn't allowed it"
+            } else if rest.contains("marked as insecure") {
+                "this Gimbal OS version marks it insecure"
+            } else if rest.contains("marked as broken") {
+                "this Gimbal OS version marks it broken"
+            } else if rest.contains("not available on the requested hostPlatform")
+                || rest.contains("not supported on")
+            {
+                "it isn't available for this computer"
+            } else {
+                "Nix refused it"
+            };
+            return Some(Blocker {
+                name: without_version(full).to_string(),
+                why,
+            });
+        }
+        if line.contains("error: assertion") && line.contains("failed") {
+            let name = lines[i..]
+                .iter()
+                .take(4)
+                .find_map(|l| package_of(l))
+                .unwrap_or("a package");
+            return Some(Blocker {
+                name: name.to_string(),
+                why: "a check in it fails in this Gimbal OS version",
+            });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_stopped_a_build_is_named() {
+        let lines = |t: &str| t.lines().map(String::from).collect::<Vec<_>>();
+        // Kyle's desktop, Dec 9: the welcome's Discord, RStudio and Zotero.
+        let discord = lines(
+            "building the system configuration...\nerror:\n       error: Refusing to evaluate package 'discord-unwrapped-1.0.168' in /nix/store/x-source/pkgs/by-name/di/discord/metadata.nix:68 because it has an unfree license (‘unfree’)",
+        );
+        let b = blocker(&discord).unwrap();
+        assert_eq!(b.name, "discord-unwrapped");
+        assert_eq!(
+            b.sentence(),
+            "The build stopped at discord-unwrapped: it's unfree, and Gimbal OS hasn't allowed it."
+        );
+        let quarto = lines(
+            "       error: assertion '((lib).versionOlder (pandoc).version \"3.8\")' failed\n       at «github:NixOS/nixpkgs/8ce6465»/pkgs/by-name/qu/quarto/package.nix:65:7:",
+        );
+        assert_eq!(
+            blocker(&quarto).unwrap().sentence(),
+            "The build stopped at quarto: a check in it fails in this Gimbal OS version."
+        );
+        let zotero = lines(
+            "error: Refusing to evaluate package 'firefox-esr-140-bin-unwrapped-140.17.0esr' in /nix/store/x/pkgs/by-name/zo/zotero/firefox-esr-140-bin.nix:121 because it is marked as insecure",
+        );
+        assert_eq!(
+            blocker(&zotero).unwrap().name,
+            "firefox-esr-140-bin-unwrapped"
+        );
+        assert_eq!(without_version("steam-1.0.0.87"), "steam");
+        assert_eq!(without_version("plain"), "plain");
+        // A build that failed while building isn't a blocker.
+        assert_eq!(
+            blocker(&lines(
+                "error: builder for 'broken' failed with exit code 1"
+            )),
+            None
+        );
+    }
     use crate::drives::Drive;
 
     #[test]

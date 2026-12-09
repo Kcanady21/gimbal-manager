@@ -89,6 +89,9 @@ pub enum Source {
     /// The developer's `.deb` from its GitHub releases: `owner/name` and
     /// the asset's name with its version as `*`.
     DebGitHub(&'static str, &'static str),
+    /// The developer's `.deb` from a link that always leads to the newest
+    /// one, its file name saying the version (Posit's RStudio).
+    DebLatest(&'static str),
     /// An AppImage from GitHub releases: `owner/name` and the asset pattern.
     AppImageGitHub(&'static str, &'static str),
     /// A Flathub id.
@@ -104,7 +107,9 @@ impl Source {
         match self {
             Source::Recipe(_) => "NixOS, set up by Gimbal",
             Source::Nixpkgs(_) => "NixOS",
-            Source::DebApt(..) | Source::DebGitHub(..) => "From the developer (.deb)",
+            Source::DebApt(..) | Source::DebGitHub(..) | Source::DebLatest(_) => {
+                "From the developer (.deb)"
+            }
             Source::AppImageGitHub(..) => "AppImage",
             Source::Flathub(_) => "Flathub",
             Source::Command(_) => "Install command",
@@ -121,6 +126,7 @@ impl Source {
             | Source::Nixpkgs(_)
             | Source::DebApt(..)
             | Source::DebGitHub(..)
+            | Source::DebLatest(_)
             | Source::AppImageGitHub(..) => Stage::System,
             Source::Setting(_) => Stage::Setting,
             Source::Flathub(_) => Stage::Flatpak,
@@ -138,6 +144,7 @@ impl Source {
                     component: component.into(),
                 }))
             }
+            Source::DebLatest(url) => Some(crate::deb_update::Source::Latest(url.into())),
             Source::DebGitHub(repo, asset) => {
                 Some(crate::deb_update::Source::GitHub(GitHubSource {
                     repo: repo.into(),
@@ -395,12 +402,14 @@ pub const LIST: &[StarterApp] = &[
         Nixpkgs("obsidian"),
         "md.obsidian.Obsidian",
     ),
+    // Flathub: nixpkgs 8ce6465's Zotero bundles a Firefox ESR marked
+    // insecure, and Zotero ships no .deb (Kyle's desktop, Dec 9).
     app(
         "zotero",
         "Zotero",
         "Collects and cites your sources.",
         Office,
-        Nixpkgs("zotero"),
+        Flathub("org.zotero.Zotero"),
         "org.zotero.Zotero",
     ),
     app(
@@ -420,14 +429,21 @@ pub const LIST: &[StarterApp] = &[
         Nixpkgs("R"),
         "",
     ),
-    app(
-        "rstudio",
-        "RStudio",
-        "An editor for R. Install R packages from inside it as usual.",
-        Science,
-        Nixpkgs("rstudioWrapper"),
-        "",
-    ),
+    // Posit's own .deb: nixpkgs 8ce6465's RStudio doesn't build (its
+    // Quarto fails a pandoc version check; Kyle's desktop, Dec 9).
+    StarterApp {
+        deb_package: "rstudio",
+        ..app(
+            "rstudio",
+            "RStudio",
+            "An editor for R. Install R packages from inside it as usual.",
+            Science,
+            DebLatest(
+                "https://rstudio.org/download/latest/stable/desktop/jammy/rstudio-latest-amd64.deb",
+            ),
+            "",
+        )
+    },
     app(
         "jetbrains-toolbox",
         "JetBrains Toolbox",
@@ -707,7 +723,7 @@ impl StarterApp {
                 .recipe(id)
                 .is_some_and(|r| r.users.iter().any(|u| u == have.user)),
             Nixpkgs(attr) => have.apps.nix(attr).is_some(),
-            DebApt(..) | DebGitHub(..) => have.apps.deb(self.deb_package).is_some(),
+            DebApt(..) | DebGitHub(..) | DebLatest(_) => have.apps.deb(self.deb_package).is_some(),
             AppImageGitHub(..) => have
                 .apps
                 .appimages
@@ -755,7 +771,9 @@ pub fn plan(ids: &[&str]) -> Plan {
         match a.source {
             Recipe(id) => p.packages.push(("recipe".into(), id.into())),
             Nixpkgs(attr) => p.packages.push(("nix".into(), attr.into())),
-            DebApt(..) | DebGitHub(..) | AppImageGitHub(..) => p.downloads.push(a.id),
+            DebApt(..) | DebGitHub(..) | DebLatest(_) | AppImageGitHub(..) => {
+                p.downloads.push(a.id)
+            }
             Setting(s) => p.settings.push(s),
             Flathub(id) => p.flatpaks.push(id.into()),
             Command(c) => p.commands.push(c.into()),
@@ -893,6 +911,10 @@ mod tests {
                 DebGitHub(repo, asset) => {
                     assert_eq!(repo.split('/').count(), 2);
                     assert!(asset.contains('*') && asset.ends_with(".deb"));
+                    assert!(!a.deb_package.is_empty());
+                }
+                DebLatest(url) => {
+                    assert!(url.starts_with("https://") && url.ends_with(".deb"));
                     assert!(!a.deb_package.is_empty());
                 }
                 AppImageGitHub(repo, asset) => {
