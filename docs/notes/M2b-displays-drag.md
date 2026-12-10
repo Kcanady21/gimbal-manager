@@ -48,3 +48,15 @@ Brief: `../gimbal-manager-prompts/M2b-displays-drag.md`.
   Kyle: drag a screen slowly around the other in Settings → Displays; the
   picture should keep its size and the screen should stay on the other's
   edges and line up within 48 px.
+
+## Released
+
+Dec 10 as v0.40.2 (Kyle: "Release 0.40.2"):
+- `6555e0f` bumps the version; tag `v0.40.2` (annotated) there, main pushed;
+- gimbal-nix main=stable=`0effe2e` (the input at v0.40.2, a changelog section,
+  and "Gimbal OS df5c6b5." added under 0.40.1), pushed;
+- Kyle's system built with it without switching (`nixos-system-kyle-desktop`
+  at `mv8pzng6…`, `gimbal-manager-0.40.2` at `153f1dwn…`).
+
+No VM deploy, no cache publish. The next release adds "Gimbal OS 0effe2e."
+under 0.40.2 in CHANGELOG.md.
