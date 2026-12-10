@@ -42,7 +42,20 @@ const AT_ONCE: usize = 12;
 /// Runs `program args`: (succeeded, standard output, standard error).
 /// `None` when the program isn't there.
 fn run(program: &str, args: &[&str]) -> Option<(bool, String, String)> {
-    let out = Command::new(program).args(args).output().ok()?;
+    let mut tries = 0;
+    let out = loop {
+        match Command::new(program).args(args).output() {
+            Ok(out) => break out,
+            // "Text file busy": a program written a moment ago is still
+            // open in a process another thread is starting (the tests'
+            // stand-ins). It passes within milliseconds.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => return None,
+        }
+    };
     Some((
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -394,6 +407,21 @@ esac
         assert_eq!(p.node.ip, "100.80.1.1");
         assert_eq!(calls(&dir).matches("ping ").count(), 0);
         assert_eq!(cached_ms(&cache, "100.80.1.1"), Some(12.4));
+        // A state: only its own servers are timed.
+        std::fs::remove_file(dir.join("calls")).unwrap();
+        let p = fastest(&t, &cache, "US-FL").unwrap();
+        assert_eq!((p.node.name.as_str(), p.ms), ("us-mia-wg-001", Some(30.2)));
+        let c = calls(&dir);
+        assert_eq!(c.matches("ping ").count(), 2, "{c}");
+        assert!(
+            c.contains("ping 192.0.2.1\n") && c.contains("ping 192.0.2.2\n"),
+            "{c}"
+        );
+        assert!(
+            fastest(&t, &cache, "US-WY")
+                .unwrap_err()
+                .contains("no servers")
+        );
         let text = std::fs::read_to_string(&cache).unwrap();
         assert!(!text.contains("lat") && !text.contains("25.7"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);

@@ -6885,39 +6885,93 @@ fn exit_nodes_by_region_the_fastest_and_the_bar() {
     let us = find_widget(&list, "net-exit-country-US")
         .and_downcast::<adw::ActionRow>()
         .unwrap();
-    assert_eq!(us.subtitle().as_deref(), Some("3 cities"));
+    assert_eq!(us.subtitle().as_deref(), Some("4 states"));
     let se = find_widget(&list, "net-exit-country-SE")
         .and_downcast::<adw::ActionRow>()
         .unwrap();
     assert_eq!(se.subtitle().as_deref(), Some("In use: Stockholm"));
-    assert!(find_widget(&list, "net-exit-100.80.1.1").is_none());
-    let cities = find_widget(&list, "net-exit-cities-US")
+    assert!(find_widget(&list, "net-exit-country-US-FL").is_none());
+
+    // The USA opens its states; it doesn't connect by itself.
+    let before = net_calls(&dir, "tailscale-calls");
+    us.emit_by_name::<()>("activated", &[]);
+    settle("the states", || {
+        find_widget(&list, "net-exit-country-US-TX").is_some()
+    });
+    assert_eq!(net_calls(&dir, "tailscale-calls"), before, "nothing set");
+    for st in ["US-FL", "US-GA", "US-IL"] {
+        assert!(
+            find_widget(&list, &format!("net-exit-country-{st}")).is_some(),
+            "{st}"
+        );
+    }
+    let fl = find_widget(&list, "net-exit-country-US-FL")
+        .and_downcast::<adw::ActionRow>()
+        .unwrap();
+    assert_eq!(fl.title().as_str(), "Florida");
+    assert_eq!(fl.subtitle().as_deref(), Some("Miami, FL"));
+    // One city: no "Choose a city"; Texas has two.
+    assert!(find_widget(&list, "net-exit-cities-US-FL").is_none());
+    assert!(find_widget(&list, "net-exit-100.80.3.1").is_none());
+    let cities = find_widget(&list, "net-exit-cities-US-TX")
         .and_downcast::<gtk::ToggleButton>()
         .unwrap();
     cities.emit_clicked();
     assert!(cities.is_active());
-    settle("the cities", || {
-        find_widget(&list, "net-exit-100.80.1.1").is_some()
+    settle("Texas's cities", || {
+        find_widget(&list, "net-exit-100.80.3.1").is_some()
     });
-    assert!(find_widget(&list, "net-exit-100.80.0.1").is_some(), "Miami");
     assert!(
-        find_widget(&list, "net-exit-100.80.2.1").is_some(),
-        "Chicago"
+        find_widget(&list, "net-exit-100.80.4.1").is_some(),
+        "Houston"
     );
 
-    // A country: its candidates are timed, the fastest is used.
-    let us = find_widget(&list, "net-exit-country-US")
+    // A state: its own servers are timed, its fastest is used.
+    let fl = find_widget(&list, "net-exit-country-US-FL")
         .and_downcast::<adw::ActionRow>()
         .unwrap();
-    us.emit_by_name::<()>("activated", &[]);
+    fl.emit_by_name::<()>("activated", &[]);
     assert!(
         find_widget(&list, "net-exit-finding").is_some(),
-        "a spinner while it looks"
+        "a spinner"
     );
+    settle("the state's pick", || page.exits.borrow().is_none());
+    spin();
+    let calls = net_calls(&dir, "tailscale-calls");
+    let new = &calls[before.len()..];
+    assert_eq!(
+        new, "ping 100.80.0.1\nping 100.80.0.2\nset --exit-node=100.80.0.1\n",
+        "Florida's servers only"
+    );
+    assert_eq!(
+        page.ts_exit.subtitle().as_deref(),
+        Some("Mullvad: Miami, FL, USA · 30 ms")
+    );
+
+    // "Fastest anywhere in the USA": the whole country.
+    let list = exit_list(&page);
+    find_widget(&list, "net-exit-country-US")
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    settle("the states", || {
+        find_widget(&list, "net-exit-fastest-US").is_some()
+    });
+    let anywhere = find_widget(&list, "net-exit-fastest-US")
+        .and_downcast::<adw::ActionRow>()
+        .unwrap();
+    assert_eq!(anywhere.title().as_str(), "Fastest anywhere in the USA");
+    anywhere.emit_by_name::<()>("activated", &[]);
     settle("the pick", || page.exits.borrow().is_none());
     spin();
     let calls = net_calls(&dir, "tailscale-calls");
-    for ip in ["100.80.0.1", "100.80.0.2", "100.80.1.1", "100.80.2.1"] {
+    for ip in [
+        "100.80.0.1",
+        "100.80.0.2",
+        "100.80.1.1",
+        "100.80.2.1",
+        "100.80.3.1",
+        "100.80.4.1",
+    ] {
         assert!(calls.contains(&format!("ping {ip}\n")), "{calls}");
     }
     assert!(!calls.contains("ping 100.80.2.2"), "offline: {calls}");
@@ -6981,6 +7035,17 @@ fn exit_nodes_by_region_the_fastest_and_the_bar() {
         find_widget(&list, "net-exit-100.80.0.1").is_none(),
         "not Miami"
     );
+    assert!(
+        find_widget(&list, "net-exit-country-US-GA").is_some(),
+        "its state"
+    );
+    // A state by name.
+    d.search.set_text("texas");
+    settle("Texas", || {
+        find_widget(&list, "net-exit-100.80.3.1").is_some()
+    });
+    assert!(find_widget(&list, "net-exit-100.80.4.1").is_some());
+    assert!(find_widget(&list, "net-exit-country-US-GA").is_none());
     d.dialog.close();
     spin();
 

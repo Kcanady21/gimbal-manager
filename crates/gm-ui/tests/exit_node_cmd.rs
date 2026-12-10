@@ -133,6 +133,22 @@ fn status_list_fastest_off_and_set() {
     assert_eq!(json(&out)["current"]["ms"], 12.4);
     assert!(dir.join("cache/gimbal-manager/exit-nodes.json").exists());
 
+    // A state: Texas's servers don't answer; Tailscale's ranking there.
+    let (ok, out, err) = run(&dir, &["fastest", "US-TX"]);
+    assert!(ok, "{err}");
+    let v = json(&out);
+    assert_eq!(v["current"]["city"], "Dallas, TX");
+    assert_eq!(v["current"]["fallback"], "ranking");
+    assert_eq!(
+        v["words"],
+        "Exit node: Dallas, TX, USA (couldn't time the servers; used Tailscale's ranking)"
+    );
+    let (_, out, _) = run(&dir, &["list"]);
+    let v = json(&out);
+    let states = &v["regions"][0]["countries"][0]["states"];
+    assert_eq!(states[3]["code"], "US-TX");
+    assert_eq!(states[3]["current"], true);
+
     let (ok, out, _) = run(&dir, &["off"]);
     assert!(ok);
     let v = json(&out);

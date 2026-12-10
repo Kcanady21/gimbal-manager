@@ -130,8 +130,11 @@ pub struct ExitDialog {
     pub message: gtk::Label,
     pub list: adw::PreferencesPage,
     groups: RefCell<Vec<adw::PreferencesGroup>>,
-    /// The country whose cities are shown (its code).
-    pub open_country: RefCell<Option<String>>,
+    /// The country or state whose cities are shown (its code: "SE",
+    /// "US-TX").
+    pub open_cities: RefCell<Option<String>>,
+    /// The country whose states are shown ("US").
+    pub open_states: RefCell<Option<String>>,
 }
 
 fn present_dialog(page: &NetworkPage, d: &adw::Dialog) {
@@ -920,7 +923,8 @@ fn show_exits(page: &Rc<NetworkPage>) {
         message,
         list,
         groups: RefCell::default(),
-        open_country: RefCell::default(),
+        open_cities: RefCell::default(),
+        open_states: RefCell::default(),
     });
     let (p, e) = (page.clone(), ed.clone());
     search.connect_search_changed(move |_| fill_exits(&p, &e));
@@ -992,30 +996,33 @@ fn fill_exits(page: &Rc<NetworkPage>, d: &Rc<ExitDialog>) {
         }
     }
     // Mullvad by region (M35 EN3): a country picks its fastest server;
-    // "Cities" shows its cities, each with its best server.
+    // "Choose a city" shows its cities, each with its best server. The USA
+    // opens its states instead, each picking its own fastest server.
     let finding = page.finding.borrow().clone();
-    let open = d.open_country.borrow().clone();
     let mut first = true;
     for region in en::by_region(&s) {
         let mut rows: Vec<gtk::Widget> = Vec::new();
         for c in &region.countries {
-            let cities: Vec<&en::City> = c
-                .cities
-                .iter()
-                .filter(|city| {
-                    city.servers
-                        .first()
-                        .and_then(|n| n.location.as_ref())
-                        .is_some_and(|l| Status::matches(l, &text))
-                })
-                .collect();
-            if cities.is_empty() {
+            if !c.cities.iter().any(|city| en::city_matches(city, &text)) {
                 continue;
             }
-            rows.push(country_row(page, d, c, finding.as_deref()).upcast());
-            if searching || open.as_deref() == Some(c.code.as_str()) {
-                for city in cities {
-                    rows.push(city_row(page, c, city).upcast());
+            let states = c.states();
+            if states.is_empty() {
+                rows.push(area_row(page, d, c, finding.as_deref(), 0).upcast());
+                rows.extend(city_rows(page, d, c, &text, 24));
+                continue;
+            }
+            rows.push(states_row(page, d, c, states.len()).upcast());
+            if !searching && d.open_states.borrow().as_deref() != Some(c.code.as_str()) {
+                continue;
+            }
+            if !searching {
+                rows.push(anywhere_row(page, c, finding.as_deref()).upcast());
+            }
+            for st in &states {
+                if st.cities.iter().any(|city| en::city_matches(city, &text)) {
+                    rows.push(area_row(page, d, st, finding.as_deref(), 24).upcast());
+                    rows.extend(city_rows(page, d, st, &text, 48));
                 }
             }
         }
@@ -1028,7 +1035,7 @@ fn fill_exits(page: &Rc<NetworkPage>, d: &Rc<ExitDialog>) {
             .build();
         if first {
             g.set_description(Some(
-                "Mullvad, through Tailscale's add-on. Click a country to use its fastest server.",
+                "Mullvad, through Tailscale's add-on. Click a country, or a state in the USA, to use its fastest server.",
             ));
             first = false;
         }
@@ -1042,12 +1049,14 @@ fn fill_exits(page: &Rc<NetworkPage>, d: &Rc<ExitDialog>) {
     d.groups.replace(groups);
 }
 
-/// A country: click for its fastest server, "Cities" to choose one.
-fn country_row(
+/// A country or a US state: click for its fastest server; "Choose a city"
+/// when it has more than one.
+fn area_row(
     page: &Rc<NetworkPage>,
     d: &Rc<ExitDialog>,
     c: &en::Country,
     finding: Option<&str>,
+    indent: i32,
 ) -> adw::ActionRow {
     let busy = finding == Some(c.code.as_str());
     let sub = if busy {
@@ -1055,7 +1064,7 @@ fn country_row(
     } else if let Some(city) = c.current_city() {
         format!("In use: {}", city.name)
     } else if c.cities.len() == 1 {
-        "1 city".to_string()
+        c.cities[0].name.clone()
     } else {
         format!("{} cities", c.cities.len())
     };
@@ -1066,6 +1075,7 @@ fn country_row(
         .activatable(finding.is_none())
         .build();
     row.set_widget_name(&format!("net-exit-country-{}", c.code));
+    row.set_margin_start(indent);
     if busy {
         let spinner = adw::Spinner::new();
         spinner.set_widget_name("net-exit-finding");
@@ -1073,42 +1083,119 @@ fn country_row(
     } else if c.current {
         row.add_suffix(&gtk::Image::from_icon_name("object-select-symbolic"));
     }
-    let open = d.open_country.borrow().as_deref() == Some(c.code.as_str());
-    let cities = gtk::ToggleButton::builder()
-        .icon_name("go-next-symbolic")
-        .tooltip_text("Choose a city")
-        .valign(gtk::Align::Center)
-        .active(open)
-        .css_classes(["flat"])
-        .build();
-    cities.set_widget_name(&format!("net-exit-cities-{}", c.code));
-    cities.update_property(&[gtk::accessible::Property::Label("Choose a city")]);
-    let (p, dd, code) = (page.clone(), d.clone(), c.code.clone());
-    cities.connect_clicked(move |b| {
-        dd.open_country.replace(b.is_active().then(|| code.clone()));
-        let (p, dd) = (p.clone(), dd.clone());
-        // Not while the button is still handling its own click.
-        glib::idle_add_local_once(move || fill_exits(&p, &dd));
-    });
-    row.add_suffix(&cities);
+    if c.cities.len() > 1 {
+        let open = d.open_cities.borrow().as_deref() == Some(c.code.as_str());
+        let cities = gtk::ToggleButton::builder()
+            .icon_name("go-next-symbolic")
+            .tooltip_text("Choose a city")
+            .valign(gtk::Align::Center)
+            .active(open)
+            .css_classes(["flat"])
+            .build();
+        cities.set_widget_name(&format!("net-exit-cities-{}", c.code));
+        cities.update_property(&[gtk::accessible::Property::Label("Choose a city")]);
+        let (p, dd, code) = (page.clone(), d.clone(), c.code.clone());
+        cities.connect_clicked(move |b| {
+            dd.open_cities.replace(b.is_active().then(|| code.clone()));
+            let (p, dd) = (p.clone(), dd.clone());
+            // Not while the button is still handling its own click.
+            glib::idle_add_local_once(move || fill_exits(&p, &dd));
+        });
+        row.add_suffix(&cities);
+    }
     let (p, code) = (page.clone(), c.code.clone());
     row.connect_activated(move |_| find_fastest(&p, &code));
     row
 }
 
-/// A city under its country: its best server (Tailscale's ranking).
-fn city_row(page: &Rc<NetworkPage>, c: &en::Country, city: &en::City) -> adw::ActionRow {
-    let current = city.servers.iter().any(|n| n.current);
-    let best = city.servers.iter().find(|n| n.online);
-    let sub = match best {
-        Some(b) => format!("{} · {} servers · {}", c.name, city.servers.len(), b.name),
-        None => format!("{} · Offline", c.name),
+/// A country with states (the USA): click to show or hide them. It never
+/// connects by itself.
+fn states_row(
+    page: &Rc<NetworkPage>,
+    d: &Rc<ExitDialog>,
+    c: &en::Country,
+    states: usize,
+) -> adw::ActionRow {
+    let open = d.open_states.borrow().as_deref() == Some(c.code.as_str());
+    let sub = match c.current_city() {
+        Some(city) => format!("In use: {}", city.name),
+        None => format!("{states} states"),
     };
-    let row = exit_row(page, &city.name, &sub, best.map(|b| b.ip.clone()), current);
-    row.set_sensitive(best.is_some());
-    row.add_css_class("indent");
-    row.set_margin_start(24);
+    let row = adw::ActionRow::builder()
+        .title(c.name.as_str())
+        .subtitle(sub)
+        .use_markup(false)
+        .activatable(true)
+        .build();
+    row.set_widget_name(&format!("net-exit-country-{}", c.code));
+    if c.current {
+        row.add_suffix(&gtk::Image::from_icon_name("object-select-symbolic"));
+    }
+    row.add_suffix(&gtk::Image::from_icon_name(if open {
+        "pan-down-symbolic"
+    } else {
+        "pan-end-symbolic"
+    }));
+    let (p, dd, code) = (page.clone(), d.clone(), c.code.clone());
+    row.connect_activated(move |_| {
+        let now = dd.open_states.borrow().as_deref() == Some(code.as_str());
+        dd.open_states.replace((!now).then(|| code.clone()));
+        let (p, dd) = (p.clone(), dd.clone());
+        glib::idle_add_local_once(move || fill_exits(&p, &dd));
+    });
     row
+}
+
+/// "Fastest anywhere in the USA": the whole country, only when picked.
+fn anywhere_row(page: &Rc<NetworkPage>, c: &en::Country, finding: Option<&str>) -> adw::ActionRow {
+    let busy = finding == Some(c.code.as_str());
+    let row = adw::ActionRow::builder()
+        .title(format!("Fastest anywhere in the {}", c.name))
+        .use_markup(false)
+        .activatable(finding.is_none())
+        .build();
+    if busy {
+        row.set_subtitle("Finding the fastest server…");
+        let spinner = adw::Spinner::new();
+        spinner.set_widget_name("net-exit-finding");
+        row.add_suffix(&spinner);
+    }
+    row.set_widget_name(&format!("net-exit-fastest-{}", c.code));
+    row.set_margin_start(24);
+    let (p, code) = (page.clone(), c.code.clone());
+    row.connect_activated(move |_| find_fastest(&p, &code));
+    row
+}
+
+/// The area's cities, when they're shown (its "Choose a city", or a
+/// search); each uses its best server (Tailscale's ranking).
+fn city_rows(
+    page: &Rc<NetworkPage>,
+    d: &Rc<ExitDialog>,
+    c: &en::Country,
+    text: &str,
+    indent: i32,
+) -> Vec<gtk::Widget> {
+    let searching = !text.trim().is_empty();
+    if !searching && d.open_cities.borrow().as_deref() != Some(c.code.as_str()) {
+        return Vec::new();
+    }
+    c.cities
+        .iter()
+        .filter(|city| en::city_matches(city, text))
+        .map(|city| {
+            let current = city.servers.iter().any(|n| n.current);
+            let best = city.servers.iter().find(|n| n.online);
+            let sub = match best {
+                Some(b) => format!("{} servers · {}", city.servers.len(), b.name),
+                None => "Offline".to_string(),
+            };
+            let row = exit_row(page, &city.name, &sub, best.map(|b| b.ip.clone()), current);
+            row.set_sensitive(best.is_some());
+            row.set_margin_start(indent);
+            row.upcast()
+        })
+        .collect()
 }
 
 fn details_button(

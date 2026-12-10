@@ -127,6 +127,34 @@ pub struct Country {
 }
 
 impl Country {
+    /// The country's states (the USA's: Mullvad names US cities "Miami, FL"),
+    /// alphabetical by name, each as its own area with the code "US-FL" and
+    /// the name "Florida". Empty for a country whose cities don't all name
+    /// a state.
+    pub fn states(&self) -> Vec<Country> {
+        if !self.code.eq_ignore_ascii_case("US") || self.cities.is_empty() {
+            return Vec::new();
+        }
+        let mut by_state: BTreeMap<&'static str, Vec<City>> = BTreeMap::new();
+        for c in &self.cities {
+            match state_of(&c.name) {
+                Some(st) => by_state.entry(st).or_default().push(c.clone()),
+                None => return Vec::new(),
+            }
+        }
+        let mut out: Vec<Country> = by_state
+            .into_iter()
+            .map(|(st, cities)| Country {
+                code: format!("{}-{st}", self.code.to_ascii_uppercase()),
+                name: state_name(st).unwrap_or(st).to_string(),
+                current: cities.iter().any(|c| c.servers.iter().any(|n| n.current)),
+                cities,
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
     pub fn servers(&self) -> usize {
         self.cities.iter().map(|c| c.servers.len()).sum()
     }
@@ -176,12 +204,114 @@ pub fn by_region(s: &Status) -> Vec<RegionGroup> {
         .collect()
 }
 
-/// A country by its code.
+/// A country by its code ("US"), or one of its states ("US-FL").
 pub fn country(s: &Status, code: &str) -> Option<Country> {
-    by_region(s)
+    let (cc, state) = match code.split_once('-') {
+        Some((cc, st)) => (cc, Some(st)),
+        None => (code, None),
+    };
+    let c = by_region(s)
         .into_iter()
         .flat_map(|g| g.countries)
-        .find(|c| c.code.eq_ignore_ascii_case(code))
+        .find(|c| c.code.eq_ignore_ascii_case(cc))?;
+    match state {
+        None => Some(c),
+        Some(_) => c
+            .states()
+            .into_iter()
+            .find(|st| st.code.eq_ignore_ascii_case(code)),
+    }
+}
+
+/// The USA's states and DC by their two-letter codes.
+const STATES: [(&str, &str); 51] = [
+    ("AL", "Alabama"),
+    ("AK", "Alaska"),
+    ("AZ", "Arizona"),
+    ("AR", "Arkansas"),
+    ("CA", "California"),
+    ("CO", "Colorado"),
+    ("CT", "Connecticut"),
+    ("DE", "Delaware"),
+    ("DC", "Washington DC"),
+    ("FL", "Florida"),
+    ("GA", "Georgia"),
+    ("HI", "Hawaii"),
+    ("ID", "Idaho"),
+    ("IL", "Illinois"),
+    ("IN", "Indiana"),
+    ("IA", "Iowa"),
+    ("KS", "Kansas"),
+    ("KY", "Kentucky"),
+    ("LA", "Louisiana"),
+    ("ME", "Maine"),
+    ("MD", "Maryland"),
+    ("MA", "Massachusetts"),
+    ("MI", "Michigan"),
+    ("MN", "Minnesota"),
+    ("MS", "Mississippi"),
+    ("MO", "Missouri"),
+    ("MT", "Montana"),
+    ("NE", "Nebraska"),
+    ("NV", "Nevada"),
+    ("NH", "New Hampshire"),
+    ("NJ", "New Jersey"),
+    ("NM", "New Mexico"),
+    ("NY", "New York"),
+    ("NC", "North Carolina"),
+    ("ND", "North Dakota"),
+    ("OH", "Ohio"),
+    ("OK", "Oklahoma"),
+    ("OR", "Oregon"),
+    ("PA", "Pennsylvania"),
+    ("RI", "Rhode Island"),
+    ("SC", "South Carolina"),
+    ("SD", "South Dakota"),
+    ("TN", "Tennessee"),
+    ("TX", "Texas"),
+    ("UT", "Utah"),
+    ("VT", "Vermont"),
+    ("VA", "Virginia"),
+    ("WA", "Washington"),
+    ("WV", "West Virginia"),
+    ("WI", "Wisconsin"),
+    ("WY", "Wyoming"),
+];
+
+/// A US state's name by its code.
+pub fn state_name(code: &str) -> Option<&'static str> {
+    STATES
+        .iter()
+        .find(|(c, _)| c.eq_ignore_ascii_case(code))
+        .map(|(_, n)| *n)
+}
+
+/// The state a US city name ends with ("Miami, FL" → "FL"; Mullvad writes
+/// "Washington DC" without the comma).
+pub fn state_of(city: &str) -> Option<&'static str> {
+    let tail = match city.rsplit_once(',') {
+        Some((_, t)) => t.trim(),
+        None if city.trim().ends_with(" DC") => "DC",
+        None => return None,
+    };
+    STATES.iter().find(|(c, _)| *c == tail).map(|(c, _)| *c)
+}
+
+/// The search over a country's cities: the city, the country, their codes,
+/// or (in the USA) the state's name or code.
+pub fn city_matches(city: &City, text: &str) -> bool {
+    let Some(l) = city.servers.first().and_then(|n| n.location.as_ref()) else {
+        return false;
+    };
+    if Status::matches(l, text) {
+        return true;
+    }
+    let t = text.trim().to_lowercase();
+    l.country_code.eq_ignore_ascii_case("US")
+        && state_of(&city.name).is_some_and(|st| {
+            st.eq_ignore_ascii_case(&t)
+                || state_name(st).is_some_and(|n| n.to_lowercase().contains(&t))
+        })
 }
 
 fn priority(n: &ExitNode) -> i64 {
@@ -569,6 +699,21 @@ pub struct CountryOut {
     /// The city in use, when it's here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub city: Option<String>,
+    /// The USA's states, each with a code like "US-FL" for `fastest`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<CountryOut>,
+}
+
+fn country_out(c: &Country) -> CountryOut {
+    CountryOut {
+        code: c.code.clone(),
+        name: c.name.clone(),
+        cities: c.cities.len(),
+        servers: c.servers(),
+        current: c.current,
+        city: c.current_city().map(|x| x.name.clone()),
+        states: c.states().iter().map(country_out).collect(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -608,18 +753,7 @@ pub fn list_out(
                 .into_iter()
                 .map(|g| RegionOut {
                     name: g.region.name().into(),
-                    countries: g
-                        .countries
-                        .iter()
-                        .map(|c| CountryOut {
-                            code: c.code.clone(),
-                            name: c.name.clone(),
-                            cities: c.cities.len(),
-                            servers: c.servers(),
-                            current: c.current,
-                            city: c.current_city().map(|x| x.name.clone()),
-                        })
-                        .collect(),
+                    countries: g.countries.iter().map(country_out).collect(),
                 })
                 .collect(),
         ),
@@ -680,7 +814,8 @@ pub fn lane_without(lane: &[String]) -> Vec<String> {
 
 /// The tests' status: Kyle's real shape cut down (Dec 10, 2026), with places,
 /// two Miami servers, Atlanta, Chicago ranked highest, an offline server,
-/// Sweden and one of the person's own devices.
+/// Dallas and Houston (a state with two cities), Sweden and one of the
+/// person's own devices.
 #[doc(hidden)]
 pub mod testing {
     pub const STATUS: &str = r#"{
@@ -694,6 +829,8 @@ pub mod testing {
     "k4": {"ID": "nATL1", "HostName": "us-atl-wg-001", "TailscaleIPs": ["100.80.1.1"], "Online": true, "ExitNodeOption": true, "Location": {"Country": "USA", "CountryCode": "US", "City": "Atlanta, GA", "CityCode": "ATL", "Latitude": 33.749, "Longitude": -84.388, "Priority": 100}},
     "k5": {"ID": "nCHI1", "HostName": "us-chi-wg-301", "TailscaleIPs": ["100.80.2.1"], "Online": true, "ExitNodeOption": true, "Location": {"Country": "USA", "CountryCode": "US", "City": "Chicago, IL", "CityCode": "CHI", "Latitude": 41.8781, "Longitude": -87.6298, "Priority": 200}},
     "k6": {"ID": "nCHI2", "HostName": "us-chi-wg-302", "TailscaleIPs": ["100.80.2.2"], "Online": false, "ExitNodeOption": true, "Location": {"Country": "USA", "CountryCode": "US", "City": "Chicago, IL", "CityCode": "CHI", "Latitude": 41.8781, "Longitude": -87.6298, "Priority": 300}},
+    "k8": {"ID": "nDAL1", "HostName": "us-dal-wg-001", "TailscaleIPs": ["100.80.3.1"], "Online": true, "ExitNodeOption": true, "Location": {"Country": "USA", "CountryCode": "US", "City": "Dallas, TX", "CityCode": "DAL", "Latitude": 32.7767, "Longitude": -96.797, "Priority": 100}},
+    "k9": {"ID": "nHOU1", "HostName": "us-hou-wg-001", "TailscaleIPs": ["100.80.4.1"], "Online": true, "ExitNodeOption": true, "Location": {"Country": "USA", "CountryCode": "US", "City": "Houston, TX", "CityCode": "HOU", "Latitude": 29.7604, "Longitude": -95.3698, "Priority": 100}},
     "k7": {"ID": "nSTO1", "HostName": "se-sto-wg-001", "TailscaleIPs": ["100.81.0.1"], "Online": true, "ExitNode": true, "ExitNodeOption": true, "Location": {"Country": "Sweden", "CountryCode": "SE", "City": "Stockholm", "CityCode": "STO", "Latitude": 59.3293, "Longitude": 18.0686, "Priority": 100}}
   }
 }"#;
@@ -708,6 +845,8 @@ pub mod testing {
   {"Name": "us-atl-wg-001.mullvad.ts.net.", "Addresses": ["100.80.1.1/32"], "Endpoints": ["192.0.2.11:51820"], "IsWireGuardOnly": true},
   {"Name": "us-chi-wg-301.mullvad.ts.net.", "Addresses": ["100.80.2.1/32"], "Endpoints": ["192.0.2.21:51820"], "IsWireGuardOnly": true},
   {"Name": "us-chi-wg-302.mullvad.ts.net.", "Addresses": ["100.80.2.2/32"], "Endpoints": null, "IsWireGuardOnly": true},
+  {"Name": "us-dal-wg-001.mullvad.ts.net.", "Addresses": ["100.80.3.1/32"], "Endpoints": ["192.0.2.41:51820"], "IsWireGuardOnly": true},
+  {"Name": "us-hou-wg-001.mullvad.ts.net.", "Addresses": ["100.80.4.1/32"], "Endpoints": ["192.0.2.51:51820"], "IsWireGuardOnly": true},
   {"Name": "se-sto-wg-001.mullvad.ts.net.", "Addresses": ["100.81.0.1/32"], "Endpoints": ["192.0.2.31:51820"], "IsWireGuardOnly": true}
 ]}"#;
 }
@@ -753,8 +892,17 @@ mod tests {
         let us = &g[0].countries[0];
         assert_eq!((us.code.as_str(), us.name.as_str()), ("US", "USA"));
         let cities: Vec<&str> = us.cities.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(cities, vec!["Atlanta, GA", "Chicago, IL", "Miami, FL"]);
-        assert_eq!(us.servers(), 5);
+        assert_eq!(
+            cities,
+            vec![
+                "Atlanta, GA",
+                "Chicago, IL",
+                "Dallas, TX",
+                "Houston, TX",
+                "Miami, FL"
+            ]
+        );
+        assert_eq!(us.servers(), 7);
         assert!(!us.current);
         let se = &g[1].countries[0];
         assert!(se.current);
@@ -764,17 +912,59 @@ mod tests {
     }
 
     #[test]
+    fn the_usa_by_state() {
+        assert_eq!(state_of("Miami, FL"), Some("FL"));
+        assert_eq!(state_of("Washington DC"), Some("DC"));
+        assert_eq!(state_of("Salt Lake City, UT"), Some("UT"));
+        assert_eq!(state_of("Stockholm"), None);
+        assert_eq!(state_of("Somewhere, XX"), None);
+        assert_eq!(state_name("tx"), Some("Texas"));
+        let s = status();
+        let us = country(&s, "US").unwrap();
+        let states = us.states();
+        let names: Vec<&str> = states.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["Florida", "Georgia", "Illinois", "Texas"]);
+        let tx = country(&s, "us-tx").unwrap();
+        assert_eq!((tx.code.as_str(), tx.name.as_str()), ("US-TX", "Texas"));
+        let cities: Vec<&str> = tx.cities.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(cities, vec!["Dallas, TX", "Houston, TX"]);
+        // A state's candidates are its own servers only.
+        let fl = country(&s, "US-FL").unwrap();
+        let c: Vec<String> = candidates(&fl).into_iter().map(|n| n.name).collect();
+        assert_eq!(c, vec!["us-mia-wg-001", "us-mia-wg-002"]);
+        assert!(!fl.current);
+        assert!(country(&s, "US-WY").is_none());
+        // Sweden's cities name no state.
+        assert!(country(&s, "SE").unwrap().states().is_empty());
+        assert!(country(&s, "SE-AB").is_none());
+        // Nothing timed in Texas, near Miami: the nearer Texas city.
+        let p = decide(&tx, &candidates(&tx), &HashMap::new(), Some((25.8, -80.2))).unwrap();
+        assert_eq!(p.node.name, "us-hou-wg-001");
+        // The search finds a state by name or code.
+        let dallas = &tx.cities[0];
+        assert!(city_matches(dallas, "texas"));
+        assert!(city_matches(dallas, "TX"));
+        assert!(city_matches(dallas, "dallas"));
+        assert!(!city_matches(dallas, "florida"));
+        let sto = &country(&s, "SE").unwrap().cities[0];
+        assert!(!city_matches(sto, "texas"));
+    }
+
+    #[test]
     fn candidates_take_one_per_city_first() {
         let us = country(&status(), "US").unwrap();
         let c: Vec<String> = candidates(&us).into_iter().map(|n| n.name).collect();
-        // Miami has two (biggest first), then Atlanta, Chicago's online one;
-        // then Miami's second. Chicago's offline server is never timed.
+        // Miami has two (biggest first), then the one-server cities
+        // alphabetically (Chicago's online one); then Miami's second.
+        // Chicago's offline server is never timed.
         assert_eq!(
             c,
             vec![
                 "us-mia-wg-001",
                 "us-atl-wg-001",
                 "us-chi-wg-301",
+                "us-dal-wg-001",
+                "us-hou-wg-001",
                 "us-mia-wg-002"
             ]
         );
@@ -904,7 +1094,13 @@ mod tests {
     fn words() {
         let s = status();
         let us = country(&s, "US").unwrap();
-        let mia = us.cities[2].servers[0].clone();
+        let mia = us
+            .cities
+            .iter()
+            .find(|c| c.name == "Miami, FL")
+            .unwrap()
+            .servers[0]
+            .clone();
         assert_eq!(
             pick_words(&mia, Some(20.737), None),
             "Mullvad: Miami, FL, USA · 21 ms"
@@ -975,8 +1171,15 @@ mod tests {
         assert_eq!(l["own"][0]["name"], "home-server");
         assert_eq!(l["regions"][0]["name"], "North America");
         assert_eq!(l["regions"][0]["countries"][0]["code"], "US");
-        assert_eq!(l["regions"][0]["countries"][0]["cities"], 3);
-        assert_eq!(l["regions"][0]["countries"][0]["servers"], 5);
+        assert_eq!(l["regions"][0]["countries"][0]["cities"], 5);
+        assert_eq!(l["regions"][0]["countries"][0]["servers"], 7);
+        let states = &l["regions"][0]["countries"][0]["states"];
+        assert_eq!(states[0]["code"], "US-FL");
+        assert_eq!(states[0]["name"], "Florida");
+        assert_eq!(states[3]["code"], "US-TX");
+        assert_eq!(states[3]["cities"], 2);
+        // Other countries have no states.
+        assert!(l["regions"][1]["countries"][0].get("states").is_none());
         assert_eq!(l["regions"][1]["countries"][0]["current"], true);
         assert_eq!(l["regions"][1]["countries"][0]["city"], "Stockholm");
         // Stopped or not installed: nothing to pick from.

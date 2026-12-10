@@ -12,6 +12,12 @@ and the CHANGELOG line come with the release.
 
 ## What was built
 
+**Added the same day, before release (Kyle: "Because the US is so large and
+so dense it should probably have a state breakdown instead of just clicking
+USA and autoconnecting", then "Yes, build it"):** the USA opens its states.
+Mullvad's 20 US cities are in 16 states plus DC (Texas 3, California 2);
+no other country has more than 5 cities or names a state. See EN1b.
+
 ### Manager
 
 - **EN1** `gm-core/src/exit_nodes.rs` (new): `Region` (North America,
@@ -21,6 +27,14 @@ and the CHANGELOG line come with the release.
   NA 3, C&S America 5, Europe 28, Middle East 2, Africa 2, Asia 7,
   Oceania 2, none under Other). `tailscale::Location` gained `latitude` and
   `longitude`.
+- **EN1b** states (only where every city names one: the USA). gm-core
+  `state_of("Miami, FL")` → "FL" ("Washington DC" → "DC"), `state_name`
+  (50 states + DC), `Country::states()` → each state as its own area with
+  the code "US-FL" and the name "Florida", so the pick, the cache and the
+  command work on a state as on a country (`country(s, "US-FL")`,
+  `gimbal-manager --exit-node fastest US-FL`). `list` gives the USA a
+  `states` array. `city_matches` lets the search find a state by name or
+  code ("texas", "TX").
 - **EN2** the pick, split in two:
   - gm-core decides: `candidates` (online only; **one per city first, then
     a second per city while there's room**, biggest cities first in each
@@ -42,7 +56,11 @@ and the CHANGELOG line come with the release.
   list closes when it's set). Its "Choose a city" button (a toggle) shows
   the cities under it, each with its best server as before. The country in
   use is ticked, with "In use: <city>". Search shows matching cities
-  directly. A failure shows in red at the top of the list. The Exit node
+  directly. A failure shows in red at the top of the list. **The USA** row
+  shows "N states" and only opens or closes its states (never connects):
+  "Fastest anywhere in the USA" first, then each state (a click = its
+  fastest server; "Choose a city" only where a state or country has more
+  than one city, e.g. Texas). The Exit node
   row then says e.g. "Mullvad: Atlanta, GA, USA · 12 ms", or "(couldn't
   time the servers; used the nearest city)" / "(… used Tailscale's
   ranking)".
@@ -69,8 +87,9 @@ and the CHANGELOG line come with the release.
   glyph `globe` with an exit node, `globe-off` without; tooltip = `words`.
   Left click: the panel. Right click: `gimbal-manager --exit-nodes`.
   `panel.luau`: what's in use, Turn off, your devices, regions folded but
-  the one in use, a button per country (`--exit-node fastest <code>`), the
-  result line, "More choices…". Codes and addresses are checked before
+  the one in use, a button per country (`--exit-node fastest <code>`); the
+  USA's button opens "USA by state" with "Fastest anywhere in the USA" and
+  a button per state (`fastest US-FL`); the result line, "More choices…". Codes and addresses are checked before
   they reach the shell.
 - `gimbal.toml`: `[widget.exit-node] type = "kyle/gimbal-exit-node:btn"`,
   not in a lane or `[plugins] enabled` (the switch adds it).
@@ -86,6 +105,13 @@ and the CHANGELOG line come with the release.
   the same).
 - The plugin's `dependencies` are `["gimbal-manager"]` only: the tile runs
   nothing else.
+- The panel is 500 px wide (the brief didn't say; at 440 "Massachusetts"
+  was cut off in the state grid).
+- gm-system's `run()` retries for up to half a second when starting a
+  program fails with "text file busy". The tests write stand-in scripts
+  while other tests start processes, and Linux refuses to run a file that a
+  just-forked process still has open for writing; it failed
+  `the_tile_goes_on_and_off_the_bar` once in a full run.
 - The UI test's stand-in for the switch records "on"/"off"; the exact
   `noctalia msg` commands are tested in gm-system against a stand-in
   `noctalia` (`the_tile_goes_on_and_off_the_bar`).
@@ -114,7 +140,13 @@ Also: `NOCTALIA_CONFIG_HOME`/`NOCTALIA_STATE_HOME` are base folders
 ## Checks
 
 - `scripts/check.sh`: passes (fmt, clippy, tests on a private headless
-  Mango, release build, deny). New tests: gm-core 12 (`exit_nodes::tests`),
+  Mango, release build, deny; after the states: gimbald 61, gm-core 377,
+  gm-system 57, UI 193). Two runs on the way failed in tests M35 doesn't
+  touch, both passing alone and in the next full run: Settings search's
+  "scrolled past it" (Appearance, corner roundness) and gimbald's
+  `a_gimbald_that_dies_mid_job_is_reported_not_waited_for` (its process
+  list read empty; the scratch Noctalia was starting at the time). New
+  tests: gm-core 13 (`exit_nodes::tests`, with `the_usa_by_state`),
   gm-system 4 (`exit_nodes::tests`, stand-in `tailscale`, `ping`,
   `noctalia`), UI 2 (`exit_nodes_by_region_the_fastest_and_the_bar`,
   `the_bar_tile_opens_the_exit_node_list`), the command 2
@@ -140,13 +172,21 @@ Also: `NOCTALIA_CONFIG_HOME`/`NOCTALIA_STATE_HOME` are base folders
   panel opened with `noctalia msg panel-open` (`tile-panel.png`): the
   heading "Exit node: Ashburn, VA, USA · 9 ms", Turn off, North America
   open with USA highlighted, the other regions folded, More choices….
+  After the states: `fastest US-TX` through the stand-ins → Dallas, and
+  the panel opened on "USA by state" by itself (the country in use) with
+  "Fastest anywhere in the USA" and the state grid
+  (`tile-panel-usa-states.png`). Kyle's real list (read only): only the
+  USA has states, 17 (Texas 3 cities, California 2, the rest 1).
   `gimbal-manager --exit-nodes` opened Settings → Network with the list
   (`manager-exit-nodes*.png`). That run found a bug, fixed: group titles
   are markup, so "Central & South America" was blank (now escaped).
 
 ## Not seen (Kyle's hand test)
 
+- The Manager list's USA rows on screen (tested in the UI test, not seen:
+  opening them needs a click).
 - Clicking in the tile's panel (a headless Mango has no input): a country,
+  the USA's states,
   Turn off, a device, More choices…, right click.
 - The switch against Kyle's real Noctalia: it adds `exit-node` to his
   `bar.main.end` in `~/.local/state/noctalia/settings.toml` (through
