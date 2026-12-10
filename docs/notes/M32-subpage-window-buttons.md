@@ -5,8 +5,7 @@ release will actually be 0.40.4". The brief is
 `../gimbal-manager-prompts/M32-subpage-window-buttons.md`. Logs and the
 screenshot are in `../gimbal-nix-prompts/m32-logs/`.
 
-Version: Gimbal Manager 0.40.4, LOCAL (not pushed or tagged; gimbal-nix
-pins v0.40.3).
+Version: Gimbal Manager 0.40.4, RELEASED Dec 10 (Kyle: "Release 0.40.4"): tag `v0.40.4` at `3274f92`; gimbal-nix main=stable=`9b9318f` (input bump, CHANGELOG 0.40.4 and "Gimbal OS f18147d." under 0.40.3). Kyle's whole system built with it (`gimbal-manager-0.40.4`). Binary cache not published.
 
 ## Why
 
