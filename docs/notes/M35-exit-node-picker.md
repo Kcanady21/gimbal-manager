@@ -9,7 +9,16 @@ Version: released as **Gimbal Manager 0.41.0** (Kyle: "Double check which
 version we're on then go ahead and release"). It was built as 0.42.0, the
 brief's number, because 0.41.0 was planned for M34; M34 was never built,
 0.40.5 was the last release, so M35 takes 0.41.0 and M34 moves to 0.42.0.
-The first commit's title still says 0.42.0. Commits, both LOCAL: gimbal-manager (this one) and gimbal-nix
+The first commit's title still says 0.42.0.
+
+**RELEASED Dec 10** (Kyle: "go ahead and release"): tag `v0.41.0` at
+`425e001` (check.sh passed on it); gimbal-nix main=stable=`3f81ae2` (with
+the tile commits `1d30b86` and `88be8eb`; input bump, CHANGELOG 0.41.0 and
+"Gimbal OS 16464e2." under Gimbal Files 0.3.3). Kyle's whole system built
+(`gimbal-manager-0.41.0` = `0d8py7rg…`). Package cache refreshed:
+gimbal-cache `b8e37d9`, 9 paths, `nix store verify` passed with
+gimbal-cache-2 (after Pages deployed; Nix's negative-lookup cache needed
+`--option narinfo-cache-negative-ttl 0`). Commits, both LOCAL: gimbal-manager (this one) and gimbal-nix
 `1d30b86` (the tile). gimbal-nix still pins Manager v0.40.5: the input bump
 and the CHANGELOG line come with the release.
 
