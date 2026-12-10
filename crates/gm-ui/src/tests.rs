@@ -12002,3 +12002,200 @@ fn a_later_launch_opens_what_it_asks_for() {
     spin();
     assert_eq!(ui.pages.selected_row().as_ref(), Some(&ui.keyboard_row));
 }
+
+// ------------------------------------------------------------ HANDOFF-16 R
+
+#[gtk::test]
+fn ticking_rstudio_ticks_r_and_keeps_it_ticked() {
+    let (ui, _, _) = window_with_apps_then("welcome-rstudio", "no-device\n", |_| {});
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    let r = wl_check(&w, "r");
+    let rstudio = wl_check(&w, "rstudio");
+    assert!(!r.is_active() && r.is_sensitive());
+    rstudio.set_active(true);
+    assert!(r.is_active(), "RStudio brings R");
+    assert!(!r.is_sensitive(), "R can't be unticked while RStudio is");
+    let row = w
+        .rows
+        .borrow()
+        .iter()
+        .find(|x| x.app.id == "r")
+        .map(|x| x.row.clone())
+        .unwrap();
+    assert!(row.subtitle().unwrap().ends_with("RStudio needs it"));
+    assert_eq!(w.install.label().as_deref(), Some("Install 2 apps"));
+    rstudio.set_active(false);
+    assert!(r.is_active() && r.is_sensitive(), "R stays, and can go now");
+    assert!(!row.subtitle().unwrap().contains("needs it"));
+    r.set_active(false);
+    assert_eq!(w.install.label().as_deref(), Some("Skip"));
+}
+
+#[gtk::test]
+fn r_asks_for_its_projects_folder_then_installs_with_rstudio_and_sets_up() {
+    let (ui, _, dir) = window_with_apps_then("welcome-r", "no-device\n", |_| {});
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "rstudio").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    let q = w.r_question.borrow().clone().expect("the folder question");
+    assert_eq!(
+        q.dialog.heading().unwrap(),
+        "Where will your R projects be?"
+    );
+    assert_eq!(q.entry.text(), "~/R-projects");
+    assert!(!w.installing.get(), "nothing starts before the answer");
+    // R's own package library is refused.
+    q.entry.set_text("~/R");
+    assert!(q.error.is_visible() && !q.dialog.is_response_enabled("use"));
+    assert!(q.error.label().starts_with("~/R is where R keeps"));
+    q.entry.set_text("~/Research/R work");
+    assert!(!q.error.is_visible() && q.dialog.is_response_enabled("use"));
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the installs", || {
+        !w.installing.get() && !w.states.borrow().is_empty()
+    });
+    settle("the installs end", || !w.installing.get());
+    let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
+    // One rebuild: R's recipe and RStudio's .deb together, R first.
+    assert!(calls.contains("install-many recipe:r files 1"), "{calls}");
+    let order: Vec<&str> = w.states.borrow().iter().map(|(id, _, _)| *id).collect();
+    assert_eq!(order, ["r", "rstudio"]);
+    let setup = std::fs::read_to_string(dir.join("r-setup")).unwrap();
+    let want = glib::home_dir().join("Research/R work");
+    assert_eq!(setup.trim(), format!("setup --projects {}", want.display()));
+    assert_eq!(w.done_line.label(), "2 apps installed.");
+    let apps = gm_system::installed(&dir).unwrap();
+    assert!(apps.recipe("r").is_some() && apps.deb("rstudio").is_some());
+}
+
+#[gtk::test]
+fn leaving_r_out_leaves_rstudio_out_and_installs_the_rest() {
+    let (ui, _, dir) = window_with_apps_then("welcome-r-out", "no-device\n", |_| {});
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "rstudio").set_active(true);
+    wl_check(&w, "firefox").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    let q = w.r_question.borrow().clone().expect("the folder question");
+    q.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(!wl_check(&w, "r").is_active() && !wl_check(&w, "rstudio").is_active());
+    settle("the installs", || !w.states.borrow().is_empty());
+    settle("the installs end", || !w.installing.get());
+    let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
+    assert!(
+        calls.contains("install-many nix:firefox files 0"),
+        "{calls}"
+    );
+    assert!(!dir.join("r-setup").exists());
+    assert_eq!(w.done_line.label(), "1 app installed.");
+}
+
+#[gtk::test]
+fn rs_setup_failing_says_so_but_r_counts_as_installed() {
+    let (ui, _, dir) = window_with_apps_then("welcome-r-setup-fails", "no-device\n", |dir| {
+        std::fs::write(dir.join("r-setup-fails"), "").unwrap();
+    });
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "r").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    let q = w.r_question.borrow().clone().expect("the folder question");
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the installs", || !w.states.borrow().is_empty());
+    settle("the installs end", || !w.installing.get());
+    let state = w
+        .states
+        .borrow()
+        .iter()
+        .find(|(id, _, _)| *id == "r")
+        .map(|(_, _, l)| l.label().to_string())
+        .unwrap();
+    assert!(
+        state.starts_with("Installed, but its setup stopped: "),
+        "{state}"
+    );
+    assert!(state.contains("gimbal-r setup"), "{state}");
+    assert_eq!(w.done_line.label(), "1 app installed.");
+    let _ = dir;
+}
+
+#[gtk::test]
+fn rstudio_alone_when_r_is_set_up_already() {
+    let (ui, _, dir) = window_with_apps_then("welcome-rstudio-only", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"recipes":[{"id":"r","name":"R","users":["kyle"]}]}"#,
+        )
+        .unwrap();
+    });
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    crate::welcome::refresh_apps(&w);
+    let r = wl_check(&w, "r");
+    assert!(r.is_active() && !r.is_sensitive(), "R is installed");
+    wl_check(&w, "rstudio").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    assert!(w.r_question.borrow().is_none(), "no folder question");
+    settle("the installs", || !w.states.borrow().is_empty());
+    settle("the installs end", || !w.installing.get());
+    let order: Vec<&str> = w.states.borrow().iter().map(|(id, _, _)| *id).collect();
+    assert_eq!(order, ["rstudio"]);
+    assert!(!dir.join("r-setup").exists());
+}
+
+#[gtk::test]
+fn the_store_s_r_recipe_asks_for_the_folder_after_it_installs() {
+    let (ui, _, dir) = window_with_apps("store-r", "no-device\n");
+    crate::apps_page::run(
+        &ui.apps,
+        crate::apps_page::Job::Recipe {
+            id: "r".into(),
+            name: "R".into(),
+            instead_of: String::new(),
+        },
+    );
+    assert!(finish(&ui).ok);
+    settle("the folder question", || {
+        ui.apps.r_question.borrow().is_some()
+    });
+    let q = ui.apps.r_question.borrow().clone().unwrap();
+    assert_eq!(
+        q.dialog.heading().unwrap(),
+        "R is installed. Where will your R projects be?"
+    );
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("R's setup", || {
+        ui.apps.last_toast.borrow().starts_with("R is set up")
+    });
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "R is set up. Your R projects are in ~/R-projects."
+    );
+    let setup = std::fs::read_to_string(dir.join("r-setup")).unwrap();
+    assert!(setup.trim().ends_with("/R-projects"), "{setup}");
+    // Not now: nothing set up, and it says how to later.
+    crate::apps_page::run(
+        &ui.apps,
+        crate::apps_page::Job::Recipe {
+            id: "r".into(),
+            name: "R".into(),
+            instead_of: String::new(),
+        },
+    );
+    assert!(finish(&ui).ok);
+    settle("the folder question", || {
+        ui.apps.r_question.borrow().is_some()
+    });
+    let q = ui.apps.r_question.borrow().clone().unwrap();
+    q.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(ui.apps.last_toast.borrow().contains("gimbal-r setup"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("r-setup"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}

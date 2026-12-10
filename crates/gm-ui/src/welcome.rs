@@ -25,7 +25,11 @@ pub enum AppState {
     Waiting,
     Downloading,
     Installing,
+    /// R's own setup after its recipe (HANDOFF-16).
+    SettingUp,
     Done,
+    /// Installed, but R's setup stopped: counted as installed.
+    SetupFailed(String),
     Failed(String),
 }
 
@@ -35,7 +39,9 @@ impl AppState {
             AppState::Waiting => "Waiting".into(),
             AppState::Downloading => "Downloading".into(),
             AppState::Installing => "Installing".into(),
+            AppState::SettingUp => "Setting up".into(),
             AppState::Done => "Installed".into(),
+            AppState::SetupFailed(why) => format!("Installed, but its setup stopped: {why}"),
             AppState::Failed(why) => format!("Didn't install: {why}"),
         }
     }
@@ -91,6 +97,12 @@ pub struct Welcome {
     pub sign_in_dialog: RefCell<Option<Rc<SignInDialog>>>,
     pending_sign_in: RefCell<Option<Choice>>,
     sun: Sun,
+    /// R's projects folder (HANDOFF-16), asked before the installs and
+    /// given to `gimbal-r setup` after them.
+    pub r_projects: RefCell<Option<PathBuf>>,
+    pub r_question: RefCell<Option<Rc<crate::r_setup_ui::Question>>>,
+    /// Keeps a needed app ticked without its own handler running again.
+    syncing: Cell<bool>,
 }
 
 fn fake_dir(ui: &Ui) -> Option<PathBuf> {
@@ -476,6 +488,9 @@ pub fn build(app: &adw::Application, ui: &Rc<Ui>) -> Rc<Welcome> {
         fake,
         sign_in_dialog: RefCell::default(),
         pending_sign_in: RefCell::default(),
+        r_projects: RefCell::default(),
+        r_question: RefCell::default(),
+        syncing: Cell::new(false),
     });
 
     // The switch is saved at once (WL1).
@@ -915,7 +930,50 @@ pub fn ticked(w: &Welcome) -> Vec<&'static str> {
 }
 
 fn count(w: &Rc<Welcome>) {
+    sync_needs(w);
     w.install.set_label(&sa::button_label(ticked(w).len()));
+}
+
+/// An app another ticked app needs stays ticked and can't be unticked
+/// (RStudio needs R, HANDOFF-16), and says why.
+fn sync_needs(w: &Rc<Welcome>) {
+    if w.syncing.replace(true) {
+        return;
+    }
+    // The widgets first, then the changes: ticking runs `count` again.
+    let rows: Vec<(&'static StarterApp, adw::ActionRow, gtk::CheckButton, bool)> = w
+        .rows
+        .borrow()
+        .iter()
+        .map(|r| (r.app, r.row.clone(), r.check.clone(), r.installed))
+        .collect();
+    let active = |id: &str| {
+        rows.iter()
+            .any(|(a, _, c, installed)| a.id == id && !installed && c.is_active())
+    };
+    let free = w.online.get() && !w.installing.get();
+    for (app, row, check, installed) in &rows {
+        if *installed || sa::needed_by(app.id).is_empty() {
+            continue;
+        }
+        let by: Vec<&str> = sa::needed_by(app.id)
+            .into_iter()
+            .filter(|n| active(n))
+            .collect();
+        if by.is_empty() {
+            check.set_sensitive(free);
+            row.set_subtitle(app.line);
+        } else {
+            check.set_active(true);
+            check.set_sensitive(false);
+            let names: Vec<&str> = by
+                .iter()
+                .filter_map(|n| sa::by_id(n).map(|a| a.name))
+                .collect();
+            row.set_subtitle(&format!("{} · {} needs it", app.line, names.join(" and ")));
+        }
+    }
+    w.syncing.set(false);
 }
 
 fn filter(w: &Rc<Welcome>, text: &str) {
@@ -1294,6 +1352,56 @@ fn set_state(w: &Rc<Welcome>, id: &str, state: AppState) {
 
 /// Starts the ticked apps' installs (WL5) and fills the Done page.
 pub fn start_installs(w: &Rc<Welcome>, ids: &[&'static str]) {
+    // RStudio brings R (HANDOFF-16), unless R is there already.
+    let installed: Vec<&'static str> = w
+        .rows
+        .borrow()
+        .iter()
+        .filter(|r| r.installed)
+        .map(|r| r.app.id)
+        .collect();
+    let ids = sa::with_needs(ids, &|id| installed.contains(&id));
+    let ids = ids.as_slice();
+    // R asks where its projects go first, so its setup never waits on it.
+    // Cancel leaves R, and what needs it, out.
+    if ids.contains(&gm_core::r_setup::RECIPE) && w.r_projects.borrow().is_none() {
+        let q = crate::r_setup_ui::question(gm_core::r_setup::QUESTION, "Leave R out");
+        w.r_question.replace(Some(q.clone()));
+        let all: Vec<&'static str> = ids.to_vec();
+        let p = w.clone();
+        crate::r_setup_ui::ask(Some(w.window.upcast_ref()), &q, move |answer| {
+            p.r_question.replace(None);
+            match answer {
+                Some(dir) => {
+                    p.r_projects.replace(Some(dir));
+                    start_installs(&p, &all);
+                }
+                None => {
+                    let out: Vec<&str> = std::iter::once(gm_core::r_setup::RECIPE)
+                        .chain(sa::needed_by(gm_core::r_setup::RECIPE))
+                        .collect();
+                    let rows: Vec<(&str, gtk::CheckButton)> = p
+                        .rows
+                        .borrow()
+                        .iter()
+                        .map(|r| (r.app.id, r.check.clone()))
+                        .collect();
+                    // RStudio first, so R can be unticked.
+                    for id in out.iter().rev() {
+                        if let Some((_, c)) = rows.iter().find(|(i, _)| i == id) {
+                            c.set_active(false);
+                        }
+                    }
+                    let rest: Vec<&'static str> =
+                        all.iter().copied().filter(|i| !out.contains(i)).collect();
+                    if !rest.is_empty() {
+                        start_installs(&p, &rest);
+                    }
+                }
+            }
+        });
+        return;
+    }
     // SI2: remote desktop asks for its own sign-in first, so the installs
     // never run into it. Cancel leaves Sunshine out.
     if ids.contains(&"sunshine") && w.sun.user().is_none() && w.pending_sign_in.borrow().is_none() {
@@ -1437,6 +1545,23 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
             );
         }
     }
+    // R's setup, as the person, once its recipe is in (HANDOFF-16).
+    let r_in = w
+        .states
+        .borrow()
+        .iter()
+        .any(|(i, s, _)| *i == gm_core::r_setup::RECIPE && *s == AppState::Done);
+    let r_dir = w.r_projects.borrow().clone();
+    if r_in && let Some(dir) = r_dir {
+        set_state(w, gm_core::r_setup::RECIPE, AppState::SettingUp);
+        let state = match crate::r_setup_ui::run_setup(w.fake.as_deref(), &dir).await {
+            Ok(()) => AppState::Done,
+            Err(why) => AppState::SetupFailed(format!(
+                "{why} To try again, run gimbal-r setup in a terminal."
+            )),
+        };
+        set_state(w, gm_core::r_setup::RECIPE, state);
+    }
     // 2. Settings (Sunshine is Sharing's remote desktop).
     for s in &plan.settings {
         let id = plan
@@ -1557,7 +1682,7 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
     let name = |id: &'static str| sa::by_id(id).map(|a| a.name).unwrap_or(id);
     let done: Vec<&str> = states
         .iter()
-        .filter(|(_, s, _)| *s == AppState::Done)
+        .filter(|(_, s, _)| matches!(s, AppState::Done | AppState::SetupFailed(_)))
         .map(|(id, _, _)| name(id))
         .collect();
     let failed: Vec<&str> = states

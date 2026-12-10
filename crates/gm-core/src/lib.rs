@@ -44,6 +44,7 @@ pub mod pointer;
 pub mod power;
 pub mod printers;
 pub mod privacy;
+pub mod r_setup;
 pub mod restore;
 pub mod sandbox;
 pub mod search;

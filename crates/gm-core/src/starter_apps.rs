@@ -420,13 +420,14 @@ pub const LIST: &[StarterApp] = &[
         Nixpkgs("joplin-desktop"),
         "net.cozic.joplin_desktop",
     ),
-    // Science & coding
+    // Science & coding. R is Gimbal's R recipe (HANDOFF-16): R set up so
+    // packages install as on any computer. RStudio needs it (`needs`).
     app(
         "r",
         "R",
-        "The R language for statistics.",
+        "R for statistics, set up so installing packages works as on any computer.",
         Science,
-        Nixpkgs("R"),
+        Recipe("r"),
         "",
     ),
     // Posit's own .deb: nixpkgs 8ce6465's RStudio doesn't build (its
@@ -436,7 +437,7 @@ pub const LIST: &[StarterApp] = &[
         ..app(
             "rstudio",
             "RStudio",
-            "An editor for R. Install R packages from inside it as usual.",
+            "An editor for R. Ticking it sets up R too.",
             Science,
             DebLatest(
                 "https://rstudio.org/download/latest/stable/desktop/jammy/rstudio-latest-amd64.deb",
@@ -698,6 +699,40 @@ pub const LIST: &[StarterApp] = &[
 
 pub fn by_id(id: &str) -> Option<&'static StarterApp> {
     LIST.iter().find(|a| a.id == id)
+}
+
+/// The apps an app can't be installed without (HANDOFF-16, decision 10):
+/// RStudio runs Gimbal's R, so ticking it ticks R.
+pub fn needs(id: &str) -> &'static [&'static str] {
+    match id {
+        "rstudio" => &["r"],
+        _ => &[],
+    }
+}
+
+/// The apps that need this one (the rows that keep it ticked).
+pub fn needed_by(id: &str) -> Vec<&'static str> {
+    LIST.iter()
+        .map(|a| a.id)
+        .filter(|a| needs(a).contains(&id))
+        .collect()
+}
+
+/// The ticked apps with what they need added, unless it's installed
+/// already, in the list's order (R before RStudio).
+pub fn with_needs(ids: &[&str], installed: &dyn Fn(&str) -> bool) -> Vec<&'static str> {
+    let mut want: Vec<&str> = ids.to_vec();
+    for id in ids {
+        for n in needs(id) {
+            if !installed(n) && !want.contains(n) {
+                want.push(n);
+            }
+        }
+    }
+    LIST.iter()
+        .map(|a| a.id)
+        .filter(|a| want.contains(a))
+        .collect()
 }
 
 /// What's installed already, as the page needs it.
@@ -1007,6 +1042,32 @@ mod tests {
         let only_flatpak = plan(&["kdenlive"]);
         assert!(!only_flatpak.needs_rebuild() && !only_flatpak.is_empty());
         assert!(plan(&[]).is_empty());
+    }
+
+    #[test]
+    fn rstudio_brings_r_and_r_installs_first() {
+        assert_eq!(by_id("r").unwrap().source, Recipe("r"));
+        assert_eq!(needs("rstudio"), ["r"]);
+        assert_eq!(needed_by("r"), ["rstudio"]);
+        assert!(needs("r").is_empty() && needed_by("rstudio").is_empty());
+        let none = |_: &str| false;
+        assert_eq!(with_needs(&["rstudio"], &none), ["r", "rstudio"]);
+        assert_eq!(
+            with_needs(&["rstudio", "firefox"], &none),
+            ["firefox", "r", "rstudio"]
+        );
+        // R set up already: RStudio alone.
+        assert_eq!(with_needs(&["rstudio"], &|id| id == "r"), ["rstudio"]);
+        assert_eq!(with_needs(&["r"], &none), ["r"]);
+        // One rebuild: R as a recipe, RStudio's .deb downloaded for the same
+        // InstallMany, and R first in the order.
+        let p = plan(&with_needs(&["rstudio"], &none));
+        assert_eq!(p.packages, vec![("recipe".to_string(), "r".to_string())]);
+        assert_eq!(p.downloads, vec!["rstudio"]);
+        assert_eq!(p.order, vec!["r", "rstudio"]);
+        assert!(p.needs_rebuild());
+        let ticked_backwards = plan(&["rstudio", "r"]);
+        assert_eq!(ticked_backwards.order, vec!["r", "rstudio"]);
     }
 
     #[test]

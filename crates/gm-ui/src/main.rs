@@ -26,6 +26,7 @@ mod pointer_page;
 mod power_page;
 mod printers_page;
 mod privacy_page;
+mod r_setup_ui;
 mod remote_signin;
 mod sandbox_ui;
 mod search_ui;
