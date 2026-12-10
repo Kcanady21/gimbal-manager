@@ -106,6 +106,23 @@ no other country has more than 5 cities or names a state. See EN1b.
 - `gimbal.toml`: `[widget.exit-node] type = "kyle/gimbal-exit-node:btn"`,
   not in a lane or `[plugins] enabled` (the switch adds it).
 
+## After the release: the tile's icons (gimbal-nix `e008d91`, Dec 10)
+
+Kyle: "Why can't I change what glyph it uses in the Noctalia settings? I
+want to use the ghost", then "add and release them such that when it's on
+it has a color and when it's off it's gray". The tile had no settings. It
+now declares two `[[widget.setting]]` of type `glyph` (`glyph_on`, default
+`globe`; `glyph_off`, default `globe-off`), read with `noctalia.getConfig`
+on every update, and calls `barWidget.setGlyphColor("primary")` while an
+exit node is on, `"on_surface_variant"` while it's off. On a test Noctalia:
+default on (accent globe), default off (grey crossed-out globe), then
+`noctalia msg config-set widget.exit-node.glyph_on '"ghost"'` (the value
+must be quoted TOML) and `glyph_off '"ghost-off"'`: the ghost in accent and
+grey within 5 s (`m35-logs/tile-icons-default-and-ghost.png`). Lint clean.
+Kyle's system built; the cache's paths didn't change (b8e37d9 still
+covers e008d91). Not seen: picking the icon in Noctalia's settings window
+itself.
+
 ## Changes from the brief
 
 - Candidates go one per city first, then a second: "biggest cities first"
