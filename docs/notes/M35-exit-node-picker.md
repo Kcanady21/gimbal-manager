@@ -5,8 +5,11 @@ Built by Claude, Dec 10, 2026. Kyle: "Build M35" (option A for the bar,
 `../gimbal-manager-prompts/M35-exit-node-picker.md`. Screenshots and the real
 timing results are in `../gimbal-nix-prompts/m35-logs/`.
 
-Version: Gimbal Manager 0.42.0 (the brief's number; 0.41.0 is M34, not
-built). Commits, both LOCAL: gimbal-manager (this one) and gimbal-nix
+Version: released as **Gimbal Manager 0.41.0** (Kyle: "Double check which
+version we're on then go ahead and release"). It was built as 0.42.0, the
+brief's number, because 0.41.0 was planned for M34; M34 was never built,
+0.40.5 was the last release, so M35 takes 0.41.0 and M34 moves to 0.42.0.
+The first commit's title still says 0.42.0. Commits, both LOCAL: gimbal-manager (this one) and gimbal-nix
 `1d30b86` (the tile). gimbal-nix still pins Manager v0.40.5: the input bump
 and the CHANGELOG line come with the release.
 
