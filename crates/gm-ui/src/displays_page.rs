@@ -92,7 +92,9 @@ pub struct DisplaysPage {
     /// A screen being dragged: its index, where it started, its offset.
     drag: Cell<Option<(usize, i32, i32)>>,
     /// The arrangement's drawing scale and origin, from the last draw.
-    view: Cell<(f64, f64, f64, i32, i32)>,
+    pub view: Cell<(f64, f64, f64, i32, i32)>,
+    /// How many times the arrangement was drawn, for the tests.
+    pub draws: Cell<u32>,
     dirty: Cell<bool>,
 }
 
@@ -253,6 +255,7 @@ pub fn build(source: Source) -> Rc<DisplaysPage> {
         filling: Cell::new(false),
         drag: Cell::new(None),
         view: Cell::new((1.0, 0.0, 0.0, 0, 0)),
+        draws: Cell::new(0),
         dirty: Cell::new(false),
     });
     let Some(displays) = page.displays.clone() else {
@@ -490,21 +493,61 @@ fn rect_of(s: &Screen) -> Rect {
     }
 }
 
+/// Puts the screen at `x`, `y` snapped against the other screens that are
+/// on. False if that screen isn't on.
+fn place_snapped(all: &mut [Screen], connector: &str, x: i32, y: i32) -> bool {
+    let on: Vec<usize> = (0..all.len())
+        .filter(|i| all[*i].logical_size().is_some())
+        .collect();
+    let Some(k) = on.iter().position(|i| all[*i].connector == connector) else {
+        return false;
+    };
+    let rects: Vec<Rect> = on.iter().map(|i| rect_of(&all[*i])).collect();
+    let (sx, sy) = displays::snap(&rects, k, x, y);
+    all[on[k]].x = sx;
+    all[on[k]].y = sy;
+    true
+}
+
+/// Starts dragging a screen: it's selected, and the picture keeps its
+/// zoom until the drop. False if that screen isn't on. The gesture and the
+/// tests both come here.
+pub fn begin_drag(page: &Rc<DisplaysPage>, connector: &str) -> bool {
+    let hit = page
+        .wanted
+        .borrow()
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.connector == connector && s.logical_size().is_some())
+        .map(|(i, s)| (i, s.x, s.y));
+    page.drag.set(hit);
+    if hit.is_none() {
+        return false;
+    }
+    page.selected.replace(connector.to_string());
+    fill(page);
+    true
+}
+
+/// Moves a screen while it's dragged (M2b): snapped as it goes, so it is
+/// always drawn touching another screen and lands where it was shown. The
+/// layout isn't moved back to 0,0 until the drop, so the picture stays
+/// still under the pointer. The gesture and the tests both come here.
+pub fn drag_screen(page: &Rc<DisplaysPage>, connector: &str, x: i32, y: i32) {
+    if place_snapped(&mut page.wanted.borrow_mut(), connector, x, y) {
+        page.area.queue_draw();
+    }
+}
+
 /// Moves a screen to where it was dropped, snapped (DS2). The drag's end
 /// and the tests both come here.
 pub fn drop_screen(page: &Rc<DisplaysPage>, connector: &str, x: i32, y: i32) {
+    page.drag.set(None);
     {
         let mut all = page.wanted.borrow_mut();
-        let on: Vec<usize> = (0..all.len())
-            .filter(|i| all[*i].logical_size().is_some())
-            .collect();
-        let Some(k) = on.iter().position(|i| all[*i].connector == connector) else {
+        if !place_snapped(&mut all, connector, x, y) {
             return;
-        };
-        let rects: Vec<Rect> = on.iter().map(|i| rect_of(&all[*i])).collect();
-        let (sx, sy) = displays::snap(&rects, k, x, y);
-        all[on[k]].x = sx;
-        all[on[k]].y = sy;
+        }
         displays::normalize(&mut all);
     }
     page.selected.replace(connector.to_string());
@@ -667,15 +710,15 @@ fn wire_area(page: &Rc<DisplaysPage>) {
         let (k, ox, oy, mx, my) = p.view.get();
         let lx = ((x - ox) / k) as i32 + mx;
         let ly = ((y - oy) / k) as i32 + my;
-        let hit = p.wanted.borrow().iter().enumerate().find_map(|(i, s)| {
+        let hit = p.wanted.borrow().iter().find_map(|s| {
             let (sw, sh) = s.logical_size()?;
-            (lx >= s.x && lx < s.x + sw && ly >= s.y && ly < s.y + sh).then_some((i, s.x, s.y))
+            (lx >= s.x && lx < s.x + sw && ly >= s.y && ly < s.y + sh).then(|| s.connector.clone())
         });
-        p.drag.set(hit);
-        if let Some((i, _, _)) = hit {
-            let c = p.wanted.borrow()[i].connector.clone();
-            p.selected.replace(c);
-            fill(&p);
+        match hit {
+            Some(c) => {
+                begin_drag(&p, &c);
+            }
+            None => p.drag.set(None),
         }
     });
     let w = Rc::downgrade(page);
@@ -684,18 +727,16 @@ fn wire_area(page: &Rc<DisplaysPage>) {
         let Some((i, sx, sy)) = p.drag.get() else {
             return;
         };
+        // The zoom is the one from the drag's start: draw() keeps it
+        // while a drag runs.
         let k = p.view.get().0;
-        {
-            let mut all = p.wanted.borrow_mut();
-            all[i].x = sx + (dx / k) as i32;
-            all[i].y = sy + (dy / k) as i32;
-        }
-        p.area.queue_draw();
+        let c = p.wanted.borrow()[i].connector.clone();
+        drag_screen(&p, &c, sx + (dx / k) as i32, sy + (dy / k) as i32);
     });
     let w = Rc::downgrade(page);
     drag.connect_drag_end(move |_, _, _| {
         let Some(p) = w.upgrade() else { return };
-        let Some((i, _, _)) = p.drag.take() else {
+        let Some((i, _, _)) = p.drag.get() else {
             return;
         };
         let (c, x, y) = {
@@ -705,6 +746,21 @@ fn wire_area(page: &Rc<DisplaysPage>) {
         drop_screen(&p, &c, x, y);
     });
     page.area.add_controller(drag);
+}
+
+/// The zoom and origin that fit every screen in the area, with a margin.
+fn fit(rects: &[(usize, Rect)], width: i32, height: i32) -> (f64, f64, f64, i32, i32) {
+    let minx = rects.iter().map(|(_, r)| r.x).min().unwrap_or(0);
+    let miny = rects.iter().map(|(_, r)| r.y).min().unwrap_or(0);
+    let maxx = rects.iter().map(|(_, r)| r.x + r.w).max().unwrap_or(1);
+    let maxy = rects.iter().map(|(_, r)| r.y + r.h).max().unwrap_or(1);
+    let pad = 24.0;
+    let k = ((f64::from(width) - 2.0 * pad) / f64::from((maxx - minx).max(1)))
+        .min((f64::from(height) - 2.0 * pad) / f64::from((maxy - miny).max(1)))
+        .max(0.001);
+    let ox = (f64::from(width) - f64::from(maxx - minx) * k) / 2.0;
+    let oy = (f64::from(height) - f64::from(maxy - miny) * k) / 2.0;
+    (k, ox, oy, minx, miny)
 }
 
 fn draw(
@@ -723,17 +779,17 @@ fn draw(
     if rects.is_empty() {
         return;
     }
-    let minx = rects.iter().map(|(_, r)| r.x).min().unwrap_or(0);
-    let miny = rects.iter().map(|(_, r)| r.y).min().unwrap_or(0);
-    let maxx = rects.iter().map(|(_, r)| r.x + r.w).max().unwrap_or(1);
-    let maxy = rects.iter().map(|(_, r)| r.y + r.h).max().unwrap_or(1);
-    let pad = 24.0;
-    let k = ((f64::from(width) - 2.0 * pad) / f64::from((maxx - minx).max(1)))
-        .min((f64::from(height) - 2.0 * pad) / f64::from((maxy - miny).max(1)))
-        .max(0.001);
-    let ox = (f64::from(width) - f64::from(maxx - minx) * k) / 2.0;
-    let oy = (f64::from(height) - f64::from(maxy - miny) * k) / 2.0;
-    page.view.set((k, ox, oy, minx, miny));
+    page.draws.set(page.draws.get() + 1);
+    // While a screen is dragged the picture keeps the zoom and origin it
+    // had when the drag began (M2b): fitting it again on every frame made
+    // the screens grow and shrink under the pointer.
+    let (k, ox, oy, minx, miny) = if page.drag.get().is_some() {
+        page.view.get()
+    } else {
+        let view = fit(&rects, width, height);
+        page.view.set(view);
+        view
+    };
     let fg = area.color();
     let accent = adw::StyleManager::default().accent_color_rgba();
     let selected = page.selected.borrow().clone();

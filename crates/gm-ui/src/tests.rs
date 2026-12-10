@@ -3958,6 +3958,48 @@ fn a_dragged_screen_snaps_into_place() {
 }
 
 #[gtk::test]
+fn a_screen_snaps_while_dragged_and_the_picture_keeps_its_size() {
+    use crate::displays_page::{begin_drag, drag_screen, drop_screen};
+    let (_ui, page) = displays_window("displays-drag-live");
+    let dp1 = |page: &crate::displays_page::DisplaysPage| {
+        let s = page
+            .wanted
+            .borrow()
+            .iter()
+            .find(|s| s.connector == "DP-1")
+            .cloned()
+            .unwrap();
+        (s.x, s.y)
+    };
+    // Drawn once, fitted: the panel (1504 × 1003) and the monitor to its
+    // right (2560 × 1440).
+    settle("the arrangement drawn", || page.draws.get() > 0);
+    let zoom = page.view.get().0;
+    assert!(zoom < 1.0);
+    assert!(begin_drag(&page, "DP-1"));
+    // Over the panel, then below it: each move is snapped, never
+    // overlapping, and drawn at the zoom the drag began with (M2b: it used
+    // to be fitted again on every frame, so the screens grew and shrank).
+    for (x, y, want) in [(100, 100, None), (200, 1100, Some((200, 1003)))] {
+        let drawn = page.draws.get();
+        drag_screen(&page, "DP-1", x, y);
+        assert!(gm_core::displays::layout_ok(&page.wanted.borrow()));
+        if let Some(want) = want {
+            assert_eq!(dp1(&page), want);
+        }
+        settle("the move drawn", || page.draws.get() > drawn);
+        assert!((page.view.get().0 - zoom).abs() < 1e-9);
+    }
+    // The drop lands where it was last drawn, and the picture fits again.
+    let drawn = page.draws.get();
+    drop_screen(&page, "DP-1", 200, 1003);
+    assert_eq!(dp1(&page), (200, 1003));
+    settle("the drop drawn", || page.draws.get() > drawn);
+    assert!((page.view.get().0 - zoom).abs() > 1e-6);
+    assert!(page.apply.is_sensitive());
+}
+
+#[gtk::test]
 fn apply_asks_and_keep_saves() {
     let (_ui, page) = displays_window("displays-keep");
     pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
