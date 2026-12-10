@@ -141,6 +141,60 @@ impl std::fmt::Debug for SignIn {
     }
 }
 
+/// gimbald's polkit action for Settings → Sharing: the admin password
+/// that turns remote desktop on also guards setting its sign-in (M34).
+pub const SHARING_ACTION: &str = "io.github.kcanady21.gimbal.sharing";
+
+/// Asks polkit whether Gimbal Manager may set the remote desktop sign-in:
+/// the same action, prompt and few-minute grace as the Sharing switches.
+/// The subject is this process's own name on the system bus, which polkit
+/// maps to the process and session itself. With `interactive`, polkit's
+/// agent asks for the admin password. Answers (allowed, a password would
+/// be asked for); an error means polkit couldn't be asked.
+pub async fn authorize_sharing(interactive: bool) -> Result<(bool, bool), String> {
+    use gio::prelude::*;
+    let bus = gio::bus_get_future(gio::BusType::System)
+        .await
+        .map_err(|e| format!("Couldn't ask for the admin password: {e}"))?;
+    let name = bus
+        .unique_name()
+        .ok_or_else(|| "Couldn't ask for the admin password.".to_string())?;
+    let mut subject = std::collections::HashMap::new();
+    subject.insert("name".to_string(), name.to_variant());
+    let details: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let args = glib::Variant::tuple_from_iter([
+        ("system-bus-name", subject).to_variant(),
+        SHARING_ACTION.to_variant(),
+        details.to_variant(),
+        u32::from(interactive).to_variant(),
+        "".to_variant(),
+    ]);
+    let reply = bus
+        .call_future(
+            Some("org.freedesktop.PolicyKit1"),
+            "/org/freedesktop/PolicyKit1/Authority",
+            "org.freedesktop.PolicyKit1.Authority",
+            "CheckAuthorization",
+            Some(&args),
+            Some(glib::VariantTy::new("((bba{ss}))").expect("reply type")),
+            gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION,
+            300_000,
+        )
+        .await
+        .map_err(|e| format!("Couldn't ask for the admin password: {e}"))?;
+    let r = reply.child_value(0);
+    Ok((
+        r.child_value(0).get::<bool>().unwrap_or(false),
+        r.child_value(1).get::<bool>().unwrap_or(false),
+    ))
+}
+
+/// The password Gimbal Manager 0.30–0.41 made, from its old keyring entry:
+/// SI6 changes that sign-in through Sunshine without a restart.
+pub fn old_password() -> Option<String> {
+    keyring_lookup(&OLD_ATTRS)
+}
+
 /// Keyring attributes for a remembered remote desktop password.
 fn remembered_attrs(user: &str) -> [&str; 4] {
     ["service", "gimbal-remote-desktop", "account", user]
@@ -430,6 +484,19 @@ mod tests {
         drop_old_password_file(&f);
         assert!(!f.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Polkit answers the sharing action for this process without a
+    /// prompt: not allowed yet, a password would be asked for. Real system
+    /// bus; run by hand with `--ignored` (no prompt is shown).
+    #[test]
+    #[ignore]
+    fn polkit_answers_without_a_prompt() {
+        let ctx = glib::MainContext::new();
+        let r = ctx.block_on(authorize_sharing(false));
+        println!("polkit: {r:?}");
+        let (allowed, challenge) = r.expect("polkit answers");
+        assert!(allowed || challenge);
     }
 
     /// M34 SI3: nothing here makes a password, keeps one in a file, or

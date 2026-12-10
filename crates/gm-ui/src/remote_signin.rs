@@ -27,11 +27,14 @@ use crate::apps_page;
 /// What the dialog is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
-    /// A new sign-in (SI1). `replace`: the old one is taken out first
-    /// ("Forgot it?", or the one Gimbal Manager made, SI6).
-    Create { replace: bool },
-    /// The current password, then a new sign-in (SI4).
-    Change { user: String },
+    /// The first sign-in (SI1).
+    Create,
+    /// A new sign-in in place of the current one (SI4, and SI6's Choose…).
+    /// The admin password was given first; the current remote desktop
+    /// password isn't asked for. `restart`: Gimbal Manager doesn't know the
+    /// current password, so Sunshine's sign-in is cleared and Sunshine
+    /// restarts (a stream is cut); else it's changed in place.
+    Change { restart: bool },
     /// The password, to reach Sunshine (SI5).
     Ask { user: String },
 }
@@ -41,12 +44,10 @@ pub struct SignInDialog {
     pub kind: RefCell<Kind>,
     pub intro: gtk::Label,
     pub warning: gtk::Label,
-    pub current: adw::PasswordEntryRow,
     pub user: adw::EntryRow,
     pub password: adw::PasswordEntryRow,
     pub again: adw::PasswordEntryRow,
     pub remember: gtk::CheckButton,
-    pub forgot: gtk::Button,
     pub error: gtk::Label,
     pub ok: gtk::Button,
     /// The OK path finished: closing isn't a cancel.
@@ -54,11 +55,10 @@ pub struct SignInDialog {
     pub busy: Cell<bool>,
 }
 
-/// What the person typed: the new (or asked-for) sign-in, the current
-/// password for a change, and whether to remember it.
+/// What the person typed: the new (or asked-for) sign-in, and whether to
+/// remember it.
 pub struct Choice {
     pub sign_in: SignIn,
-    pub current: Option<String>,
     pub remember: bool,
 }
 
@@ -76,10 +76,6 @@ pub fn new_dialog(kind: Kind) -> Rc<SignInDialog> {
     let warning = wrapped(sh::SIGN_IN_WARNING);
     warning.add_css_class("dim-label");
     warning.set_widget_name("rd-warning");
-    let current = adw::PasswordEntryRow::builder()
-        .title(sh::CURRENT_LABEL)
-        .build();
-    current.set_widget_name("rd-current");
     let user = adw::EntryRow::builder().title(sh::USER_LABEL).build();
     user.set_widget_name("rd-user");
     let password = adw::PasswordEntryRow::builder()
@@ -94,8 +90,7 @@ pub fn new_dialog(kind: Kind) -> Rc<SignInDialog> {
     list.set_selection_mode(gtk::SelectionMode::None);
     list.add_css_class("boxed-list");
     for r in [
-        current.upcast_ref::<gtk::Widget>(),
-        user.upcast_ref(),
+        user.upcast_ref::<gtk::Widget>(),
         password.upcast_ref(),
         again.upcast_ref(),
     ] {
@@ -104,10 +99,6 @@ pub fn new_dialog(kind: Kind) -> Rc<SignInDialog> {
     let remember = gtk::CheckButton::with_label(sh::REMEMBER_LABEL);
     remember.set_active(false);
     remember.set_widget_name("rd-remember");
-    let forgot = gtk::Button::with_label("Forgot it?");
-    forgot.add_css_class("flat");
-    forgot.set_halign(gtk::Align::Start);
-    forgot.set_widget_name("rd-forgot");
     let error = wrapped("");
     error.add_css_class("error");
     error.set_visible(false);
@@ -128,7 +119,6 @@ pub fn new_dialog(kind: Kind) -> Rc<SignInDialog> {
         warning.upcast_ref(),
         list.upcast_ref(),
         remember.upcast_ref(),
-        forgot.upcast_ref(),
         error.upcast_ref(),
         ok.upcast_ref(),
     ] {
@@ -146,22 +136,16 @@ pub fn new_dialog(kind: Kind) -> Rc<SignInDialog> {
         kind: RefCell::new(kind.clone()),
         intro,
         warning,
-        current,
         user,
         password,
         again,
         remember,
-        forgot,
         error,
         ok,
         done: Cell::new(false),
         busy: Cell::new(false),
     });
     set_kind(&d, kind);
-    let dd = d.clone();
-    d.forgot.connect_clicked(move |_| {
-        set_kind(&dd, Kind::Create { replace: true });
-    });
     d
 }
 
@@ -169,21 +153,18 @@ pub fn new_dialog(kind: Kind) -> Rc<SignInDialog> {
 pub fn set_kind(d: &SignInDialog, kind: Kind) {
     show_error(d, "");
     match &kind {
-        Kind::Create { replace } => {
+        Kind::Create => {
             d.dialog.set_title(sh::SIGN_IN_TITLE);
-            d.intro.set_label(&if *replace {
-                format!(
-                    "{} The old sign-in is removed; paired devices stay paired.",
-                    sh::SIGN_IN_NOT_LOGIN
-                )
-            } else {
-                sh::SIGN_IN_NOT_LOGIN.to_string()
-            });
+            d.intro.set_label(sh::SIGN_IN_NOT_LOGIN);
             d.ok.set_label("Create sign-in");
         }
-        Kind::Change { .. } => {
+        Kind::Change { restart } => {
             d.dialog.set_title(sh::CHANGE_TITLE);
-            d.intro.set_label(sh::SIGN_IN_NOT_LOGIN);
+            let mut intro = format!("{} {}", sh::SIGN_IN_NOT_LOGIN, sh::CHANGE_KEEPS_DEVICES);
+            if *restart {
+                intro = format!("{intro} {}", sh::CHANGE_RESTARTS);
+            }
+            d.intro.set_label(&intro);
             d.ok.set_label("Change sign-in");
         }
         Kind::Ask { user } => {
@@ -193,10 +174,7 @@ pub fn set_kind(d: &SignInDialog, kind: Kind) {
         }
     }
     let ask = matches!(kind, Kind::Ask { .. });
-    let change = matches!(kind, Kind::Change { .. });
     d.warning.set_visible(!ask);
-    d.current.set_visible(change);
-    d.forgot.set_visible(change);
     d.user.set_visible(!ask);
     d.again.set_visible(!ask);
     d.kind.replace(kind);
@@ -208,8 +186,7 @@ pub fn show_error(d: &SignInDialog, text: &str) {
 }
 
 /// Reads and checks what was typed. The fields keep their text until the
-/// dialog is done (`clear_fields`), so a refused current password doesn't
-/// cost the new one.
+/// dialog is done (`clear_fields`).
 pub fn choice(d: &SignInDialog) -> Result<Choice, String> {
     let kind = d.kind.borrow().clone();
     let remember = d.remember.is_active();
@@ -221,26 +198,14 @@ pub fn choice(d: &SignInDialog) -> Result<Choice, String> {
             }
             Choice {
                 sign_in: SignIn { user, password },
-                current: None,
                 remember,
             }
         }
-        Kind::Create { .. } | Kind::Change { .. } => {
-            let current = match kind {
-                Kind::Change { .. } => {
-                    let c = d.current.text().to_string();
-                    if c.is_empty() {
-                        return Err("Type the current remote desktop password.".into());
-                    }
-                    Some(c)
-                }
-                _ => None,
-            };
+        Kind::Create | Kind::Change { .. } => {
             let user = d.user.text().trim().to_string();
             sh::check_sign_in(&user, &password, &d.again.text())?;
             Choice {
                 sign_in: SignIn { user, password },
-                current,
                 remember,
             }
         }
@@ -250,7 +215,7 @@ pub fn choice(d: &SignInDialog) -> Result<Choice, String> {
 
 /// Empties the password fields (when the dialog is done with them).
 pub fn clear_fields(d: &SignInDialog) {
-    for e in [&d.current, &d.password, &d.again] {
+    for e in [&d.password, &d.again] {
         e.set_text("");
     }
 }
@@ -527,6 +492,37 @@ impl Sun {
         }
     }
 
+    /// The admin password (polkit's sharing action, the Sharing switches'
+    /// prompt) before a sign-in is created or changed (M34).
+    pub async fn authorize(&self) -> Result<(), String> {
+        match &self.fake {
+            Some(dir) => {
+                if dir.join("polkit-refuses").exists() {
+                    return Err(sh::NO_ADMIN.into());
+                }
+                self.record("admin password");
+                Ok(())
+            }
+            None => match ss::authorize_sharing(true).await {
+                Ok((true, _)) => Ok(()),
+                Ok((false, _)) => Err(sh::NO_ADMIN.into()),
+                Err(e) => Err(e),
+            },
+        }
+    }
+
+    /// The password Gimbal Manager made before 0.42.0 (SI6), from its old
+    /// keyring entry, so the change needs no restart.
+    pub async fn old_password(&self) -> Option<String> {
+        match &self.fake {
+            Some(dir) => std::fs::read_to_string(dir.join("old-keyring"))
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
+            None => gio::spawn_blocking(ss::old_password).await.ok().flatten(),
+        }
+    }
+
     /// Removes what Gimbal Manager kept of the sign-in it made.
     pub async fn remove_old(&self) {
         match &self.fake {
@@ -545,8 +541,8 @@ impl Sun {
         match &self.fake {
             Some(dir) => {
                 let f = dir.join("sunshine-password");
-                if f.exists() {
-                    let _ = std::fs::write(dir.join("old-keyring"), "");
+                if let Ok(pw) = std::fs::read_to_string(&f) {
+                    let _ = std::fs::write(dir.join("old-keyring"), pw.trim());
                     let _ = std::fs::remove_file(f);
                 }
             }

@@ -67,14 +67,17 @@ does the hashing. The state-file fallback wasn't needed.
   Sunshine to get in.
 - **gm-ui `remote_signin`** (new): the shared sign-in dialog and `Sun`, which
   reaches Sunshine through gm-system or the stand-in.
-  - The dialog has three kinds: Create (SI1, `replace` for "Forgot it?" and
-    SI6), Change (SI4) and Ask (SI5). Its wording is the brief's.
+  - The dialog has three kinds: Create (SI1), Change (SI4 and SI6, with
+    `restart` when Manager doesn't know the current password) and Ask
+    (SI5). Its wording is the brief's.
   - The user name starts empty and "Remember in my keyring" starts off.
 - **Sharing page**:
   - SI1: the switch asks for a sign-in before `SetSharing` when Sunshine has
     none. Cancel puts the switch back and nothing runs. Create keeps the
     choice and makes the sign-in once Sunshine has started.
   - A "Remote desktop sign-in" row shows the name with Create… or Change….
+    Create…, Change… and Choose… ask for the admin password first (SI4,
+    below); so does the switch, before its dialog.
   - SI6's warning row ("Gimbal Manager chose this sign-in for you",
     Choose…).
   - SI5: "Type the remote desktop password to see paired devices" with
@@ -96,7 +99,54 @@ gimbal-remote-desktop`, not `gimbal-sunshine`. That keeps the new entry
 apart from the old one, so a person who picks the user name `gimbal` isn't
 mistaken for a Manager-made sign-in.
 
-## Verified
+## Second round: one Change…, behind the admin password (Dec 10)
+
+Kyle asked whether anyone at the computer could change the sign-in: they
+could, through "Forgot it?", with no password at all. Kyle: "add the admin
+password to all three" and "build it as one Change button": a separate
+Change… that needs the old password protects nothing while "Forgot it?"
+can reset it.
+
+- gm-system `authorize_sharing`: polkit's `CheckAuthorization` for
+  `io.github.kcanady21.gimbal.sharing`, the Sharing switches' action
+  (`auth_admin_keep`), with Manager's own system-bus name as the subject,
+  as gimbald does. Same prompt, same few-minute grace. `old_password()`
+  reads the old keyring entry for SI6.
+- One Change…: admin password, then only the new sign-in. Known current
+  password (held, remembered, or SI6's): changed in place through
+  Sunshine, no restart. Unknown, or out of date: cleared and Sunshine
+  restarted, which the dialog says beforehand ("Remote desktop restarts: a
+  device streaming now is disconnected."). "Forgot it?" and the
+  current-password field are gone.
+- The switch asks for the admin password before its sign-in dialog;
+  gimbald's own check for `SetSharing` then finds it given.
+- A refusal says "Nothing was changed: the admin password wasn't given."
+  at the top of the page, where Sharing's messages go. Someone scrolled
+  down to Remote desktop may not see it (a pre-existing layout point, not
+  changed).
+- Tests: `remote_desktop_sign_in_is_changed_after_the_admin_password`
+  covers refused, unknown → restart, known → in place, and out of date →
+  restart. The switch test checks a refusal and that the admin password
+  comes first; SI6 is changed in place.
+- Real polkit, without a prompt (`polkit_answers_without_a_prompt`, run by
+  hand with `--ignored`, log `m34-logs/polkit-no-prompt.txt`): `(false,
+  true)`, meaning Manager may ask about itself and a password would be
+  needed. The prompt itself wasn't shown, because it would appear on
+  Kyle's screen.
+- `check-4.txt`: all checks pass, 198 UI tests included.
+- Live, second run (`m34-logs/live-2.txt`, screenshots 14–17): the same
+  isolation, plus a stand-in polkit on a private system bus that logs
+  each question.
+  - Refused: no dialog, the message shown (14).
+  - Allowed with the password unknown: the dialog has the restart line
+    (15); Sunshine restarted (new PID), the old password got 401 and the
+    new one 200 (16).
+  - Again, now known: no restart line (17); Sunshine's PID unchanged, the
+    previous password 401 and the new one 200.
+  - Every question named the sharing action with the prompt allowed. No
+    password in Manager's log.
+
+## Verified (first round)
 
 - `scripts/check.sh`: passes (fmt, clippy `-D warnings`, the tests on a
   private display, release build, cargo deny). Logs `m34-logs/check-2.txt`
@@ -169,8 +219,8 @@ mistaken for a Manager-made sign-in.
   stopped by PID afterwards. No process was left with the run's
   environment, and `pgrep -x gtk4-broadwayd` was empty.
 - Two problems found live, fixed and covered by tests:
-  - A refused current password emptied the new-password fields too; now
-    only the current one is emptied.
+  - A refused current password emptied the new-password fields too (the
+    current-password field is gone since the second round).
   - After the password was asked for through Pair a device…, the "Type the
     remote desktop password" row stayed until the next refresh; it now
     goes at once.
@@ -182,6 +232,9 @@ mistaken for a Manager-made sign-in.
   Sunshine starts → sign-in made).
 - The welcome with the real gimbald (UI test only).
 - Real Moonlight pairing with a PIN (no device), as in M21.
+- The real admin prompt: turning remote desktop on should ask once (polkit
+  keeps the grace per process, and gimbald's check uses the same
+  process), and Change… within a few minutes of it shouldn't ask again.
 - Kyle's own desktop: after the release, Settings → Sharing should show the
   warning row there (his sign-in is the `gimbal` one Manager made at 06:29,
   with the old keyring entry). Choose… replaces it.

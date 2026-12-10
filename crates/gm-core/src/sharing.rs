@@ -613,8 +613,14 @@ pub const ASK_TITLE: &str = "Remote desktop password";
 pub const USER_LABEL: &str = "Remote desktop user name";
 pub const PASSWORD_LABEL: &str = "Remote desktop password";
 pub const AGAIN_LABEL: &str = "Type the remote desktop password again";
-pub const CURRENT_LABEL: &str = "Current remote desktop password";
 pub const REMEMBER_LABEL: &str = "Remember in my keyring";
+/// The Change dialog's lines (SI4): paired devices are kept; a restart only
+/// when Gimbal Manager doesn't know the current password.
+pub const CHANGE_KEEPS_DEVICES: &str = "Paired devices stay paired.";
+pub const CHANGE_RESTARTS: &str =
+    "Remote desktop restarts: a device streaming now is disconnected.";
+/// polkit said no (or the prompt was cancelled).
+pub const NO_ADMIN: &str = "Nothing was changed: the admin password wasn't given.";
 pub const KEYRING_REFUSED: &str = "The keyring didn't keep it; you'll be asked next time.";
 pub const MADE_FOR_YOU: &str = "Gimbal Manager chose this sign-in for you";
 pub const MADE_FOR_YOU_NOTE: &str = "Choose your own remote desktop user name and password.";
@@ -924,7 +930,7 @@ mod tests {
         );
         assert!(check_sign_in("alice", ok, ok).is_ok());
         assert!(SIGN_IN_NOT_LOGIN.contains("not the password you use to log in"));
-        for l in [USER_LABEL, PASSWORD_LABEL, AGAIN_LABEL, CURRENT_LABEL] {
+        for l in [USER_LABEL, PASSWORD_LABEL, AGAIN_LABEL] {
             assert!(l.to_lowercase().contains("remote desktop"), "{l}");
         }
         assert_eq!(sign_in_words(None), "Not created yet");

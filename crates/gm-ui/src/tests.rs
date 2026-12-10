@@ -11244,6 +11244,17 @@ fn sunshine_is_turned_on_in_sharing_and_started() {
 fn remote_desktop_asks_for_its_own_sign_in() {
     let (ui, dir) = sh_window("rd-ask");
     let p = ui.sharing.clone();
+    // No admin password: no dialog, remote desktop stays off.
+    std::fs::write(dir.join("polkit-refuses"), "").unwrap();
+    p.desktop.set_active(true);
+    spin();
+    assert!(ui.sharing.sign_in_dialog.borrow().is_none());
+    assert!(!p.desktop.is_active());
+    assert_eq!(
+        p.status.label(),
+        "Nothing was changed: the admin password wasn't given."
+    );
+    std::fs::remove_file(dir.join("polkit-refuses")).unwrap();
     p.desktop.set_active(true);
     spin();
     let d = rd_dialog(&ui);
@@ -11261,8 +11272,8 @@ fn remote_desktop_asks_for_its_own_sign_in() {
     assert_eq!(d.password.title(), "Remote desktop password");
     assert_eq!(d.again.title(), "Type the remote desktop password again");
     assert_eq!(d.user.text(), "", "never the login name");
-    assert!(!d.current.is_visible() && !d.forgot.is_visible());
     assert!(!d.remember.is_active(), "off by default");
+    assert!(sh_calls(&dir).starts_with("admin password"), "asked first");
     assert_eq!(d.ok.label().unwrap_or_default(), "Create sign-in");
     for (u, pw, again, words) in [
         (
@@ -11400,48 +11411,82 @@ fn remote_desktop_password_is_asked_for_and_can_be_remembered() {
     assert!(p.dialog.borrow().is_none());
 }
 
-/// M34 SI4: Change… needs the current password; "Forgot it?" makes a new
-/// one in place of the old.
+/// M34 SI4: one Change…, after the admin password, never asking for the
+/// current remote desktop password. Unknown current password: Sunshine's
+/// sign-in is cleared and Sunshine restarts, which the dialog says. Known:
+/// changed in place. Known but out of date: cleared and made anew.
 #[gtk::test]
-fn remote_desktop_sign_in_is_changed_or_replaced() {
+fn remote_desktop_sign_in_is_changed_after_the_admin_password() {
     let (ui, dir) = rd_window("rd-change");
     let p = ui.sharing.clone();
+    let cleared = |dir: &std::path::Path| sh_calls(dir).matches("sunshine sign-in cleared").count();
     assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "alice");
+    assert_eq!(p.sign_in_button.label().unwrap_or_default(), "Change…");
+    // No admin password: nothing opens, nothing changes.
+    std::fs::write(dir.join("polkit-refuses"), "").unwrap();
     p.sign_in_button.emit_clicked();
     spin();
+    assert!(ui.sharing.sign_in_dialog.borrow().is_none());
+    assert_eq!(
+        p.status.label(),
+        "Nothing was changed: the admin password wasn't given."
+    );
+    assert!(!sh_calls(&dir).contains("sunshine sign-in"));
+    std::fs::remove_file(dir.join("polkit-refuses")).unwrap();
+    // The current password isn't known: the dialog says Sunshine restarts.
+    p.sign_in_button.emit_clicked();
+    spin();
+    assert!(sh_calls(&dir).contains("admin password"));
     let d = rd_dialog(&ui);
     assert_eq!(d.dialog.title(), "Change the remote desktop sign-in");
-    assert!(d.current.is_visible() && d.forgot.is_visible());
-    assert_eq!(d.current.title(), "Current remote desktop password");
-    d.current.set_text("wrong-wrong-1");
-    rd_type(&d, "bob", "Stone-River-88", "Stone-River-88");
-    assert_eq!(d.error.label(), "That isn't the remote desktop password.");
-    // Only the current password is emptied; the new one stays typed.
-    assert_eq!(d.current.text(), "");
-    assert_eq!(d.password.text(), "Stone-River-88");
-    assert!(!sh_calls(&dir).contains("sunshine sign-in"));
-    d.current.set_text("Horse-Staple-91");
+    assert!(
+        d.intro
+            .label()
+            .contains("not the password you use to log in")
+    );
+    assert!(d.intro.label().contains("Paired devices stay paired."));
+    assert!(
+        d.intro
+            .label()
+            .contains("a device streaming now is disconnected")
+    );
+    assert_eq!(d.ok.label().unwrap_or_default(), "Change sign-in");
     rd_type(&d, "bob", "Stone-River-88", "Stone-River-88");
     assert!(ui.sharing.sign_in_dialog.borrow().is_none());
-    assert!(sh_calls(&dir).contains("sunshine sign-in bob"));
+    assert!(
+        sh_calls(&dir).contains("sunshine sign-in cleared\nsunshine sign-in bob"),
+        "{}",
+        sh_calls(&dir)
+    );
     assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "bob");
-    // Forgot it?: the old one goes, the new one is made.
+    // Known now: changed in place, no restart, and the dialog doesn't say one.
     p.sign_in_button.emit_clicked();
     spin();
     let d = rd_dialog(&ui);
-    d.forgot.emit_clicked();
-    assert_eq!(d.dialog.title(), "Create a remote desktop sign-in");
-    assert!(!d.current.is_visible());
-    assert!(d.intro.label().contains("paired devices stay paired"));
+    assert!(!d.intro.label().contains("disconnected"));
     rd_type(&d, "carol", "Maple-Cloud-47", "Maple-Cloud-47");
-    let calls = sh_calls(&dir);
-    assert!(
-        calls.contains("sunshine sign-in cleared\nsunshine sign-in carol"),
-        "{calls}"
-    );
-    assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "carol");
+    assert!(sh_calls(&dir).ends_with("sunshine sign-in carol\n"));
+    assert_eq!(cleared(&dir), 1, "no restart");
+    // Changed elsewhere since: the held password is out of date, so the
+    // sign-in is cleared and made anew (the admin password was given).
+    rd_state(&dir, "carol", "Changed-Elsewhere-5");
+    p.sign_in_button.emit_clicked();
+    spin();
+    let d = rd_dialog(&ui);
+    rd_type(&d, "dana", "Quiet-Harbor-62", "Quiet-Harbor-62");
+    assert!(ui.sharing.sign_in_dialog.borrow().is_none());
+    assert_eq!(cleared(&dir), 2);
+    assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "dana");
     assert_eq!(paired_titles(&p), vec!["Desktop"], "still paired");
-    assert!(!calls.contains("Maple-Cloud-47") && !calls.contains("Stone-River-88"));
+    let calls = sh_calls(&dir);
+    for pw in [
+        "Stone-River-88",
+        "Maple-Cloud-47",
+        "Quiet-Harbor-62",
+        "Horse-Staple-91",
+    ] {
+        assert!(!calls.contains(pw), "{pw}");
+    }
 }
 
 /// M34 SI3/SI6: the old plain-text file is gone at start; a sign-in Gimbal
@@ -11474,18 +11519,15 @@ fn a_sign_in_gimbal_manager_made_is_flagged_and_replaced() {
     p.choose.emit_clicked();
     spin();
     let d = rd_dialog(&ui);
-    assert!(
-        !d.current.is_visible(),
-        "not asked for a password nobody chose"
-    );
+    // The password Manager made is known: changed in place, no restart.
+    assert!(!d.intro.label().contains("disconnected"));
     rd_type(&d, "kyle-remote", "Horse-Staple-91", "Horse-Staple-91");
     let calls = sh_calls(&dir);
     assert!(
-        calls.contains(
-            "sunshine sign-in cleared\nsunshine sign-in kyle-remote\nold sign-in removed"
-        ),
+        calls.contains("admin password\nsunshine sign-in kyle-remote\nold sign-in removed"),
         "{calls}"
     );
+    assert!(!calls.contains("cleared"), "no restart");
     assert!(!p.made_row.is_visible());
     assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "kyle-remote");
 }

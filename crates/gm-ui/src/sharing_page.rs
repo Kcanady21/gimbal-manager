@@ -317,12 +317,9 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<SharingPage> {
         with_sign_in(&p, |p, _| open_pair_dialog(p));
     });
     let p = sp.clone();
-    sp.sign_in_button
-        .connect_clicked(move |_| open_sign_in_change(&p));
+    sp.sign_in_button.connect_clicked(move |_| open_sign_in(&p));
     let p = sp.clone();
-    sp.choose.connect_clicked(move |_| {
-        open_sign_in_create(&p, true);
-    });
+    sp.choose.connect_clicked(move |_| open_sign_in(&p));
     let p = sp.clone();
     sp.unlock.connect_clicked(move |_| {
         with_sign_in(&p, |p, _| refresh_paired(p));
@@ -727,30 +724,49 @@ fn open_sign_in_ask(page: &Rc<SharingPage>, user: String, then: Then) {
     d.dialog.present(Some(&page.root));
 }
 
-/// SI1 (Create…, and SI6's Choose… with `replace`): a new sign-in, made in
-/// Sunshine now.
-pub fn open_sign_in_create(page: &Rc<SharingPage>, replace: bool) -> Rc<SignInDialog> {
-    let d = sign_in_dialog(page, Kind::Create { replace });
-    let (p, dd) = (page.clone(), d.clone());
-    d.ok.connect_clicked(move |_| sign_in_ok(&p, &dd));
-    d.dialog.present(Some(&page.root));
-    d
+/// Create…, Change… and SI6's Choose…: the admin password first (the
+/// Sharing switches' prompt), then a new sign-in. A change goes through
+/// Sunshine in place when the current password is known (held, remembered,
+/// or the one Gimbal Manager made); otherwise Sunshine's sign-in is cleared
+/// and Sunshine restarts, which the dialog says.
+pub fn open_sign_in(page: &Rc<SharingPage>) {
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = p.sun.authorize().await {
+            say(&p, &e);
+            return;
+        }
+        say(&p, "");
+        let Some(user) = p.sun.user() else {
+            let d = sign_in_dialog(&p, Kind::Create);
+            let (pp, dd) = (p.clone(), d.clone());
+            d.ok.connect_clicked(move |_| sign_in_ok(&pp, &dd, None));
+            d.dialog.present(Some(&p.root));
+            return;
+        };
+        let known = if p.made_row.is_visible() {
+            p.sun
+                .old_password()
+                .await
+                .map(|password| SignIn { user, password })
+        } else {
+            known_sign_in(&p).await
+        };
+        let d = sign_in_dialog(
+            &p,
+            Kind::Change {
+                restart: known.is_none(),
+            },
+        );
+        let (pp, dd) = (p.clone(), d.clone());
+        d.ok.connect_clicked(move |_| sign_in_ok(&pp, &dd, known.clone()));
+        d.dialog.present(Some(&p.root));
+    });
 }
 
-/// SI4: Change… (or, after "Forgot it?", a new one).
-pub fn open_sign_in_change(page: &Rc<SharingPage>) {
-    let Some(user) = page.sun.user() else {
-        open_sign_in_create(page, false);
-        return;
-    };
-    let d = sign_in_dialog(page, Kind::Change { user });
-    let (p, dd) = (page.clone(), d.clone());
-    d.ok.connect_clicked(move |_| sign_in_ok(&p, &dd));
-    d.dialog.present(Some(&page.root));
-}
-
-/// The Create and Change dialogs' button.
-fn sign_in_ok(page: &Rc<SharingPage>, d: &Rc<SignInDialog>) {
+/// The Create and Change dialogs' button. `current`: the sign-in to change
+/// in place.
+fn sign_in_ok(page: &Rc<SharingPage>, d: &Rc<SignInDialog>, current: Option<SignIn>) {
     if d.busy.get() {
         return;
     }
@@ -764,33 +780,23 @@ fn sign_in_ok(page: &Rc<SharingPage>, d: &Rc<SignInDialog>) {
     glib::spawn_future_local(async move {
         let old_user = p.sun.user();
         let made = p.made_row.is_visible();
-        let r = match &kind {
-            Kind::Create { replace } => {
-                p.sun
-                    .create_and_remember(&c, *replace || old_user.is_some())
-                    .await
-            }
-            Kind::Change { user } => {
-                let current = SignIn {
-                    user: user.clone(),
-                    password: c.current.clone().unwrap_or_default(),
-                };
-                match p.sun.change(current, c.sign_in.clone()).await {
+        let r = match (&kind, current) {
+            (Kind::Change { .. }, Some(cur)) => {
+                match p.sun.change(cur, c.sign_in.clone()).await {
                     Ok(()) => Ok(p.sun.maybe_remember(&c).await),
+                    // The known password was out of date: cleared and made
+                    // anew (the admin password was given).
+                    Err(SunError::Wrong) => p.sun.create_and_remember(&c, true).await,
                     Err(e) => Err(e),
                 }
             }
-            Kind::Ask { .. } => Ok(None),
+            (Kind::Change { .. }, None) => p.sun.create_and_remember(&c, true).await,
+            _ => p.sun.create_and_remember(&c, false).await,
         };
         dd.busy.set(false);
         let note = match r {
             Ok(n) => n,
-            Err(e) => {
-                if e == SunError::Wrong {
-                    dd.current.set_text("");
-                }
-                return rs::show_error(&dd, &e.words());
-            }
+            Err(e) => return rs::show_error(&dd, &e.words()),
         };
         // The old sign-in's remembered password goes; the new one is held.
         if let Some(u) = old_user
@@ -836,10 +842,26 @@ fn switched(page: &Rc<SharingPage>, what: &str, on: bool) {
     apply_switch(page, what, on);
 }
 
-/// SI1 from the switch: Create makes the sign-in once Sunshine runs;
-/// Cancel leaves remote desktop off.
+/// SI1 from the switch: the admin password, then the sign-in; Create makes
+/// it once Sunshine runs (gimbald's own check finds the password already
+/// given); Cancel, or no admin password, leaves remote desktop off.
 fn ask_before_turning_on(page: &Rc<SharingPage>) {
-    let d = sign_in_dialog(page, Kind::Create { replace: false });
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = p.sun.authorize().await {
+            p.filling.set(true);
+            p.desktop.set_active(false);
+            p.filling.set(false);
+            say(&p, &e);
+            return;
+        }
+        say(&p, "");
+        ask_sign_in_then_turn_on(&p);
+    });
+}
+
+fn ask_sign_in_then_turn_on(page: &Rc<SharingPage>) {
+    let d = sign_in_dialog(page, Kind::Create);
     let (p, dd) = (page.clone(), d.clone());
     d.ok.connect_clicked(move |_| match rs::choice(&dd) {
         Ok(c) => {

@@ -1297,7 +1297,7 @@ pub fn start_installs(w: &Rc<Welcome>, ids: &[&'static str]) {
     // SI2: remote desktop asks for its own sign-in first, so the installs
     // never run into it. Cancel leaves Sunshine out.
     if ids.contains(&"sunshine") && w.sun.user().is_none() && w.pending_sign_in.borrow().is_none() {
-        let d = rs::new_dialog(Kind::Create { replace: false });
+        let d = rs::new_dialog(Kind::Create);
         w.sign_in_dialog.replace(Some(d.clone()));
         let ids: Vec<&'static str> = ids.to_vec();
         let (p, dd, all) = (w.clone(), d.clone(), ids.clone());
