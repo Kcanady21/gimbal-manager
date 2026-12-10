@@ -4,8 +4,11 @@ Built by Claude, Dec 10, 2026. Kyle: "Build M33". The brief is
 `../gimbal-manager-prompts/M33-close-button.md`. Logs and screenshots are in
 `../gimbal-nix-prompts/m33-logs/`.
 
-Version: Gimbal Manager 0.40.5, LOCAL (not pushed or tagged; gimbal-nix pins
-v0.40.4).
+Version: Gimbal Manager 0.40.5, RELEASED Dec 10 (Kyle: "Release 0.40.5"):
+tag `v0.40.5` at `aa07a58`; gimbal-nix main=stable=`abb4b36` (input bump,
+CHANGELOG 0.40.5 and "Gimbal OS 77d4fe7." under Faster updates again).
+Kyle's whole system built with it (`gimbal-manager-0.40.5`). Package cache:
+refreshed (gimbal-cache `d54255f`, 9 paths signed gimbal-cache-2, verified).
 
 ## Why
 
