@@ -7,10 +7,13 @@
 //!
 //! The gesture (HA2, Kyle): hold a key that has alternatives and, after the
 //! key repeat delay, a popup shows them. Tab or → moves on, Shift+Tab or ←
-//! back, 1–9 pick one, Space or Enter type the chosen one, Esc types the
-//! plain key. Any other key types the plain key, then does what it does. A
-//! quick tap types the key as before; the held key is typed when it's let go
-//! (or when another key comes), never lost or out of order.
+//! back, 1–9 pick one, Space or Enter type the chosen one, Esc keeps the
+//! plain key. Any other key keeps the plain key, then does what it does.
+//!
+//! Every key types on the press (M31, Kyle: M7's "typed when it's let go"
+//! made typing lag): a key with alternatives is sent pressed and released at
+//! once, so the app never repeats it, and its own release is swallowed. A
+//! pick replaces the plain letter already in the field.
 
 use serde::{Deserialize, Serialize};
 
@@ -103,8 +106,12 @@ pub enum Output {
         key: u32,
         pressed: bool,
     },
-    /// Type this text into the field.
-    Commit(String),
+    /// Replace `delete`, the plain letter just typed before the cursor,
+    /// with `text` (M31 TP2).
+    Replace {
+        delete: String,
+        text: String,
+    },
     /// Show (or redraw) the popup: the choices, the chosen one.
     Show {
         choices: Vec<String>,
@@ -120,7 +127,7 @@ pub enum Output {
 enum State {
     #[default]
     Idle,
-    /// A key with alternatives is down and held back.
+    /// A key with alternatives is down, already typed, its timer running.
     Held { key: u32, c: char },
     /// The popup is open.
     Open {
@@ -147,15 +154,12 @@ impl Machine {
         matches!(self.state, State::Open { .. })
     }
 
-    /// The field went away: whatever is held back is typed.
+    /// The field went away: the plain letter is already typed, so only the
+    /// timer and the popup go (M31 TP5).
     pub fn reset(&mut self) -> Vec<Output> {
         let out = match std::mem::take(&mut self.state) {
-            State::Held { key, .. } => {
-                vec![Output::StopTimer, Output::Forward { key, pressed: true }]
-            }
-            State::Open { choices, .. } => {
-                vec![Output::Hide, Output::Commit(choices[0].clone())]
-            }
+            State::Held { .. } => vec![Output::StopTimer],
+            State::Open { .. } => vec![Output::Hide],
             State::Idle => Vec::new(),
         };
         self.swallowed.clear();
@@ -170,40 +174,45 @@ impl Machine {
                     && plain
                     && !alternatives(c).is_empty()
                 {
+                    // Typed now, pressed and released at once so the app
+                    // never repeats it (M31 TP1); the real release is
+                    // swallowed.
                     self.state = State::Held { key, c };
-                    return vec![Output::StartTimer];
+                    self.swallowed.push(key);
+                    return vec![
+                        Output::Forward { key, pressed: true },
+                        Output::Forward {
+                            key,
+                            pressed: false,
+                        },
+                        Output::StartTimer,
+                    ];
                 }
                 vec![Output::Forward { key, pressed: true }]
             }
             (State::Idle, Input::Release { key }) => self.release(key),
             (State::Idle, Input::Timer) => Vec::new(),
 
-            // A key is held back.
+            // A key with alternatives is down (already typed).
             (State::Held { key, .. }, Input::Release { key: k }) if k == key => {
-                // A tap: typed now.
-                vec![
-                    Output::StopTimer,
-                    Output::Forward { key, pressed: true },
-                    Output::Forward {
-                        key,
-                        pressed: false,
-                    },
-                ]
+                // A tap: nothing more to type.
+                let mut out = vec![Output::StopTimer];
+                out.extend(self.release(k));
+                out
             }
             (State::Held { key, c }, Input::Release { key: k }) => {
                 self.state = State::Held { key, c };
                 self.release(k)
             }
-            (State::Held { key, .. }, Input::Press { key: k, sym, plain }) => {
-                // Another key first: the held one is typed, in order. Its
-                // release, later, goes on as usual.
-                let mut out = vec![Output::StopTimer, Output::Forward { key, pressed: true }];
+            (State::Held { .. }, Input::Press { key: k, sym, plain }) => {
+                // Another key: no hold any more; nothing was held back, so
+                // the order is kept as typed (TP4).
+                let mut out = vec![Output::StopTimer];
                 out.extend(self.handle(Input::Press { key: k, sym, plain }));
                 out
             }
             (State::Held { key, c }, Input::Timer) => {
                 let choices = alternatives(c);
-                self.swallowed.push(key);
                 self.state = State::Open {
                     key,
                     choices: choices.clone(),
@@ -253,17 +262,18 @@ impl Machine {
                     }
                     Sym::Space | Sym::Enter => {
                         self.swallowed.push(k);
-                        vec![Output::Hide, Output::Commit(choices[chosen].clone())]
+                        pick(&choices, chosen)
                     }
                     Sym::Escape => {
+                        // The plain letter is already typed: it stays.
                         self.swallowed.push(k);
-                        vec![Output::Hide, Output::Commit(choices[0].clone())]
+                        vec![Output::Hide]
                     }
                     Sym::Char(d) if d.is_ascii_digit() && d != '0' => {
                         let i = d as usize - '0' as usize;
                         if i < n {
                             self.swallowed.push(k);
-                            vec![Output::Hide, Output::Commit(choices[i].clone())]
+                            pick(&choices, i)
                         } else {
                             self.state = State::Open {
                                 key,
@@ -275,8 +285,8 @@ impl Machine {
                         }
                     }
                     _ => {
-                        // Any other key: the plain one, then that key.
-                        let mut out = vec![Output::Hide, Output::Commit(choices[0].clone())];
+                        // Any other key: the plain one stays, then that key.
+                        let mut out = vec![Output::Hide];
                         out.extend(self.handle(Input::Press {
                             key: k,
                             sym,
@@ -319,6 +329,20 @@ impl Machine {
             pressed: false,
         }]
     }
+}
+
+/// The popup closes on a pick; choice 0 is the plain letter, already typed.
+fn pick(choices: &[String], i: usize) -> Vec<Output> {
+    if i == 0 {
+        return vec![Output::Hide];
+    }
+    vec![
+        Output::Hide,
+        Output::Replace {
+            delete: choices[0].clone(),
+            text: choices[i].clone(),
+        },
+    ]
 }
 
 /// Terminals: off there (Kyle). Known app IDs, matched without case.
@@ -426,57 +450,48 @@ mod tests {
         assert_eq!(alternatives('$')[1], "€");
     }
 
+    fn fwd(key: u32, pressed: bool) -> Output {
+        Output::Forward { key, pressed }
+    }
+
+    /// A key with alternatives: typed on the press (M31 TP1).
+    fn typed(key: u32) -> Vec<Output> {
+        vec![fwd(key, true), fwd(key, false), Output::StartTimer]
+    }
+
+    fn replace(delete: &str, text: &str) -> Output {
+        Output::Replace {
+            delete: delete.into(),
+            text: text.into(),
+        }
+    }
+
     #[test]
-    fn a_tap_types_the_key_as_before() {
+    fn a_tap_types_on_the_press() {
         let mut m = Machine::new();
-        assert_eq!(m.handle(press(E, 'e')), vec![Output::StartTimer]);
-        assert_eq!(
-            m.handle(Input::Release { key: E }),
-            vec![
-                Output::StopTimer,
-                Output::Forward {
-                    key: E,
-                    pressed: true
-                },
-                Output::Forward {
-                    key: E,
-                    pressed: false
-                },
-            ]
-        );
+        assert_eq!(m.handle(press(E, 'e')), typed(E));
+        // Its release isn't passed on: the app already had one.
+        assert_eq!(m.handle(Input::Release { key: E }), vec![Output::StopTimer]);
         // A key without alternatives goes straight on.
-        assert_eq!(
-            m.handle(press(37, 'k')),
-            vec![Output::Forward {
-                key: 37,
-                pressed: true
-            }]
-        );
-        assert_eq!(
-            m.handle(Input::Release { key: 37 }),
-            vec![Output::Forward {
-                key: 37,
-                pressed: false
-            }]
-        );
-        // A shortcut (Ctrl+E) is never held back.
+        assert_eq!(m.handle(press(37, 'k')), vec![fwd(37, true)]);
+        assert_eq!(m.handle(Input::Release { key: 37 }), vec![fwd(37, false)]);
+        // A shortcut (Ctrl+E) is passed on as it is, release too.
         assert_eq!(
             m.handle(Input::Press {
                 key: E,
                 sym: Sym::Char('e'),
                 plain: false
             }),
-            vec![Output::Forward {
-                key: E,
-                pressed: true
-            }]
+            vec![fwd(E, true)]
         );
+        assert_eq!(m.handle(Input::Release { key: E }), vec![fwd(E, false)]);
     }
 
     #[test]
-    fn hold_tab_tab_space_types_the_third() {
+    fn hold_tab_tab_space_replaces_the_letter() {
         let mut m = Machine::new();
-        m.handle(press(E, 'e'));
+        // Typed once on the press, never again while held.
+        assert_eq!(m.handle(press(E, 'e')), typed(E));
         let shown = m.handle(Input::Timer);
         assert_eq!(
             shown,
@@ -490,8 +505,10 @@ mod tests {
         assert!(m.handle(Input::Release { key: E }).is_empty());
         m.handle(key(TAB, Sym::Tab));
         assert!(m.handle(Input::Release { key: TAB }).is_empty());
+        m.handle(key(TAB, Sym::Tab));
+        assert!(m.handle(Input::Release { key: TAB }).is_empty());
         let out = m.handle(key(SPACE, Sym::Space));
-        assert_eq!(out, vec![Output::Hide, Output::Commit("è".into())]);
+        assert_eq!(out, vec![Output::Hide, replace("e", "ê")]);
         assert!(m.handle(Input::Release { key: SPACE }).is_empty());
         assert!(!m.is_open());
     }
@@ -503,16 +520,18 @@ mod tests {
         m.handle(Input::Timer);
         assert_eq!(
             m.handle(key(4, Sym::Char('3'))),
-            vec![Output::Hide, Output::Commit("ê".into())]
+            vec![Output::Hide, replace("e", "ê")]
         );
-        // Esc: the plain key.
+        // Esc: the plain letter stays; nothing to type.
         m.handle(press(E, 'e'));
         m.handle(Input::Timer);
-        assert_eq!(
-            m.handle(key(1, Sym::Escape)),
-            vec![Output::Hide, Output::Commit("e".into())]
-        );
-        // ← from the first wraps to the last.
+        assert_eq!(m.handle(key(1, Sym::Escape)), vec![Output::Hide]);
+        // ← back to the plain one, then Space: it stays.
+        m.handle(press(E, 'e'));
+        m.handle(Input::Timer);
+        m.handle(key(105, Sym::Left));
+        assert_eq!(m.handle(key(SPACE, Sym::Space)), vec![Output::Hide]);
+        // ← from the plain one wraps to the last.
         m.handle(press(E, 'e'));
         m.handle(Input::Timer);
         m.handle(key(105, Sym::Left));
@@ -524,97 +543,65 @@ mod tests {
                 chosen: alternatives('e').len() - 1
             }]
         );
-        // Another letter: the plain key, then that letter.
-        let out = m.handle(press(R, 'r'));
-        assert_eq!(
-            out,
-            vec![
-                Output::Hide,
-                Output::Commit("e".into()),
-                Output::Forward {
-                    key: R,
-                    pressed: true
-                }
-            ]
-        );
-        assert_eq!(
-            m.handle(Input::Release { key: R }),
-            vec![Output::Forward {
-                key: R,
-                pressed: false
-            }]
-        );
+        // Another letter: the plain one stays, then that letter.
+        assert_eq!(m.handle(press(R, 'r')), vec![Output::Hide, fwd(R, true)]);
+        assert_eq!(m.handle(Input::Release { key: R }), vec![fwd(R, false)]);
     }
 
     #[test]
     fn fast_typing_keeps_its_order() {
         let mut m = Machine::new();
-        // e down, r down, e up, r up: "er".
-        assert_eq!(m.handle(press(E, 'e')), vec![Output::StartTimer]);
+        // e down, r down, e up, r up: "er", each on its press.
+        assert_eq!(m.handle(press(E, 'e')), typed(E));
         assert_eq!(
             m.handle(press(R, 'r')),
-            vec![
-                Output::StopTimer,
-                Output::Forward {
-                    key: E,
-                    pressed: true
-                },
-                Output::Forward {
-                    key: R,
-                    pressed: true
-                },
-            ]
+            vec![Output::StopTimer, fwd(R, true)]
         );
+        assert!(m.handle(Input::Release { key: E }).is_empty());
+        assert_eq!(m.handle(Input::Release { key: R }), vec![fwd(R, false)]);
+        // e down, a down (both have alternatives): each typed on its press.
+        assert_eq!(m.handle(press(E, 'e')), typed(E));
+        let mut both = vec![Output::StopTimer];
+        both.extend(typed(30));
+        assert_eq!(m.handle(press(30, 'a')), both);
+        assert!(m.handle(Input::Release { key: E }).is_empty());
+        // The old hold's timer is gone: only a's counts.
         assert_eq!(
-            m.handle(Input::Release { key: E }),
-            vec![Output::Forward {
-                key: E,
-                pressed: false
+            m.handle(Input::Timer),
+            vec![Output::Show {
+                choices: alternatives('a'),
+                chosen: 1
             }]
         );
-        assert_eq!(
-            m.handle(Input::Release { key: R }),
-            vec![Output::Forward {
-                key: R,
-                pressed: false
-            }]
-        );
-        // e down, a down (both have alternatives): e typed, a held.
+        // The field goes: the popup closes, nothing typed or taken back.
+        assert_eq!(m.reset(), vec![Output::Hide]);
+        assert!(m.handle(Input::Timer).is_empty());
+        // Held, not open, when the field goes: only the timer stops.
         m.handle(press(E, 'e'));
-        assert_eq!(
-            m.handle(press(30, 'a')),
-            vec![
-                Output::StopTimer,
-                Output::Forward {
-                    key: E,
-                    pressed: true
-                },
-                Output::StartTimer,
-            ]
-        );
-        // The field goes: the held key is typed.
-        assert_eq!(
-            m.reset(),
-            vec![
-                Output::StopTimer,
-                Output::Forward {
-                    key: 30,
-                    pressed: true
-                }
-            ]
-        );
+        assert_eq!(m.reset(), vec![Output::StopTimer]);
     }
 
     #[test]
     fn capitals_and_where_it_is_off() {
         let mut m = Machine::new();
-        m.handle(press(E, 'E'));
+        assert_eq!(m.handle(press(E, 'E')), typed(E));
         assert_eq!(
             m.handle(Input::Timer),
             vec![Output::Show {
                 choices: alternatives('E'),
                 chosen: 1
             }]
+        );
+        assert_eq!(
+            m.handle(key(SPACE, Sym::Enter)),
+            vec![Output::Hide, replace("E", "É")]
+        );
+        // s → ß: a two-byte letter replaces a one-byte one.
+        m.handle(press(31, 's'));
+        m.handle(Input::Timer);
+        assert_eq!(
+            m.handle(key(SPACE, Sym::Space)),
+            vec![Output::Hide, replace("s", "ß")]
         );
         let s = AccentsSettings::default();
         assert!(s.active(Purpose::Normal, Some("org.mozilla.firefox")));

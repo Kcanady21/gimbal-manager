@@ -6,7 +6,9 @@
 //! terminal field, not a terminal app, not an app on the user's list: HA4).
 //! Keys go on to the app through a virtual keyboard with the same keymap, as
 //! Fcitx and IBus do; a held key with alternatives opens a popup at the text
-//! cursor instead of repeating (gm-core's `accents::Machine` decides).
+//! cursor instead of repeating (gm-core's `accents::Machine` decides). Every
+//! key types on the press; a pick replaces the letter already typed through
+//! the field's surrounding text (M31-accents-type-on-press.md).
 //!
 //! The popup is drawn with cairo and Pango and written to shared memory
 //! with plain writes (no mmap, so no unsafe code here). The settings
@@ -46,6 +48,29 @@ struct Field {
     purpose: Purpose,
 }
 
+/// The text around the cursor, as the field last sent it (byte offsets).
+#[derive(Debug, Clone, PartialEq)]
+struct Surrounding {
+    text: String,
+    cursor: u32,
+    anchor: u32,
+}
+
+/// How many bytes before the cursor to delete when a pick replaces `plain`
+/// (M31 TP3): its length if the field sends no surrounding text, or if the
+/// text just before the cursor is `plain` with nothing selected; `None`
+/// (delete nothing, keep the plain letter) when the cursor moved or the
+/// text changed.
+fn delete_length(s: Option<&Surrounding>, plain: &str) -> Option<u32> {
+    let len = u32::try_from(plain.len()).ok()?;
+    let Some(s) = s else { return Some(len) };
+    if s.cursor != s.anchor {
+        return None;
+    }
+    let before = s.text.get(..usize::try_from(s.cursor).ok()?)?;
+    before.ends_with(plain).then_some(len)
+}
+
 struct App {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
@@ -58,6 +83,9 @@ struct App {
     /// What the next `done` applies.
     pending: Field,
     field: Field,
+    /// The surrounding text: what the next `done` applies, and the field's.
+    pending_surrounding: Option<Surrounding>,
+    surrounding: Option<Surrounding>,
     /// `done` events so far: `commit` names the state it answers.
     serial: u32,
     unavailable: bool,
@@ -195,10 +223,18 @@ impl App {
                         vk.key(self.last_time, key, state.into());
                     }
                 }
-                Output::Commit(text) => {
-                    if let Some(im) = &self.im {
-                        im.commit_string(text);
-                        im.commit(self.serial);
+                Output::Replace { delete, text } => {
+                    let Some(im) = &self.im else { continue };
+                    match delete_length(self.surrounding.as_ref(), &delete) {
+                        Some(n) => {
+                            // One commit: the field deletes, then types
+                            // (text-input-v3's order), as one change.
+                            im.delete_surrounding_text(n, 0);
+                            im.commit_string(text);
+                            im.commit(self.serial);
+                            log("replaced the letter typed");
+                        }
+                        None => log("kept the plain letter (the cursor moved)"),
                     }
                 }
                 Output::Show { choices, chosen } => {
@@ -409,8 +445,20 @@ impl Dispatch<im_v2::ZwpInputMethodV2, ()> for App {
                     active: true,
                     purpose: Purpose::Normal,
                 };
+                app.pending_surrounding = None;
             }
             im_v2::Event::Deactivate => app.pending.active = false,
+            im_v2::Event::SurroundingText {
+                text,
+                cursor,
+                anchor,
+            } => {
+                app.pending_surrounding = Some(Surrounding {
+                    text,
+                    cursor,
+                    anchor,
+                });
+            }
             im_v2::Event::ContentType { purpose, .. } => {
                 app.pending.purpose = match purpose {
                     WEnum::Value(ContentPurpose::Password) => Purpose::Password,
@@ -423,6 +471,7 @@ impl Dispatch<im_v2::ZwpInputMethodV2, ()> for App {
                 app.serial = app.serial.wrapping_add(1);
                 let was = app.field;
                 app.field = app.pending;
+                app.surrounding = app.pending_surrounding.clone();
                 if app.field.active && !was.active {
                     app.app_id = focused_app();
                 }
@@ -560,6 +609,8 @@ fn main() -> std::process::ExitCode {
         grab: None,
         pending: Field::default(),
         field: Field::default(),
+        pending_surrounding: None,
+        surrounding: None,
         serial: 0,
         unavailable: false,
         xkb_context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
@@ -649,4 +700,35 @@ fn main() -> std::process::ExitCode {
     }
     status("stopped");
     std::process::ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str, cursor: usize, anchor: usize) -> Surrounding {
+        Surrounding {
+            text: text.into(),
+            cursor: cursor as u32,
+            anchor: anchor as u32,
+        }
+    }
+
+    #[test]
+    fn the_letter_is_deleted_only_where_it_was_typed() {
+        // The cursor just after the e typed: one byte goes.
+        assert_eq!(delete_length(Some(&at("café e", 7, 7)), "e"), Some(1));
+        // The cursor moved (or the app changed the text): nothing goes.
+        assert_eq!(delete_length(Some(&at("café e", 2, 2)), "e"), None);
+        assert_eq!(delete_length(Some(&at("cafx", 4, 4)), "e"), None);
+        // Something is selected: nothing goes.
+        assert_eq!(delete_length(Some(&at("ee", 2, 0)), "e"), None);
+        // No surrounding text from the app: the letter's length.
+        assert_eq!(delete_length(None, "e"), Some(1));
+        // A capital, and the field's text with multi-byte letters before it.
+        assert_eq!(delete_length(Some(&at("ßS", 3, 3)), "S"), Some(1));
+        // A cursor that isn't on a letter's edge, or past the end: nothing.
+        assert_eq!(delete_length(Some(&at("é", 1, 1)), "e"), None);
+        assert_eq!(delete_length(Some(&at("e", 9, 9)), "e"), None);
+    }
 }
