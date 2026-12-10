@@ -44,3 +44,15 @@ Kyle: after installing Tailscale from the welcome it shows in Settings → Netwo
   here because UI checks never run on Kyle's display.
 - Same pattern, not changed: `drives_page.rs` "Open in Files" also launches with no
   context.
+
+## Released
+
+Dec 10 as v0.40.1 (Kyle: "Release it"):
+- `5b926f5` bumps the version; tag `v0.40.1` (annotated) there, main pushed;
+- gimbal-nix main=stable=`df5c6b5` (the input at v0.40.1, a changelog section, and
+  "Gimbal OS 4d0f0c2." added under the Dec 10 Gimbal OS section), pushed;
+- Kyle's system built with it without switching (`nixos-system-kyle-desktop` at
+  `z453a70r…`, `gimbal-manager-0.40.1` at `r6ynzda3…`).
+
+No VM deploy, no cache publish. The next release adds "Gimbal OS df5c6b5." under 0.40.1
+in CHANGELOG.md.
