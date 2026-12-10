@@ -57,6 +57,10 @@ pub struct Location {
     pub city: String,
     pub city_code: String,
     pub priority: i64,
+    /// Where the city is (M35's nearest city); 0, 0 when Tailscale didn't
+    /// say.
+    pub latitude: f64,
+    pub longitude: f64,
 }
 
 /// A device that offers itself as an exit node.

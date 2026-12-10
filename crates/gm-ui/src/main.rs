@@ -13,6 +13,7 @@ mod bluetooth_page;
 mod defaults_page;
 mod displays_page;
 mod drives_page;
+mod exit_node_cmd;
 mod export_page;
 mod firewall_page;
 mod flatpak_ui;
@@ -107,6 +108,7 @@ const PAGES: &[(&str, ShowPage)] = &[
     ("--mouse", window::show_mouse),
     ("--power", window::show_power),
     ("--network", window::show_network),
+    ("--exit-nodes", window::show_exit_nodes),
     ("--users", window::show_users),
     ("--time", window::show_time),
     ("--printers", window::show_printers),
@@ -154,6 +156,10 @@ fn main() -> glib::ExitCode {
     }
     if args.first().is_some_and(|a| a == "--notify-updates") {
         return weekly::notify(&args);
+    }
+    // M35 EN5: the bar's exit-node tile. No window, no display.
+    if args.first().is_some_and(|a| a == "--exit-node") {
+        return exit_node_cmd::run(&args[1..]);
     }
     // M6b SK4: shortcuts.conf from Gimbal's defaults and the user's changes
     // (home-manager runs it after each switch). No window, no display.
@@ -214,6 +220,9 @@ fn main() -> glib::ExitCode {
     let power = args.iter().any(|a| a == "--power");
     // `--network`: Settings → Network (M10).
     let network = args.iter().any(|a| a == "--network");
+    // `--exit-nodes`: Settings → Network with the Exit node list open (the
+    // bar's exit-node tile, M35).
+    let exit_nodes = args.iter().any(|a| a == "--exit-nodes");
     // `--users`: Settings → Users (M11).
     let users = args.iter().any(|a| a == "--users");
     // `--time`: Settings → Time & language (M12).
@@ -472,6 +481,16 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_network);
+    let show_exit_nodes = gio::SimpleAction::new("exit-nodes", None);
+    let weak = app.downgrade();
+    show_exit_nodes.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            ui.window.present();
+            window::show_exit_nodes(&ui);
+        }
+    });
+    app.add_action(&show_exit_nodes);
     let show_power = gio::SimpleAction::new("power", None);
     let weak = app.downgrade();
     show_power.connect_activate(move |_, _| {
@@ -616,6 +635,10 @@ fn main() -> glib::ExitCode {
         app.activate_action("network", None);
         return glib::ExitCode::SUCCESS;
     }
+    if exit_nodes && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("exit-nodes", None);
+        return glib::ExitCode::SUCCESS;
+    }
     if users && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
         app.activate_action("users", None);
         return glib::ExitCode::SUCCESS;
@@ -708,6 +731,7 @@ fn main() -> glib::ExitCode {
                 && a != "--mouse"
                 && a != "--power"
                 && a != "--network"
+                && a != "--exit-nodes"
                 && a != "--users"
                 && a != "--time"
                 && a != "--printers"

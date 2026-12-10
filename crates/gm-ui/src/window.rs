@@ -296,6 +296,14 @@ pub fn show_network(ui: &Ui) {
     ui.pages.select_row(Some(&ui.network_row));
 }
 
+/// Settings → Network with the Exit node list open (`gimbal-manager
+/// --exit-nodes`, the bar's exit-node tile, M35). The list opens once
+/// Tailscale has been read.
+pub fn show_exit_nodes(ui: &Ui) {
+    show_network(ui);
+    crate::network_page::open_exits(&ui.network);
+}
+
 /// Settings → Power (`gimbal-manager --power`, M9).
 pub fn show_power(ui: &Ui) {
     ui.tabs.set_visible_child_name("settings");

@@ -16,6 +16,7 @@ pub mod deb_update;
 pub mod defaults;
 pub mod desktop;
 pub mod displays;
+pub mod exit_nodes;
 pub mod export;
 pub mod firmware;
 pub mod flatpak;

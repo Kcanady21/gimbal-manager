@@ -27,7 +27,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     shortcuts also keeps mouse, scroll and swipe changes, M8 MT4; power = power.json,
                     the battery, modes and Noctalia's idle timers in words, M9; vpn = VPN kinds,
                     WireGuard files, the IPsec/OpenConnect forms and their NM settings; ipconfig =
-                    details and IPv4 settings; tailscale = its status and exit nodes, M10; users =
+                    details and IPv4 settings; tailscale = its status and exit nodes, M10; exit_nodes =
+                    regions, which servers to time, the fastest, the nearest-city fallback, the
+                    command's JSON, Noctalia's bar lists, M35; users =
                     users.json, usernames, password strength, fingerprints and passwd in words, M11;
                     computer = computer.json, the name's rules, the clock in words; locales = glibc's
                     locale sources: the list, names, formats and the preview; zones = tzdata's
@@ -99,7 +101,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     (M6b), the accents daemon's status and open apps (M7); pointer.rs: Mango's
                     device list (mmsg get all-devices) and pointer.conf written whole (M8); power.rs:
                     power-profiles-daemon, UPower (charge limit), logind, Noctalia's idle values (M9);
-                    tailscale.rs: the `tailscale` command as its operator (M10); users.rs: the
+                    tailscale.rs: the `tailscale` command as its operator (M10); exit_nodes.rs: a
+                    country's fastest server (ping, netmap, suggest, the cache) and Gimbal's
+                    tile on Noctalia's bar through `noctalia msg` only (M35); users.rs: the
                     accounts, your picture (AccountsService), your password (`passwd` in a pty
                     through `script`), fingerprints (fprintd) (M11); timedate.rs: timedated's zone and
                     clock, automatic-timezoned's state, restarting, Noctalia's clock settings (M12);
@@ -183,7 +187,9 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     `--mouse`: the touchpad, its swipes, the mouse, each mouse, middle-click
                     paste, Try it), power_page.rs (Settings → Power, M9; `--power`),
                     network_page.rs (Settings → Network, M10; `--network`: connections and IP
-                    settings, VPNs, Tailscale's exit nodes),
+                    settings, VPNs, Tailscale's exit nodes by region, Show on the top bar;
+                    `--exit-nodes`), exit_node_cmd.rs (`--exit-node status|list|fastest|off|set`,
+                    the bar tile's JSON, no window, M35),
                     users_page.rs (Settings → Users, M11; `--users`: you, fingerprints, other
                     people), time_page.rs (Settings → Time & language, M12; `--time`: the zone,
                     automatic or picked, language and formats with a preview, the name),

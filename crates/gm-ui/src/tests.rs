@@ -6792,10 +6792,10 @@ fn tailscale_signed_out_then_exit_nodes() {
         find_widget(&list, "net-exit-100.64.0.2").is_some(),
         "home-server"
     );
-    assert!(find_widget(&list, "net-exit-country-USA").is_some());
+    assert!(find_widget(&list, "net-exit-country-US").is_some());
     d.search.set_text("new york");
     settle("the search", || {
-        find_widget(&list, "net-exit-country-Sweden").is_none()
+        find_widget(&list, "net-exit-country-SE").is_none()
     });
     // A city: its best server.
     let nyc = find_widget(&list, "net-exit-100.70.1.1").unwrap();
@@ -6838,6 +6838,191 @@ fn tailscale_signed_out_then_exit_nodes() {
     );
     // The switch shows what Tailscale says: still on.
     assert!(page.ts_on.is_active());
+}
+
+// M35: exit nodes by region, a country's fastest server, the bar's tile.
+
+fn exit_list(page: &Rc<crate::network_page::NetworkPage>) -> gtk::Widget {
+    page.ts_exit.emit_by_name::<()>("activated", &[]);
+    settle("the list", || page.exits.borrow().is_some());
+    page.exits.borrow().clone().unwrap().list.clone().upcast()
+}
+
+fn region_names(list: &gtk::Widget) -> Vec<String> {
+    let mut all = Vec::new();
+    all_widgets(list, &mut all);
+    all.iter()
+        .map(|w| w.widget_name().to_string())
+        .filter_map(|n| n.strip_prefix("net-exit-region-").map(str::to_string))
+        .collect()
+}
+
+#[gtk::test]
+fn exit_nodes_by_region_the_fastest_and_the_bar() {
+    let (ui, dir) = net_window("net-exit-m35", Some(gm_core::exit_nodes::testing::STATUS));
+    let page = ui.network.clone();
+    std::fs::write(
+        dir.join("ping-times.json"),
+        r#"{"100.80.0.1": 30.2, "100.80.1.1": 12.4, "100.80.2.1": 40.0}"#,
+    )
+    .unwrap();
+    // No Noctalia: no switch.
+    assert!(page.ts_exit.is_visible());
+    assert!(!page.ts_bar.is_visible());
+    assert_eq!(
+        page.ts_exit.subtitle().as_deref(),
+        Some("Mullvad: Stockholm, Sweden")
+    );
+
+    // Regions in order; countries, not cities, until "Cities".
+    let list = exit_list(&page);
+    assert_eq!(region_names(&list), vec!["North America", "Europe"]);
+    assert!(find_widget(&list, "net-exit-none").is_some());
+    assert!(
+        find_widget(&list, "net-exit-100.64.0.2").is_some(),
+        "home-server"
+    );
+    let us = find_widget(&list, "net-exit-country-US")
+        .and_downcast::<adw::ActionRow>()
+        .unwrap();
+    assert_eq!(us.subtitle().as_deref(), Some("3 cities"));
+    let se = find_widget(&list, "net-exit-country-SE")
+        .and_downcast::<adw::ActionRow>()
+        .unwrap();
+    assert_eq!(se.subtitle().as_deref(), Some("In use: Stockholm"));
+    assert!(find_widget(&list, "net-exit-100.80.1.1").is_none());
+    let cities = find_widget(&list, "net-exit-cities-US")
+        .and_downcast::<gtk::ToggleButton>()
+        .unwrap();
+    cities.emit_clicked();
+    assert!(cities.is_active());
+    settle("the cities", || {
+        find_widget(&list, "net-exit-100.80.1.1").is_some()
+    });
+    assert!(find_widget(&list, "net-exit-100.80.0.1").is_some(), "Miami");
+    assert!(
+        find_widget(&list, "net-exit-100.80.2.1").is_some(),
+        "Chicago"
+    );
+
+    // A country: its candidates are timed, the fastest is used.
+    let us = find_widget(&list, "net-exit-country-US")
+        .and_downcast::<adw::ActionRow>()
+        .unwrap();
+    us.emit_by_name::<()>("activated", &[]);
+    assert!(
+        find_widget(&list, "net-exit-finding").is_some(),
+        "a spinner while it looks"
+    );
+    settle("the pick", || page.exits.borrow().is_none());
+    spin();
+    let calls = net_calls(&dir, "tailscale-calls");
+    for ip in ["100.80.0.1", "100.80.0.2", "100.80.1.1", "100.80.2.1"] {
+        assert!(calls.contains(&format!("ping {ip}\n")), "{calls}");
+    }
+    assert!(!calls.contains("ping 100.80.2.2"), "offline: {calls}");
+    assert!(
+        !calls.contains("ping 100.64.0.2"),
+        "your own device: {calls}"
+    );
+    assert!(calls.ends_with("set --exit-node=100.80.1.1\n"), "{calls}");
+    assert_eq!(
+        page.ts_exit.subtitle().as_deref(),
+        Some("Mullvad: Atlanta, GA, USA · 12 ms")
+    );
+
+    // Nothing answers: the city nearest the server Tailscale suggests.
+    std::fs::remove_file(dir.join("ping-times.json")).unwrap();
+    std::fs::write(
+        dir.join("tailscale-suggest"),
+        "Suggested exit node: us-mia-wg-002.mullvad.ts.net.\n",
+    )
+    .unwrap();
+    crate::network_page::find_fastest(&page, "US");
+    settle("the nearest", || page.finding.borrow().is_none());
+    spin();
+    assert!(net_calls(&dir, "tailscale-calls").ends_with("set --exit-node=100.80.0.1\n"));
+    assert_eq!(
+        page.ts_exit.subtitle().as_deref(),
+        Some("Mullvad: Miami, FL, USA (couldn't time the servers; used the nearest city)")
+    );
+    // No suggestion either: Tailscale's ranking (Chicago).
+    std::fs::remove_file(dir.join("tailscale-suggest")).unwrap();
+    crate::network_page::find_fastest(&page, "US");
+    settle("the ranking", || page.finding.borrow().is_none());
+    spin();
+    assert!(net_calls(&dir, "tailscale-calls").ends_with("set --exit-node=100.80.2.1\n"));
+    assert_eq!(
+        page.ts_exit.subtitle().as_deref(),
+        Some("Mullvad: Chicago, IL, USA (couldn't time the servers; used Tailscale's ranking)")
+    );
+
+    // A country with no servers: said in the list, nothing set.
+    let list = exit_list(&page);
+    let before = net_calls(&dir, "tailscale-calls");
+    crate::network_page::find_fastest(&page, "FR");
+    settle("the refusal", || page.finding.borrow().is_none());
+    spin();
+    let d = page.exits.borrow().clone().unwrap();
+    assert!(d.message.is_visible());
+    assert!(
+        d.message.label().contains("no servers"),
+        "{}",
+        d.message.label()
+    );
+    assert_eq!(net_calls(&dir, "tailscale-calls"), before);
+    // The search still finds a city.
+    d.search.set_text("atlanta");
+    settle("the search", || {
+        find_widget(&list, "net-exit-country-SE").is_none()
+    });
+    assert!(find_widget(&list, "net-exit-100.80.1.1").is_some());
+    assert!(
+        find_widget(&list, "net-exit-100.80.0.1").is_none(),
+        "not Miami"
+    );
+    d.dialog.close();
+    spin();
+
+    // The bar's switch, with Noctalia running.
+    std::fs::write(dir.join("noctalia-bar"), "false").unwrap();
+    crate::network_page::refresh(&page);
+    assert!(page.ts_bar.is_visible() && !page.ts_bar.is_active());
+    page.ts_bar.set_active(true);
+    spin();
+    assert_eq!(net_calls(&dir, "noctalia-calls"), "on\n");
+    assert!(page.ts_bar.is_active());
+    page.ts_bar.set_active(false);
+    spin();
+    assert_eq!(net_calls(&dir, "noctalia-calls"), "on\noff\n");
+    std::fs::write(dir.join("noctalia-fails"), "error: no running instance").unwrap();
+    page.ts_bar.set_active(true);
+    spin();
+    assert!(
+        page.status
+            .label()
+            .starts_with("The top bar didn't take the change."),
+        "{}",
+        page.status.label()
+    );
+    assert!(!page.ts_bar.is_active(), "shows what Noctalia has");
+    // Tailscale off: no switch.
+    let off = std::fs::read_to_string(dir.join("tailscale.json"))
+        .unwrap()
+        .replace("\"Running\"", "\"Stopped\"");
+    std::fs::write(dir.join("tailscale.json"), off).unwrap();
+    crate::network_page::refresh(&page);
+    assert!(!page.ts_bar.is_visible());
+    assert!(!page.ts_exit.is_visible());
+}
+
+#[gtk::test]
+fn the_bar_tile_opens_the_exit_node_list() {
+    let (ui, _dir) = net_window("net-exit-open", Some(gm_core::exit_nodes::testing::STATUS));
+    crate::window::show_exit_nodes(&ui);
+    settle("the list", || ui.network.exits.borrow().is_some());
+    let d = ui.network.exits.borrow().clone().unwrap();
+    assert!(find_widget(&d.list.clone().upcast(), "net-exit-country-US").is_some());
 }
 
 // M11: Settings → Users.

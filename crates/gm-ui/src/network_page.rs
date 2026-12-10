@@ -8,7 +8,9 @@
 //!   (IPsec, OpenConnect); a VPN's own dialog (details, all traffic or only
 //!   its networks, Forget).
 //! - **Tailscale** (NE10): on or off, the exit node (your devices, Mullvad's
-//!   servers by country and city), the local network while connected. Not a
+//!   servers by region and country; a country's fastest server or a city,
+//!   M35), the local network while connected, and Gimbal's exit-node tile on
+//!   Noctalia's bar (M35 EN4, through `noctalia msg` only). Not a
 //!   NetworkManager VPN: the `tailscale` command, as its operator.
 //!
 //! No root (NE5). Passwords are asked by Noctalia, NetworkManager's secret
@@ -19,6 +21,12 @@
 //! (an `Overview`), `network-details.json`, `network-ip4.json` (settings
 //! path → `Ip4`), `tailscale.json` (Tailscale's status), `tailscale-lan`,
 //! and records what the page did in `network-calls` and `tailscale-calls`.
+//! M35: `ping-times.json` (Tailscale IP → ms; a server not in it doesn't
+//! answer; each timed server is recorded as `ping <ip>`), `tailscale-suggest`
+//! (`tailscale exit-node suggest`'s answer), `noctalia-bar` ("true" or
+//! "false"; absent: Noctalia isn't running), `noctalia-fails`, and the
+//! switch's changes in `noctalia-calls`. Never the real `noctalia` or
+//! `ping`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gm_core::exit_nodes::{self as en, Fallback};
 use gm_core::ipconfig::{Details, Ip4};
 use gm_core::tailscale::{self as ts, Backend, Status};
 use gm_core::vpn::{self, Ipsec, OpenConnect, Overview, State, Vpn, WireGuard};
@@ -50,7 +59,18 @@ pub struct NetworkPage {
     pub ts_on: adw::SwitchRow,
     pub ts_sign_in: adw::ButtonRow,
     pub ts_exit: adw::ActionRow,
+    /// Gimbal's exit-node tile on Noctalia's bar (M35 EN4).
+    pub ts_bar: adw::SwitchRow,
     pub ts_lan: adw::SwitchRow,
+    /// Whether the tile is on the bar; `None`: Noctalia isn't running.
+    pub on_bar: Cell<Option<bool>>,
+    /// The country whose fastest server is being found (its code).
+    pub finding: RefCell<Option<String>>,
+    /// The last country pick: (server, ms, fallback), for the Exit node
+    /// row's words.
+    last_pick: RefCell<Option<LastPick>>,
+    /// `--exit-nodes`: open the list once Tailscale has been read.
+    open_exits_soon: Cell<bool>,
     /// The open dialogs, for the tests.
     pub details: RefCell<Option<Rc<DetailsDialog>>>,
     pub adding: RefCell<Option<Rc<AddDialog>>>,
@@ -60,6 +80,9 @@ pub struct NetworkPage {
     poll: RefCell<Option<glib::SourceId>>,
     filling: Cell<bool>,
 }
+
+/// A country pick's server, time and fallback (M35).
+type LastPick = (String, Option<f64>, Option<Fallback>);
 
 /// A connection's Details and IP settings (and a VPN's own settings).
 pub struct DetailsDialog {
@@ -103,8 +126,12 @@ pub struct AddDialog {
 pub struct ExitDialog {
     pub dialog: adw::Dialog,
     pub search: gtk::SearchEntry,
+    /// Why a country's pick failed.
+    pub message: gtk::Label,
     pub list: adw::PreferencesPage,
     groups: RefCell<Vec<adw::PreferencesGroup>>,
+    /// The country whose cities are shown (its code).
+    pub open_country: RefCell<Option<String>>,
 }
 
 fn present_dialog(page: &NetworkPage, d: &adw::Dialog) {
@@ -187,6 +214,11 @@ pub fn build(source: &Source) -> Rc<NetworkPage> {
         .build();
     ts_exit.set_widget_name("net-ts-exit");
     ts_exit.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let ts_bar = adw::SwitchRow::builder()
+        .title("Show on the top bar")
+        .subtitle("Pick an exit node from the top bar")
+        .build();
+    ts_bar.set_widget_name("net-ts-bar");
     let ts_lan = adw::SwitchRow::builder()
         .title("Use the local network while connected")
         .subtitle("Printers and your router stay reachable")
@@ -195,6 +227,7 @@ pub fn build(source: &Source) -> Rc<NetworkPage> {
     ts_group.add(&ts_on);
     ts_group.add(&ts_sign_in);
     ts_group.add(&ts_exit);
+    ts_group.add(&ts_bar);
     ts_group.add(&ts_lan);
     ts_group.set_visible(false);
 
@@ -220,7 +253,12 @@ pub fn build(source: &Source) -> Rc<NetworkPage> {
         ts_on,
         ts_sign_in,
         ts_exit,
+        ts_bar,
         ts_lan,
+        on_bar: Cell::new(None),
+        finding: RefCell::default(),
+        last_pick: RefCell::default(),
+        open_exits_soon: Cell::new(false),
         details: RefCell::default(),
         adding: RefCell::default(),
         exits: RefCell::default(),
@@ -252,6 +290,12 @@ fn connect(page: &Rc<NetworkPage>) {
     let p = page.clone();
     page.ts_exit.connect_activated(move |_| show_exits(&p));
     let p = page.clone();
+    page.ts_bar.connect_active_notify(move |r| {
+        if !p.filling.get() {
+            set_bar(&p, r.is_active());
+        }
+    });
+    let p = page.clone();
     page.ts_sign_in.connect_activated(move |_| sign_in(&p));
     let p = page.clone();
     page.root.connect_map(move |_| shown(&p));
@@ -276,6 +320,7 @@ fn shown(page: &Rc<NetworkPage>) {
     if page.fake.is_some() {
         return;
     }
+    refresh_bar(page);
     if page.poll.borrow().is_none() {
         let weak = Rc::downgrade(page);
         let id = glib::timeout_add_local(std::time::Duration::from_secs(3), move || {
@@ -371,6 +416,11 @@ fn refresh_tailscale(page: &Rc<NetworkPage>) {
         page.tailscale.replace(s);
         page.lan.set(
             std::fs::read_to_string(dir.join("tailscale-lan"))
+                .ok()
+                .map(|t| t.trim() == "true"),
+        );
+        page.on_bar.set(
+            std::fs::read_to_string(dir.join("noctalia-bar"))
                 .ok()
                 .map(|t| t.trim() == "true"),
         );
@@ -510,12 +560,195 @@ fn fill_tailscale(page: &Rc<NetworkPage>) {
                 .set_description((!s.tailnet.is_empty()).then_some(s.tailnet.as_str()));
             page.ts_sign_in.set_visible(signed_out);
             page.ts_exit.set_visible(running && !s.nodes.is_empty());
-            page.ts_exit.set_subtitle(&s.exit_words());
+            let words = match (s.current(), page.last_pick.borrow().as_ref()) {
+                (Some(c), Some((ip, ms, fb))) if &c.ip == ip => en::pick_words(c, *ms, *fb),
+                _ => s.exit_words(),
+            };
+            page.ts_exit.set_subtitle(&words);
+            page.ts_bar
+                .set_visible(running && page.on_bar.get().is_some());
+            page.ts_bar.set_active(page.on_bar.get().unwrap_or(false));
             page.ts_lan.set_visible(running && s.current().is_some());
             page.ts_lan.set_active(page.lan.get().unwrap_or(false));
         }
     }
     page.filling.set(false);
+    if page.open_exits_soon.get() && page.ts_exit.is_visible() && page.exits.borrow().is_none() {
+        page.open_exits_soon.set(false);
+        let weak = Rc::downgrade(page);
+        glib::idle_add_local_once(move || {
+            if let Some(p) = weak.upgrade() {
+                show_exits(&p);
+            }
+        });
+    }
+}
+
+/// `--exit-nodes`: the Exit node list, as soon as Tailscale has been read.
+pub fn open_exits(page: &Rc<NetworkPage>) {
+    page.open_exits_soon.set(true);
+    refresh_tailscale(page);
+}
+
+/// Whether Gimbal's tile is on Noctalia's bar (asked only while the page is
+/// shown and after the switch: each ask is a few `noctalia msg` calls).
+fn refresh_bar(page: &Rc<NetworkPage>) {
+    if page.fake.is_some() {
+        refresh_tailscale(page);
+        return;
+    }
+    let weak = Rc::downgrade(page);
+    glib::spawn_future_local(async move {
+        let on = gio::spawn_blocking(|| gm_system::exit_nodes::on_bar(&Default::default()))
+            .await
+            .ok()
+            .flatten();
+        if let Some(p) = weak.upgrade() {
+            p.on_bar.set(on);
+            fill_tailscale(&p);
+        }
+    });
+}
+
+/// EN4: puts Gimbal's tile on Noctalia's bar or takes it off, through
+/// Noctalia's own commands.
+fn set_bar(page: &Rc<NetworkPage>, on: bool) {
+    if let Some(dir) = &page.fake {
+        record(dir, "noctalia-calls", if on { "on" } else { "off" });
+        match std::fs::read_to_string(dir.join("noctalia-fails")) {
+            Ok(text) => say(
+                page,
+                &format!("The top bar didn't take the change. {}", text.trim()),
+            ),
+            Err(_) => {
+                say(page, "");
+                let _ = std::fs::write(dir.join("noctalia-bar"), on.to_string());
+            }
+        }
+        let weak = Rc::downgrade(page);
+        glib::idle_add_local_once(move || {
+            if let Some(p) = weak.upgrade() {
+                refresh_tailscale(&p);
+            }
+        });
+        return;
+    }
+    let weak = Rc::downgrade(page);
+    glib::spawn_future_local(async move {
+        let r =
+            gio::spawn_blocking(move || gm_system::exit_nodes::set_on_bar(&Default::default(), on))
+                .await
+                .unwrap_or_else(|_| Err("The top bar didn't take the change.".into()));
+        if let Some(p) = weak.upgrade() {
+            say(&p, r.err().as_deref().unwrap_or(""));
+            refresh_bar(&p);
+        }
+    });
+}
+
+/// EN2/EN3: a country's fastest server, set as the exit node. The list stays
+/// open, its row spinning, until it's done.
+pub fn find_fastest(page: &Rc<NetworkPage>, code: &str) {
+    if page.finding.borrow().is_some() {
+        return;
+    }
+    page.finding.replace(Some(code.to_string()));
+    if let Some(d) = page.exits.borrow().as_ref() {
+        d.message.set_visible(false);
+    }
+    refill_exits(page);
+    if let Some(dir) = page.fake.clone() {
+        let pick = fake_fastest(page, &dir, code);
+        let weak = Rc::downgrade(page);
+        let code = code.to_string();
+        // After the spinner has been seen, as the real pings take a moment.
+        glib::idle_add_local_once(move || {
+            if let Some(p) = weak.upgrade() {
+                picked(&p, &code, pick);
+            }
+        });
+        return;
+    }
+    let weak = Rc::downgrade(page);
+    let code = code.to_string();
+    glib::spawn_future_local(async move {
+        let c = code.clone();
+        let r = gio::spawn_blocking(move || {
+            let t = gm_system::exit_nodes::Tools::default();
+            gm_system::exit_nodes::fastest(&t, &gm_system::exit_nodes::cache_path(), &c)
+        })
+        .await
+        .unwrap_or_else(|_| Err("Couldn't find the fastest server.".into()));
+        if let Some(p) = weak.upgrade() {
+            picked(&p, &code, r);
+        }
+    });
+}
+
+/// The stand-in's EN2: gm-core's choice with `ping-times.json`'s times and
+/// `tailscale-suggest`'s server, then `set` through the Tailscale stand-in.
+fn fake_fastest(page: &Rc<NetworkPage>, dir: &Path, code: &str) -> Result<en::Pick, String> {
+    let s = page
+        .tailscale
+        .borrow()
+        .clone()
+        .ok_or("Tailscale isn't running.")?;
+    let country = en::country(&s, code)
+        .ok_or_else(|| format!("Mullvad has no servers in “{code}” on this tailnet."))?;
+    let candidates = en::candidates(&country);
+    let all: std::collections::HashMap<String, f64> = read_json(&dir.join("ping-times.json"));
+    let mut times = std::collections::HashMap::new();
+    for n in &candidates {
+        record(dir, "tailscale-calls", &format!("ping {}", n.ip));
+        if let Some(ms) = all.get(&n.ip) {
+            times.insert(n.ip.clone(), *ms);
+        }
+    }
+    let from = if times.is_empty() {
+        std::fs::read_to_string(dir.join("tailscale-suggest"))
+            .ok()
+            .and_then(|t| en::suggested(&t))
+            .and_then(|name| en::place_of(&s, &name))
+    } else {
+        None
+    };
+    en::decide(&country, &candidates, &times, from)
+        .ok_or_else(|| format!("No server in {} is online.", country.name))
+}
+
+fn picked(page: &Rc<NetworkPage>, code: &str, r: Result<en::Pick, String>) {
+    page.finding.replace(None);
+    match r {
+        Ok(p) => {
+            page.last_pick
+                .replace(Some((p.node.ip.clone(), p.ms, p.fallback)));
+            if page.fake.is_some() {
+                // The stand-in sets it here; the real `fastest` already did.
+                set_exit(page, Some(&p.node.ip));
+            } else {
+                if let Some(d) = page.exits.take() {
+                    d.dialog.close();
+                }
+                say(page, "");
+                refresh_tailscale(page);
+            }
+        }
+        Err(e) => {
+            say(page, &e);
+            if let Some(d) = page.exits.borrow().as_ref() {
+                d.message.set_label(&format!("{code}: {e}"));
+                d.message.set_visible(true);
+            }
+            refill_exits(page);
+        }
+    }
+}
+
+fn refill_exits(page: &Rc<NetworkPage>) {
+    let d = page.exits.borrow().clone();
+    if let Some(d) = d {
+        fill_exits(page, &d);
+    }
 }
 
 /// Runs a `tailscale` command (as the operator), then reads it again.
@@ -668,14 +901,26 @@ fn show_exits(page: &Rc<NetworkPage>) {
     search.set_margin_start(12);
     search.set_margin_end(12);
     content.append(&search);
+    let message = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .visible(false)
+        .css_classes(["error"])
+        .build();
+    message.set_margin_start(12);
+    message.set_margin_end(12);
+    message.set_widget_name("net-exit-message");
+    content.append(&message);
     list.set_vexpand(true);
     content.append(&list);
     let d = dialog("Exit node", &content, None);
     let ed = Rc::new(ExitDialog {
         dialog: d.clone(),
         search: search.clone(),
+        message,
         list,
         groups: RefCell::default(),
+        open_country: RefCell::default(),
     });
     let (p, e) = (page.clone(), ed.clone());
     search.connect_search_changed(move |_| fill_exits(&p, &e));
@@ -720,8 +965,9 @@ fn fill_exits(page: &Rc<NetworkPage>, d: &Rc<ExitDialog>) {
         return;
     };
     let text = d.search.text().to_string();
+    let searching = !text.trim().is_empty();
     let mut groups = Vec::new();
-    if text.trim().is_empty() {
+    if !searching {
         let g = adw::PreferencesGroup::new();
         g.add(&exit_row(
             page,
@@ -730,6 +976,8 @@ fn fill_exits(page: &Rc<NetworkPage>, d: &Rc<ExitDialog>) {
             None,
             s.current().is_none(),
         ));
+        d.list.add(&g);
+        groups.push(g);
         let own = s.own();
         if !own.is_empty() {
             let mine = adw::PreferencesGroup::builder()
@@ -739,57 +987,128 @@ fn fill_exits(page: &Rc<NetworkPage>, d: &Rc<ExitDialog>) {
                 let sub = if n.online { "" } else { "Offline" };
                 mine.add(&exit_row(page, &n.name, sub, Some(n.ip.clone()), n.current));
             }
-            d.list.add(&g);
-            groups.push(g);
             d.list.add(&mine);
             groups.push(mine);
-        } else {
-            d.list.add(&g);
-            groups.push(g);
         }
     }
-    let mullvad = s.mullvad();
-    if !mullvad.is_empty() {
-        let g = adw::PreferencesGroup::builder()
-            .title("Mullvad")
-            .description("Through Tailscale's Mullvad add-on. Each city uses its best server.")
-            .build();
-        for (country, cities) in &mullvad {
-            let shown: Vec<(&String, &Vec<&ts::ExitNode>)> = cities
+    // Mullvad by region (M35 EN3): a country picks its fastest server;
+    // "Cities" shows its cities, each with its best server.
+    let finding = page.finding.borrow().clone();
+    let open = d.open_country.borrow().clone();
+    let mut first = true;
+    for region in en::by_region(&s) {
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        for c in &region.countries {
+            let cities: Vec<&en::City> = c
+                .cities
                 .iter()
-                .filter(|(_, nodes)| {
-                    nodes
+                .filter(|city| {
+                    city.servers
                         .first()
                         .and_then(|n| n.location.as_ref())
                         .is_some_and(|l| Status::matches(l, &text))
                 })
                 .collect();
-            if shown.is_empty() {
+            if cities.is_empty() {
                 continue;
             }
-            let exp = adw::ExpanderRow::builder()
-                .title(country.as_str())
-                .subtitle(format!("{} cities", shown.len()))
-                .expanded(!text.trim().is_empty())
-                .build();
-            exp.set_widget_name(&format!("net-exit-country-{country}"));
-            for (city, nodes) in shown {
-                let current = nodes.iter().any(|n| n.current);
-                let best = s.best_in(country, city);
-                let sub = match best {
-                    Some(b) => format!("{} servers · {}", nodes.len(), b.name),
-                    None => "Offline".to_string(),
-                };
-                let row = exit_row(page, city, &sub, best.map(|b| b.ip.clone()), current);
-                row.set_sensitive(best.is_some());
-                exp.add_row(&row);
+            rows.push(country_row(page, d, c, finding.as_deref()).upcast());
+            if searching || open.as_deref() == Some(c.code.as_str()) {
+                for city in cities {
+                    rows.push(city_row(page, c, city).upcast());
+                }
             }
-            g.add(&exp);
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        // Group titles are markup: "Central & South America".
+        let g = adw::PreferencesGroup::builder()
+            .title(glib::markup_escape_text(region.region.name()).as_str())
+            .build();
+        if first {
+            g.set_description(Some(
+                "Mullvad, through Tailscale's add-on. Click a country to use its fastest server.",
+            ));
+            first = false;
+        }
+        g.set_widget_name(&format!("net-exit-region-{}", region.region.name()));
+        for r in rows {
+            g.add(&r);
         }
         d.list.add(&g);
         groups.push(g);
     }
     d.groups.replace(groups);
+}
+
+/// A country: click for its fastest server, "Cities" to choose one.
+fn country_row(
+    page: &Rc<NetworkPage>,
+    d: &Rc<ExitDialog>,
+    c: &en::Country,
+    finding: Option<&str>,
+) -> adw::ActionRow {
+    let busy = finding == Some(c.code.as_str());
+    let sub = if busy {
+        "Finding the fastest server…".to_string()
+    } else if let Some(city) = c.current_city() {
+        format!("In use: {}", city.name)
+    } else if c.cities.len() == 1 {
+        "1 city".to_string()
+    } else {
+        format!("{} cities", c.cities.len())
+    };
+    let row = adw::ActionRow::builder()
+        .title(c.name.as_str())
+        .subtitle(sub)
+        .use_markup(false)
+        .activatable(finding.is_none())
+        .build();
+    row.set_widget_name(&format!("net-exit-country-{}", c.code));
+    if busy {
+        let spinner = adw::Spinner::new();
+        spinner.set_widget_name("net-exit-finding");
+        row.add_suffix(&spinner);
+    } else if c.current {
+        row.add_suffix(&gtk::Image::from_icon_name("object-select-symbolic"));
+    }
+    let open = d.open_country.borrow().as_deref() == Some(c.code.as_str());
+    let cities = gtk::ToggleButton::builder()
+        .icon_name("go-next-symbolic")
+        .tooltip_text("Choose a city")
+        .valign(gtk::Align::Center)
+        .active(open)
+        .css_classes(["flat"])
+        .build();
+    cities.set_widget_name(&format!("net-exit-cities-{}", c.code));
+    cities.update_property(&[gtk::accessible::Property::Label("Choose a city")]);
+    let (p, dd, code) = (page.clone(), d.clone(), c.code.clone());
+    cities.connect_clicked(move |b| {
+        dd.open_country.replace(b.is_active().then(|| code.clone()));
+        let (p, dd) = (p.clone(), dd.clone());
+        // Not while the button is still handling its own click.
+        glib::idle_add_local_once(move || fill_exits(&p, &dd));
+    });
+    row.add_suffix(&cities);
+    let (p, code) = (page.clone(), c.code.clone());
+    row.connect_activated(move |_| find_fastest(&p, &code));
+    row
+}
+
+/// A city under its country: its best server (Tailscale's ranking).
+fn city_row(page: &Rc<NetworkPage>, c: &en::Country, city: &en::City) -> adw::ActionRow {
+    let current = city.servers.iter().any(|n| n.current);
+    let best = city.servers.iter().find(|n| n.online);
+    let sub = match best {
+        Some(b) => format!("{} · {} servers · {}", c.name, city.servers.len(), b.name),
+        None => format!("{} · Offline", c.name),
+    };
+    let row = exit_row(page, &city.name, &sub, best.map(|b| b.ip.clone()), current);
+    row.set_sensitive(best.is_some());
+    row.add_css_class("indent");
+    row.set_margin_start(24);
+    row
 }
 
 fn details_button(

@@ -230,7 +230,18 @@ pub const SETTINGS: &[Setting] = &[
     s("network", "VPN", "", "wireguard openvpn ipsec openconnect"),
     s("network", "VPN", "Add a VPN…", "wireguard openvpn import"),
     s("network", "Tailscale", "", "tailnet"),
-    s("network", "Tailscale", "Exit node", "tailscale"),
+    s(
+        "network",
+        "Tailscale",
+        "Exit node",
+        "tailscale vpn mullvad country region fastest server",
+    ),
+    s(
+        "network",
+        "Tailscale",
+        "Show on the top bar",
+        "tailscale exit node vpn mullvad bar panel",
+    ),
     s("sharing", "Remote login", "", "ssh"),
     named(
         "SSH keys",
