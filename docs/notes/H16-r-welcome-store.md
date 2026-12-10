@@ -75,3 +75,19 @@ bump (0.42.0 stays until "Release").
 - Hand checks: the folder picker (Choose…) in the real session; the
   welcome at login with R and RStudio ticked; that RStudio opens in the
   chosen folder afterwards.
+
+## Released Dec 10, 2026 as 0.43.0
+
+Kyle: "You can Release R." Tag `v0.43.0` at `62f8e3e` ("Release 0.43.0",
+check.sh passed on it: UI 204). gimbal-nix main = stable = `7404ea0`
+(input bump; CHANGELOG "R that just works, and Gimbal Manager 0.43.0", and
+"Gimbal OS 6045444." under 0.42.0), shipping gimbal-nix's HANDOFF-16
+commits 58657c1..fd7a418 with it. Kyle's whole system built from it
+(gimbal-manager-0.43.0; RStudio → Gimbal's R). Package cache gimbal-cache
+`d15d23b`: 14 paths (the 9 apps plus Gimbal's R, its pak, index, name list
+and tools), `nix store verify` passed. Hermes (M36, briefed as 0.43.0) moves
+to 0.44.0.
+
+After `gimbal update`: RStudio runs Gimbal's R at once. To switch from
+NixOS's plain R, tick R in Welcome & tour (Settings → About) or install R's
+recipe in the Store; then pick the projects folder.
