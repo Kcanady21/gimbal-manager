@@ -4,7 +4,7 @@ Built by Claude, Dec 10, 2026. Kyle: "Build M31 as written". The brief is
 `../gimbal-manager-prompts/M31-accents-type-on-press.md`. Logs and
 screenshots are in `../gimbal-nix-prompts/m31-logs/`.
 
-Version: Gimbal Manager 0.40.3, LOCAL (not tagged, not in gimbal-nix).
+Version: Gimbal Manager 0.40.3, RELEASED Dec 10 (Kyle: "Go ahead and release"): tag `v0.40.3` at `f65ce17`; gimbal-nix main=stable=`f18147d` (input bump, CHANGELOG 0.40.3 and "Gimbal OS 0effe2e." under 0.40.2). Kyle's whole system built with it. Binary cache not published.
 
 ## Why
 
@@ -52,11 +52,11 @@ right again.
 
 ## Different from the brief, or found while building
 
-- **The VM checks ran on a private headless Mango** (`~/mango/build-local/mango`,
+- **The live checks ran on a private headless Mango** (`~/mango/build-local/mango`,
   `WLR_BACKENDS=headless`, output HEADLESS-1, every command through
   `mango-prompts/tools/nested-run`, with private XDG folders, runtime
-  folder and D-Bus), not the build VM. The VM's drive (Nvme-Storage-1)
-  isn't mounted on the desktop now.
+  folder and D-Bus), not the build VM. Kyle, at the release: "now that
+  we're on the real gimbal os we don't need to test in a VM".
   - Keys were sent with `wtype`. Mango hands keys from another client's
     virtual keyboard to the input method's grab
     (`get_keyboard_grab`, which skips only the input method's own virtual
