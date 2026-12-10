@@ -4252,6 +4252,15 @@ fn history_goes_back_to_the_previous_system_after_asking() {
 }
 
 #[gtk::test]
+fn a_history_page_has_no_second_set_of_window_buttons() {
+    let (ui, _dir) = history_window("history-buttons", |_| {});
+    crate::history_page::show_earlier(&ui.history);
+    let shown = ui.history.nav.visible_page().unwrap();
+    assert_eq!(shown.tag().as_deref(), Some("history-earlier"));
+    assert_one_set_of_window_buttons(&ui, "Settings → History → Earlier systems");
+}
+
+#[gtk::test]
 fn earlier_systems_list_every_generation_and_warn_about_unrecorded_ones() {
     let (ui, dir) = history_window("history-earlier", |_| {});
     let page = ui.history.clone();
@@ -4638,6 +4647,49 @@ fn drives_lists_disks_without_the_system_and_mounts_one_at_start() {
         .unwrap()
         .emit_clicked();
     assert!(udisks_log(&dir).contains("open gnome-disks"));
+}
+
+/// M32 (SW3): the window's own header is the only header bar with the
+/// window's buttons. A pushed page's header sits under it, so one that keeps
+/// its buttons shows a second row of minimize, maximize and close. Headers
+/// inside dialogs keep theirs (a dialog's close button is its own).
+fn assert_one_set_of_window_buttons(ui: &Ui, place: &str) {
+    for _ in 0..10 {
+        glib::MainContext::default().iteration(false);
+    }
+    let mut all = Vec::new();
+    all_widgets(ui.window.upcast_ref(), &mut all);
+    let with_buttons: Vec<adw::HeaderBar> = all
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::HeaderBar>().ok())
+        .filter(|h| h.ancestor(adw::Dialog::static_type()).is_none())
+        .filter(|h| h.shows_start_title_buttons() || h.shows_end_title_buttons())
+        .collect();
+    let titles: Vec<String> = with_buttons
+        .iter()
+        .map(|h| {
+            h.ancestor(adw::NavigationPage::static_type())
+                .and_downcast::<adw::NavigationPage>()
+                .map(|p| p.title().to_string())
+                .unwrap_or_else(|| "the window".into())
+        })
+        .collect();
+    assert_eq!(
+        with_buttons.len(),
+        1,
+        "{place}: header bars with the window's buttons: {titles:?}"
+    );
+    assert_eq!(titles, vec!["the window"], "{place}");
+}
+
+#[gtk::test]
+fn a_drive_page_has_no_second_set_of_window_buttons() {
+    let (ui, _dir) = drives_window("drives-buttons", |_| {});
+    let page = ui.drives.clone();
+    open_drive(&page, "THEIRS-1");
+    let shown = page.nav.visible_page().unwrap();
+    assert_eq!(shown.tag().as_deref(), Some("drives-drive"));
+    assert_one_set_of_window_buttons(&ui, "Settings → Drives → a drive");
 }
 
 #[gtk::test]

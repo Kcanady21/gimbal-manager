@@ -79,6 +79,7 @@ fn kind_name(kind: Kind) -> &'static str {
 /// A toolbar page with a flat header: the back button and the title.
 fn nav_page(title: &str, tag: &str, child: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
     let header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
         .show_end_title_buttons(false)
         .build();
     header.add_css_class("flat");

@@ -333,7 +333,13 @@ pub fn show_drive(page: &Rc<DrivesPage>, part: &Part) {
     let prefs = adw::PreferencesPage::new();
     prefs.add(&group);
     let view = adw::ToolbarView::new();
-    view.add_top_bar(&adw::HeaderBar::new());
+    // The window's own header above already has the window's buttons.
+    view.add_top_bar(
+        &adw::HeaderBar::builder()
+            .show_start_title_buttons(false)
+            .show_end_title_buttons(false)
+            .build(),
+    );
     view.set_content(Some(&prefs));
     let nav_page = adw::NavigationPage::builder()
         .title(dr::title(part))

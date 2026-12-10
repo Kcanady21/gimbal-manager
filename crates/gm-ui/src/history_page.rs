@@ -266,7 +266,13 @@ fn button(label: &str, name: &str) -> gtk::Button {
 /// A pushed page with its own header (and back button).
 fn subpage(title: &str, tag: &str, child: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
     let view = adw::ToolbarView::new();
-    view.add_top_bar(&adw::HeaderBar::new());
+    // The window's own header above already has the window's buttons.
+    view.add_top_bar(
+        &adw::HeaderBar::builder()
+            .show_start_title_buttons(false)
+            .show_end_title_buttons(false)
+            .build(),
+    );
     view.set_content(Some(child));
     adw::NavigationPage::builder()
         .title(title)
