@@ -4,8 +4,12 @@ Built by Claude, Dec 10, 2026. Kyle: "Build M34". The brief is
 `../gimbal-manager-prompts/M34-sunshine-own-sign-in.md`. Logs and
 screenshots are in `../gimbal-nix-prompts/m34-logs/`.
 
-Version: Gimbal Manager 0.42.0, LOCAL (not pushed or tagged; gimbal-nix
-still pins v0.41.0). 0.41.0 went to M35.
+Version: Gimbal Manager 0.42.0, RELEASED Dec 10 (Kyle: "Release 0.42.0"):
+tag `v0.42.0` at `bec6b6c` (both M34 rounds); gimbal-nix main=stable=`6045444`
+(input bump, CHANGELOG 0.42.0, and "Gimbal OS e008d91." for the exit-node
+icon release). Kyle's whole system built with it (`gimbal-manager-0.42.0`).
+Package cache: gimbal-cache `bfc9179` (9 paths, signed gimbal-cache-2).
+0.41.0 went to M35.
 
 ## Why
 
