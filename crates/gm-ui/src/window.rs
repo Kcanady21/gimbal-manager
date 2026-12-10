@@ -111,6 +111,28 @@ pub struct Ui {
     pub firewall_row: gtk::ListBoxRow,
     pub graphics: Rc<GraphicsPage>,
     pub graphics_row: gtk::ListBoxRow,
+    /// The application the window belongs to (M33: the quit check uses it).
+    pub app: adw::Application,
+    /// Things that keep Gimbal Manager running with no window on screen:
+    /// the welcome while it has stepped aside for this window, and its
+    /// installs (M33 CL2).
+    pub staying: std::cell::Cell<u32>,
+}
+
+/// Nothing is on screen and nothing is running that needs the app: no
+/// visible window of its own and nothing counted in `staying` (M33 CL2).
+pub fn idle(ui: &Ui) -> bool {
+    ui.staying.get() == 0 && !ui.app.windows().iter().any(|w| w.is_visible())
+}
+
+/// Quits once nothing is left (M33 CL2). The main window only hides when
+/// closed (CL1), so it no longer ends the app by going away: this does.
+/// The login's welcome also builds the window without showing it, so its
+/// close runs this too. Never with the tests' stand-ins.
+pub fn quit_when_idle(ui: &Ui) {
+    if idle(ui) && matches!(ui.apps.source, apps_page::Source::System) {
+        ui.app.quit();
+    }
 }
 
 /// Settings → Keyboard → Keyboard shortcuts (`gimbal-manager --shortcuts`,
@@ -999,6 +1021,11 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .width_request(720)
         .height_request(480)
         .content(&view)
+        // M33 CL1: the window is made once and shown again each time the
+        // app is opened, so closing it hides it. Destroyed, it would come
+        // back without its application and its ✕ would do nothing (GTK
+        // ignores a second destroy).
+        .hide_on_close(true)
         .build();
     window.add_css_class("gimbal-manager");
 
@@ -1026,7 +1053,9 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     let w = wifi.clone();
     window.connect_unmap(move |_| wifi_page::stop(&w));
 
-    Rc::new(Ui {
+    let ui = Rc::new(Ui {
+        app: app.clone(),
+        staying: std::cell::Cell::new(0),
         window,
         tabs,
         wifi,
@@ -1083,5 +1112,18 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         firewall_row,
         graphics,
         graphics_row,
-    })
+    });
+    // Closed (hidden, CL1): quit if nothing else is left (CL2). On idle, so
+    // the window is hidden by then.
+    let weak = Rc::downgrade(&ui);
+    ui.window.connect_close_request(move |_| {
+        let weak = weak.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(ui) = weak.upgrade() {
+                quit_when_idle(&ui);
+            }
+        });
+        glib::Propagation::Proceed
+    });
+    ui
 }

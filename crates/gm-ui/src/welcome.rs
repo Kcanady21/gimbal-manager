@@ -474,7 +474,7 @@ pub fn build(app: &adw::Application, ui: &Rc<Ui>) -> Rc<Welcome> {
         record(&p, &format!("show-at-login {}", s.is_active()));
     });
     // Closing marks the walk-through done; installs keep going (the app is
-    // held while they run).
+    // held, and counted in `staying`, while they run).
     let p = w.clone();
     w.window.connect_close_request(move |_| {
         if !p.file.borrow().walked {
@@ -482,7 +482,7 @@ pub fn build(app: &adw::Application, ui: &Rc<Ui>) -> Rc<Welcome> {
             save(&p);
         }
         let q = p.clone();
-        glib::idle_add_local_once(move || maybe_quit(&q));
+        glib::idle_add_local_once(move || window::quit_when_idle(&q.ui));
         glib::Propagation::Proceed
     });
 
@@ -502,28 +502,17 @@ pub fn build(app: &adw::Application, ui: &Rc<Ui>) -> Rc<Welcome> {
     w
 }
 
-/// The login's welcome builds Gimbal Manager's window without showing it,
-/// which would keep the app running unseen: once the welcome is closed,
-/// nothing is installing and that window isn't shown, the app quits (seen
-/// in the build VM).
-fn maybe_quit(w: &Rc<Welcome>) {
-    if w.fake.is_some() || w.installing.get() || w.window.is_visible() || w.ui.window.is_visible() {
-        return;
-    }
-    if let Some(app) = w.ui.window.application() {
-        app.quit();
-    }
-}
-
 /// While Gimbal Manager's own window does something the welcome sent it to
 /// (a restore, Settings, Show me), the welcome steps aside: it floats above
 /// tiled windows and would cover them (build VM). It comes back once `done`
-/// says so.
+/// says so. Until then it keeps the app running (M33 CL2: closing
+/// Gimbal Manager's window brings the welcome back rather than quitting).
 fn step_aside(w: &Rc<Welcome>, done: fn(&Ui) -> bool) {
     if w.fake.is_some() {
         return;
     }
     w.window.set_visible(false);
+    stay(&w.ui);
     let p = w.clone();
     glib::spawn_future_local(async move {
         // Give the other window a moment to show what it opened.
@@ -532,7 +521,18 @@ fn step_aside(w: &Rc<Welcome>, done: fn(&Ui) -> bool) {
             glib::timeout_future(std::time::Duration::from_millis(500)).await;
         }
         p.window.present();
+        leave(&p.ui);
     });
+}
+
+/// Counts something that keeps the app running with nothing on screen
+/// (`Ui::staying`, M33 CL2); `leave` ends it.
+pub fn stay(ui: &Ui) {
+    ui.staying.set(ui.staying.get() + 1);
+}
+
+pub fn leave(ui: &Ui) {
+    ui.staying.set(ui.staying.get().saturating_sub(1));
 }
 
 fn restore_done(ui: &Ui) -> bool {
@@ -1315,6 +1315,7 @@ pub fn start_installs(w: &Rc<Welcome>, ids: &[&'static str]) {
     w.done_line
         .set_label(&sa::installing_line(plan.order.len()));
     w.installing.set(true);
+    stay(&w.ui);
     record(w, &format!("install {}", plan.order.join(" ")));
     let hold = w.window.application().map(|a| a.hold());
     let p = w.clone();
@@ -1502,6 +1503,7 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
         );
     }
     w.installing.set(false);
+    leave(&w.ui);
     let states = w.states.borrow();
     let name = |id: &'static str| sa::by_id(id).map(|a| a.name).unwrap_or(id);
     let done: Vec<&str> = states
@@ -1528,7 +1530,9 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
     }
     // A moment for the notification to go out first.
     let p = w.clone();
-    glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || maybe_quit(&p));
+    glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+        window::quit_when_idle(&p.ui)
+    });
 }
 
 fn first_sentence(message: &str) -> String {

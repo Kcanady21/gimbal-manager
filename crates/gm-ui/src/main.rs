@@ -77,6 +77,75 @@ fn ui(app: &adw::Application) -> std::rc::Rc<window::Ui> {
     })
 }
 
+/// The command line's flags, handed to the first activation only (M33
+/// CL3).
+struct Launch(std::cell::RefCell<Option<Vec<String>>>);
+
+impl Launch {
+    fn new(args: Vec<String>) -> Self {
+        Self(std::cell::RefCell::new(Some(args)))
+    }
+
+    /// This process's flags the first time, none after.
+    fn args(&self) -> Vec<String> {
+        self.0.take().unwrap_or_default()
+    }
+}
+
+/// Opens a Settings page.
+type ShowPage = fn(&window::Ui);
+
+/// The Settings pages a flag opens, in the order they are applied.
+const PAGES: &[(&str, ShowPage)] = &[
+    ("--displays", window::show_displays),
+    ("--history", window::show_history),
+    ("--drives", window::show_drives),
+    ("--sound", window::show_sound),
+    ("--bluetooth", window::show_bluetooth),
+    ("--keyboard", window::show_keyboard),
+    ("--shortcuts", window::show_shortcuts),
+    ("--mouse", window::show_mouse),
+    ("--power", window::show_power),
+    ("--network", window::show_network),
+    ("--users", window::show_users),
+    ("--time", window::show_time),
+    ("--printers", window::show_printers),
+    ("--default-apps", window::show_defaults),
+    ("--about", window::show_about),
+    ("--storage", window::show_storage),
+    ("--accessibility", window::show_accessibility),
+    ("--privacy", window::show_privacy),
+    ("--startup", window::show_startup),
+    ("--export", window::show_export),
+    ("--appearance", window::show_appearance),
+    ("--sharing", window::show_sharing),
+    ("--firewall", window::show_firewall),
+    ("--graphics", window::show_graphics),
+    ("--windows", window::show_windows),
+];
+
+/// Opens what `args` ask for: a tab, a Settings page, the welcome, or just
+/// the main window.
+fn activate(app: &adw::Application, ui: &std::rc::Rc<window::Ui>, args: &[String]) {
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("--library") || has("--updates") {
+        ui.tabs.set_visible_child_name("library");
+    }
+    if has("--store") {
+        ui.tabs.set_visible_child_name("store");
+    }
+    for (flag, show) in PAGES {
+        if has(flag) {
+            show(ui);
+        }
+    }
+    if has("--welcome") || has("--welcome-at-login") {
+        welcome::open(app, ui);
+        return;
+    }
+    ui.window.present();
+}
+
 fn main() -> glib::ExitCode {
     // The weekly update check (P5d, U6): no window, no display needed.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -192,95 +261,14 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.connect_activate(move |app| {
-        let ui = ui(app);
-        if library {
-            ui.tabs.set_visible_child_name("library");
-        }
-        if store {
-            ui.tabs.set_visible_child_name("store");
-        }
-        if displays {
-            window::show_displays(&ui);
-        }
-        if history {
-            window::show_history(&ui);
-        }
-        if drives {
-            window::show_drives(&ui);
-        }
-        if sound {
-            window::show_sound(&ui);
-        }
-        if bluetooth {
-            window::show_bluetooth(&ui);
-        }
-        if keyboard {
-            window::show_keyboard(&ui);
-        }
-        if shortcuts {
-            window::show_shortcuts(&ui);
-        }
-        if mouse {
-            window::show_mouse(&ui);
-        }
-        if power {
-            window::show_power(&ui);
-        }
-        if network {
-            window::show_network(&ui);
-        }
-        if users {
-            window::show_users(&ui);
-        }
-        if time {
-            window::show_time(&ui);
-        }
-        if printers {
-            window::show_printers(&ui);
-        }
-        if default_apps {
-            window::show_defaults(&ui);
-        }
-        if about {
-            window::show_about(&ui);
-        }
-        if storage {
-            window::show_storage(&ui);
-        }
-        if accessibility {
-            window::show_accessibility(&ui);
-        }
-        if privacy {
-            window::show_privacy(&ui);
-        }
-        if startup {
-            window::show_startup(&ui);
-        }
-        if export {
-            window::show_export(&ui);
-        }
-        if appearance {
-            window::show_appearance(&ui);
-        }
-        if sharing {
-            window::show_sharing(&ui);
-        }
-        if firewall {
-            window::show_firewall(&ui);
-        }
-        if graphics {
-            window::show_graphics(&ui);
-        }
-        if windows {
-            window::show_windows(&ui);
-        }
-        if welcome {
-            welcome::open(app, &ui);
-            return;
-        }
-        ui.window.present();
-    });
+    // The flags are this process's own: they decide its first opening only.
+    // Later launches reach this one through D-Bus. With a page flag they
+    // activate that page's action (below); with none they activate the app
+    // again, which then shows the main window (M33 CL3: it used to rerun
+    // the first launch's flags, so with the login's copy running every
+    // launch brought the welcome back).
+    let launch = Launch::new(args.clone());
+    app.connect_activate(move |app| activate(app, &ui(app), &launch.args()));
     let show_shortcuts = gio::SimpleAction::new("shortcuts", None);
     let weak = app.downgrade();
     show_shortcuts.connect_activate(move |_, _| {
@@ -568,8 +556,24 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_library);
+    // `app.store`: the Store tab in a Gimbal Manager that's already open
+    // (M33 CL3).
+    let show_store = gio::SimpleAction::new("store", None);
+    let weak = app.downgrade();
+    show_store.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            ui.tabs.set_visible_child_name("store");
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_store);
     if library && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
         app.activate_action("library", None);
+        return glib::ExitCode::SUCCESS;
+    }
+    if store && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("store", None);
         return glib::ExitCode::SUCCESS;
     }
     if displays && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {

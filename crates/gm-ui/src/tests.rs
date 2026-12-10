@@ -11257,3 +11257,100 @@ fn with_ai_off_the_search_shows_nothing_agentic() {
     assert_eq!(result_titles(&ui), ["AI & Agents"]);
     assert_vanilla(&ui, "the settings search");
 }
+
+// ------------------------------------------------------------ M33 close button
+
+fn in_toplevels(window: &adw::ApplicationWindow) -> bool {
+    let list = gtk::Window::toplevels();
+    (0..list.n_items()).any(|i| list.item(i).as_ref() == Some(window.upcast_ref()))
+}
+
+/// M33 CL1: the window's ✕ hides the window, so shown again it is still
+/// the app's window and its ✕ still works. Destroyed (0.40.4), it came
+/// back without its application and GTK ignored the second close.
+#[gtk::test]
+fn closing_the_window_works_every_time_it_is_opened() {
+    let (ui, _, _) = window_with_apps("close-twice", "no-device\n");
+    let app = ui.app.clone();
+    for round in 1..=3 {
+        assert!(ui.window.is_visible(), "round {round}: not shown");
+        ui.window.close();
+        spin();
+        assert!(
+            !ui.window.is_visible(),
+            "round {round}: the ✕ left the window open"
+        );
+        assert_eq!(
+            ui.window.application().as_ref(),
+            Some(app.upcast_ref::<gtk::Application>()),
+            "round {round}: the window lost its application"
+        );
+        assert!(
+            in_toplevels(&ui.window),
+            "round {round}: GTK dropped the window"
+        );
+        ui.window.present();
+        spin();
+    }
+}
+
+/// M33 CL2: the app counts as idle only with nothing on screen and nothing
+/// counted as staying (the welcome stepped aside, its installs).
+#[gtk::test]
+fn the_app_is_idle_only_when_nothing_is_shown_or_staying() {
+    let (ui, _, _) = window_with_apps("quit-idle", "no-device\n");
+    assert!(!crate::window::idle(&ui), "the window is shown");
+    let w = welcome_for(&ui);
+    ui.window.close();
+    spin();
+    assert!(!crate::window::idle(&ui), "the welcome is shown");
+    crate::welcome::stay(&ui);
+    w.window.set_visible(false);
+    spin();
+    assert!(
+        !crate::window::idle(&ui),
+        "the welcome stepped aside and will come back"
+    );
+    crate::welcome::stay(&ui);
+    crate::welcome::leave(&ui);
+    assert!(!crate::window::idle(&ui), "one stay is still counted");
+    crate::welcome::leave(&ui);
+    assert!(crate::window::idle(&ui), "nothing left");
+    // The stand-in app is never quit for real.
+    crate::window::quit_when_idle(&ui);
+    ui.window.present();
+    spin();
+    assert!(ui.window.is_visible());
+}
+
+/// M33 CL3: the first launch's flags open its first window only. A later
+/// plain launch shows Gimbal Manager's window, not the login's welcome
+/// again; one with a flag opens what it names.
+#[gtk::test]
+fn a_later_launch_opens_what_it_asks_for() {
+    let launch = crate::Launch::new(vec!["--welcome-at-login".into()]);
+    assert_eq!(launch.args(), ["--welcome-at-login"]);
+    assert!(
+        launch.args().is_empty(),
+        "the flags came back a second time"
+    );
+
+    let (ui, _, _) = window_with_apps("later-launch", "no-device\n");
+    let app = ui.app.clone();
+    ui.window.close();
+    spin();
+    crate::activate(&app, &ui, &launch.args());
+    spin();
+    assert!(
+        ui.window.is_visible(),
+        "a plain launch didn't show the window"
+    );
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("settings"));
+
+    crate::activate(&app, &ui, &["--library".to_string()]);
+    spin();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("library"));
+    crate::activate(&app, &ui, &["--keyboard".to_string()]);
+    spin();
+    assert_eq!(ui.pages.selected_row().as_ref(), Some(&ui.keyboard_row));
+}
