@@ -6639,13 +6639,34 @@ fn tailscale_signed_out_then_exit_nodes() {
     let (ui, dir) = net_window("net-ts", Some(gm_core::tailscale::testing::SIGNED_OUT));
     let page = ui.network.clone();
     assert!(page.ts_group.is_visible());
-    assert_eq!(page.ts_on.subtitle().as_deref(), Some("Signed out"));
+    assert_eq!(
+        page.ts_on.subtitle().as_deref(),
+        Some("Signed out · Sign in to turn it on")
+    );
     assert!(!page.ts_on.is_sensitive());
     assert!(page.ts_sign_in.is_visible());
     assert!(!page.ts_exit.is_visible());
+    // Tailscale already has a sign-in page: it opens, no second `up`.
     page.ts_sign_in.emit_by_name::<()>("activated", &[]);
     spin();
-    assert_eq!(net_calls(&dir, "tailscale-calls"), "up\n");
+    assert_eq!(
+        net_calls(&dir, "tailscale-calls"),
+        "open https://login.tailscale.com/a/abc\n"
+    );
+    assert!(page.status.label().contains("opening in your browser"));
+    // None yet: `up` starts the sign-in.
+    std::fs::write(
+        dir.join("tailscale.json"),
+        gm_core::tailscale::testing::SIGNED_OUT.replace("https://login.tailscale.com/a/abc", ""),
+    )
+    .unwrap();
+    crate::network_page::refresh(&page);
+    page.ts_sign_in.emit_by_name::<()>("activated", &[]);
+    spin();
+    assert_eq!(
+        net_calls(&dir, "tailscale-calls"),
+        "open https://login.tailscale.com/a/abc\nup\n"
+    );
     // Signed in, with Mullvad's servers.
     std::fs::write(
         dir.join("tailscale.json"),

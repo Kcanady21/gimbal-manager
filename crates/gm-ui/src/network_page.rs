@@ -502,6 +502,9 @@ fn fill_tailscale(page: &Rc<NetworkPage>) {
             if running && !s.self_name.is_empty() {
                 sub = format!("{sub} · {} · {}", s.self_name, s.self_ip);
             }
+            if signed_out {
+                sub = format!("{sub} · Sign in to turn it on");
+            }
             page.ts_on.set_subtitle(&sub);
             page.ts_group
                 .set_description((!s.tailnet.is_empty()).then_some(s.tailnet.as_str()));
@@ -576,33 +579,73 @@ fn fake_tailscale(dir: &Path, args: &[String]) {
     let _ = std::fs::write(&path, v.to_string());
 }
 
-/// Signed out: `tailscale up` starts the sign-in; its page opens in the
-/// browser once Tailscale gives one.
+/// Signed out: the sign-in page Tailscale already has opens in the browser;
+/// with none, `tailscale up` starts the sign-in and its page opens once
+/// Tailscale gives one (another `up` would only make a new page and leave
+/// one more `tailscale up` waiting).
 fn sign_in(page: &Rc<NetworkPage>) {
-    if page.fake.is_some() {
-        tailscale(page, ts::up());
+    let known = page
+        .tailscale
+        .borrow()
+        .as_ref()
+        .map(|s| s.auth_url.clone())
+        .filter(|u| !u.is_empty());
+    if let Some(dir) = &page.fake {
+        match known {
+            Some(url) => {
+                record(dir, "tailscale-calls", &format!("open {url}"));
+                say(page, OPENING);
+            }
+            None => tailscale(page, ts::up()),
+        }
         return;
     }
+    if let Some(url) = known {
+        open_sign_in(page, &url);
+        return;
+    }
+    say(page, "Starting Tailscale's sign-in…");
     let weak = Rc::downgrade(page);
     glib::spawn_future_local(async move {
         let _ = gio::Subprocess::newv(
             &["tailscale".as_ref(), "up".as_ref()],
             gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
         );
+        let mut url = None;
         for _ in 0..20 {
             glib::timeout_future(std::time::Duration::from_millis(500)).await;
             if let Some(s) = gm_system::tailscale::status().await
                 && !s.auth_url.is_empty()
             {
-                let _ = gio::AppInfo::launch_default_for_uri(
-                    &s.auth_url,
-                    None::<&gio::AppLaunchContext>,
-                );
+                url = Some(s.auth_url);
                 break;
             }
         }
         if let Some(p) = weak.upgrade() {
+            match url {
+                Some(url) => open_sign_in(&p, &url),
+                None => say(
+                    &p,
+                    "Tailscale didn't give a sign-in page. Try again in a moment.",
+                ),
+            }
             refresh_tailscale(&p);
+        }
+    });
+}
+
+const OPENING: &str = "Tailscale's sign-in page is opening in your browser.";
+
+/// Opens the sign-in page with this window's launch context, so the
+/// compositor gets an activation token and brings the browser forward (with
+/// none, a browser that's already open only gets a new tab, out of sight).
+fn open_sign_in(page: &Rc<NetworkPage>, url: &str) {
+    say(page, OPENING);
+    let window = page.root.root().and_downcast::<gtk::Window>();
+    let weak = Rc::downgrade(page);
+    gtk::UriLauncher::new(url).launch(window.as_ref(), gio::Cancellable::NONE, move |r| {
+        if let (Err(e), Some(p)) = (r, weak.upgrade()) {
+            say(&p, &format!("Couldn't open the browser: {e}"));
         }
     });
 }
