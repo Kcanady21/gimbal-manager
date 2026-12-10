@@ -467,20 +467,171 @@ pub fn parse_addresses(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Sunshine's stored password: SHA-256 of the password and the salt,
-/// written as upper-case hex with the digest's bytes in reverse order (its
-/// `util::hex`; found against `sunshine --creds` in the build VM).
-/// `sha256_hex` is the ordinary lower-case digest.
-pub fn sunshine_hash(sha256_hex: &str) -> String {
-    let bytes: Vec<&str> = (0..sha256_hex.len() / 2)
-        .map(|i| &sha256_hex[2 * i..2 * i + 2])
-        .collect();
-    bytes.iter().rev().map(|b| b.to_ascii_uppercase()).collect()
-}
-
 /// A curl config line's value, quoted ("…" with \ and \" escaped).
 pub fn curl_quote(v: &str) -> String {
     format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// What went wrong talking to Sunshine with the remote desktop sign-in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SunError {
+    /// Sunshine didn't take the sign-in (401, or "Invalid Current
+    /// Credentials").
+    Wrong,
+    /// Sunshine has no sign-in yet (its pages redirect to its welcome).
+    NoSignIn,
+    Other(String),
+}
+
+impl SunError {
+    pub fn words(&self) -> String {
+        match self {
+            SunError::Wrong => WRONG_PASSWORD.into(),
+            SunError::NoSignIn => NO_SIGN_IN.into(),
+            SunError::Other(e) => e.clone(),
+        }
+    }
+}
+
+pub const WRONG_PASSWORD: &str = "That isn't the remote desktop password.";
+pub const NO_SIGN_IN: &str = "Remote desktop has no sign-in yet. Create one first.";
+pub const NOT_ANSWERING: &str =
+    "Sunshine isn't answering. It may still be starting; try again in a moment.";
+
+/// The user name in Sunshine's state file (`sunshine_state.json`), when it
+/// has a sign-in.
+pub fn state_user(text: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let u = v.get("username")?.as_str()?.trim();
+    (!u.is_empty()).then(|| u.to_string())
+}
+
+/// The state file's text without its sign-in (`username`, `salt`,
+/// `password`), everything else (paired devices, …) kept. Sunshine then
+/// asks for a new sign-in. `None` when the text isn't Sunshine's JSON.
+pub fn state_without_sign_in(text: &str) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let o = v.as_object_mut()?;
+    for k in ["username", "salt", "password"] {
+        o.remove(k);
+    }
+    Some(serde_json::to_string_pretty(&v).unwrap_or_default() + "\n")
+}
+
+/// curl's output with `write-out = "\n%{http_code}"`: the status and the
+/// body.
+pub fn split_http(out: &str) -> (u16, String) {
+    match out.rsplit_once('\n') {
+        Some((body, code)) => (code.trim().parse().unwrap_or(0), body.to_string()),
+        None => (out.trim().parse().unwrap_or(0), String::new()),
+    }
+}
+
+/// Sunshine's answer, read: the body, or what went wrong.
+pub fn sun_answer(code: u16, body: &str) -> Result<String, SunError> {
+    let error = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+        .unwrap_or_default();
+    match code {
+        200 => Ok(body.to_string()),
+        301..=308 => Err(SunError::NoSignIn),
+        401 => Err(SunError::Wrong),
+        400 if error == "Invalid Current Credentials" => Err(SunError::Wrong),
+        0 => Err(SunError::Other(NOT_ANSWERING.into())),
+        _ if !error.is_empty() => Err(SunError::Other(format!("Sunshine said no: {error}."))),
+        _ => Err(SunError::Other(format!("Sunshine said no ({code})."))),
+    }
+}
+
+/// Checks a new remote desktop sign-in: a user name (no `:`, which ends a
+/// user name in a sign-in), and a password typed twice that
+/// `users::strength` calls good enough.
+pub fn check_sign_in(user: &str, password: &str, again: &str) -> Result<(), String> {
+    let u = user.trim();
+    if u.is_empty() {
+        return Err("Type a remote desktop user name.".into());
+    }
+    if u.contains(':') || u.chars().any(char::is_control) {
+        return Err("The remote desktop user name can't have a colon (:).".into());
+    }
+    if u.chars().count() > 64 {
+        return Err("The remote desktop user name can have at most 64 characters.".into());
+    }
+    if password.is_empty() {
+        return Err("Type a remote desktop password.".into());
+    }
+    if password.chars().any(char::is_control) || password.chars().count() > 128 {
+        return Err(
+            "The remote desktop password can't have line breaks or be over 128 characters.".into(),
+        );
+    }
+    if password != again {
+        return Err("The two remote desktop passwords aren't the same.".into());
+    }
+    let (ok, words) = crate::users::strength(password, u);
+    if !ok {
+        return Err(format!("{words}."));
+    }
+    Ok(())
+}
+
+/// The body that creates Sunshine's first sign-in (its welcome page's form).
+pub fn new_sign_in_body(user: &str, password: &str) -> String {
+    serde_json::json!({
+        "newUsername": user.trim(),
+        "newPassword": password,
+        "confirmNewPassword": password,
+    })
+    .to_string()
+}
+
+/// The body that changes Sunshine's sign-in (its Password page's form).
+pub fn change_sign_in_body(
+    current_user: &str,
+    current_password: &str,
+    user: &str,
+    password: &str,
+) -> String {
+    serde_json::json!({
+        "currentUsername": current_user,
+        "currentPassword": current_password,
+        "newUsername": user.trim(),
+        "newPassword": password,
+        "confirmNewPassword": password,
+    })
+    .to_string()
+}
+
+/// The remote desktop sign-in dialog's words (M34 SI1): it says plainly
+/// that this is a new sign-in, not the computer's login.
+pub const SIGN_IN_TITLE: &str = "Create a remote desktop sign-in";
+pub const SIGN_IN_NOT_LOGIN: &str = "This is a new user name and password only for remote desktop. It is not the password you use to log in to this computer.";
+pub const SIGN_IN_WARNING: &str = "Anyone with this sign-in, or with a device you pair, can see and control this computer from somewhere else. Use a password you don't use anywhere else.";
+pub const CHANGE_TITLE: &str = "Change the remote desktop sign-in";
+pub const ASK_TITLE: &str = "Remote desktop password";
+pub const USER_LABEL: &str = "Remote desktop user name";
+pub const PASSWORD_LABEL: &str = "Remote desktop password";
+pub const AGAIN_LABEL: &str = "Type the remote desktop password again";
+pub const CURRENT_LABEL: &str = "Current remote desktop password";
+pub const REMEMBER_LABEL: &str = "Remember in my keyring";
+pub const KEYRING_REFUSED: &str = "The keyring didn't keep it; you'll be asked next time.";
+pub const MADE_FOR_YOU: &str = "Gimbal Manager chose this sign-in for you";
+pub const MADE_FOR_YOU_NOTE: &str = "Choose your own remote desktop user name and password.";
+
+/// "Type the remote desktop password for kyle. …" (the ask, SI5).
+pub fn ask_words(user: &str) -> String {
+    format!(
+        "Type the remote desktop password for {user}. It's the one you chose for remote desktop, not your login password."
+    )
+}
+
+/// The sign-in row's subtitle.
+pub fn sign_in_words(user: Option<&str>) -> String {
+    match user {
+        Some(u) => u.to_string(),
+        None => "Not created yet".into(),
+    }
 }
 
 /// How to reach this computer: "kyle-framework.local".
@@ -680,7 +831,104 @@ mod tests {
         assert_eq!(parse_addresses(ip), vec!["192.168.1.3", "100.64.0.5"]);
         assert!(parse_addresses("").is_empty());
         assert_eq!(curl_quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
-        assert_eq!(sunshine_hash("ab12cd"), "CD12AB");
+    }
+
+    #[test]
+    fn sign_in_from_step0() {
+        // Answers seen from Sunshine 2026.914 in M34's Step 0.
+        assert_eq!(
+            split_http("{\"status\":true}\n200"),
+            (200, "{\"status\":true}".to_string())
+        );
+        assert_eq!(split_http("\n307"), (307, String::new()));
+        assert_eq!(split_http(""), (0, String::new()));
+        assert!(sun_answer(200, "{\"status\":true}").is_ok());
+        assert_eq!(sun_answer(307, ""), Err(SunError::NoSignIn));
+        assert_eq!(
+            sun_answer(
+                401,
+                "{\"error\":\"Unauthorized\",\"status\":false,\"status_code\":401}"
+            ),
+            Err(SunError::Wrong)
+        );
+        assert_eq!(
+            sun_answer(
+                400,
+                "{\"error\":\"Invalid Current Credentials\",\"status\":false,\"status_code\":400}"
+            ),
+            Err(SunError::Wrong)
+        );
+        assert_eq!(
+            sun_answer(
+                400,
+                "{\"error\":\"Password Mismatch\",\"status\":false,\"status_code\":400}"
+            ),
+            Err(SunError::Other(
+                "Sunshine said no: Password Mismatch.".into()
+            ))
+        );
+        assert_eq!(sun_answer(0, "").unwrap_err().words(), NOT_ANSWERING);
+        assert_eq!(
+            SunError::Wrong.words(),
+            "That isn't the remote desktop password."
+        );
+
+        let state = "{\n    \"username\": \"bob\",\n    \"salt\": \"mgtwerVo0wf(0R15\",\n    \"password\": \"BEDC\",\n    \"root\": {\"named_devices\": [1]}\n}";
+        assert_eq!(state_user(state).as_deref(), Some("bob"));
+        assert_eq!(state_user("{}"), None);
+        assert_eq!(state_user("{\"username\":\"\"}"), None);
+        assert_eq!(state_user("not json"), None);
+        let cleared = state_without_sign_in(state).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&cleared).unwrap();
+        assert!(
+            v.get("username").is_none() && v.get("salt").is_none() && v.get("password").is_none()
+        );
+        assert_eq!(v["root"]["named_devices"][0], 1, "paired devices kept");
+        assert!(state_without_sign_in("nope").is_none());
+
+        let b: serde_json::Value =
+            serde_json::from_str(&new_sign_in_body(" alice ", "p\"w")).unwrap();
+        assert_eq!(b["newUsername"], "alice");
+        assert_eq!(b["newPassword"], "p\"w");
+        assert_eq!(b["confirmNewPassword"], "p\"w");
+        let b: serde_json::Value =
+            serde_json::from_str(&change_sign_in_body("alice", "old", "bob", "new")).unwrap();
+        assert_eq!(b["currentUsername"], "alice");
+        assert_eq!(b["currentPassword"], "old");
+        assert_eq!(b["newUsername"], "bob");
+    }
+
+    #[test]
+    fn sign_in_checks() {
+        let ok = "Horse-Staple-91";
+        assert_eq!(
+            check_sign_in(" ", ok, ok).unwrap_err(),
+            "Type a remote desktop user name."
+        );
+        assert!(check_sign_in("a:b", ok, ok).unwrap_err().contains("colon"));
+        assert_eq!(
+            check_sign_in("alice", "", "").unwrap_err(),
+            "Type a remote desktop password."
+        );
+        assert_eq!(
+            check_sign_in("alice", ok, "Horse-Staple-92").unwrap_err(),
+            "The two remote desktop passwords aren't the same."
+        );
+        assert_eq!(
+            check_sign_in("alice", "short", "short").unwrap_err(),
+            "Too short: use at least 8 characters."
+        );
+        assert_eq!(
+            check_sign_in("alice", "alice12345", "alice12345").unwrap_err(),
+            "Too easy to guess."
+        );
+        assert!(check_sign_in("alice", ok, ok).is_ok());
+        assert!(SIGN_IN_NOT_LOGIN.contains("not the password you use to log in"));
+        for l in [USER_LABEL, PASSWORD_LABEL, AGAIN_LABEL, CURRENT_LABEL] {
+            assert!(l.to_lowercase().contains("remote desktop"), "{l}");
+        }
+        assert_eq!(sign_in_words(None), "Not created yet");
+        assert!(ask_words("kyle").contains("not your login password"));
     }
 
     #[test]

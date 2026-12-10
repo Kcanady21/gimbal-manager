@@ -16,6 +16,7 @@ use gm_core::starter_apps::{self as sa, Source as From, StarterApp};
 use gm_core::welcome::{self as wc, WelcomeFile};
 
 use crate::apps_page::{self, Job, Source};
+use crate::remote_signin::{self as rs, Choice, Kind, SignInDialog, Sun};
 use crate::window::{self, Ui};
 
 /// Where an app is in the welcome's install.
@@ -85,6 +86,11 @@ pub struct Welcome {
     pub whats_new_badge: gtk::Label,
     /// What the fake source recorded (tests): calls the welcome made.
     fake: Option<PathBuf>,
+    /// Remote desktop's own sign-in (M34 SI2): asked before the installs,
+    /// made once Sunshine runs.
+    pub sign_in_dialog: RefCell<Option<Rc<SignInDialog>>>,
+    pending_sign_in: RefCell<Option<Choice>>,
+    sun: Sun,
 }
 
 fn fake_dir(ui: &Ui) -> Option<PathBuf> {
@@ -463,7 +469,13 @@ pub fn build(app: &adw::Application, ui: &Rc<Ui>) -> Rc<Welcome> {
         installing: Cell::new(false),
         open_library,
         whats_new_badge,
+        sun: Sun {
+            fake: fake.clone(),
+            calls: "welcome-calls",
+        },
         fake,
+        sign_in_dialog: RefCell::default(),
+        pending_sign_in: RefCell::default(),
     });
 
     // The switch is saved at once (WL1).
@@ -1282,6 +1294,45 @@ fn set_state(w: &Rc<Welcome>, id: &str, state: AppState) {
 
 /// Starts the ticked apps' installs (WL5) and fills the Done page.
 pub fn start_installs(w: &Rc<Welcome>, ids: &[&'static str]) {
+    // SI2: remote desktop asks for its own sign-in first, so the installs
+    // never run into it. Cancel leaves Sunshine out.
+    if ids.contains(&"sunshine") && w.sun.user().is_none() && w.pending_sign_in.borrow().is_none() {
+        let d = rs::new_dialog(Kind::Create { replace: false });
+        w.sign_in_dialog.replace(Some(d.clone()));
+        let ids: Vec<&'static str> = ids.to_vec();
+        let (p, dd, all) = (w.clone(), d.clone(), ids.clone());
+        d.ok.connect_clicked(move |_| match rs::choice(&dd) {
+            Ok(c) => {
+                p.pending_sign_in.replace(Some(c));
+                rs::clear_fields(&dd);
+                dd.done.set(true);
+                dd.dialog.close();
+                start_installs_now(&p, &all);
+            }
+            Err(e) => rs::show_error(&dd, &e),
+        });
+        let (p, dd) = (w.clone(), d.clone());
+        d.dialog.connect_closed(move |_| {
+            p.sign_in_dialog.replace(None);
+            if dd.done.get() {
+                return;
+            }
+            if let Some(r) = p.rows.borrow().iter().find(|r| r.app.id == "sunshine") {
+                r.check.set_active(false);
+            }
+            let rest: Vec<&'static str> =
+                ids.iter().copied().filter(|i| *i != "sunshine").collect();
+            if !rest.is_empty() {
+                start_installs_now(&p, &rest);
+            }
+        });
+        d.dialog.present(Some(&w.window));
+        return;
+    }
+    start_installs_now(w, ids);
+}
+
+fn start_installs_now(w: &Rc<Welcome>, ids: &[&'static str]) {
     let plan = sa::plan(ids);
     if plan.is_empty() {
         return;
@@ -1405,25 +1456,23 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
         let outcome = apps_page::run_quiet(&w.ui.apps, &Job::SetSharing(file), |_| {}).await;
         // As Settings → Sharing does after its switch: the switch installs
         // Sunshine's user service but doesn't start it (M21).
+        let mut failed = (!outcome.ok).then(|| first_sentence(&outcome.message));
         if outcome.ok {
-            match &w.fake {
-                Some(_) => record(w, "sunshine start"),
-                None => {
-                    let _ = gio::spawn_blocking(|| {
-                        gm_system::sharing::run_sunshine(true);
-                        gm_system::sharing::sunshine_password().map(|_| ())
-                    })
-                    .await;
-                }
+            w.sun.run(true).await;
+            // The sign-in the person chose before the installs (SI2).
+            let pending = w.pending_sign_in.take();
+            if let Some(c) = pending
+                && let Err(e) = w.sun.create_and_remember(&c, false).await
+            {
+                failed = Some(first_sentence(&e.words()));
             }
         }
         set_state(
             w,
             id,
-            if outcome.ok {
-                AppState::Done
-            } else {
-                AppState::Failed(first_sentence(&outcome.message))
+            match failed {
+                None => AppState::Done,
+                Some(e) => AppState::Failed(e),
             },
         );
     }

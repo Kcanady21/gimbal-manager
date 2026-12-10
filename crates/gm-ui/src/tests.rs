@@ -10197,6 +10197,62 @@ fn sh_dialog(ui: &Ui) -> Rc<crate::sharing_page::Dialog> {
     ui.sharing.dialog.borrow().clone().expect("a dialog")
 }
 
+/// The open remote desktop sign-in dialog (M34).
+fn rd_dialog(ui: &Ui) -> Rc<crate::remote_signin::SignInDialog> {
+    ui.sharing
+        .sign_in_dialog
+        .borrow()
+        .clone()
+        .expect("a sign-in dialog")
+}
+
+/// Types a new sign-in into the dialog and presses its button.
+fn rd_type(d: &crate::remote_signin::SignInDialog, user: &str, password: &str, again: &str) {
+    d.user.set_text(user);
+    d.password.set_text(password);
+    d.again.set_text(again);
+    d.ok.emit_clicked();
+    spin();
+}
+
+/// The stand-in Sunshine with a sign-in (the password's SHA-256, as
+/// `remote_signin` keeps it).
+fn rd_state(dir: &std::path::Path, user: &str, password: &str) {
+    let check = glib::compute_checksum_for_string(glib::ChecksumType::Sha256, password).unwrap();
+    std::fs::write(
+        dir.join("sunshine_state.json"),
+        serde_json::json!({"username": user, "check": check.as_str()}).to_string(),
+    )
+    .unwrap();
+}
+
+/// Sharing with remote desktop on and Sunshine signed in as alice.
+fn rd_window(name: &str) -> (Rc<Ui>, PathBuf) {
+    let (ui, dir) = sh_window(name);
+    std::fs::write(
+        dir.join("sharing-state.json"),
+        "{\"ssh\":true,\"folders\":false,\"remote-desktop\":true}",
+    )
+    .unwrap();
+    rd_state(&dir, "alice", "Horse-Staple-91");
+    std::fs::write(
+        dir.join("sunshine-paired.json"),
+        "{\"named_certs\":[{\"name\":\"Desktop\",\"uuid\":\"A1\"}],\"status\":true}",
+    )
+    .unwrap();
+    crate::sharing_page::refresh(&ui.sharing);
+    spin();
+    (ui, dir)
+}
+
+fn paired_titles(p: &crate::sharing_page::SharingPage) -> Vec<String> {
+    p.paired
+        .borrow()
+        .iter()
+        .map(|(_, r, _)| r.title().to_string())
+        .collect()
+}
+
 #[gtk::test]
 fn sharing_ssh_keys_folders_and_remote_desktop() {
     use std::os::unix::fs::PermissionsExt;
@@ -10347,12 +10403,25 @@ fn sharing_ssh_keys_folders_and_remote_desktop() {
     assert!(shares(&dir).is_empty());
     assert!(p.shares.borrow().is_empty());
 
-    // Remote desktop on: its credentials are made; a waiting device paired
-    // with its PIN (a short one and a wrong one refused); then forgotten.
+    // Remote desktop on: it asks for its own sign-in first (M34 SI1), made
+    // once Sunshine runs; a waiting device paired with its PIN (a short one
+    // and a wrong one refused) without asking again; then forgotten.
     ui.apps.last_outcome.replace(None);
     p.desktop.set_active(true);
+    spin();
+    let d = rd_dialog(&ui);
+    rd_type(&d, "alice", "Horse-Staple-91", "Horse-Staple-91");
     assert!(finish(&ui).ok);
-    assert!(sh_calls(&dir).contains("sunshine start\nsunshine credentials"));
+    spin();
+    assert!(
+        sh_calls(&dir).contains("sunshine start\nsunshine sign-in alice"),
+        "{}",
+        sh_calls(&dir)
+    );
+    assert!(!sh_calls(&dir).contains("Horse-Staple-91"));
+    assert!(!sh_calls(&dir).contains("keyring store"), "not ticked");
+    assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "alice");
+    assert_eq!(p.sign_in_button.label().unwrap_or_default(), "Change…");
     assert!(p.desktop_group.is_visible());
     assert!(p.paired.borrow().is_empty());
     std::fs::write(
@@ -10361,8 +10430,12 @@ fn sharing_ssh_keys_folders_and_remote_desktop() {
     )
     .unwrap();
     std::fs::write(dir.join("sunshine-pin"), "4321").unwrap();
-    crate::sharing_page::open_pair_dialog(&p);
+    p.pair.emit_by_name::<()>("activated", &[]);
     spin();
+    assert!(
+        ui.sharing.sign_in_dialog.borrow().is_none(),
+        "known: not asked"
+    );
     let d = sh_dialog(&ui);
     assert_eq!(d.waiting_label.label(), "Pixel is asking to pair.");
     assert!(d.ok.is_sensitive());
@@ -10373,6 +10446,7 @@ fn sharing_ssh_keys_folders_and_remote_desktop() {
         "The PIN is the four numbers Moonlight shows."
     );
     crate::sharing_page::pair_device(&p, "1111", "Pixel");
+    spin();
     assert_eq!(
         d.error.label(),
         "Sunshine said no. Check the PIN and try again."
@@ -10389,6 +10463,7 @@ fn sharing_ssh_keys_folders_and_remote_desktop() {
     assert_eq!(paired, vec!["Kyle's phone"]);
     let forget = p.paired.borrow()[0].2.clone();
     forget.emit_clicked();
+    spin();
     assert!(p.paired.borrow().is_empty());
     assert!(sh_calls(&dir).contains("forget uuid-0123456789abcdef0123456789abcdef"));
     p.web.emit_clicked();
@@ -11141,9 +11216,19 @@ fn sunshine_is_turned_on_in_sharing_and_started() {
     crate::welcome::open_part(&w, "apps");
     wl_check(&w, "sunshine").set_active(true);
     crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    spin();
+    // M34 SI2: the sign-in is asked for before anything installs.
+    let d = w.sign_in_dialog.borrow().clone().expect("asked first");
+    assert!(!w.installing.get());
+    assert_eq!(d.dialog.title(), "Create a remote desktop sign-in");
+    rd_type(&d, "kyle-remote", "Horse-Staple-91", "Horse-Staple-91");
     settle("the setting", || !w.installing.get());
     let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
-    assert!(calls.contains("sunshine start"), "{calls}");
+    assert!(
+        calls.contains("sunshine start\nsunshine sign-in kyle-remote"),
+        "{calls}"
+    );
+    assert!(!calls.contains("Horse-Staple-91"));
     assert!(
         !calls.contains("install-many"),
         "no rebuild for a setting alone"
@@ -11151,6 +11236,277 @@ fn sunshine_is_turned_on_in_sharing_and_started() {
     assert_eq!(w.done_line.label(), "1 app installed.");
     crate::welcome::refresh_apps(&w);
     assert!(!wl_check(&w, "sunshine").is_sensitive(), "on now");
+}
+
+/// M34 SI1/SI7: the sign-in dialog's words, its checks, and Cancel leaving
+/// remote desktop off.
+#[gtk::test]
+fn remote_desktop_asks_for_its_own_sign_in() {
+    let (ui, dir) = sh_window("rd-ask");
+    let p = ui.sharing.clone();
+    p.desktop.set_active(true);
+    spin();
+    let d = rd_dialog(&ui);
+    assert_eq!(d.dialog.title(), "Create a remote desktop sign-in");
+    assert_eq!(
+        d.intro.label(),
+        "This is a new user name and password only for remote desktop. It is not the password you use to log in to this computer."
+    );
+    assert!(
+        d.warning
+            .label()
+            .contains("can see and control this computer")
+    );
+    assert_eq!(d.user.title(), "Remote desktop user name");
+    assert_eq!(d.password.title(), "Remote desktop password");
+    assert_eq!(d.again.title(), "Type the remote desktop password again");
+    assert_eq!(d.user.text(), "", "never the login name");
+    assert!(!d.current.is_visible() && !d.forgot.is_visible());
+    assert!(!d.remember.is_active(), "off by default");
+    assert_eq!(d.ok.label().unwrap_or_default(), "Create sign-in");
+    for (u, pw, again, words) in [
+        (
+            "",
+            "Horse-Staple-91",
+            "Horse-Staple-91",
+            "Type a remote desktop user name.",
+        ),
+        (
+            "a:b",
+            "Horse-Staple-91",
+            "Horse-Staple-91",
+            "The remote desktop user name can't have a colon (:).",
+        ),
+        (
+            "alice",
+            "Horse-Staple-91",
+            "Horse-Staple-92",
+            "The two remote desktop passwords aren't the same.",
+        ),
+        (
+            "alice",
+            "short",
+            "short",
+            "Too short: use at least 8 characters.",
+        ),
+    ] {
+        rd_type(&d, u, pw, again);
+        assert_eq!(d.error.label(), words);
+        assert!(ui.sharing.sign_in_dialog.borrow().is_some(), "still open");
+    }
+    assert!(!sh_calls(&dir).contains("sunshine"), "nothing done");
+    // Cancel: remote desktop stays off, nothing started or changed.
+    d.dialog.close();
+    spin();
+    assert!(!p.desktop.is_active());
+    assert!(
+        !dir.join("sharing.json").exists()
+            || !std::fs::read_to_string(dir.join("sharing.json"))
+                .unwrap()
+                .contains("remote-desktop")
+    );
+    assert!(!sh_calls(&dir).contains("sunshine start"));
+    // Again, ticking Remember: the keyring keeps it (never in the calls).
+    p.desktop.set_active(true);
+    spin();
+    let d = rd_dialog(&ui);
+    d.remember.set_active(true);
+    rd_type(&d, "kyle-remote", "Horse-Staple-91", "Horse-Staple-91");
+    assert!(finish(&ui).ok);
+    settle("the sign-in", || sh_calls(&dir).contains("keyring store"));
+    let calls = sh_calls(&dir);
+    assert!(
+        calls.contains("sunshine start\nsunshine sign-in kyle-remote\nkeyring store kyle-remote"),
+        "{calls}"
+    );
+    assert!(!calls.contains("Horse-Staple-91"));
+    assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "kyle-remote");
+}
+
+/// M34 SI5: paired devices wait for the password; a wrong one is said, a
+/// right one remembered when asked; a remembered one is used without
+/// asking and forgotten when it's wrong; a refusing keyring keeps nothing.
+#[gtk::test]
+fn remote_desktop_password_is_asked_for_and_can_be_remembered() {
+    let (ui, dir) = rd_window("rd-pair");
+    let p = ui.sharing.clone();
+    assert!(p.unlock_row.is_visible());
+    assert!(p.paired.borrow().is_empty(), "not without the password");
+    assert!(
+        ui.sharing.sign_in_dialog.borrow().is_none(),
+        "never asked on its own"
+    );
+    p.unlock.emit_clicked();
+    spin();
+    let d = rd_dialog(&ui);
+    assert_eq!(d.dialog.title(), "Remote desktop password");
+    assert!(d.intro.label().contains("not your login password"));
+    assert!(!d.user.is_visible() && !d.again.is_visible());
+    d.password.set_text("nope-nope-nope");
+    d.ok.emit_clicked();
+    spin();
+    assert_eq!(d.error.label(), "That isn't the remote desktop password.");
+    d.password.set_text("Horse-Staple-91");
+    d.remember.set_active(true);
+    d.ok.emit_clicked();
+    spin();
+    assert!(ui.sharing.sign_in_dialog.borrow().is_none());
+    assert_eq!(paired_titles(&p), vec!["Desktop"]);
+    assert!(!p.unlock_row.is_visible());
+    assert!(sh_calls(&dir).contains("keyring store alice"));
+    // The window closes: memory goes; the keyring's copy is used.
+    crate::sharing_page::forget_sign_in(&p);
+    crate::sharing_page::refresh(&p);
+    spin();
+    assert_eq!(paired_titles(&p), vec!["Desktop"]);
+    assert!(ui.sharing.sign_in_dialog.borrow().is_none(), "not asked");
+    // Sunshine's password changed elsewhere: the remembered one is
+    // forgotten, Sunshine isn't touched.
+    rd_state(&dir, "alice", "Changed-Elsewhere-5");
+    crate::sharing_page::forget_sign_in(&p);
+    crate::sharing_page::refresh(&p);
+    spin();
+    assert_eq!(p.status.label(), "That isn't the remote desktop password.");
+    assert!(sh_calls(&dir).contains("keyring clear alice"));
+    assert!(p.unlock_row.is_visible());
+    assert!(
+        !sh_calls(&dir).contains("sunshine sign-in"),
+        "never rewritten"
+    );
+    // A keyring that refuses keeps nothing and says so.
+    std::fs::write(dir.join("keyring-refuses"), "").unwrap();
+    p.pair.emit_by_name::<()>("activated", &[]);
+    spin();
+    let d = rd_dialog(&ui);
+    d.password.set_text("Changed-Elsewhere-5");
+    d.remember.set_active(true);
+    d.ok.emit_clicked();
+    spin();
+    assert_eq!(
+        p.status.label(),
+        "The keyring didn't keep it; you'll be asked next time."
+    );
+    assert!(
+        !std::fs::read_to_string(dir.join("keyring.json"))
+            .unwrap()
+            .contains("Changed-Elsewhere-5")
+    );
+    assert!(p.dialog.borrow().is_some(), "the pair dialog opens");
+    assert!(!p.unlock_row.is_visible(), "known now");
+    // Its 2-second poll stops with it.
+    let open = p.dialog.borrow().clone().unwrap();
+    open.dialog.close();
+    spin();
+    assert!(p.dialog.borrow().is_none());
+}
+
+/// M34 SI4: Change… needs the current password; "Forgot it?" makes a new
+/// one in place of the old.
+#[gtk::test]
+fn remote_desktop_sign_in_is_changed_or_replaced() {
+    let (ui, dir) = rd_window("rd-change");
+    let p = ui.sharing.clone();
+    assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "alice");
+    p.sign_in_button.emit_clicked();
+    spin();
+    let d = rd_dialog(&ui);
+    assert_eq!(d.dialog.title(), "Change the remote desktop sign-in");
+    assert!(d.current.is_visible() && d.forgot.is_visible());
+    assert_eq!(d.current.title(), "Current remote desktop password");
+    d.current.set_text("wrong-wrong-1");
+    rd_type(&d, "bob", "Stone-River-88", "Stone-River-88");
+    assert_eq!(d.error.label(), "That isn't the remote desktop password.");
+    // Only the current password is emptied; the new one stays typed.
+    assert_eq!(d.current.text(), "");
+    assert_eq!(d.password.text(), "Stone-River-88");
+    assert!(!sh_calls(&dir).contains("sunshine sign-in"));
+    d.current.set_text("Horse-Staple-91");
+    rd_type(&d, "bob", "Stone-River-88", "Stone-River-88");
+    assert!(ui.sharing.sign_in_dialog.borrow().is_none());
+    assert!(sh_calls(&dir).contains("sunshine sign-in bob"));
+    assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "bob");
+    // Forgot it?: the old one goes, the new one is made.
+    p.sign_in_button.emit_clicked();
+    spin();
+    let d = rd_dialog(&ui);
+    d.forgot.emit_clicked();
+    assert_eq!(d.dialog.title(), "Create a remote desktop sign-in");
+    assert!(!d.current.is_visible());
+    assert!(d.intro.label().contains("paired devices stay paired"));
+    rd_type(&d, "carol", "Maple-Cloud-47", "Maple-Cloud-47");
+    let calls = sh_calls(&dir);
+    assert!(
+        calls.contains("sunshine sign-in cleared\nsunshine sign-in carol"),
+        "{calls}"
+    );
+    assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "carol");
+    assert_eq!(paired_titles(&p), vec!["Desktop"], "still paired");
+    assert!(!calls.contains("Maple-Cloud-47") && !calls.contains("Stone-River-88"));
+}
+
+/// M34 SI3/SI6: the old plain-text file is gone at start; a sign-in Gimbal
+/// Manager made is flagged, and Choose… replaces it with the person's own.
+#[gtk::test]
+fn a_sign_in_gimbal_manager_made_is_flagged_and_replaced() {
+    let (ui, _, dir) = window_with_apps_then("rd-made", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("sharing-state.json"),
+            "{\"ssh\":false,\"folders\":false,\"remote-desktop\":true}",
+        )
+        .unwrap();
+        rd_state(dir, "gimbal", "Made-By-Manager-0123456789");
+        std::fs::write(
+            dir.join("sunshine-password"),
+            "Made-By-Manager-0123456789\n",
+        )
+        .unwrap();
+    });
+    assert!(!dir.join("sunshine-password").exists(), "deleted at start");
+    window::show_sharing(&ui);
+    let p = ui.sharing.clone();
+    crate::sharing_page::refresh(&p);
+    spin();
+    assert!(p.made_row.is_visible());
+    assert_eq!(
+        p.made_row.title(),
+        "Gimbal Manager chose this sign-in for you"
+    );
+    p.choose.emit_clicked();
+    spin();
+    let d = rd_dialog(&ui);
+    assert!(
+        !d.current.is_visible(),
+        "not asked for a password nobody chose"
+    );
+    rd_type(&d, "kyle-remote", "Horse-Staple-91", "Horse-Staple-91");
+    let calls = sh_calls(&dir);
+    assert!(
+        calls.contains(
+            "sunshine sign-in cleared\nsunshine sign-in kyle-remote\nold sign-in removed"
+        ),
+        "{calls}"
+    );
+    assert!(!p.made_row.is_visible());
+    assert_eq!(p.sign_in_row.subtitle().unwrap_or_default(), "kyle-remote");
+}
+
+/// M34 SI2: Cancel in the welcome leaves Sunshine out and installs the
+/// rest.
+#[gtk::test]
+fn the_welcome_leaves_sunshine_out_when_its_sign_in_is_cancelled() {
+    let (ui, _, dir) = window_with_apps_then("welcome-sunshine-cancel", "no-device\n", |_| {});
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "sunshine").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    spin();
+    let d = w.sign_in_dialog.borrow().clone().expect("asked first");
+    d.dialog.close();
+    spin();
+    assert!(!wl_check(&w, "sunshine").is_active());
+    assert!(!w.installing.get());
+    let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap_or_default();
+    assert!(!calls.contains("sunshine"), "{calls}");
 }
 
 #[gtk::test]

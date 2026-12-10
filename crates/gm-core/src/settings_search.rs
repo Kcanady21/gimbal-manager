@@ -263,6 +263,12 @@ pub const SETTINGS: &[Setting] = &[
         "sunshine moonlight stream games",
     ),
     s(
+        "sharing",
+        "Remote desktop",
+        "Remote desktop sign-in",
+        "sunshine password user name change forgot",
+    ),
+    s(
         "firewall",
         "This network",
         "Treat as a home network",

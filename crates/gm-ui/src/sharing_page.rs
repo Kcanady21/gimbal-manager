@@ -6,14 +6,17 @@
 //! - The three switches and the sharing password are gimbald's
 //!   (`SetSharing`, `SetSharingPassword`): a password, then a rebuild.
 //! - SSH keys and shared folders are the person's own (no password).
-//! - Sunshine's credentials are generated once and kept in the keyring; the
-//!   page pairs and forgets devices through its API.
+//! - The remote desktop sign-in is the person's own (M34,
+//!   `remote_signin`): turning remote desktop on asks for one first; the
+//!   page pairs and forgets devices through Sunshine's API with it, asking
+//!   for the password when it isn't known.
 //!
 //! The stand-in (`apps_page::Source::Fake`) reads `sharing-state.json`,
 //! `hostname` and `sharing-addresses` in its folder, keeps keys in
 //! `ssh/authorized_keys`, shares in `usershares` (`net usershare info`'s
 //! form), Sunshine's devices in `sunshine-waiting.json` and
-//! `sunshine-paired.json` (the PIN it takes in `sunshine-pin`), and records
+//! `sunshine-paired.json` (the PIN it takes in `sunshine-pin`), its sign-in
+//! as `remote_signin` describes, and records
 //! calls in `sharing-calls`. `sharing-fails` makes the next change fail with
 //! its text.
 
@@ -22,11 +25,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gm_core::sharing::{self as sh, Paired, Share, SharingFile, State, Waiting};
+use gm_core::sharing::{self as sh, Paired, Share, SharingFile, State, SunError, Waiting};
 use gm_core::users::Secret;
-use gm_system::sharing as ss;
+use gm_system::sharing::{self as ss, SignIn};
 
 use crate::apps_page::{self, AppsPage, Job, Source};
+use crate::remote_signin::{self as rs, Choice, Kind, SignInDialog, Sun};
 
 pub struct SharingPage {
     pub root: gtk::Widget,
@@ -47,14 +51,31 @@ pub struct SharingPage {
     pub shares: RefCell<Vec<(Share, adw::ActionRow, gtk::DropDown, gtk::Button)>>,
     pub add_folder: adw::ButtonRow,
     pub desktop: adw::SwitchRow,
+    /// "Remote desktop sign-in: <name>", with Create… or Change….
+    pub sign_in_row: adw::ActionRow,
+    pub sign_in_button: gtk::Button,
+    /// SI6: the sign-in Gimbal Manager made before 0.42.0.
+    pub made_row: adw::ActionRow,
+    pub choose: gtk::Button,
     pub desktop_group: adw::PreferencesGroup,
+    /// Paired devices need the remote desktop password.
+    pub unlock_row: adw::ActionRow,
+    pub unlock: gtk::Button,
     pub pair: adw::ButtonRow,
     pub paired: RefCell<Vec<(Paired, adw::ActionRow, gtk::Button)>>,
     pub web: gtk::Button,
     pub status: gtk::Label,
     pub dialog: RefCell<Option<Rc<Dialog>>>,
+    pub sign_in_dialog: RefCell<Option<Rc<SignInDialog>>>,
     pub state: Cell<State>,
     filling: Cell<bool>,
+    pub sun: Sun,
+    /// The remote desktop sign-in while the window is open, and whether it
+    /// came from the keyring. Forgotten when the window closes.
+    pub sign_in: RefCell<Option<(SignIn, bool)>>,
+    /// The sign-in chosen before remote desktop was turned on.
+    pending: RefCell<Option<Choice>>,
+    hooked: Cell<bool>,
 }
 
 /// The page's one open dialog: Add a key, Set sharing password or Pair a
@@ -164,7 +185,33 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<SharingPage> {
         .build();
     desktop.set_widget_name("sh-desktop");
     desktop_top.add(&desktop);
+    let sign_in_button = button("Change…", "sh-sign-in");
+    let sign_in_row = adw::ActionRow::builder()
+        .title("Remote desktop sign-in")
+        .use_markup(false)
+        .build();
+    sign_in_row.add_suffix(&sign_in_button);
+    desktop_top.add(&sign_in_row);
+    let choose = button("Choose…", "sh-choose-sign-in");
+    choose.add_css_class("suggested-action");
+    let made_row = adw::ActionRow::builder()
+        .title(sh::MADE_FOR_YOU)
+        .subtitle(sh::MADE_FOR_YOU_NOTE)
+        .use_markup(false)
+        .visible(false)
+        .build();
+    made_row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+    made_row.add_suffix(&choose);
+    desktop_top.add(&made_row);
     let desktop_group = group("Paired devices", "Devices that may stream this screen.");
+    let unlock = button("Type…", "sh-unlock");
+    let unlock_row = adw::ActionRow::builder()
+        .title("Type the remote desktop password to see paired devices")
+        .use_markup(false)
+        .visible(false)
+        .build();
+    unlock_row.add_suffix(&unlock);
+    desktop_group.add(&unlock_row);
     let pair = adw::ButtonRow::builder()
         .title("Pair a device…")
         .start_icon_name("list-add-symbolic")
@@ -202,6 +249,11 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<SharingPage> {
     ] {
         page.add(g);
     }
+    let sun = Sun {
+        fake: fake.clone(),
+        calls: "sharing-calls",
+    };
+    sun.drop_old_password_file();
     let sp = Rc::new(SharingPage {
         root: page.upcast(),
         apps,
@@ -221,14 +273,25 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<SharingPage> {
         shares: RefCell::default(),
         add_folder,
         desktop,
+        sign_in_row,
+        sign_in_button,
+        made_row,
+        choose,
         desktop_group,
+        unlock_row,
+        unlock,
         pair,
         paired: RefCell::default(),
         web,
         status,
         dialog: RefCell::default(),
+        sign_in_dialog: RefCell::default(),
         state: Cell::new(State::default()),
         filling: Cell::new(false),
+        sun,
+        sign_in: RefCell::default(),
+        pending: RefCell::default(),
+        hooked: Cell::new(false),
     });
     sp.change_name.connect_clicked(|b| {
         let _ = b.activate_action("app.time", None);
@@ -250,12 +313,40 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<SharingPage> {
     let p = sp.clone();
     sp.add_folder.connect_activated(move |_| choose_folder(&p));
     let p = sp.clone();
-    sp.pair.connect_activated(move |_| open_pair_dialog(&p));
+    sp.pair.connect_activated(move |_| {
+        with_sign_in(&p, |p, _| open_pair_dialog(p));
+    });
+    let p = sp.clone();
+    sp.sign_in_button
+        .connect_clicked(move |_| open_sign_in_change(&p));
+    let p = sp.clone();
+    sp.choose.connect_clicked(move |_| {
+        open_sign_in_create(&p, true);
+    });
+    let p = sp.clone();
+    sp.unlock.connect_clicked(move |_| {
+        with_sign_in(&p, |p, _| refresh_paired(p));
+    });
     let p = sp.clone();
     sp.web.connect_clicked(move |_| open_web(&p));
     let p = sp.clone();
-    sp.root.connect_map(move |_| refresh(&p));
+    sp.root.connect_map(move |root| {
+        // The sign-in is held only while the window is open.
+        if !p.hooked.get()
+            && let Some(w) = root.root().and_then(|r| r.downcast::<gtk::Window>().ok())
+        {
+            p.hooked.set(true);
+            let pp = p.clone();
+            w.connect_hide(move |_| forget_sign_in(&pp));
+        }
+        refresh(&p);
+    });
     sp
+}
+
+/// Forgets the remote desktop password held in memory.
+pub fn forget_sign_in(page: &SharingPage) {
+    page.sign_in.replace(None);
 }
 
 fn say(page: &SharingPage, text: &str) {
@@ -357,7 +448,31 @@ pub fn refresh(page: &Rc<SharingPage>) {
     page.desktop_group.set_visible(st.remote_desktop);
     refresh_keys(page);
     refresh_shares(page);
+    refresh_sign_in(page);
     refresh_paired(page);
+}
+
+/// The sign-in row (its name, Create… or Change…) and SI6's warning.
+pub fn refresh_sign_in(page: &Rc<SharingPage>) {
+    let on = page.state.get().remote_desktop;
+    let user = page.sun.user();
+    page.sign_in_row.set_visible(on);
+    page.sign_in_row
+        .set_subtitle(&sh::sign_in_words(user.as_deref()));
+    page.sign_in_button.set_label(if user.is_some() {
+        "Change…"
+    } else {
+        "Create…"
+    });
+    if !on {
+        page.made_row.set_visible(false);
+        return;
+    }
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let made = p.sun.made_for_the_person().await;
+        p.made_row.set_visible(made && p.state.get().remote_desktop);
+    });
 }
 
 fn refresh_keys(page: &Rc<SharingPage>) {
@@ -454,13 +569,6 @@ fn refresh_shares(page: &Rc<SharingPage>) {
     page.shares.replace(rows);
 }
 
-fn fake_json(page: &SharingPage, file: &str) -> String {
-    page.fake
-        .as_ref()
-        .and_then(|d| std::fs::read_to_string(d.join(file)).ok())
-        .unwrap_or_default()
-}
-
 fn show_paired(page: &Rc<SharingPage>, list: Result<Vec<Paired>, String>) {
     for (_, r, _) in page.paired.borrow_mut().drain(..) {
         page.desktop_group.remove(&r);
@@ -493,21 +601,211 @@ fn show_paired(page: &Rc<SharingPage>, list: Result<Vec<Paired>, String>) {
     page.paired.replace(rows);
 }
 
-fn refresh_paired(page: &Rc<SharingPage>) {
+pub fn refresh_paired(page: &Rc<SharingPage>) {
     if !page.state.get().remote_desktop {
+        page.unlock_row.set_visible(false);
         show_paired(page, Ok(Vec::new()));
-        return;
-    }
-    if page.fake.is_some() {
-        let list = sh::parse_paired(&fake_json(page, "sunshine-paired.json"));
-        show_paired(page, Ok(list));
         return;
     }
     let p = page.clone();
     glib::spawn_future_local(async move {
-        if let Ok(r) = gio::spawn_blocking(ss::paired).await {
-            show_paired(&p, r);
+        let Some(s) = known_sign_in(&p).await else {
+            // Not known: the list waits for the password (never asked
+            // for just by opening the page).
+            p.unlock_row.set_visible(p.sun.user().is_some());
+            show_paired(&p, Ok(Vec::new()));
+            return;
+        };
+        p.unlock_row.set_visible(false);
+        match p.sun.paired(s).await {
+            Ok(l) => show_paired(&p, Ok(l)),
+            Err(e) => {
+                show_paired(&p, Ok(Vec::new()));
+                api_failed(&p, &e);
+            }
         }
+    });
+}
+
+/// The sign-in held in memory, or the one remembered in the keyring for
+/// Sunshine's user; never asks.
+pub async fn known_sign_in(page: &Rc<SharingPage>) -> Option<SignIn> {
+    if let Some((s, _)) = page.sign_in.borrow().clone() {
+        return Some(s);
+    }
+    let user = page.sun.user()?;
+    let password = page.sun.remembered(user.clone()).await?;
+    let s = SignIn { user, password };
+    page.sign_in.replace(Some((s.clone(), true)));
+    Some(s)
+}
+
+/// Runs `then` with the remote desktop sign-in: the known one, or the
+/// password asked for (SI5).
+pub fn with_sign_in(page: &Rc<SharingPage>, then: impl FnOnce(&Rc<SharingPage>, SignIn) + 'static) {
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        if let Some(s) = known_sign_in(&p).await {
+            then(&p, s);
+            return;
+        }
+        let Some(user) = p.sun.user() else {
+            say(&p, sh::NO_SIGN_IN);
+            return;
+        };
+        open_sign_in_ask(&p, user, Box::new(then));
+    });
+}
+
+/// Sunshine refused or failed: a wrong password is forgotten (and taken
+/// out of the keyring if it came from there), never "fixed" by changing
+/// Sunshine.
+pub fn api_failed(page: &Rc<SharingPage>, e: &SunError) {
+    if *e == SunError::Wrong {
+        let held = page.sign_in.replace(None);
+        if let Some((s, true)) = held {
+            page.sun.forget_remembered(&s.user);
+        }
+        page.unlock_row.set_visible(page.sun.user().is_some());
+    }
+    say(page, &e.words());
+}
+
+fn sign_in_dialog(page: &Rc<SharingPage>, kind: Kind) -> Rc<SignInDialog> {
+    let d = rs::new_dialog(kind);
+    let p = page.clone();
+    d.dialog.connect_closed(move |_| {
+        p.sign_in_dialog.replace(None);
+    });
+    page.sign_in_dialog.replace(Some(d.clone()));
+    d
+}
+
+fn sign_in_dialog_done(page: &Rc<SharingPage>, d: &SignInDialog) {
+    rs::clear_fields(d);
+    d.done.set(true);
+    d.dialog.close();
+    page.sign_in_dialog.replace(None);
+}
+
+/// What runs once the sign-in is known.
+type Then = Box<dyn FnOnce(&Rc<SharingPage>, SignIn)>;
+
+/// SI5: asks for the remote desktop password, checks it with Sunshine,
+/// remembers it if asked, then runs `then`.
+fn open_sign_in_ask(page: &Rc<SharingPage>, user: String, then: Then) {
+    let d = sign_in_dialog(page, Kind::Ask { user });
+    let then = Rc::new(RefCell::new(Some(then)));
+    let (p, dd) = (page.clone(), d.clone());
+    d.ok.connect_clicked(move |_| {
+        if dd.busy.get() {
+            return;
+        }
+        let c = match rs::choice(&dd) {
+            Ok(c) => c,
+            Err(e) => return rs::show_error(&dd, &e),
+        };
+        dd.busy.set(true);
+        let (p, dd, then) = (p.clone(), dd.clone(), then.clone());
+        glib::spawn_future_local(async move {
+            let r = p.sun.check(c.sign_in.clone()).await;
+            dd.busy.set(false);
+            if let Err(e) = r {
+                dd.password.set_text("");
+                return rs::show_error(&dd, &e.words());
+            }
+            p.sign_in.replace(Some((c.sign_in.clone(), false)));
+            let note = p.sun.maybe_remember(&c).await;
+            sign_in_dialog_done(&p, &dd);
+            say(&p, note.as_deref().unwrap_or(""));
+            refresh_paired(&p);
+            if let Some(f) = then.borrow_mut().take() {
+                f(&p, c.sign_in);
+            }
+        });
+    });
+    d.dialog.present(Some(&page.root));
+}
+
+/// SI1 (Create…, and SI6's Choose… with `replace`): a new sign-in, made in
+/// Sunshine now.
+pub fn open_sign_in_create(page: &Rc<SharingPage>, replace: bool) -> Rc<SignInDialog> {
+    let d = sign_in_dialog(page, Kind::Create { replace });
+    let (p, dd) = (page.clone(), d.clone());
+    d.ok.connect_clicked(move |_| sign_in_ok(&p, &dd));
+    d.dialog.present(Some(&page.root));
+    d
+}
+
+/// SI4: Change… (or, after "Forgot it?", a new one).
+pub fn open_sign_in_change(page: &Rc<SharingPage>) {
+    let Some(user) = page.sun.user() else {
+        open_sign_in_create(page, false);
+        return;
+    };
+    let d = sign_in_dialog(page, Kind::Change { user });
+    let (p, dd) = (page.clone(), d.clone());
+    d.ok.connect_clicked(move |_| sign_in_ok(&p, &dd));
+    d.dialog.present(Some(&page.root));
+}
+
+/// The Create and Change dialogs' button.
+fn sign_in_ok(page: &Rc<SharingPage>, d: &Rc<SignInDialog>) {
+    if d.busy.get() {
+        return;
+    }
+    let kind = d.kind.borrow().clone();
+    let c = match rs::choice(d) {
+        Ok(c) => c,
+        Err(e) => return rs::show_error(d, &e),
+    };
+    d.busy.set(true);
+    let (p, dd) = (page.clone(), d.clone());
+    glib::spawn_future_local(async move {
+        let old_user = p.sun.user();
+        let made = p.made_row.is_visible();
+        let r = match &kind {
+            Kind::Create { replace } => {
+                p.sun
+                    .create_and_remember(&c, *replace || old_user.is_some())
+                    .await
+            }
+            Kind::Change { user } => {
+                let current = SignIn {
+                    user: user.clone(),
+                    password: c.current.clone().unwrap_or_default(),
+                };
+                match p.sun.change(current, c.sign_in.clone()).await {
+                    Ok(()) => Ok(p.sun.maybe_remember(&c).await),
+                    Err(e) => Err(e),
+                }
+            }
+            Kind::Ask { .. } => Ok(None),
+        };
+        dd.busy.set(false);
+        let note = match r {
+            Ok(n) => n,
+            Err(e) => {
+                if e == SunError::Wrong {
+                    dd.current.set_text("");
+                }
+                return rs::show_error(&dd, &e.words());
+            }
+        };
+        // The old sign-in's remembered password goes; the new one is held.
+        if let Some(u) = old_user
+            && (u != c.sign_in.user || !c.remember)
+        {
+            p.sun.forget_remembered(&u);
+        }
+        if made {
+            p.sun.remove_old().await;
+        }
+        p.sign_in.replace(Some((c.sign_in.clone(), false)));
+        sign_in_dialog_done(&p, &dd);
+        say(&p, note.as_deref().unwrap_or(""));
+        refresh_sign_in(&p);
+        refresh_paired(&p);
     });
 }
 
@@ -526,6 +824,43 @@ fn switched(page: &Rc<SharingPage>, what: &str, on: bool) {
     if now == on {
         return;
     }
+    // SI1: remote desktop asks for its own sign-in before it's turned on.
+    if what == "remote-desktop"
+        && on
+        && page.sun.user().is_none()
+        && page.pending.borrow().is_none()
+    {
+        ask_before_turning_on(page);
+        return;
+    }
+    apply_switch(page, what, on);
+}
+
+/// SI1 from the switch: Create makes the sign-in once Sunshine runs;
+/// Cancel leaves remote desktop off.
+fn ask_before_turning_on(page: &Rc<SharingPage>) {
+    let d = sign_in_dialog(page, Kind::Create { replace: false });
+    let (p, dd) = (page.clone(), d.clone());
+    d.ok.connect_clicked(move |_| match rs::choice(&dd) {
+        Ok(c) => {
+            p.pending.replace(Some(c));
+            sign_in_dialog_done(&p, &dd);
+            apply_switch(&p, "remote-desktop", true);
+        }
+        Err(e) => rs::show_error(&dd, &e),
+    });
+    let (p, dd) = (page.clone(), d.clone());
+    d.dialog.connect_closed(move |_| {
+        if !dd.done.get() {
+            p.filling.set(true);
+            p.desktop.set_active(false);
+            p.filling.set(false);
+        }
+    });
+    d.dialog.present(Some(&page.root));
+}
+
+fn apply_switch(page: &Rc<SharingPage>, what: &str, on: bool) {
     let mut f = sharing_file(page);
     match what {
         "ssh" => f.ssh = Some(on),
@@ -551,6 +886,9 @@ fn switched(page: &Rc<SharingPage>, what: &str, on: bool) {
                     run_sunshine(&p, on);
                 }
             } else {
+                if desktop {
+                    p.pending.replace(None);
+                }
                 say(
                     &p,
                     &if message.is_empty() {
@@ -565,36 +903,24 @@ fn switched(page: &Rc<SharingPage>, what: &str, on: bool) {
     );
 }
 
-/// After the switch: Sunshine started (and its credentials made once) or
-/// stopped, as the person; then the page shows what's running.
+/// After the switch: Sunshine started (and the sign-in chosen before made
+/// in it) or stopped, as the person; then the page shows what's running.
 fn run_sunshine(page: &Rc<SharingPage>, on: bool) {
-    if page.fake.is_some() {
-        calls(
-            page,
-            if on {
-                "sunshine start"
-            } else {
-                "sunshine stop"
-            },
-        );
-        if on {
-            calls(page, "sunshine credentials");
-        }
-        return;
-    }
     let p = page.clone();
+    let pending = if on { page.pending.take() } else { None };
     glib::spawn_future_local(async move {
-        let r = gio::spawn_blocking(move || {
-            ss::run_sunshine(on);
-            if on {
-                ss::sunshine_password().map(|_| ())
-            } else {
-                Ok(())
+        p.sun.run(on).await;
+        if let Some(c) = pending {
+            match p.sun.create_and_remember(&c, false).await {
+                Ok(note) => {
+                    p.sign_in.replace(Some((c.sign_in.clone(), false)));
+                    say(&p, note.as_deref().unwrap_or(""));
+                }
+                Err(e) => say(&p, &e.words()),
             }
-        })
-        .await;
-        if let Ok(Err(e)) = r {
-            say(&p, &e);
+        }
+        if !on {
+            forget_sign_in(&p);
         }
         refresh(&p);
     });
@@ -906,21 +1232,23 @@ fn show_waiting(page: &SharingPage, list: Result<Vec<Waiting>, String>) {
     }
 }
 
-/// Reads the waiting devices: the stand-in's file, or Sunshine off the main
-/// thread.
+/// Reads the waiting devices with the remote desktop sign-in.
 pub fn poll_waiting(page: &Rc<SharingPage>) {
-    if page.fake.is_some() {
-        show_waiting(
-            page,
-            Ok(sh::parse_waiting(&fake_json(page, "sunshine-waiting.json"))),
-        );
-        return;
-    }
     let p = page.clone();
     glib::spawn_future_local(async move {
-        if let Ok(r) = gio::spawn_blocking(ss::waiting).await {
-            show_waiting(&p, r);
+        let Some(s) = known_sign_in(&p).await else {
+            show_waiting(&p, Err(sh::WRONG_PASSWORD.into()));
+            return;
+        };
+        let r = p.sun.waiting(s).await;
+        if let Err(e) = &r
+            && *e == SunError::Wrong
+        {
+            close_dialog(&p);
+            api_failed(&p, e);
+            return;
         }
+        show_waiting(&p, r.map_err(|e| e.words()));
     });
 }
 
@@ -952,18 +1280,22 @@ pub fn open_pair_dialog(page: &Rc<SharingPage>) {
     d.dialog.present(Some(&page.root));
 }
 
-fn paired_done(page: &Rc<SharingPage>, r: Result<(), String>) {
+fn paired_done(page: &Rc<SharingPage>, r: Result<(), SunError>) {
     match r {
         Ok(()) => {
             close_dialog(page);
             say(page, "");
             refresh_paired(page);
         }
+        Err(SunError::Wrong) => {
+            close_dialog(page);
+            api_failed(page, &SunError::Wrong);
+        }
         Err(e) => {
             let open = page.dialog.borrow().clone();
             match open {
-                Some(d) => dialog_error(&d, &e),
-                None => say(page, &e),
+                Some(d) => dialog_error(&d, &e.words()),
+                None => say(page, &e.words()),
             }
         }
     }
@@ -985,69 +1317,34 @@ pub fn pair_device(page: &Rc<SharingPage>, pin: &str, name: &str) {
         }
     };
     let name = sh::device_name(name);
-    if let Some(dir) = page.fake.clone() {
-        let r = fake_fail(page).and_then(|()| {
-            let want = std::fs::read_to_string(dir.join("sunshine-pin")).unwrap_or_default();
-            if want.trim() != pin {
-                return sh::api_result("{\"status\":false}");
-            }
-            let mut paired: serde_json::Value =
-                serde_json::from_str(&fake_json(page, "sunshine-paired.json"))
-                    .unwrap_or(serde_json::json!({"named_certs": [], "status": true}));
-            if let Some(a) = paired["named_certs"].as_array_mut() {
-                a.push(serde_json::json!({"name": name, "uuid": format!("uuid-{}", w.id)}));
-            }
-            let _ = std::fs::write(dir.join("sunshine-paired.json"), paired.to_string());
-            let _ = std::fs::write(dir.join("sunshine-waiting.json"), "{\"pairings\":[]}");
-            calls(page, &format!("pair {} {name}", w.id));
-            Ok(())
-        });
-        paired_done(page, r);
-        return;
-    }
     let p = page.clone();
-    let id = w.id.clone();
     glib::spawn_future_local(async move {
-        if let Ok(r) = gio::spawn_blocking(move || ss::pair(&id, &pin, &name)).await {
-            paired_done(&p, r);
-        }
+        let Some(s) = known_sign_in(&p).await else {
+            paired_done(&p, Err(SunError::Wrong));
+            return;
+        };
+        let r = p.sun.pair(s, w.id, pin, name).await;
+        paired_done(&p, r);
     });
 }
 
 /// Forgets a paired device.
 pub fn forget_device(page: &Rc<SharingPage>, uuid: &str) {
-    if let Some(dir) = page.fake.clone() {
-        let r = fake_fail(page).map(|()| {
-            let mut paired: serde_json::Value =
-                serde_json::from_str(&fake_json(page, "sunshine-paired.json"))
-                    .unwrap_or(serde_json::json!({"named_certs": []}));
-            if let Some(a) = paired["named_certs"].as_array_mut() {
-                a.retain(|d| d["uuid"] != uuid);
-            }
-            let _ = std::fs::write(dir.join("sunshine-paired.json"), paired.to_string());
-            calls(page, &format!("forget {uuid}"));
-        });
-        if let Err(e) = r {
-            say(page, &e);
-        }
-        refresh_paired(page);
-        return;
-    }
-    let p = page.clone();
     let uuid = uuid.to_string();
-    glib::spawn_future_local(async move {
-        if let Ok(r) = gio::spawn_blocking(move || ss::unpair(&uuid)).await {
-            match r {
+    with_sign_in(page, move |p, s| {
+        let p = p.clone();
+        glib::spawn_future_local(async move {
+            match p.sun.unpair(s, uuid).await {
                 Ok(()) => say(&p, ""),
-                Err(e) => say(&p, &e),
+                Err(e) => api_failed(&p, &e),
             }
             refresh_paired(&p);
-        }
+        });
     });
 }
 
-/// Sunshine's own settings in the browser (it asks for the user name and
-/// password: they're in the keyring as "Sunshine (Gimbal Manager)").
+/// Sunshine's own settings in the browser (it asks for the remote desktop
+/// sign-in the person chose).
 fn open_web(page: &Rc<SharingPage>) {
     if page.fake.is_some() {
         calls(page, "open https://localhost:47990");

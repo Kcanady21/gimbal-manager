@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Settings → Sharing (M21), as the person: what's running, this
 //! computer's addresses, `~/.ssh/authorized_keys`, shared folders with
-//! `net usershare`, and Sunshine: its credentials (generated once, kept in
-//! the keyring, stored for Sunshine as its own salted hash, never on a
-//! command line) and its API on `https://localhost:47990` through curl,
-//! whose config (with the password) goes on curl's standard input.
+//! `net usershare`, and Sunshine: its API on `https://localhost:47990`
+//! through curl, whose config (with the sign-in) goes on curl's standard
+//! input. The remote desktop sign-in is the person's own (M34): Gimbal
+//! Manager never makes one, never rewrites one to get in, and keeps the
+//! password only in the login keyring when the person asks.
 //! Blocking: run off the main thread.
 //!
 //! Turning things on and off, and the sharing password, are gimbald's
@@ -125,14 +126,33 @@ pub fn delete_share(name: &str) -> Result<(), String> {
     net(&["delete", name]).map(|_| ())
 }
 
-/// Sunshine's user name for Gimbal Manager.
-pub const SUNSHINE_USER: &str = "gimbal";
-const KEYRING: [&str; 4] = ["service", "gimbal-sunshine", "account", SUNSHINE_USER];
+/// The remote desktop sign-in the person chose (M34): Sunshine's user name
+/// and password. Only ever from the person (typed, or remembered in their
+/// keyring at their word); never made, written to a file or logged.
+#[derive(Clone, PartialEq)]
+pub struct SignIn {
+    pub user: String,
+    pub password: String,
+}
 
-fn keyring_lookup() -> Option<String> {
+impl std::fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SignIn({}, <hidden>)", self.user)
+    }
+}
+
+/// Keyring attributes for a remembered remote desktop password.
+fn remembered_attrs(user: &str) -> [&str; 4] {
+    ["service", "gimbal-remote-desktop", "account", user]
+}
+
+/// Keyring attributes of the password Gimbal Manager 0.30–0.41 made itself.
+const OLD_ATTRS: [&str; 4] = ["service", "gimbal-sunshine", "account", "gimbal"];
+
+fn keyring_lookup(attrs: &[&str]) -> Option<String> {
     let out = Command::new("secret-tool")
         .arg("lookup")
-        .args(KEYRING)
+        .args(attrs)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -141,95 +161,100 @@ fn keyring_lookup() -> Option<String> {
     (out.status.success() && !s.is_empty()).then_some(s)
 }
 
-fn keyring_store(secret: &str) -> Result<(), String> {
+/// Stores a secret; the secret goes on secret-tool's standard input.
+fn keyring_store(label: &str, attrs: &[&str], secret: &str) -> Result<(), String> {
     let mut child = Command::new("secret-tool")
-        .args(["store", "--label", "Sunshine (Gimbal Manager)"])
-        .args(KEYRING)
+        .args(["store", "--label", label])
+        .args(attrs)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Couldn't reach the keyring: {e}"))?;
+        .map_err(|_| sh::KEYRING_REFUSED.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(secret.as_bytes())
-            .map_err(|e| format!("Couldn't reach the keyring: {e}"))?;
+            .map_err(|_| sh::KEYRING_REFUSED.to_string())?;
     }
-    let ok = child.wait().is_ok_and(|s| s.success());
-    if ok {
+    if child.wait().is_ok_and(|s| s.success()) {
         Ok(())
     } else {
-        Err("The keyring didn't keep Sunshine's password.".into())
+        Err(sh::KEYRING_REFUSED.into())
     }
 }
 
-/// Letters and digits from the kernel's random source.
-fn random_text(n: usize) -> Result<String, String> {
-    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-    let mut buf = vec![0u8; n * 2];
-    use std::io::Read;
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .map_err(|e| format!("Couldn't make a password: {e}"))?;
-    Ok(buf
-        .iter()
-        .filter(|b| (**b as usize) < 256 / A.len() * A.len())
-        .take(n)
-        .map(|b| A[*b as usize % A.len()] as char)
-        .collect())
+fn keyring_clear(attrs: &[&str]) {
+    let _ = Command::new("secret-tool")
+        .arg("clear")
+        .args(attrs)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
-/// Sunshine's state file (its web credentials and paired devices).
+/// The remote desktop password remembered in the keyring for `user`.
+pub fn remembered(user: &str) -> Option<String> {
+    keyring_lookup(&remembered_attrs(user))
+}
+
+/// Remembers the remote desktop password in the login keyring (only when
+/// the person ticks "Remember in my keyring"). Never a file.
+pub fn remember(user: &str, password: &str) -> Result<(), String> {
+    keyring_store("Remote desktop sign-in", &remembered_attrs(user), password)
+}
+
+/// Forgets a remembered remote desktop password.
+pub fn forget_remembered(user: &str) {
+    keyring_clear(&remembered_attrs(user));
+}
+
+/// Sunshine's state file (its sign-in and paired devices).
 pub fn sunshine_state_path() -> PathBuf {
     glib::user_config_dir()
         .join("sunshine")
         .join("sunshine_state.json")
 }
 
-/// The state file's text with Gimbal Manager's credentials, other keys kept.
-fn state_with_credentials(old: &str, password: &str, salt: &str) -> String {
-    let mut v: serde_json::Value = serde_json::from_str(old).unwrap_or(serde_json::json!({}));
-    if !v.is_object() {
-        v = serde_json::json!({});
-    }
-    let digest = glib::compute_checksum_for_string(
-        glib::ChecksumType::Sha256,
-        format!("{password}{salt}").as_str(),
-    )
-    .map(|d| d.to_string())
-    .unwrap_or_default();
-    v["username"] = SUNSHINE_USER.into();
-    v["salt"] = salt.into();
-    v["password"] = sh::sunshine_hash(&digest).into();
-    serde_json::to_string_pretty(&v).unwrap_or_default() + "\n"
+/// The remote desktop user name, when Sunshine has a sign-in.
+pub fn sunshine_user() -> Option<String> {
+    sh::state_user(&std::fs::read_to_string(sunshine_state_path()).ok()?)
 }
 
-/// Where Sunshine's password is kept when the keyring can't keep it (locked
-/// at an automatic login, or its prompt cancelled): private to the person,
-/// as Sunshine's own state file is.
-pub fn sunshine_password_file() -> PathBuf {
+/// Where Gimbal Manager 0.30–0.41 kept the password it made when the
+/// keyring couldn't (a plain file). Gone from 0.42.0 on.
+pub fn old_password_file() -> PathBuf {
     glib::user_state_dir()
         .join("gimbal-manager")
         .join("sunshine-password")
 }
 
-fn file_lookup() -> Option<String> {
-    let t = std::fs::read_to_string(sunshine_password_file()).ok()?;
-    let t = t.trim().to_string();
-    (!t.is_empty()).then_some(t)
+/// At start: deletes the old plain-text password file. Its password moves
+/// to the keyring first (under the old entry, only so the Sharing page can
+/// tell the sign-in was made for the person, SI6), if the keyring takes it.
+pub fn drop_old_password_file(path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        let _ = std::fs::remove_file(path);
+        return;
+    };
+    let pw = text.trim();
+    if !pw.is_empty() && keyring_lookup(&OLD_ATTRS).is_none() {
+        let _ = keyring_store("Sunshine (Gimbal Manager)", &OLD_ATTRS, pw);
+    }
+    let _ = std::fs::remove_file(path);
 }
 
-fn file_store(secret: &str) -> Result<(), String> {
-    let p = sunshine_password_file();
-    let fail = |e: std::io::Error| format!("Couldn't keep Sunshine's password: {e}");
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).map_err(fail)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
-    }
-    let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, secret).map_err(fail)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(fail)?;
-    std::fs::rename(&tmp, &p).map_err(fail)
+/// Whether Sunshine's sign-in is the one Gimbal Manager made itself before
+/// 0.42.0 (user `gimbal` and its old keyring entry or file).
+pub fn made_for_the_person() -> bool {
+    sunshine_user().as_deref() == Some("gimbal")
+        && (keyring_lookup(&OLD_ATTRS).is_some() || old_password_file().exists())
+}
+
+/// Removes what Gimbal Manager kept of the sign-in it made.
+pub fn remove_old() {
+    keyring_clear(&OLD_ATTRS);
+    let _ = std::fs::remove_file(old_password_file());
 }
 
 /// Starts or stops Sunshine as the person: a switch installs or removes its
@@ -249,40 +274,8 @@ pub fn run_sunshine(on: bool) {
         .status();
 }
 
-/// Sunshine's credentials for its API: from the keyring (or, when it can't
-/// keep them, the private file), or made once, then stored for Sunshine,
-/// which reads them when it starts again.
-pub fn sunshine_password() -> Result<String, String> {
-    if let Some(p) = keyring_lookup().or_else(file_lookup) {
-        return Ok(p);
-    }
-    let password = random_text(24)?;
-    if keyring_store(&password).is_err() {
-        file_store(&password)?;
-    }
-    store_for_sunshine(&password)?;
-    Ok(password)
-}
-
-/// Writes Gimbal Manager's credentials into Sunshine's state (a new salt)
-/// and restarts it, then waits (up to 15 s) for its web port.
-fn store_for_sunshine(password: &str) -> Result<(), String> {
-    let salt = random_text(16)?;
-    let path = sunshine_state_path();
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("Couldn't save Sunshine's settings: {e}"))?;
-    }
-    let tmp = path.with_extension("gimbal-tmp");
-    std::fs::write(&tmp, state_with_credentials(&old, password, &salt))
-        .and_then(|()| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)))
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .map_err(|e| format!("Couldn't save Sunshine's settings: {e}"))?;
-    let _ = Command::new("systemctl")
-        .args(["--user", "restart", "sunshine.service"])
-        .stdin(Stdio::null())
-        .status();
+/// Waits (up to 15 s) for Sunshine's web port.
+fn wait_for_sunshine() {
     for _ in 0..30 {
         let up = std::net::TcpStream::connect_timeout(
             &std::net::SocketAddr::from(([127, 0, 0, 1], 47990)),
@@ -290,33 +283,82 @@ fn store_for_sunshine(password: &str) -> Result<(), String> {
         )
         .is_ok();
         if up {
-            break;
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
+}
+
+/// Creates Sunshine's first sign-in with the person's choice, through its
+/// own welcome form (`/api/password`, no sign-in yet). Sunshine refuses
+/// when it already has one.
+pub fn create_sign_in(user: &str, password: &str) -> Result<(), sh::SunError> {
+    wait_for_sunshine();
+    let body = sh::new_sign_in_body(user, password);
+    match request(None, "POST", "/api/password", Some(&body)) {
+        Err(sh::SunError::Wrong) => Err(sh::SunError::Other(
+            "Remote desktop already has a sign-in.".into(),
+        )),
+        r => r.and_then(|b| sh::api_result(&b).map_err(sh::SunError::Other)),
+    }
+}
+
+/// Changes the sign-in through Sunshine's Password form: the current one,
+/// then the new one.
+pub fn change_sign_in(current: &SignIn, user: &str, password: &str) -> Result<(), sh::SunError> {
+    let body = sh::change_sign_in_body(&current.user, &current.password, user, password);
+    request(Some(current), "POST", "/api/password", Some(&body))
+        .and_then(|b| sh::api_result(&b).map_err(sh::SunError::Other))
+}
+
+/// "Forgot it?" and SI6: takes the sign-in out of Sunshine's state file
+/// (paired devices kept) and restarts Sunshine, which then waits for a new
+/// one. The only place Gimbal Manager writes Sunshine's state file, and it
+/// only removes.
+pub fn clear_sign_in() -> Result<(), String> {
+    let path = sunshine_state_path();
+    let fail = |e: std::io::Error| format!("Couldn't change Sunshine's settings: {e}");
+    if let Ok(old) = std::fs::read_to_string(&path) {
+        let text = sh::state_without_sign_in(&old)
+            .ok_or_else(|| "Sunshine's settings file isn't one it wrote.".to_string())?;
+        let tmp = path.with_extension("gimbal-tmp");
+        std::fs::write(&tmp, text).map_err(fail)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(fail)?;
+        std::fs::rename(&tmp, &path).map_err(fail)?;
+    }
+    let _ = Command::new("systemctl")
+        .args(["--user", "restart", "sunshine.service"])
+        .stdin(Stdio::null())
+        .status();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    wait_for_sunshine();
     Ok(())
 }
 
-/// One request to Sunshine's API; curl's config (the password and any
-/// body) on its standard input.
-fn api(method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
-    let password = sunshine_password()?;
-    let answer = request(&password, method, path, body)?;
-    // Sunshine no longer takes the password (its state was changed or
-    // reset): store it for Sunshine again, once.
-    if answer.contains("\"status_code\":401") {
-        store_for_sunshine(&password)?;
-        return request(&password, method, path, body);
-    }
-    Ok(answer)
+/// Whether Sunshine takes this sign-in.
+pub fn check(sign_in: &SignIn) -> Result<(), sh::SunError> {
+    request(Some(sign_in), "GET", "/api/clients/list", None).map(|_| ())
 }
 
-fn request(password: &str, method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
+/// One request to Sunshine's API with the person's sign-in; curl's config
+/// (the sign-in and any body) on its standard input. Sunshine is never
+/// changed to get in: a refused sign-in is `SunError::Wrong`.
+fn request(
+    sign_in: Option<&SignIn>,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<String, sh::SunError> {
     let mut config = format!(
-        "user = {}\nurl = {}\nrequest = {method}\nsilent\ninsecure\nmax-time = 10\n",
-        sh::curl_quote(&format!("{SUNSHINE_USER}:{password}")),
+        "url = {}\nrequest = {method}\nsilent\ninsecure\nmax-time = 10\nwrite-out = \"\\n%{{http_code}}\"\n",
         sh::curl_quote(&format!("https://localhost:47990{path}")),
     );
+    if let Some(s) = sign_in {
+        config.push_str(&format!(
+            "user = {}\n",
+            sh::curl_quote(&format!("{}:{}", s.user, s.password))
+        ));
+    }
     if let Some(b) = body {
         config.push_str("header = \"Content-Type: application/json\"\n");
         config.push_str(&format!("data = {}\n", sh::curl_quote(b)));
@@ -327,41 +369,39 @@ fn request(password: &str, method: &str, path: &str, body: Option<&str>) -> Resu
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Couldn't reach Sunshine: {e}"))?;
+        .map_err(|e| sh::SunError::Other(format!("Couldn't reach Sunshine: {e}")))?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(config.as_bytes());
     }
     let out = child
         .wait_with_output()
-        .map_err(|e| format!("Couldn't reach Sunshine: {e}"))?;
-    if !out.status.success() {
-        return Err(
-            "Sunshine isn't answering. It may still be starting; try again in a moment.".into(),
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        .map_err(|e| sh::SunError::Other(format!("Couldn't reach Sunshine: {e}")))?;
+    let (code, text) = sh::split_http(&String::from_utf8_lossy(&out.stdout));
+    sh::sun_answer(if out.status.success() { code } else { 0 }, &text)
 }
 
 /// Devices waiting to pair.
-pub fn waiting() -> Result<Vec<Waiting>, String> {
-    api("GET", "/api/pin", None).map(|t| sh::parse_waiting(&t))
+pub fn waiting(sign_in: &SignIn) -> Result<Vec<Waiting>, sh::SunError> {
+    request(Some(sign_in), "GET", "/api/pin", None).map(|t| sh::parse_waiting(&t))
 }
 
 /// Paired devices.
-pub fn paired() -> Result<Vec<Paired>, String> {
-    api("GET", "/api/clients/list", None).map(|t| sh::parse_paired(&t))
+pub fn paired(sign_in: &SignIn) -> Result<Vec<Paired>, sh::SunError> {
+    request(Some(sign_in), "GET", "/api/clients/list", None).map(|t| sh::parse_paired(&t))
 }
 
 /// Pairs a waiting device with the PIN it shows.
-pub fn pair(id: &str, pin: &str, name: &str) -> Result<(), String> {
+pub fn pair(sign_in: &SignIn, id: &str, pin: &str, name: &str) -> Result<(), sh::SunError> {
     let body = serde_json::json!({"pairing_id": id, "pin": pin, "name": name}).to_string();
-    sh::api_result(&api("POST", "/api/pin", Some(&body))?)
+    request(Some(sign_in), "POST", "/api/pin", Some(&body))
+        .and_then(|t| sh::api_result(&t).map_err(sh::SunError::Other))
 }
 
 /// Forgets a paired device.
-pub fn unpair(uuid: &str) -> Result<(), String> {
+pub fn unpair(sign_in: &SignIn, uuid: &str) -> Result<(), sh::SunError> {
     let body = serde_json::json!({ "uuid": uuid }).to_string();
-    sh::api_result(&api("POST", "/api/clients/unpair", Some(&body))?)
+    request(Some(sign_in), "POST", "/api/clients/unpair", Some(&body))
+        .and_then(|t| sh::api_result(&t).map_err(sh::SunError::Other))
 }
 
 #[cfg(test)]
@@ -369,19 +409,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn credentials_keep_the_rest_of_the_state() {
-        let t = state_with_credentials("{\"root\":{\"uniqueid\":\"X\"}}", "pass", "salt");
-        let v: serde_json::Value = serde_json::from_str(&t).unwrap();
-        assert_eq!(v["root"]["uniqueid"], "X");
-        assert_eq!(v["username"], "gimbal");
-        assert_eq!(v["salt"], "salt");
-        // SHA-256 of "passsalt", its bytes reversed, upper case (as Sunshine).
-        assert_eq!(
-            v["password"],
-            "F6EE91A141ED0AACAA7B3A29A76AF64291439FAA3C5233C7BD6A92765B50B2C8"
-        );
-        let t = state_with_credentials("not json", "p", "s");
-        assert!(serde_json::from_str::<serde_json::Value>(&t).is_ok());
-        assert_eq!(random_text(24).unwrap().len(), 24);
+    fn a_sign_in_never_shows_its_password() {
+        let s = SignIn {
+            user: "kyle".into(),
+            password: "Horse-Staple-91".into(),
+        };
+        assert_eq!(format!("{s:?}"), "SignIn(kyle, <hidden>)");
+    }
+
+    #[test]
+    fn the_old_plain_text_file_is_deleted() {
+        let dir = std::env::temp_dir().join(format!("gimbal-m34-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("sunshine-password");
+        // Empty: nothing goes to the keyring, the file still goes.
+        std::fs::write(&f, "\n").unwrap();
+        drop_old_password_file(&f);
+        assert!(!f.exists());
+        // Missing: nothing happens.
+        drop_old_password_file(&f);
+        assert!(!f.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M34 SI3: nothing here makes a password, keeps one in a file, or
+    /// writes Sunshine's sign-in; the state file is only read, and only
+    /// `clear_sign_in` writes it (removing the sign-in).
+    #[test]
+    fn no_password_is_made_or_written() {
+        let src = include_str!("sharing.rs");
+        let code = &src[..src.find("#[cfg(test)]").unwrap()];
+        for gone in [
+            "random_text",
+            "sunshine_password(",
+            "SUNSHINE_USER",
+            "state_with_credentials",
+            "file_store",
+            "sunshine_hash",
+        ] {
+            assert!(!code.contains(gone), "{gone}");
+        }
+        let writers: Vec<&str> = code
+            .split("\npub fn ")
+            .filter(|f| f.contains("std::fs::write("))
+            .map(|f| f.split('(').next().unwrap_or_default())
+            .collect();
+        assert_eq!(writers, vec!["write_keys", "clear_sign_in"]);
     }
 }
