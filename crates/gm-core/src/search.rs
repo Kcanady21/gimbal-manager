@@ -577,6 +577,15 @@ impl SearchIndex {
             .map(|i| &self.packages[i])
     }
 
+    /// NixOS packages whose program is called `program` (`rg` → ripgrep),
+    /// for `gimbal install` (M39, I2). The attribute itself isn't counted.
+    pub fn by_program(&self, program: &str) -> Vec<&Package> {
+        self.packages
+            .iter()
+            .filter(|p| p.main_program == program && p.attr != program)
+            .collect()
+    }
+
     /// The app a NixOS package belongs to: its index app, else one made from
     /// the package ("More from NixOS").
     pub fn app_for_package(&self, p: &Package) -> App {
@@ -903,7 +912,7 @@ impl SearchIndex {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn flatpak(id: &str, name: &str, homepage: &str, summary: &str) -> CatalogApp {
@@ -921,7 +930,7 @@ mod tests {
         format!(r#""{attr}":["{pname}","1.0","About {attr}","{homepage}","{main}",0]"#)
     }
 
-    fn fixture() -> SearchIndex {
+    pub(crate) fn fixture() -> SearchIndex {
         let catalog = vec![
             // Hand list.
             flatpak(

@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gm_core::catalog::{Block, Span};
-use gm_core::page::{self as model, Button, DebCheck, Kind, KindRow, Page, State};
+use gm_core::page::{self as model, Button, DebCheck, Kind, KindRow, Page, State, instead_of};
 use gm_core::search::{App, Category, Have, Installed};
 
 use crate::apps_page::{self, AppsPage, Job, Source};
@@ -501,16 +501,6 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
 }
 
 // ---- Installing, switching, updating, removing (G6-G8) ------------------
-
-/// What the NixOS version stands in for, for `apps.json`'s record.
-fn instead_of(app: &App) -> String {
-    app.flatpak
-        .as_ref()
-        .map(|f| f.id.clone())
-        .or_else(|| app.deb.clone())
-        .or_else(|| app.appimage.clone())
-        .unwrap_or_default()
-}
 
 fn install_job(app: &App, m: &Page, kind: Kind) -> Option<Job> {
     let k = m.row(kind)?;

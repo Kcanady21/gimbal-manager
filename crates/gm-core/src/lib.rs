@@ -60,6 +60,7 @@ pub mod storage;
 pub mod switch;
 pub mod sysupdate;
 pub mod tailscale;
+pub mod terminal;
 pub mod theming;
 pub mod translate;
 pub mod users;

@@ -181,6 +181,18 @@ fn versioned(version: &str, rest: &str) -> String {
     }
 }
 
+/// What the NixOS version stands in for, for `apps.json`'s record: the
+/// app's Flatpak, imported `.deb` or AppImage (the Store and `gimbal
+/// install`, M39).
+pub fn instead_of(app: &App) -> String {
+    app.flatpak
+        .as_ref()
+        .map(|f| f.id.clone())
+        .or_else(|| app.deb.clone())
+        .or_else(|| app.appimage.clone())
+        .unwrap_or_default()
+}
+
 /// Builds the page for an app, given what's installed and the updates
 /// waiting.
 pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {

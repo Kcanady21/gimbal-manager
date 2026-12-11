@@ -129,10 +129,33 @@ const PAGES: &[(&str, ShowPage)] = &[
     ("--windows", window::show_windows),
 ];
 
+/// The value after a flag (`--install-command TEXT`).
+fn value_of(args: &[String], flag: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == flag)?;
+    args.get(i + 1).cloned()
+}
+
+/// The Store's "Install from a command" with a command already in it: the
+/// install script `gimbal install` was given (M39). It runs in the sandbox
+/// from there, never in the terminal.
+fn install_command(ui: &window::Ui, text: &str) {
+    ui.tabs.set_visible_child_name("store");
+    ui.window.present();
+    apps_page::check_command(&ui.apps, text);
+}
+
 /// Opens what `args` ask for: a tab, a Settings page, the welcome, or just
 /// the main window.
 fn activate(app: &adw::Application, ui: &std::rc::Rc<window::Ui>, args: &[String]) {
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    if let Some(text) = value_of(args, "--install-command") {
+        install_command(ui, &text);
+        return;
+    }
+    if let Some(id) = value_of(args, "--welcome-app") {
+        let _ = welcome::open_apps(app, ui, Some(&id));
+        return;
+    }
     if has("--library") || has("--updates") {
         ui.tabs.set_visible_child_name("library");
     }
@@ -159,6 +182,15 @@ fn main() -> glib::ExitCode {
     }
     if args.first().is_some_and(|a| a == "--notify-updates") {
         return weekly::notify(&args);
+    }
+    // M39: `gimbal install|remove|search|list|try` (gimbal-nix's `gimbal`
+    // command hands them here). No window, no display.
+    if args.first().is_some_and(|a| a == "--apps") {
+        let env = gm_system::terminal::Env::system();
+        let io = gm_system::terminal::Io::stdio();
+        let code =
+            glib::MainContext::default().block_on(gm_system::terminal::run(&args[1..], &env, &io));
+        return glib::ExitCode::from(code);
     }
     // M35 EN5: the bar's exit-node tile. No window, no display.
     if args.first().is_some_and(|a| a == "--exit-node") {
@@ -464,6 +496,18 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&welcome_apps);
+    // `app.install-command`: the Store's Install from a command, filled in
+    // (M39: `gimbal install https://…/install.sh`).
+    let install = gio::SimpleAction::new("install-command", Some(glib::VariantTy::STRING));
+    let weak = app.downgrade();
+    install.connect_activate(move |_, parameter| {
+        if let Some(app) = weak.upgrade()
+            && let Some(text) = parameter.and_then(|p| p.get::<String>())
+        {
+            install_command(&ui(&app), &text);
+        }
+    });
+    app.add_action(&install);
     let show_windows = gio::SimpleAction::new("windows", None);
     let weak = app.downgrade();
     show_windows.connect_activate(move |_, _| {
@@ -592,6 +636,22 @@ fn main() -> glib::ExitCode {
     app.add_action(&show_store);
     if library && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
         app.activate_action("library", None);
+        return glib::ExitCode::SUCCESS;
+    }
+    // M39: what `gimbal install` hands to the window, in a Gimbal Manager
+    // that's already open.
+    if let Some(text) = value_of(&args, "--install-command")
+        && app.register(gio::Cancellable::NONE).is_ok()
+        && app.is_remote()
+    {
+        app.activate_action("install-command", Some(&text.to_variant()));
+        return glib::ExitCode::SUCCESS;
+    }
+    if let Some(id) = value_of(&args, "--welcome-app")
+        && app.register(gio::Cancellable::NONE).is_ok()
+        && app.is_remote()
+    {
+        app.activate_action("welcome-apps", Some(&id.to_variant()));
         return glib::ExitCode::SUCCESS;
     }
     if store && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {

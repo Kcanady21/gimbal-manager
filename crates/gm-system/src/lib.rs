@@ -35,6 +35,7 @@ pub mod sound;
 pub mod startup;
 pub mod storage;
 pub mod tailscale;
+pub mod terminal;
 pub mod theming;
 pub mod timedate;
 pub mod udisks;

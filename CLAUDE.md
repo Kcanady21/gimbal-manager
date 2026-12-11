@@ -77,7 +77,11 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     sharing = sharing.json, authorized_keys
                     lines, net usershare info, Sunshine's answers and PINs, M21;
                     settings_search = Settings' pages and the settings on them by the
-                    titles the pages show, with other words, ranked (Dec 9)).
+                    titles the pages show, with other words, ranked (Dec 9); terminal =
+                    `gimbal install|remove|search|list|try` as data: the arguments, finding
+                    NAME in the Store's index (recipe id, attribute, Flatpak id, name, the
+                    welcome's own apps, then mainProgram), the app page's D13 choice, the
+                    lines and JSON, `nix shell` for try, M39).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -139,7 +143,10 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     src/bin/gimbal-apt-bridge (M30: `run APP -- PROGRAM` starts a bridged
                     app in a bubblewrap view with Ubuntu's os-release, the stand-ins and
                     copies of its own programs in /usr/bin; `stand-in NAME` answers them;
-                    installs go to InstallMany marked with the app); theming.rs: theming.json and
+                    installs go to InstallMany marked with the app); terminal.rs: M39's
+                    `gimbal install|remove|search|list|try` run against the index files,
+                    apps.json, Flatpak, gimbald and `nix shell` (Env, Io; gimbald's
+                    session test drives it); theming.rs: theming.json and
                     ~/.local/share/flatpak/overrides/global, `--apply-theming` (M25)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
@@ -192,7 +199,9 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     network_page.rs (Settings → Network, M10; `--network`: connections and IP
                     settings, VPNs, Tailscale's exit nodes by region, Show on the top bar;
                     `--exit-nodes`), exit_node_cmd.rs (`--exit-node status|list|fastest|off|set`,
-                    the bar tile's JSON, no window, M35),
+                    the bar tile's JSON, no window, M35), main.rs's `--apps` (M39: gimbal-nix's
+                    `gimbal install|remove|search|list|try`, no window; `--install-command TEXT`
+                    and `--welcome-app ID` are what it hands to the window),
                     users_page.rs (Settings → Users, M11; `--users`: you, fingerprints, other
                     people), time_page.rs (Settings → Time & language, M12; `--time`: the zone,
                     automatic or picked, language and formats with a preview, the name),

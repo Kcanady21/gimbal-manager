@@ -3266,3 +3266,232 @@ fn bridged_installs_are_marked_and_only_listed_apps_may_ask() {
         refused.message
     );
 }
+
+// ---- `gimbal install` (M39) ---------------------------------------------------
+
+/// What the terminal printed, kept for the test.
+#[derive(Clone, Default)]
+struct Printed(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+impl std::io::Write for Printed {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Setup {
+    /// One `gimbal …` line against this gimbald, with no one at the
+    /// terminal: the exit status and what it printed. Finding uses
+    /// gimbald's own fixtures and the Flatpak stand-in in `flatpak/`.
+    fn gimbal(&self, args: &[&str]) -> (u8, String) {
+        self.gimbal_answering(args, None)
+    }
+
+    /// The same at a terminal, with `answers` typed to its questions.
+    fn gimbal_answering(&self, args: &[&str], answers: Option<&str>) -> (u8, String) {
+        // Wait until gimbald is up; then a plain connection.
+        self.with(async |_| ());
+        let fp = self.dir.join("flatpak");
+        self.raw(async |bus| {
+            let mut env = gm_system::terminal::Env::fake(&self.dir.join("config"), Some(bus));
+            env.index_path = fixture("nixpkgs-apps.json");
+            env.packages_path = fixture("nixpkgs-packages.json");
+            env.flatpak = gm_system::flatpak::Flatpak::fake(&fp);
+            env.cache_dir = self.dir.join("cache");
+            let printed = Printed::default();
+            let input = std::io::Cursor::new(answers.unwrap_or("").as_bytes().to_vec());
+            let io = gm_system::terminal::Io::new(
+                Box::new(printed.clone()),
+                Box::new(input),
+                answers.is_some(),
+                200,
+            );
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let code = gm_system::terminal::run(&args, &env, &io).await;
+            let text = String::from_utf8_lossy(&printed.0.borrow()).to_string();
+            (code, text)
+        })
+    }
+}
+
+#[test]
+fn the_terminal_installs_lists_and_removes_through_gimbald() {
+    let s = Setup::new("terminal");
+    // One Flathub app in the stand-in's catalog.
+    let fp = s.dir.join("flatpak");
+    gm_system::flatpak::testing::install(&fp);
+    let catalog = fp.join("system/appstream/flathub/x86_64/active");
+    std::fs::create_dir_all(&catalog).unwrap();
+    std::fs::write(
+        catalog.join("appstream.xml"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<components version="0.8" origin="flatpak">
+  <component type="desktop-application">
+    <id>org.example.Notes</id>
+    <name>Notes</name>
+    <summary>Write things down</summary>
+    <project_license>GPL-3.0+</project_license>
+    <releases><release version="2.0" timestamp="1"/></releases>
+    <bundle type="flatpak">app/org.example.Notes/x86_64/stable</bundle>
+  </component>
+  <component type="desktop-application">
+    <id>org.other.Notes</id>
+    <name>Notes</name>
+    <summary>Another way to write things down</summary>
+    <project_license>MIT</project_license>
+    <releases><release version="5.1" timestamp="1"/></releases>
+    <bundle type="flatpak">app/org.other.Notes/x86_64/stable</bundle>
+  </component>
+</components>
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        fp.join("available.tsv"),
+        gm_system::flatpak::testing::row("org.example.Notes", "Notes", "2.0", "system")
+            + &gm_system::flatpak::testing::row("org.other.Notes", "Notes", "5.1", "system"),
+    )
+    .unwrap();
+
+    // A NixOS package, asked once with --yes.
+    let (code, out) = s.gimbal(&["install", "localsend", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Install localsend 1.18.0 (NixOS package)"),
+        "{out}"
+    );
+    assert!(out.contains("builds the system again"), "{out}");
+    assert!(
+        out.contains("Installed localsend, version 1.18.0, from NixOS."),
+        "{out}"
+    );
+    assert!(s.apps().nix("localsend").is_some());
+    // Again: nothing to do.
+    let (code, out) = s.gimbal(&["install", "localsend"]);
+    assert_eq!(
+        (code, out.trim()),
+        (0, "localsend is already installed (the NixOS package).")
+    );
+
+    // Without --yes and no one to ask: asked, not done. At a terminal,
+    // "n" is no.
+    let (code, out) = s.gimbal(&["install", "unrar"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("unrar isn't open source."), "{out}");
+    assert!(out.contains("Run again with --yes"), "{out}");
+    let (code, out) = s.gimbal_answering(&["install", "unrar"], Some("n\n"));
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("Install unrar 7.1.10 (NixOS package)? [Y/n]"),
+        "{out}"
+    );
+    assert!(s.apps().nix("unrar").is_none());
+
+    // Two apps called Notes: never a guess. --yes lists them; at a
+    // terminal a number picks one and Enter says yes.
+    let (code, out) = s.gimbal(&["install", "Notes", "--yes"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("Several apps match “Notes”:"), "{out}");
+    assert!(out.contains("gimbal install org.example.Notes"), "{out}");
+    let (code, out) = s.gimbal_answering(&["install", "notes"], Some("2\n\n"));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Install Notes 5.1 (Flatpak)? [Y/n]"), "{out}");
+    let calls = std::fs::read_to_string(fp.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("app/org.other.Notes/x86_64/stable"),
+        "{calls}"
+    );
+
+    // A Flatpak by its id, the way the Store installs one.
+    let (code, out) = s.gimbal(&["install", "org.example.Notes", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Install Notes 2.0 (Flatpak)"), "{out}");
+    assert!(out.contains("Notes is installed."), "{out}");
+    let calls = std::fs::read_to_string(fp.join("calls.log")).unwrap();
+    assert!(
+        calls.contains(
+            "install --system --noninteractive -y flathub app/org.example.Notes/x86_64/stable"
+        ),
+        "{calls}"
+    );
+
+    // A downloaded .deb and an AppImage.
+    let deb = s.deb("demo-tool", "1.0", "amd64");
+    let (code, out) = s.gimbal(&["install", deb.to_str().unwrap(), "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Install demo-tool for tests 1.0 (.deb from Test Vendor)"),
+        "{out}"
+    );
+    assert!(s.apps().deb("demo-tool").is_some());
+    let image = s.appimage("org.example.Tool", "Example Tool", "2.4.1", 2);
+    let (code, out) = s.gimbal(&["install", image.to_str().unwrap(), "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Add Example Tool 2.4.1 to your apps (AppImage)"),
+        "{out}"
+    );
+    assert!(s.apps().appimage("org.example.Tool").is_some());
+
+    // The Library, as text and JSON.
+    let (code, out) = s.gimbal(&["list"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("org.example.Notes — Notes (Flatpak 2.0)"),
+        "{out}"
+    );
+    assert!(out.contains("localsend (NixOS 1.18.0)"), "{out}");
+    assert!(out.contains("demo-tool"), "{out}");
+    let (_, json) = s.gimbal(&["search", "localsend", "--json"]);
+    let items: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(items[0]["id"], "localsend");
+    assert_eq!(items[0]["installed"], true);
+
+    // Things it won't do, in plain words.
+    let (code, out) = s.gimbal(&["install", "steam"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("needs system setup"), "{out}");
+    let (code, out) = s.gimbal(&["install", "no-such-thing-anywhere"]);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("Nothing called “no-such-thing-anywhere”"),
+        "{out}"
+    );
+    let (code, out) = s.gimbal(&["remove", "no-such-thing-anywhere"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("was installed through Gimbal"), "{out}");
+
+    // Removing each, by id or name.
+    for (what, gone) in [
+        ("localsend", "localsend"),
+        ("demo-tool", "demo-tool"),
+        ("org.example.Tool", "org.example.Tool"),
+    ] {
+        let line = format!("remove {what} --yes");
+        let (code, out) = s.gimbal(&["remove", what, "--yes"]);
+        assert_eq!(code, 0, "{line}: {out}");
+        let apps = s.apps();
+        assert!(
+            apps.nix(gone).is_none() && apps.deb(gone).is_none() && apps.appimage(gone).is_none(),
+            "{line}"
+        );
+    }
+    // Two installed apps called Notes: by id only.
+    let (code, out) = s.gimbal(&["remove", "notes", "--yes"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("Several installed apps match “notes”"),
+        "{out}"
+    );
+    let (code, out) = s.gimbal(&["remove", "org.example.Notes", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    let calls = std::fs::read_to_string(fp.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("uninstall --system --noninteractive -y app/org.example.Notes"),
+        "{calls}"
+    );
+}
