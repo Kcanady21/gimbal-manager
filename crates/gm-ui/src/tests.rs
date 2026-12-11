@@ -12199,3 +12199,296 @@ fn the_store_s_r_recipe_asks_for_the_folder_after_it_installs() {
         1
     );
 }
+
+// ------------------------------------------------------- HANDOFF-17 Maya
+
+/// Drives for Maya's question: the system drive (an NVMe holding / and the
+/// home folder), a roomier NVMe, a SATA SSD, a hard disk and a small SSD.
+const MAYA_LSBLK: &str = r#"{"blockdevices": [
+  {"name": "nvme0n1", "tran": "nvme", "model": "System NVMe", "children": [
+    {"name": "nvme0n1p1", "mountpoints": ["/boot"], "fsavail": 900000000},
+    {"name": "nvme0n1p2", "mountpoints": ["/", "/nix"], "fsavail": 300000000000}]},
+  {"name": "nvme1n1", "tran": "nvme", "model": "Fast NVMe", "children": [
+    {"name": "nvme1n1p1", "mountpoints": ["/mnt/fast"], "fsavail": 400000000000, "label": "fast"}]},
+  {"name": "sda", "tran": "sata", "model": "Big SSD", "rota": false, "children": [
+    {"name": "sda1", "mountpoints": ["/mnt/ssd"], "fsavail": 900000000000, "label": "ssd"}]},
+  {"name": "sdb", "tran": "sata", "model": "Spinner", "rota": true, "children": [
+    {"name": "sdb1", "mountpoints": ["/mnt/hdd"], "fsavail": 2000000000000}]},
+  {"name": "sdc", "tran": "sata", "model": "Small SSD", "children": [
+    {"name": "sdc1", "mountpoints": ["/mnt/small"], "fsavail": 50000000000}]}
+]}"#;
+
+fn maya_call_lines(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("maya-calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn maya_row(q: &crate::maya_setup_ui::Question, folder: &str) -> gtk::CheckButton {
+    q.rows
+        .iter()
+        .find(|(_, c)| c.folder == std::path::Path::new(folder))
+        .map(|(b, _)| b.clone())
+        .unwrap_or_else(|| panic!("no row for {folder}"))
+}
+
+#[gtk::test]
+fn maya_asks_which_drive_then_installs_and_opens_its_setup() {
+    let (ui, _, dir) = window_with_apps_then("welcome-maya", "no-device\n", |dir| {
+        std::fs::write(dir.join("maya-lsblk.json"), MAYA_LSBLK).unwrap();
+    });
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "maya").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    settle("the drive question", || w.maya_question.borrow().is_some());
+    let q = w.maya_question.borrow().clone().unwrap();
+    assert_eq!(
+        q.dialog.heading().unwrap(),
+        "Where should Maya keep its models?"
+    );
+    assert!(q.dialog.body().contains("70–260 GB"));
+    assert!(!w.installing.get(), "nothing starts before the answer");
+    // The roomiest NVMe that isn't the system drive is offered first.
+    assert_eq!(q.entry.text(), "/mnt/fast/Maya-models");
+    assert!(maya_row(&q, "/mnt/fast/Maya-models").is_active());
+    let titles: Vec<String> = q.rows.iter().map(|(_, c)| c.title.clone()).collect();
+    assert_eq!(
+        titles,
+        [
+            "fast (Fast NVMe)",
+            "System NVMe",
+            "ssd (Big SSD)",
+            "Small SSD",
+            "Spinner"
+        ]
+    );
+    // The hard disk and the small drive can't be chosen, and say why.
+    let hdd = maya_row(&q, "/mnt/hdd/Maya-models");
+    let hdd_row = hdd
+        .parent()
+        .and_then(|x| x.ancestor(adw::ActionRow::static_type()));
+    assert!(!hdd_row.unwrap().is_sensitive());
+    q.entry.set_text("/mnt/small/AI");
+    assert!(q.error.is_visible() && !q.dialog.is_response_enabled("use"));
+    assert_eq!(
+        q.error.label(),
+        "Only 50 GB free. Maya's models need at least 100 GB."
+    );
+    q.entry.set_text("/mnt/hdd/AI");
+    assert_eq!(
+        q.error.label(),
+        "A hard disk is too slow for Maya's models."
+    );
+    // Kyle's choice: the system drive, in the home folder.
+    maya_row(&q, &format!("{}/Maya-models", glib::home_dir().display())).set_active(true);
+    assert_eq!(q.entry.text(), "~/Maya-models");
+    assert!(!q.error.is_visible() && q.dialog.is_response_enabled("use"));
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the installs", || !w.states.borrow().is_empty());
+    settle("the installs end", || !w.installing.get());
+    let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
+    assert!(
+        calls.contains("install-many recipe:maya files 0"),
+        "{calls}"
+    );
+    let want = glib::home_dir().join("Maya-models");
+    assert_eq!(
+        maya_call_lines(&dir),
+        [
+            format!("check --models {}", want.display()),
+            format!("setup --models {}", want.display())
+        ]
+    );
+    let state = w
+        .states
+        .borrow()
+        .iter()
+        .find(|(id, _, _)| *id == "maya")
+        .map(|(_, _, l)| l.label().to_string())
+        .unwrap();
+    assert_eq!(state, "Installed · its setup is open in a terminal window");
+    assert_eq!(w.done_line.label(), "1 app installed.");
+    assert!(gm_system::installed(&dir).unwrap().recipe("maya").is_some());
+}
+
+#[gtk::test]
+fn leaving_maya_out_installs_the_rest() {
+    let (ui, _, dir) = window_with_apps_then("welcome-maya-out", "no-device\n", |dir| {
+        std::fs::write(dir.join("maya-lsblk.json"), MAYA_LSBLK).unwrap();
+    });
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "maya").set_active(true);
+    wl_check(&w, "firefox").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    settle("the drive question", || w.maya_question.borrow().is_some());
+    let q = w.maya_question.borrow().clone().unwrap();
+    q.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(!wl_check(&w, "maya").is_active());
+    settle("the installs", || !w.states.borrow().is_empty());
+    settle("the installs end", || !w.installing.get());
+    let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
+    assert!(
+        calls.contains("install-many nix:firefox files 0"),
+        "{calls}"
+    );
+    assert!(maya_call_lines(&dir).is_empty());
+    assert_eq!(w.done_line.label(), "1 app installed.");
+}
+
+#[gtk::test]
+fn a_folder_gimbal_maya_refuses_says_why_and_maya_counts_as_installed() {
+    let (ui, _, dir) = window_with_apps_then("welcome-maya-refused", "no-device\n", |dir| {
+        std::fs::write(dir.join("maya-lsblk.json"), MAYA_LSBLK).unwrap();
+        std::fs::write(dir.join("maya-check-fails"), "").unwrap();
+    });
+    let w = welcome_for(&ui);
+    crate::welcome::open_part(&w, "apps");
+    wl_check(&w, "maya").set_active(true);
+    crate::welcome::start_installs(&w, &crate::welcome::ticked(&w));
+    settle("the drive question", || w.maya_question.borrow().is_some());
+    let q = w.maya_question.borrow().clone().unwrap();
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the installs", || !w.states.borrow().is_empty());
+    settle("the installs end", || !w.installing.get());
+    let state = w
+        .states
+        .borrow()
+        .iter()
+        .find(|(id, _, _)| *id == "maya")
+        .map(|(_, _, l)| l.label().to_string())
+        .unwrap();
+    assert!(
+        state.starts_with("Installed, but its setup stopped: That drive has 50 GB free."),
+        "{state}"
+    );
+    assert!(state.contains("gimbal-maya setup"), "{state}");
+    // Only the check ran: no terminal was opened.
+    assert_eq!(maya_call_lines(&dir).len(), 1);
+    assert_eq!(w.done_line.label(), "1 app installed.");
+}
+
+#[gtk::test]
+fn the_store_s_maya_recipe_asks_for_the_drive_after_it_installs() {
+    let (ui, _, dir) = window_with_apps_then("store-maya", "no-device\n", |dir| {
+        std::fs::write(dir.join("maya-lsblk.json"), MAYA_LSBLK).unwrap();
+        // gimbal-maya saved a folder before: it's offered again.
+        std::fs::create_dir_all(dir.join("gimbal-maya")).unwrap();
+        std::fs::write(
+            dir.join("gimbal-maya/settings.json"),
+            r#"{"models": "/mnt/ssd/Maya-models"}"#,
+        )
+        .unwrap();
+    });
+    crate::apps_page::run(
+        &ui.apps,
+        crate::apps_page::Job::Recipe {
+            id: "maya".into(),
+            name: "Project Maya".into(),
+            instead_of: String::new(),
+        },
+    );
+    assert!(finish(&ui).ok);
+    settle("the drive question", || {
+        ui.apps.maya_question.borrow().is_some()
+    });
+    let q = ui.apps.maya_question.borrow().clone().unwrap();
+    assert_eq!(
+        q.dialog.heading().unwrap(),
+        "Project Maya is installed. Where should Maya keep its models?"
+    );
+    assert_eq!(q.entry.text(), "/mnt/ssd/Maya-models");
+    assert!(maya_row(&q, "/mnt/ssd/Maya-models").is_active());
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("Maya's setup", || {
+        ui.apps
+            .last_toast
+            .borrow()
+            .starts_with("Maya's setup is open")
+    });
+    assert_eq!(
+        maya_call_lines(&dir),
+        [
+            "check --models /mnt/ssd/Maya-models",
+            "setup --models /mnt/ssd/Maya-models"
+        ]
+    );
+    // Not now: nothing set up, and it says how to later.
+    crate::apps_page::run(
+        &ui.apps,
+        crate::apps_page::Job::Recipe {
+            id: "maya".into(),
+            name: "Project Maya".into(),
+            instead_of: String::new(),
+        },
+    );
+    assert!(finish(&ui).ok);
+    settle("the drive question", || {
+        ui.apps.maya_question.borrow().is_some()
+    });
+    let q = ui.apps.maya_question.borrow().clone().unwrap();
+    q.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(ui.apps.last_toast.borrow().contains("gimbal-maya setup"));
+    assert_eq!(maya_call_lines(&dir).len(), 2);
+}
+
+#[gtk::test]
+fn mayas_app_page_moves_its_models_to_another_drive() {
+    let (ui, _, dir) = window_with_apps_then("maya-move", "no-device\n", |dir| {
+        std::fs::write(dir.join("maya-lsblk.json"), MAYA_LSBLK).unwrap();
+        std::fs::write(
+            dir.join("nixpkgs-apps.json"),
+            r#"{"version":1,"apps":{},"recipes":{"maya":{"name":"Project Maya",
+              "summary":"Runs big AI models on your own AMD graphics cards.","distro":"ubuntu"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"recipes":[{"id":"maya","name":"Project Maya","users":["kyle"]}]}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("gimbal-maya")).unwrap();
+        std::fs::write(
+            dir.join("gimbal-maya/settings.json"),
+            r#"{"models": "/mnt/ssd/Maya-models"}"#,
+        )
+        .unwrap();
+    });
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    ui.tabs.set_visible_child_name("library");
+    crate::apps_page::refresh(&ui.apps);
+    let ap = open_installed(&ui, "Project Maya");
+    let button = find_widget(ap.kinds.upcast_ref(), "maya-move")
+        .expect("Move models…")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(button.label().as_deref(), Some("Move models…"));
+    button.emit_clicked();
+    settle("the drive question", || {
+        ui.apps.maya_question.borrow().is_some()
+    });
+    let q = ui.apps.maya_question.borrow().clone().unwrap();
+    assert_eq!(
+        q.dialog.heading().unwrap(),
+        "Move Maya's models? They're in /mnt/ssd/Maya-models now."
+    );
+    maya_row(&q, "/mnt/fast/Maya-models").set_active(true);
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the move", || {
+        ui.apps
+            .last_toast
+            .borrow()
+            .starts_with("Maya's models are now")
+    });
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "Maya's models are now in /mnt/fast/Maya-models."
+    );
+    assert_eq!(
+        maya_call_lines(&dir),
+        ["move --models /mnt/fast/Maya-models"]
+    );
+}

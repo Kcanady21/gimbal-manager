@@ -510,6 +510,15 @@ pub const LIST: &[StarterApp] = &[
         Recipe("ollama"),
         "",
     ),
+    // HANDOFF-17: asks which drive its models go on, then Maya's own setup.
+    app(
+        "maya",
+        "Project Maya",
+        "Runs big AI models on your own AMD graphics cards.",
+        Ai,
+        Recipe("maya"),
+        "",
+    ),
     // Creative & media
     app(
         "spotify",

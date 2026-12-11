@@ -28,6 +28,8 @@ pub enum AppState {
     /// R's own setup after its recipe (HANDOFF-16).
     SettingUp,
     Done,
+    /// Installed; Maya's own setup is open in a terminal (HANDOFF-17).
+    SetupOpen,
     /// Installed, but R's setup stopped: counted as installed.
     SetupFailed(String),
     Failed(String),
@@ -41,6 +43,7 @@ impl AppState {
             AppState::Installing => "Installing".into(),
             AppState::SettingUp => "Setting up".into(),
             AppState::Done => "Installed".into(),
+            AppState::SetupOpen => "Installed · its setup is open in a terminal window".into(),
             AppState::SetupFailed(why) => format!("Installed, but its setup stopped: {why}"),
             AppState::Failed(why) => format!("Didn't install: {why}"),
         }
@@ -101,6 +104,10 @@ pub struct Welcome {
     /// given to `gimbal-r setup` after them.
     pub r_projects: RefCell<Option<PathBuf>>,
     pub r_question: RefCell<Option<Rc<crate::r_setup_ui::Question>>>,
+    /// Where Maya's models go (HANDOFF-17), asked before the installs and
+    /// given to `gimbal-maya setup` after them.
+    pub maya_models: RefCell<Option<PathBuf>>,
+    pub maya_question: RefCell<Option<Rc<crate::maya_setup_ui::Question>>>,
     /// Keeps a needed app ticked without its own handler running again.
     syncing: Cell<bool>,
 }
@@ -490,6 +497,8 @@ pub fn build(app: &adw::Application, ui: &Rc<Ui>) -> Rc<Welcome> {
         pending_sign_in: RefCell::default(),
         r_projects: RefCell::default(),
         r_question: RefCell::default(),
+        maya_models: RefCell::default(),
+        maya_question: RefCell::default(),
         syncing: Cell::new(false),
     });
 
@@ -1342,7 +1351,7 @@ fn set_state(w: &Rc<Welcome>, id: &str, state: AppState) {
     // leave its Installing group, failures stay with their reason.
     let key = format!("welcome-{id}");
     match &state {
-        AppState::Done => apps_page::installing_clear(&w.ui.apps, &key),
+        AppState::Done | AppState::SetupOpen => apps_page::installing_clear(&w.ui.apps, &key),
         _ => {
             let name = sa::by_id(id).map(|a| a.name).unwrap_or(id);
             apps_page::installing_set(&w.ui.apps, &key, name, &state.words());
@@ -1399,6 +1408,54 @@ pub fn start_installs(w: &Rc<Welcome>, ids: &[&'static str]) {
                     }
                 }
             }
+        });
+        return;
+    }
+    // Maya asks where its models go first (HANDOFF-17), so its setup never
+    // waits on it. Cancel leaves Maya out.
+    if ids.contains(&gm_core::maya_setup::RECIPE) && w.maya_models.borrow().is_none() {
+        let all: Vec<&'static str> = ids.to_vec();
+        let p = w.clone();
+        glib::spawn_future_local(async move {
+            let drives = crate::maya_setup_ui::load_drives(p.fake.as_deref()).await;
+            let saved = crate::maya_setup_ui::saved(p.fake.as_deref());
+            let q = crate::maya_setup_ui::question(
+                gm_core::maya_setup::QUESTION,
+                "Leave Maya out",
+                "Use this folder",
+                drives,
+                saved.as_deref(),
+                p.fake.is_some(),
+            );
+            p.maya_question.replace(Some(q.clone()));
+            let pp = p.clone();
+            crate::maya_setup_ui::ask(Some(p.window.upcast_ref()), &q, move |answer| {
+                pp.maya_question.replace(None);
+                match answer {
+                    Some(dir) => {
+                        pp.maya_models.replace(Some(dir));
+                        start_installs(&pp, &all);
+                    }
+                    None => {
+                        if let Some(r) = pp
+                            .rows
+                            .borrow()
+                            .iter()
+                            .find(|r| r.app.id == gm_core::maya_setup::RECIPE)
+                        {
+                            r.check.set_active(false);
+                        }
+                        let rest: Vec<&'static str> = all
+                            .iter()
+                            .copied()
+                            .filter(|i| *i != gm_core::maya_setup::RECIPE)
+                            .collect();
+                        if !rest.is_empty() {
+                            start_installs(&pp, &rest);
+                        }
+                    }
+                }
+            });
         });
         return;
     }
@@ -1562,6 +1619,23 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
         };
         set_state(w, gm_core::r_setup::RECIPE, state);
     }
+    // Maya's own setup, in a terminal, once its recipe is in (HANDOFF-17).
+    let maya_in = w
+        .states
+        .borrow()
+        .iter()
+        .any(|(i, s, _)| *i == gm_core::maya_setup::RECIPE && *s == AppState::Done);
+    let maya_dir = w.maya_models.borrow().clone();
+    if maya_in && let Some(dir) = maya_dir {
+        set_state(w, gm_core::maya_setup::RECIPE, AppState::SettingUp);
+        let state = match crate::maya_setup_ui::run_setup(w.fake.as_deref(), &dir).await {
+            Ok(()) => AppState::SetupOpen,
+            Err(why) => AppState::SetupFailed(format!(
+                "{why} To try again, run gimbal-maya setup in a terminal."
+            )),
+        };
+        set_state(w, gm_core::maya_setup::RECIPE, state);
+    }
     // 2. Settings (Sunshine is Sharing's remote desktop).
     for s in &plan.settings {
         let id = plan
@@ -1682,7 +1756,12 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
     let name = |id: &'static str| sa::by_id(id).map(|a| a.name).unwrap_or(id);
     let done: Vec<&str> = states
         .iter()
-        .filter(|(_, s, _)| matches!(s, AppState::Done | AppState::SetupFailed(_)))
+        .filter(|(_, s, _)| {
+            matches!(
+                s,
+                AppState::Done | AppState::SetupOpen | AppState::SetupFailed(_)
+            )
+        })
         .map(|(id, _, _)| name(id))
         .collect();
     let failed: Vec<&str> = states

@@ -21,6 +21,7 @@ mod graphics_page;
 mod history_page;
 mod keyboard_page;
 mod library_page;
+mod maya_setup_ui;
 mod network_page;
 mod pointer_page;
 mod power_page;

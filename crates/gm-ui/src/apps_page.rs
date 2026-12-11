@@ -213,6 +213,9 @@ pub struct AppsPage {
     /// R's projects-folder question after the R recipe installs
     /// (HANDOFF-16), kept for the tests.
     pub r_question: RefCell<Option<Rc<crate::r_setup_ui::Question>>>,
+    /// Maya's drive question after its recipe installs or from the app
+    /// page's "Move models…" (HANDOFF-17), kept for the tests.
+    pub maya_question: RefCell<Option<Rc<crate::maya_setup_ui::Question>>>,
     /// P5d: the open "Where does … publish updates?" and the web question.
     pub source_form: RefCell<Option<Rc<crate::app_page::SourceForm>>>,
     pub web_dialog: RefCell<Option<adw::AlertDialog>>,
@@ -460,6 +463,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         category_page: RefCell::default(),
         switch_dialog: RefCell::default(),
         r_question: RefCell::default(),
+        maya_question: RefCell::default(),
         source_form: RefCell::default(),
         web_dialog: RefCell::default(),
         library_nav,
@@ -2191,6 +2195,10 @@ impl Job {
             Job::Recipe { id, name, .. } if id == gm_core::r_setup::RECIPE => {
                 Some(format!("{name} is installed."))
             }
+            // So is Maya's (maya_setup_ui::after_install).
+            Job::Recipe { id, name, .. } if id == gm_core::maya_setup::RECIPE => {
+                Some(format!("{name} is installed."))
+            }
             Job::Recipe { name, .. } => Some(format!("{name} is set up.")),
             Job::Translated(t) => Some(format!("The packages {} needs are installed.", t.name)),
             Job::Remove(_) => None,
@@ -2437,6 +2445,9 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         if outcome.ok && is_r_recipe(&job) {
             crate::r_setup_ui::after_install(&p);
         }
+        if outcome.ok && is_maya_recipe(&job) {
+            crate::maya_setup_ui::after_install(&p);
+        }
         if let Some(then) = then {
             then(&p, outcome.ok);
         }
@@ -2446,6 +2457,11 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
 /// The R recipe (HANDOFF-16): its folder question and setup follow it.
 fn is_r_recipe(job: &Job) -> bool {
     matches!(job, Job::Recipe { id, .. } if id == gm_core::r_setup::RECIPE)
+}
+
+/// The Maya recipe (HANDOFF-17): its drive question and setup follow it.
+fn is_maya_recipe(job: &Job) -> bool {
+    matches!(job, Job::Recipe { id, .. } if id == gm_core::maya_setup::RECIPE)
 }
 
 /// Switching kinds (P5c, G8): installs, then removes the other kinds, in
@@ -2493,6 +2509,9 @@ pub fn run_switch(
         refresh(&p);
         if outcome.ok && is_r_recipe(&install) {
             crate::r_setup_ui::after_install(&p);
+        }
+        if outcome.ok && is_maya_recipe(&install) {
+            crate::maya_setup_ui::after_install(&p);
         }
     });
 }

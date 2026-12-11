@@ -37,6 +37,7 @@ pub mod homeapps;
 pub mod ipconfig;
 pub mod keyboard;
 pub mod locales;
+pub mod maya_setup;
 pub mod nixindex;
 pub mod packages;
 pub mod page;

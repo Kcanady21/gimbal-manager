@@ -420,6 +420,13 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
         if k.kind == Kind::Deb {
             deb_buttons(page, ap, m, k, &row);
         }
+        // Project Maya (HANDOFF-17): its models can move to another drive.
+        if k.kind == Kind::Recipe && k.id == gm_core::maya_setup::RECIPE {
+            let b = button("Move models…", "maya-move".into(), false);
+            let p = page.clone();
+            b.connect_clicked(move |_| crate::maya_setup_ui::move_models(&p));
+            row.add_suffix(&b);
+        }
         if let State::UpdateAvailable(v) = &k.state
             && matches!(k.kind, Kind::Flatpak | Kind::AppImage | Kind::Deb)
         {
