@@ -1,0 +1,2 @@
+this path will be fetched (1.2 MiB download, 5.9 MiB unpacked):
+  /nix/store/h8cq0g9wdd7jsjayphdydhmw324rv92v-figlet-2.2.5

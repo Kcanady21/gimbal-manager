@@ -1,0 +1,28 @@
+unpacking 'github:Kcanady21/gimbal-nix/eb40344d728ee26689e87a3bd9775a4dd41a1ddf' into the Git cache...
+warning: not writing modified lock file of flake 'path:/etc/nixos':
+• Updated input 'gimbal':
+    'github:Kcanady21/gimbal-nix/2816091fd5591602a9a1743c15643b1427da107e?narHash=sha256-nbM505evhuJMhqRmKd/%2BQV%2BINpaeffXLjRfMCmKdkxk%3D' (2026-12-11)
+  → 'github:Kcanady21/gimbal-nix/eb40344d728ee26689e87a3bd9775a4dd41a1ddf?narHash=sha256-J1JTONbgjTVzzvIjHaQ6M9TxHZg/VFuTBqr1/fkjq88%3D' (2026-12-11)
+• Updated input 'gimbal/gimbal-manager':
+    'github:Kcanady21/gimbal-manager/62f8e3e0cac9f6e655c0cf8a9a0f5d0fc12fa44c?narHash=sha256-FIVarvS0j/c0tRLioybhHUNpE2ES5yzwWKIrM1sMo28%3D' (2026-12-10)
+  → 'github:Kcanady21/gimbal-manager/f5da58ec815b5da7ec20a9b7bf1769c248cb7285?narHash=sha256-UrAgvS1guCgz4zUwAbds0Hlt/uXBIRjCb8jTt5B3hw8%3D' (2026-12-11)
+• Updated input 'gimbal/home-manager':
+    'github:nix-community/home-manager/5f5abf5eb8de62d954232f3797b5bf4505656b91?narHash=sha256-Udjs2j0EkvK%2BqGXKHRIQwXWRgzNBIl4oXSUktuOzbmQ%3D' (2026-11-28)
+  → 'github:nix-community/home-manager/2020811f261f0a8257e5da64fcff740fb11e6b2e?narHash=sha256-xM7h7yqLkcKaEeRxS8BCQp1h%2BCJFV/e7UpSgYVuA8jc%3D' (2026-12-09)
+• Updated input 'gimbal/nixos-hardware':
+    'github:NixOS/nixos-hardware/ea392e95934155edf72f1caece1d6ba4d05cbcbb?narHash=sha256-cwreYPsXjb0jPbE1BJAugOc%2BxXi4UfH6U3WLJJ3NBdU%3D' (2026-11-29)
+  → 'github:NixOS/nixos-hardware/0837393fc236f9decb96b58db40e637cef852410?narHash=sha256-vEeIESsXzY8A7cbv5ZdZ47ManqEcfrxcX6qUUvoxqQU%3D' (2026-12-10)
+• Updated input 'gimbal/nixpkgs':
+    'github:NixOS/nixpkgs/8ce6465c7afa9179ae4f6d785e1f06dc1a5a6862?narHash=sha256-XN5NAtLERsuB/F5DWyeUxpxILlFEHbNSUaBYOIzRJp4%3D' (2026-11-28)
+  → 'github:NixOS/nixpkgs/4d32be5ef474bfdd57d7074c70e61e1f029b62af?narHash=sha256-VOpY2%2BZkjM73wWLzA8h/wH6K6oCNd0xkPz/pTEQ4uPE%3D' (2026-12-08)
+• Updated input 'gimbal/nixpkgs-unstable':
+    'github:NixOS/nixpkgs/78cc855faf4382e44b781c23bf9f456b924ef0e2?narHash=sha256-lyvlcjA/bJySrgwKiEoIYFNkDJM6aOck6/9gGRm9He4%3D' (2026-11-27)
+  → 'github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33?narHash=sha256-MUOpxIfAgUwK21CCfOOVW5fUuVQZp0NF0aIqd5iCPYA%3D' (2026-12-06)
+these 3 derivations will be built:
+  /nix/store/ik79wpyi84nkv65mgm813zyx90bhvkvw-etc.drv
+  /nix/store/jjwziix08qjybvxcmi9jzdsk81sa09cf-activate.drv
+  /nix/store/nny58rpzwd8kk9b48420wyg1r5b5qjbj-nixos-system-kyle-desktop-26.11.20261208.4d32be5.drv
+
+real	0m6.882s
+user	0m6.110s
+sys	0m0.503s

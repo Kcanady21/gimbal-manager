@@ -3528,7 +3528,8 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
 
 /// The tests' stand-in for gimbald's `Update` (P5e): `flake.lock` moves
 /// to `remote-rev`; a `kernel-needed` file (holding a version) is the
-/// kernel guard, passed by `keep_kernel`, which writes `kernel-skip.json`.
+/// kernel guard, passed by `keep_kernel`, which writes `kernel-skip.json`;
+/// a `space-short` file ("NEED FREE" in bytes) is M37's space check.
 /// The prepared record goes after an update, as gimbald's does.
 fn fake_system_update(dir: &Path, keep_kernel: bool) -> Outcome {
     let fail = |message: String| Outcome { ok: false, message };
@@ -3557,6 +3558,16 @@ fn fake_system_update(dir: &Path, keep_kernel: bool) -> Outcome {
             dir.join("kernel-skip.json"),
             gm_core::sysupdate::keep_kernel_json(kernel.trim(), "7.3.6", "nixpkgs-rev", "sha256-x"),
         );
+    }
+    if let Ok(short) = std::fs::read_to_string(dir.join("space-short")) {
+        let mut n = short
+            .split_whitespace()
+            .filter_map(|w| w.parse::<u64>().ok());
+        if let (Some(need), Some(free)) = (n.next(), n.next()) {
+            return fail(gm_core::sysupdate::space_update_message(
+                gm_core::sysupdate::Space { need, free },
+            ));
+        }
     }
     if std::fs::write(&lock_path, lock.replace(&current.rev, &next)).is_err() {
         return fail("Couldn't write flake.lock.".into());

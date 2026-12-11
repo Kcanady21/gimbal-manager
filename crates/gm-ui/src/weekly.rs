@@ -302,17 +302,14 @@ fn apps_waiting() -> usize {
 }
 
 /// A newer Gimbal OS than the installed one (`git ls-remote`, as the
-/// Library tab asks).
-async fn system_waiting() -> bool {
+/// Library tab asks): its commit.
+async fn system_waiting() -> Option<String> {
     let current = std::fs::read_to_string("/etc/nixos/flake.lock")
         .ok()
-        .and_then(|t| gm_core::sysupdate::parse_lock(&t));
-    let Some(current) = current else {
-        return false;
-    };
+        .and_then(|t| gm_core::sysupdate::parse_lock(&t))?;
     match crate::library_page::latest(&crate::apps_page::Source::System, Some(&current)).await {
-        crate::library_page::Latest::Known(rev) => rev != current.rev,
-        _ => false,
+        crate::library_page::Latest::Known(rev) if rev != current.rev => Some(rev),
+        _ => None,
     }
 }
 
@@ -321,12 +318,13 @@ fn active() -> bool {
     idle_seconds().is_none_or(|s| s < gm_core::deb_update::IDLE_ENOUGH)
 }
 
-/// The notification (S6). Returns its id.
-fn send(bus: &gio::DBusConnection, summary: &str) -> Result<u32, String> {
+/// The notification (S6). Returns its id. `needs_space`: the newer Gimbal
+/// OS is waiting for room (M37).
+fn send(bus: &gio::DBusConnection, summary: &str, needs_space: bool) -> Result<u32, String> {
     send_with(
         bus,
         summary,
-        "Open Library to install them.",
+        gm_core::sysupdate::ready_body(needs_space),
         "Open Library",
     )
 }
@@ -471,9 +469,15 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     let ctx = glib::MainContext::new();
-    let system = ctx
+    let newer = ctx
         .with_thread_default(|| ctx.block_on(system_waiting()))
-        .unwrap_or(false);
+        .ok()
+        .flatten();
+    let system = newer.is_some();
+    // The nightly prepare stopped for space, and it's still short (M37).
+    let needs_space = newer.as_deref().is_some_and(|rev| {
+        crate::library_page::needs_space(&crate::apps_page::Source::System, rev)
+    });
     let apps = apps_waiting();
     // Firmware waiting, from fwupd's hourly check (M15 AF4).
     let firmware = ctx
@@ -491,7 +495,7 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         }
     };
-    let id = match send(&bus, &text) {
+    let id = match send(&bus, &text, needs_space) {
         Ok(id) => id,
         Err(e) => {
             eprintln!("gimbal-manager: the notification failed: {e}");

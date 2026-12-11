@@ -1012,6 +1012,42 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
             pages.select_row(Some(&row));
         })));
     }
+    // The Library's "Free up space…" opens Settings → Storage at its Free
+    // up space group (earlier systems, unused system files), as a search
+    // result would (M37).
+    {
+        let (tabs, pages, split, by_page) =
+            (tabs.clone(), pages.clone(), split.clone(), by_page.clone());
+        let keyboard = keyboard.clone();
+        apps.system.on_free_space.replace(Some(Box::new(move || {
+            let Some(page) = settings_search::PAGES.iter().find(|p| p.tag == "storage") else {
+                return;
+            };
+            let hit = Hit {
+                page: *page,
+                setting: Some(Setting {
+                    page: "storage",
+                    group: "Free up space",
+                    row: "",
+                    label: "",
+                    words: "",
+                }),
+            };
+            tabs.set_visible_child_name("settings");
+            open_hit(&hit, &pages, &split, &by_page, &keyboard);
+        })));
+    }
+    // Coming back to the Library redraws its Gimbal OS group (no network),
+    // so space freed meanwhile, in Storage or anywhere else, takes the
+    // space row away at once (M37).
+    {
+        let apps = apps.clone();
+        tabs.connect_visible_child_name_notify(move |t| {
+            if t.visible_child_name().as_deref() == Some("library") {
+                crate::library_page::draw(&apps);
+            }
+        });
+    }
     // The Library's firmware line opens Settings → About (AF4).
     {
         let (tabs, pages, row) = (tabs.clone(), pages.clone(), about_row.clone());

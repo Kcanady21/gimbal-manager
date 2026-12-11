@@ -219,6 +219,14 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
         {
             eprintln!("To keep your current kernel and update anyway: gimbal update --keep-kernel");
             Ok(ExitCode::from(3))
+        } else if outcome
+            .message
+            .starts_with(gm_core::sysupdate::SPACE_MESSAGE_START)
+        {
+            eprintln!(
+                "To free space: Gimbal Manager → Settings → Storage (gimbal-manager --storage)"
+            );
+            Ok(ExitCode::FAILURE)
         } else {
             Ok(ExitCode::FAILURE)
         }

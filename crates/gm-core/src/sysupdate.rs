@@ -96,6 +96,156 @@ pub fn parse_lock(text: &str) -> Option<Locked> {
     })
 }
 
+/// What a `nix build --dry-run` of the next system says (S3, M37).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DryRun {
+    /// The kernel it would compile ([`kernel_to_build`]).
+    pub kernel: Option<String>,
+    /// Bytes to download from the caches, when Nix said.
+    pub download: Option<u64>,
+    /// Bytes the fetched paths take in the store once unpacked, when Nix
+    /// said: what the update adds to the drive, besides what it builds.
+    /// `Some(0)` when nothing is fetched.
+    pub unpacked: Option<u64>,
+}
+
+/// Reads a dry run: the kernel guard's answer and the size of what it
+/// fetches. Nix 2.35 prints "these 3 paths will be fetched (1.2 MiB
+/// download, 5.9 MiB unpacked):" (sometimes "These", or "this path"); older
+/// Nix printed "%.2f MiB" always. Several such lines add up. A fetch line
+/// without sizes makes the size unknown.
+pub fn read_dry_run(text: &str) -> DryRun {
+    let mut download = 0u64;
+    let mut unpacked = 0u64;
+    let mut known = true;
+    for line in text.lines() {
+        if !line.to_ascii_lowercase().contains("will be fetched") {
+            continue;
+        }
+        match fetch_sizes(line) {
+            Some((d, u)) => {
+                download = download.saturating_add(d);
+                unpacked = unpacked.saturating_add(u);
+            }
+            None => known = false,
+        }
+    }
+    DryRun {
+        kernel: kernel_to_build(text),
+        download: known.then_some(download),
+        unpacked: known.then_some(unpacked),
+    }
+}
+
+/// "(1.2 MiB download, 5.9 MiB unpacked)" in a fetch line, in bytes.
+fn fetch_sizes(line: &str) -> Option<(u64, u64)> {
+    let inside = line.split_once('(')?.1.split_once(')')?.0;
+    let mut download = None;
+    let mut unpacked = None;
+    for part in inside.split(',') {
+        let part = part.trim();
+        if let Some(size) = part.strip_suffix("download") {
+            download = parse_size(size);
+        } else if let Some(size) = part.strip_suffix("unpacked") {
+            unpacked = parse_size(size);
+        }
+    }
+    Some((download?, unpacked?))
+}
+
+/// "1.7 GiB", "333.5 MiB", "0.5 KiB", "12 B" in bytes.
+fn parse_size(text: &str) -> Option<u64> {
+    let mut words = text.split_whitespace();
+    let number: f64 = words.next()?.parse().ok()?;
+    let unit = words.next()?;
+    if words.next().is_some() || !number.is_finite() || number < 0.0 {
+        return None;
+    }
+    let power = match unit {
+        "B" | "bytes" => 0,
+        "KiB" => 1,
+        "MiB" => 2,
+        "GiB" => 3,
+        "TiB" => 4,
+        "PiB" => 5,
+        _ => return None,
+    };
+    Some((number * 1024f64.powi(power)).round() as u64)
+}
+
+/// 1 GiB in bytes.
+pub const GIB: u64 = 1 << 30;
+
+/// The room a new system needs on top of what it fetches (M37): the pieces
+/// built here (its own small parts, imported apps rebuilt for the new
+/// nixpkgs), which the dry run can't size, and the builds' temporary
+/// files. At least [`SPACE_MARGIN_MIN`], or a [`SPACE_MARGIN_DIVISOR`]th of
+/// the fetched size when that's more. On btrfs with compression the real
+/// use is usually less than "unpacked", so this errs on the safe side.
+pub const SPACE_MARGIN_MIN: u64 = 2 * GIB;
+pub const SPACE_MARGIN_DIVISOR: u64 = 5;
+
+/// The free space asked for when Nix didn't say how big the update is
+/// (P5e's old fixed rule).
+pub const SPACE_FALLBACK: u64 = 10_000_000_000;
+
+/// The free space a new system needs in the store (M37): what it fetches,
+/// unpacked, plus the margin. The old system stays until it's cleaned up,
+/// so this is on top of everything already there.
+pub fn space_needed(unpacked: Option<u64>) -> u64 {
+    match unpacked {
+        Some(u) => u.saturating_add(SPACE_MARGIN_MIN.max(u / SPACE_MARGIN_DIVISOR)),
+        None => SPACE_FALLBACK,
+    }
+}
+
+/// A prepare or update that stopped for lack of space, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    /// Free space the new system needs.
+    pub need: u64,
+    /// Free space there was.
+    pub free: u64,
+}
+
+impl Space {
+    /// Still short with `free_now` bytes free (as recorded, if unknown).
+    pub fn short(&self, free_now: Option<u64>) -> bool {
+        free_now.unwrap_or(self.free) < self.need
+    }
+}
+
+/// Gimbal Manager offers "Free up space…" with any message that starts
+/// with this (M37).
+pub const SPACE_MESSAGE_START: &str = "Not enough free space";
+
+/// Why the nightly prepare didn't build (M37).
+pub fn space_prepare_message(s: Space) -> String {
+    format!(
+        "{SPACE_MESSAGE_START} to get the next Gimbal OS ready. It needs about {} free, and this computer has {}. Your current system stays until the new one is in place, so both need room.",
+        crate::drives::size_label(s.need),
+        crate::drives::size_label(s.free)
+    )
+}
+
+/// Why "Update now" stopped before building (M37).
+pub fn space_update_message(s: Space) -> String {
+    format!(
+        "{SPACE_MESSAGE_START} for this update. It needs about {} free, and this computer has {}. Nothing was changed. Free up space, then try again.",
+        crate::drives::size_label(s.need),
+        crate::drives::size_label(s.free)
+    )
+}
+
+/// The weekly notification's body (S6, M37).
+pub fn ready_body(system_needs_space: bool) -> &'static str {
+    if system_needs_space {
+        "Gimbal OS needs more free space first. Open Library to see how."
+    } else {
+        "Open Library to install them."
+    }
+}
+
 /// The kernel a `nix build --dry-run` would compile (S3): a
 /// `linux-VERSION.drv` in its "will be built" list. Headers, firmware and
 /// modules packages aren't the kernel.
@@ -103,11 +253,12 @@ pub fn kernel_to_build(dry_run: &str) -> Option<String> {
     let mut building = false;
     for line in dry_run.lines() {
         let t = line.trim();
-        if t.contains("will be built") {
+        let lower = t.to_ascii_lowercase();
+        if lower.contains("will be built") {
             building = true;
             continue;
         }
-        if t.contains("will be fetched") || t.contains("will be downloaded") {
+        if lower.contains("will be fetched") || lower.contains("will be downloaded") {
             building = false;
             continue;
         }
@@ -237,6 +388,9 @@ pub struct Prepared {
     /// Packages that didn't build (an imported app, by its derivation name).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<String>,
+    /// Not built: too little free space (M37).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<Space>,
     /// In plain words.
     #[serde(default)]
     pub message: String,
@@ -416,6 +570,115 @@ mod tests {
         assert_eq!(v["skip"], "7.3.7");
         assert_eq!(v["keep"]["version"], "7.3.6");
         assert_eq!(v["keep"]["rev"], "8ce6465");
+    }
+
+    #[test]
+    fn the_dry_run_says_how_big_the_update_is() {
+        // Real Nix 2.35.6 output on Kyle's desktop (Dec 10): the system
+        // against stable (everything already here, three small builds) …
+        let system = read_dry_run(include_str!("../tests/fixtures/dry-run-system.txt"));
+        assert_eq!(system.kernel, None);
+        assert_eq!(system.unpacked, Some(0), "nothing fetched");
+        assert_eq!(space_needed(system.unpacked), SPACE_MARGIN_MIN);
+        // … 107 paths: "775.1 MiB download, 3.2 GiB unpacked" …
+        let fetch = read_dry_run(include_str!("../tests/fixtures/dry-run-fetch.txt"));
+        assert_eq!(
+            fetch.download,
+            Some((775.1 * 1024.0 * 1024.0f64).round() as u64)
+        );
+        assert_eq!(fetch.unpacked, Some((3.2 * GIB as f64).round() as u64));
+        // … and one path ("this path will be fetched").
+        let one = read_dry_run(include_str!("../tests/fixtures/dry-run-one.txt"));
+        assert_eq!(
+            one.unpacked,
+            Some((5.9 * 1024.0 * 1024.0f64).round() as u64)
+        );
+        // Capitalised, older Nix's two decimals, KiB, and two lines added up.
+        let two = "These 3 paths will be fetched (1.2 MiB download, 5.9 MiB unpacked):\n  /nix/store/a\nthese 2 paths will be fetched (0.50 KiB download, 1.00 GiB unpacked):\n  /nix/store/b\n";
+        let two = read_dry_run(two);
+        assert_eq!(
+            two.unpacked,
+            Some((5.9 * 1048576.0f64).round() as u64 + GIB)
+        );
+        assert_eq!(
+            two.download,
+            Some((1.2 * 1048576.0f64).round() as u64 + 512)
+        );
+        // No sizes on a fetch line: unknown, so the old 10 GB applies.
+        let unknown = read_dry_run("these 1 paths will be fetched:\n  /nix/store/c\n");
+        assert_eq!(unknown.unpacked, None);
+        assert_eq!(space_needed(unknown.unpacked), SPACE_FALLBACK);
+        let odd = read_dry_run("these 1 paths will be fetched (lots download, more unpacked):\n");
+        assert_eq!(odd.unpacked, None);
+        // The kernel is still found from the same output.
+        let kernel = read_dry_run(
+            "these 2 derivations will be built:\n  /nix/store/kkkk-linux-7.3.7.drv\n  /nix/store/ssss-nixos-system.drv\nthese 40 paths will be fetched (1.0 GiB download, 4.0 GiB unpacked):\n  /nix/store/dddd-linux-7.3.6\n",
+        );
+        assert_eq!(kernel.kernel.as_deref(), Some("7.3.7"));
+        assert_eq!(kernel.unpacked, Some(4 * GIB));
+        assert_eq!(
+            read_dry_run(""),
+            DryRun {
+                kernel: None,
+                download: Some(0),
+                unpacked: Some(0)
+            }
+        );
+    }
+
+    #[test]
+    fn the_space_rule_adds_a_margin_to_what_is_fetched() {
+        let gib = |g: f64| (g * GIB as f64).round() as u64;
+        assert_eq!(space_needed(Some(0)), 2 * GIB);
+        assert_eq!(space_needed(Some(GIB)), 3 * GIB);
+        // A fresh install's system (Dec 10): 8.9 GiB, a fifth is less than 2.
+        assert_eq!(space_needed(Some(gib(8.9))), gib(8.9) + 2 * GIB);
+        // Kyle's two-week catch-up: 12.9 GiB + a fifth = about 15.5 GiB.
+        let need = space_needed(Some(gib(12.9)));
+        assert_eq!(need, gib(12.9) + gib(12.9) / 5);
+        assert_eq!(crate::drives::size_label(need), "17 GB");
+        assert_eq!(space_needed(None), SPACE_FALLBACK);
+        assert_eq!(space_needed(Some(u64::MAX)), u64::MAX);
+    }
+
+    #[test]
+    fn short_of_space_is_said_in_plain_words() {
+        let s = Space {
+            need: 16_600_000_000,
+            free: 11_200_000_000,
+        };
+        assert_eq!(
+            space_prepare_message(s),
+            "Not enough free space to get the next Gimbal OS ready. It needs about 17 GB free, and this computer has 11 GB. Your current system stays until the new one is in place, so both need room."
+        );
+        let u = space_update_message(Space {
+            need: 9_800_000_000,
+            free: 4_500_000_000,
+        });
+        assert_eq!(
+            u,
+            "Not enough free space for this update. It needs about 9.8 GB free, and this computer has 4.5 GB. Nothing was changed. Free up space, then try again."
+        );
+        assert!(u.starts_with(SPACE_MESSAGE_START));
+        assert!(s.short(None));
+        assert!(s.short(Some(16_000_000_000)));
+        assert!(!s.short(Some(20_000_000_000)), "freed enough since");
+        // A record from before M37 still reads.
+        let old: Prepared =
+            serde_json::from_str(r#"{"rev":"abc","time":1,"ok":false,"message":"x"}"#).unwrap();
+        assert_eq!(old.space, None);
+        let new = Prepared {
+            rev: "abc".into(),
+            space: Some(s),
+            ..Prepared::default()
+        };
+        let back: Prepared = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!(back.space, Some(s));
+        assert_eq!(ready_body(false), "Open Library to install them.");
+        assert_eq!(
+            ready_body(true),
+            "Gimbal OS needs more free space first. Open Library to see how."
+        );
     }
 
     #[test]

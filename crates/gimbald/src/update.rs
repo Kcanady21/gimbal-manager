@@ -64,8 +64,9 @@ fn running_kernel(c: &Config) -> String {
     su::running_version(&release)
 }
 
-/// The kernel the system at `target` would compile, if any (S3).
-async fn kernel_check(job: &mut Job, extra: &[&str]) -> Result<Option<String>, String> {
+/// The dry run of the system at `target` (S3, M37): the kernel it would
+/// compile, if any, and how much it fetches.
+async fn dry_run(job: &mut Job, extra: &[&str]) -> Result<su::DryRun, String> {
     let c = job.config().clone();
     let target = toplevel(&c);
     let mut argv: Vec<&str> = vec![c.nix.as_str()];
@@ -84,7 +85,62 @@ async fn kernel_check(job: &mut Job, extra: &[&str]) -> Result<Option<String>, S
             su::nix_error(&text)
         ));
     }
-    Ok(su::kernel_to_build(&text))
+    Ok(su::read_dry_run(&text))
+}
+
+/// Free bytes on the store's drive (`df`). The tests' file `free-bytes`
+/// says how many; without it there's plenty. `None` when `df` didn't
+/// answer: then nothing is stopped for space.
+async fn free_bytes(c: &Config) -> Option<u64> {
+    if c.test_session {
+        return match std::fs::read_to_string(c.state_dir.join("free-bytes")) {
+            Ok(t) => t.trim().parse().ok(),
+            Err(_) => Some(u64::MAX),
+        };
+    }
+    run::output(&["df", "-B1", "--output=avail", "/nix"])
+        .await
+        .ok()
+        .filter(|o| o.ok)
+        .and_then(|o| {
+            o.stdout
+                .lines()
+                .nth(1)
+                .and_then(|l| l.trim().parse::<u64>().ok())
+        })
+}
+
+/// M37: whether the new system fits beside the old one. Its size is what
+/// the dry run fetches, unpacked, plus a margin (`su::space_needed`); 10 GB
+/// when Nix didn't say.
+async fn space_check(job: &mut Job, dry: &su::DryRun) -> Result<(), su::Space> {
+    let c = job.config().clone();
+    let need = su::space_needed(dry.unpacked);
+    match dry.unpacked {
+        Some(u) => job.log(&format!(
+            "The update fetches {} ({} unpacked); it needs {} free",
+            gm_core::drives::size_label(dry.download.unwrap_or(0)),
+            gm_core::drives::size_label(u),
+            gm_core::drives::size_label(need)
+        )),
+        None => job.log(&format!(
+            "Couldn't read the update's size from Nix; using {}",
+            gm_core::drives::size_label(need)
+        )),
+    }
+    let Some(free) = free_bytes(&c).await else {
+        job.log("Couldn't tell how much space is free; going ahead");
+        return Ok(());
+    };
+    job.log(&format!(
+        "{} free on the store's drive",
+        gm_core::drives::size_label(free)
+    ));
+    if free < need {
+        Err(su::Space { need, free })
+    } else {
+        Ok(())
+    }
 }
 
 use su::kernel_message;
@@ -131,10 +187,13 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
         Err(msg)
     };
     job.progress(0.1, "Checking what the update needs");
-    match kernel_check(job, &[]).await {
+    let dry = match dry_run(job, &[]).await {
         Err(e) => return put_back(format!("{e} Nothing was changed.")),
-        Ok(None) => {}
-        Ok(Some(new)) => {
+        Ok(d) => d,
+    };
+    let dry = match dry.kernel.clone() {
+        None => dry,
+        Some(new) => {
             let running = running_kernel(&c);
             if !keep_kernel {
                 return put_back(kernel_message(&new, &running));
@@ -149,9 +208,10 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
             {
                 return put_back(format!("Couldn't write kernel-skip.json: {e}"));
             }
-            match kernel_check(job, &[]).await {
-                Ok(None) => {}
-                Ok(Some(still)) => {
+            match dry_run(job, &[]).await {
+                Ok(d) if d.kernel.is_none() => d,
+                Ok(d) => {
+                    let still = d.kernel.unwrap_or_default();
                     return put_back(format!(
                         "Even keeping Linux {running}, this update needs Linux {still}, which isn't built yet. Nothing was changed. Try again tomorrow."
                     ));
@@ -159,6 +219,9 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
                 Err(e) => return put_back(format!("{e} Nothing was changed.")),
             }
         }
+    };
+    if let Err(space) = space_check(job, &dry).await {
+        return put_back(su::space_update_message(space));
     }
     if rebuild(job).await? {
         clear_prepared(&c, &after.rev);
@@ -208,8 +271,9 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Whether it costs nothing noticeable to build now: on AC, not metered,
-/// 10 GB free for the store. The tests' file `not-now` says no.
+/// Whether it costs nothing noticeable to build now: on AC, not metered.
+/// Free space is checked after the dry run, against the update's own size
+/// (M37). The tests' file `not-now` says no.
 async fn moment_ok(job: &Job) -> Result<(), String> {
     let c = job.config();
     if c.test_session {
@@ -261,19 +325,6 @@ async fn moment_ok(job: &Job) -> Result<(), String> {
     if metered {
         return Err("the connection is metered".into());
     }
-    let free = run::output(&["df", "-B1", "--output=avail", "/nix"])
-        .await
-        .ok()
-        .and_then(|o| {
-            o.stdout
-                .lines()
-                .nth(1)
-                .and_then(|l| l.trim().parse::<u64>().ok())
-        })
-        .unwrap_or(0);
-    if free < 10_000_000_000 {
-        return Err("less than 10 GB free".into());
-    }
     Ok(())
 }
 
@@ -324,7 +375,8 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
         "--no-write-lock-file",
     ];
     job.progress(0.1, "Checking what the update needs");
-    if let Some(kernel) = kernel_check(job, &over).await? {
+    let dry = dry_run(job, &over).await?;
+    if let Some(kernel) = dry.kernel.clone() {
         let msg = kernel_message(&kernel, &running_kernel(&c));
         write_state(
             &c,
@@ -334,6 +386,24 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
                 ok: false,
                 kernel: Some(kernel),
                 failed: Vec::new(),
+                space: None,
+                message: msg.clone(),
+            },
+        );
+        return Ok(format!("Not prepared: {msg}"));
+    }
+    // M37: recorded, so Library can say so; tried again the next night.
+    if let Err(space) = space_check(job, &dry).await {
+        let msg = su::space_prepare_message(space);
+        write_state(
+            &c,
+            &Prepared {
+                rev: rev.clone(),
+                time: now(),
+                ok: false,
+                kernel: None,
+                failed: Vec::new(),
+                space: Some(space),
                 message: msg.clone(),
             },
         );
@@ -382,6 +452,7 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
                     ok: true,
                     kernel: None,
                     failed: Vec::new(),
+                    space: None,
                     message: "Ready to install".into(),
                 },
             );
@@ -405,6 +476,7 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
                     ok: false,
                     kernel: None,
                     failed,
+                    space: None,
                     message: msg.clone(),
                 },
             );

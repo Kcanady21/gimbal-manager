@@ -2486,6 +2486,110 @@ fn a_prepare_that_found_a_failed_import_says_so() {
     );
 }
 
+/// M37: the nightly prepare stopped for space. The Library says so while
+/// it's still short, with "Free up space…" to Settings → Storage; "Update
+/// now" stopping for space says so too.
+#[gtk::test]
+fn too_little_space_for_the_next_gimbal_os_is_said_with_a_way_out() {
+    let (ui, _, dir) = window_with_apps_then("library-space", "no-device\n", |dir| {
+        system_fixture(dir, NEW_REV);
+        std::fs::create_dir_all(dir.join("prepared")).unwrap();
+        std::fs::write(
+            dir.join("prepared/state.json"),
+            format!(r#"{{"rev":"{NEW_REV}","time":1,"ok":false,"space":{{"need":16620000000,"free":11000000000}},"message":"x"}}"#),
+        )
+        .unwrap();
+        std::fs::write(dir.join("free-bytes"), "11200000000").unwrap();
+    });
+    let s = &ui.apps.system;
+    system_lines(&ui);
+    assert!(s.space.is_visible());
+    assert_eq!(
+        s.space.title(),
+        "Not enough free space to get the next Gimbal OS ready. It needs about 17 GB free, and this computer has 11 GB. Your current system stays until the new one is in place, so both need room."
+    );
+    assert!(s.free_up.is_visible());
+    assert!(!s.prepared.is_visible(), "the space row says what happens");
+    assert!(s.update.is_visible(), "Update now is still offered");
+    assert!(crate::library_page::needs_space(&ui.apps.source, NEW_REV));
+
+    // Free up space… opens Settings → Storage at Free up space, marked.
+    ui.tabs.set_visible_child_name("library");
+    s.free_up.emit_clicked();
+    spin();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("settings"));
+    assert_eq!(ui.pages.selected_row().as_ref(), Some(&ui.storage_row));
+    let (_, page) = ui
+        .settings_pages
+        .iter()
+        .find(|(r, _)| *r == ui.storage_row)
+        .unwrap();
+    let group = gm_core::settings_search::Setting {
+        page: "storage",
+        group: "Free up space",
+        row: "",
+        label: "",
+        words: "",
+    };
+    let found = window::find_setting(page, &group).expect("the group");
+    assert!(found.has_css_class("search-found"), "the group is marked");
+
+    // Space freed (anywhere): coming back to the Library, the row is gone,
+    // before the next night's prepare and without a refresh.
+    std::fs::write(dir.join("free-bytes"), "20000000000").unwrap();
+    assert!(s.space.is_visible(), "not redrawn yet");
+    ui.tabs.set_visible_child_name("library");
+    assert!(!s.space.is_visible());
+    assert!(!crate::library_page::needs_space(&ui.apps.source, NEW_REV));
+    assert_eq!(
+        s.prepared.title(),
+        "It will be downloaded and built during the update. That can take a while; the computer stays usable."
+    );
+
+    // "Update now" stops for space: its own words, with the same button.
+    std::fs::write(dir.join("space-short"), "9800000000 4500000000").unwrap();
+    s.update.emit_clicked();
+    let outcome = finish(&ui);
+    assert!(!outcome.ok);
+    spin();
+    assert!(s.space.is_visible());
+    assert_eq!(
+        s.space.title(),
+        "Not enough free space for this update. It needs about 9.8 GB free, and this computer has 4.5 GB. Nothing was changed. Free up space, then try again."
+    );
+    assert!(!s.kernel.is_visible());
+    // With room, it updates and the row goes.
+    std::fs::remove_file(dir.join("space-short")).unwrap();
+    s.update.emit_clicked();
+    assert!(finish(&ui).ok);
+    spin();
+    assert!(!s.space.is_visible());
+
+    // Without Settings → Storage to open, the row says what to do instead
+    // (with a newer version out again).
+    std::fs::write(
+        dir.join("remote-rev"),
+        "ccccccc3333333333333333333333333333333333",
+    )
+    .unwrap();
+    crate::library_page::refresh(&ui.apps);
+    settle("the newer version", || s.state.borrow().newer().is_some());
+    ui.apps.system.on_free_space.replace(None);
+    crate::library_page::after_update(
+        &ui.apps,
+        false,
+        &gm_core::sysupdate::space_update_message(gm_core::sysupdate::Space {
+            need: 9_800_000_000,
+            free: 4_500_000_000,
+        }),
+    );
+    assert!(!s.free_up.is_visible());
+    assert_eq!(
+        s.space.title(),
+        "Not enough free space for this update. It needs about 9.8 GB free, and this computer has 4.5 GB. Nothing was changed. Delete files you don't need, then try again."
+    );
+}
+
 #[gtk::test]
 fn the_kernel_guard_offers_to_keep_the_kernel() {
     let (ui, _, dir) = window_with_apps_then("library-kernel", "no-device\n", |dir| {

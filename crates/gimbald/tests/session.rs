@@ -1376,6 +1376,91 @@ fn a_prepare_records_a_kernel_a_failed_import_and_the_wrong_moment() {
     assert_eq!(prepared(&s).kernel.as_deref(), Some("7.3.7"));
 }
 
+/// M37: Kyle's two-week catch-up on Dec 10, as Nix 2.35 says it.
+const BIG_DRY_RUN: &str = "these 3 derivations will be built:\n  /nix/store/eeee-etc.drv\n  /nix/store/ssss-nixos-system.drv\nthese 2101 paths will be fetched (3.4 GiB download, 12.9 GiB unpacked):\n  /nix/store/ffff-firefox-147.0\n";
+
+#[test]
+fn a_prepare_waits_for_room_for_the_update_it_has() {
+    let s = updating("prepare-space");
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    std::fs::write(s.dir.join("state/dry-run"), BIG_DRY_RUN).unwrap();
+    // 11 GB free: more than the old fixed 10 GB, less than 12.9 GiB + a fifth.
+    std::fs::write(s.dir.join("state/free-bytes"), "11000000000").unwrap();
+    let short = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(short.ok, "{}", short.message);
+    assert_eq!(
+        short.message,
+        "Not prepared: Not enough free space to get the next Gimbal OS ready. It needs about 17 GB free, and this computer has 11 GB. Your current system stays until the new one is in place, so both need room."
+    );
+    let calls = std::fs::read_to_string(s.dir.join("state/nix-calls")).unwrap();
+    assert!(!calls.contains("--out-link"), "nothing built: {calls}");
+    let st = prepared(&s);
+    assert!(!st.ok && st.rev == NEW && st.kernel.is_none());
+    let space = st.space.expect("recorded");
+    assert_eq!(space.free, 11_000_000_000);
+    let gib = 1u64 << 30;
+    let unpacked = (12.9 * gib as f64).round() as u64;
+    assert_eq!(space.need, unpacked + unpacked / 5);
+    assert!(
+        st.message
+            .starts_with(gm_core::sysupdate::SPACE_MESSAGE_START)
+    );
+
+    // The next night, with room: it isn't "already prepared", it builds.
+    std::fs::write(s.dir.join("state/free-bytes"), "20000000000").unwrap();
+    let built = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(built.message, "Gimbal OS bbbbbbb is prepared.");
+    let st = prepared(&s);
+    assert!(st.ok && st.space.is_none());
+}
+
+#[test]
+fn without_a_size_from_nix_the_prepare_asks_for_10_gb() {
+    let s = updating("prepare-space-unknown");
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    std::fs::write(
+        s.dir.join("state/dry-run"),
+        "these 4 paths will be fetched:\n  /nix/store/ffff-firefox-147.0\n",
+    )
+    .unwrap();
+    std::fs::write(s.dir.join("state/free-bytes"), "9000000000").unwrap();
+    let short = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(
+        short.message.contains("It needs about 10 GB free"),
+        "{}",
+        short.message
+    );
+    assert_eq!(prepared(&s).space.map(|s| s.need), Some(10_000_000_000));
+    std::fs::write(s.dir.join("state/free-bytes"), "11000000000").unwrap();
+    let built = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(built.message, "Gimbal OS bbbbbbb is prepared.");
+}
+
+#[test]
+fn update_now_stops_before_building_when_the_update_does_not_fit() {
+    let s = updating("update-space");
+    std::fs::write(s.dir.join("config/kernel-skip.json"), "{}\n").unwrap();
+    std::fs::write(s.dir.join("state/dry-run"), BIG_DRY_RUN).unwrap();
+    std::fs::write(s.dir.join("state/free-bytes"), "11000000000").unwrap();
+    let stopped = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(!stopped.ok);
+    assert_eq!(
+        stopped.message,
+        "Not enough free space for this update. It needs about 17 GB free, and this computer has 11 GB. Nothing was changed. Free up space, then try again."
+    );
+    assert_eq!(locked_rev(&s), OLD, "the lock is put back");
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("config/kernel-skip.json")).unwrap(),
+        "{}\n"
+    );
+    assert!(!s.dir.join("state/rebuilds").exists(), "nothing was built");
+    // With room, it goes ahead.
+    std::fs::write(s.dir.join("state/free-bytes"), "20000000000").unwrap();
+    let done = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(done.ok, "{}", done.message);
+    assert_eq!(locked_rev(&s), NEW);
+}
+
 #[test]
 fn a_prepare_steps_aside_for_the_user() {
     let s = updating("prepare-cancel");

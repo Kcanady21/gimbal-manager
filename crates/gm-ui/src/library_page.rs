@@ -10,7 +10,8 @@
 //! branch it follows (the newest; no root and no D-Bus call needed, the same
 //! way `gimbal status` asks), and the nightly prepare's
 //! `/var/lib/gimbal/prepared/state.json`. The tests' stand-in folder has
-//! `flake.lock`, `remote-rev` and `prepared/state.json`.
+//! `flake.lock`, `remote-rev`, `prepared/state.json` and `free-bytes` (the
+//! free space M37's row compares with).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -37,6 +38,9 @@ pub struct SystemState {
     pub prepared: Option<Prepared>,
     /// The kernel guard's message from the last "Update now".
     pub kernel: Option<String>,
+    /// "Not enough free space for this update" from the last "Update now"
+    /// (M37).
+    pub space: Option<String>,
 }
 
 impl SystemState {
@@ -65,6 +69,12 @@ pub struct SystemUi {
     pub failed_log: gtk::Label,
     pub kernel: adw::ActionRow,
     pub keep: gtk::Button,
+    /// Not enough free space for the next Gimbal OS, with "Free up space…"
+    /// (M37).
+    pub space: adw::ActionRow,
+    pub free_up: gtk::Button,
+    /// Opens Settings → Storage at "Free up space" (set by the window).
+    pub on_free_space: RefCell<Option<Box<dyn Fn()>>>,
     pub apply: gtk::Button,
     /// "A firmware update is ready for …" with "Show" (M15 AF4).
     pub firmware: adw::ActionRow,
@@ -131,6 +141,17 @@ impl SystemUi {
         kernel.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
         kernel.add_suffix(&keep);
         kernel.set_visible(false);
+        let free_up = gtk::Button::builder()
+            .label("Free up space…")
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        free_up.set_widget_name("free-up-space");
+        let space = wrapping_row("");
+        space.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+        space.add_suffix(&free_up);
+        space.set_visible(false);
+        space.set_widget_name("library-space");
         let apply = gtk::Button::builder()
             .label("Apply")
             .valign(gtk::Align::Center)
@@ -164,6 +185,7 @@ impl SystemUi {
         group.add(&prepared);
         group.add(&failed);
         group.add(&kernel);
+        group.add(&space);
         group.add(&firmware);
         group.add(&advanced);
         SystemUi {
@@ -175,6 +197,9 @@ impl SystemUi {
             failed_log,
             kernel,
             keep,
+            space,
+            free_up,
+            on_free_space: RefCell::default(),
             apply,
             firmware,
             show_firmware,
@@ -200,6 +225,12 @@ pub fn connect(page: &Rc<AppsPage>) {
         .apply
         .connect_clicked(move |_| crate::apps_page::run(&p, Job::Apply));
     let p = page.clone();
+    page.system.free_up.connect_clicked(move |_| {
+        if let Some(f) = p.system.on_free_space.borrow().as_ref() {
+            f();
+        }
+    });
+    let p = page.clone();
     page.system.show_firmware.connect_clicked(move |_| {
         if let Some(f) = p.system.on_firmware.borrow().as_ref() {
             f();
@@ -219,6 +250,31 @@ fn state_path(source: &Source) -> PathBuf {
         Source::System => PathBuf::from("/var/lib/gimbal/prepared/state.json"),
         Source::Fake(dir) => dir.join("prepared").join("state.json"),
     }
+}
+
+/// Free bytes on the store's drive now, as the user (M37). The tests'
+/// stand-in folder has `free-bytes`; `None` when it can't be told.
+fn free_now(source: &Source) -> Option<u64> {
+    match source {
+        Source::Fake(dir) => std::fs::read_to_string(dir.join("free-bytes"))
+            .ok()
+            .and_then(|t| t.trim().parse().ok()),
+        Source::System => gio::File::for_path("/nix")
+            .query_filesystem_info("filesystem::free", gio::Cancellable::NONE)
+            .ok()
+            .map(|i| i.attribute_uint64("filesystem::free")),
+    }
+}
+
+/// The nightly prepare stopped for space for `rev`, and it's still short
+/// (M37; the Saturday notification asks).
+pub(crate) fn needs_space(source: &Source, rev: &str) -> bool {
+    std::fs::read_to_string(state_path(source))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Prepared>(&t).ok())
+        .filter(|p| p.rev == rev)
+        .and_then(|p| p.space)
+        .is_some_and(|s| s.short(free_now(source)))
 }
 
 /// The running kernel's version ("7.3.6").
@@ -287,6 +343,7 @@ pub fn refresh(page: &Rc<AppsPage>) {
         // guard's message was about the old one.
         if st.current.as_ref().map(|c| &c.rev) != current.as_ref().map(|c| &c.rev) {
             st.kernel = None;
+            st.space = None;
         }
         st.current = current.clone();
         st.prepared = prepared;
@@ -412,10 +469,28 @@ pub fn draw(page: &Rc<AppsPage>) {
             .and_then(|p| p.kernel.as_ref())
             .map(|k| su::kernel_message(k, &running_kernel(&page.source)))
     });
+    // M37: too little room, from the last "Update now" or the nightly
+    // prepare, while it's still short (freeing space hides it at once).
+    let space = if kernel.is_some() || newer.is_none() {
+        None
+    } else {
+        let free = free_now(&page.source);
+        st.space.clone().or_else(|| {
+            let rec = ready.as_ref()?.space?;
+            rec.short(free).then(|| {
+                su::space_prepare_message(su::Space {
+                    need: rec.need,
+                    free: free.unwrap_or(rec.free),
+                })
+            })
+        })
+    };
     let prepared_line = match (&newer, &ready) {
         (None, _) => None,
         // The guard's row says what happens instead.
         (Some(_), _) if kernel.is_some() => None,
+        // So does the space row.
+        (Some(_), _) if space.is_some() => None,
         (Some(_), Some(p)) if p.ok => Some(prepared_text(p)),
         (Some(_), _) => Some(
             "It will be downloaded and built during the update. That can take a while; the computer stays usable."
@@ -446,13 +521,34 @@ pub fn draw(page: &Rc<AppsPage>) {
 
     s.kernel.set_visible(kernel.is_some() && newer.is_some());
     s.kernel.set_title(kernel.as_deref().unwrap_or(""));
+
+    // Without Settings → Storage to open, the row says what to do instead.
+    let can_free = s.on_free_space.borrow().is_some();
+    s.free_up.set_visible(can_free);
+    let space_title = space.map(|m| {
+        if can_free {
+            return m;
+        }
+        let instead = "Delete files you don't need, then try again.";
+        match m.strip_suffix("Free up space, then try again.") {
+            Some(head) => format!("{head}{instead}"),
+            None => format!("{m} {instead}"),
+        }
+    });
+    s.space.set_visible(space_title.is_some());
+    s.space.set_title(space_title.as_deref().unwrap_or(""));
 }
 
 /// After an update: the guard's message gets its button.
 pub fn after_update(page: &Rc<AppsPage>, ok: bool, message: &str) {
     let kernel =
         (!ok && message.starts_with(su::KERNEL_MESSAGE_START)).then(|| message.to_string());
-    page.system.state.borrow_mut().kernel = kernel;
+    let space = (!ok && message.starts_with(su::SPACE_MESSAGE_START)).then(|| message.to_string());
+    {
+        let mut st = page.system.state.borrow_mut();
+        st.kernel = kernel;
+        st.space = space;
+    }
     draw(page);
 }
 
