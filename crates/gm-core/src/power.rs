@@ -496,6 +496,33 @@ pub mod testing {
     }
 }
 
+/// Whether the computer runs on AC power, from `/sys/class/power_supply`
+/// (`root` in tests): a mains supply online, or no battery of its own (a
+/// desktop). A peripheral's battery (a game controller, mouse or headset,
+/// which the kernel marks `scope` = `Device`) isn't the computer's: Kyle's
+/// desktop skipped its overnight update on Dec 11, 2026 as "on battery"
+/// because of a Steam controller.
+pub fn on_ac_power(root: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return true;
+    };
+    let mut battery = false;
+    for e in entries.flatten() {
+        let read = |f: &str| {
+            std::fs::read_to_string(e.path().join(f))
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        match read("type").as_str() {
+            "Mains" if read("online") == "1" => return true,
+            "Battery" if read("scope") != "Device" => battery = true,
+            _ => {}
+        }
+    }
+    !battery
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,5 +642,34 @@ mod tests {
         assert_eq!(l[2].1, "Off");
         assert_eq!(after_words(3600), "After 1 hour");
         assert_eq!(Idle::from_values(&[]), Idle::default());
+    }
+
+    #[test]
+    fn a_controllers_battery_isnt_the_computers() {
+        let root = std::env::temp_dir().join(format!("gimbal-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+            }
+        };
+        // Kyle's desktop on Dec 11: only a Steam controller.
+        supply(
+            "steam-FXA996200563A",
+            &[("type", "Battery"), ("scope", "Device"), ("status", "Full")],
+        );
+        assert!(on_ac_power(&root), "a desktop with a controller");
+        // A laptop unplugged: its own battery has no scope file.
+        supply("BAT1", &[("type", "Battery"), ("status", "Discharging")]);
+        supply("ACAD", &[("type", "Mains"), ("online", "0")]);
+        assert!(!on_ac_power(&root), "a laptop on battery");
+        // Plugged in.
+        supply("ACAD", &[("type", "Mains"), ("online", "1")]);
+        assert!(on_ac_power(&root), "a laptop plugged in");
+        // No power_supply folder at all.
+        assert!(on_ac_power(&root.join("missing")));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

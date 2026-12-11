@@ -39,26 +39,9 @@ fn last_run_file() -> PathBuf {
     cache_dir().join("weekly-check")
 }
 
-/// On AC power: a mains supply online, or no battery at all (a desktop).
+/// On AC power (a peripheral's battery doesn't count).
 fn on_ac() -> bool {
-    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
-        return true;
-    };
-    let mut battery = false;
-    for e in entries.flatten() {
-        let read = |f: &str| {
-            std::fs::read_to_string(e.path().join(f))
-                .unwrap_or_default()
-                .trim()
-                .to_string()
-        };
-        match read("type").as_str() {
-            "Mains" if read("online") == "1" => return true,
-            "Battery" => battery = true,
-            _ => {}
-        }
-    }
-    !battery
+    gm_core::power::on_ac_power(std::path::Path::new("/sys/class/power_supply"))
 }
 
 /// NetworkManager's `Metered`: 1 (yes) or 3 (guessed yes).

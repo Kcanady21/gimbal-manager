@@ -283,25 +283,9 @@ async fn moment_ok(job: &Job) -> Result<(), String> {
             Ok(())
         };
     }
-    // AC power: a mains supply online, or no battery (a desktop).
-    let mut battery = false;
-    let mut mains = false;
-    if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
-        for e in entries.flatten() {
-            let read = |f: &str| {
-                std::fs::read_to_string(e.path().join(f))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string()
-            };
-            match read("type").as_str() {
-                "Mains" if read("online") == "1" => mains = true,
-                "Battery" => battery = true,
-                _ => {}
-            }
-        }
-    }
-    if battery && !mains {
+    // AC power: a mains supply online, or no battery of the computer's own
+    // (a controller's or a mouse's doesn't count).
+    if !gm_core::power::on_ac_power(std::path::Path::new("/sys/class/power_supply")) {
         return Err("on battery".into());
     }
     use gio::prelude::*;
