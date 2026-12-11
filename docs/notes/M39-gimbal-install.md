@@ -4,9 +4,15 @@ Built by Claude, Dec 11, 2026 (Kyle: "100% agree. Add gimbal try to the
 brief, then build M39"). The brief is
 `../gimbal-manager-prompts/M39-gimbal-install-command.md`.
 
-Version: LOCAL, not pushed or tagged; it becomes the next free version at
-release (0.47.0 unless M38 is released first). gimbal-nix part: LOCAL on
-main (`gimbal-command.sh` only).
+Version: Gimbal Manager 0.47.0, RELEASED Dec 11 (Kyle: "Release M39"): tag
+`v0.47.0` at `618732f` ("Release 0.47.0" on top of `ed87129`). check.sh on
+the release commit: the first run failed only the known search-scroll flake
+(214/215 UI), the second run passed everything. gimbal-nix
+main=stable=`29e080a` (input bump + CHANGELOG 0.47.0 + "Gimbal OS e28e923."
+under 0.46.1, on top of `a069f12`, the `gimbal` command). Kyle's whole
+system built with it (`gimbal-manager-0.47.0`; the built system's own
+`gimbal search ripgrep` answered). Package cache gimbal-cache `342fd51` (14
+paths, verified ~90 s after the push).
 
 ## Why
 
