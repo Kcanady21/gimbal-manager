@@ -6,7 +6,15 @@ three questions (Dec 10): an unfinished run offers only Don't install / Try
 again; skip Hermes's own setup in the sandbox; the desktop app is essential
 ("Gimbal is a GUI first OS").
 
-Version: Gimbal Manager 0.46.0 at release; built as gimbal-manager `421099f`, LOCAL (not pushed or tagged; version not bumped).
+Version: Gimbal Manager 0.46.0, **RELEASED Dec 10** (Kyle: "Release M36"):
+tag `v0.46.0` at `b414eb0` ("Release 0.46.0" on top of `421099f` + notes
+`4ac8f99`); gimbal-nix main=stable=`2dfba4f` (input bump, CHANGELOG 0.46.0,
+and "Gimbal OS 1f87a90." under 0.45.0). Kyle's whole system built with it
+(`gimbal-manager-0.46.0`). Package cache gimbal-cache `296a593` (14 paths,
+verified with `nix store verify` about a minute after the push). check.sh on
+the release commit: everything passed except the known search-scroll flake;
+it passed alone, and the rest of the workspace, the release build and
+`cargo deny` passed.
 
 ## H0: what Hermes hung on
 
