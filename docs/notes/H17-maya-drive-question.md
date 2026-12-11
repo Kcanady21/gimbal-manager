@@ -88,3 +88,15 @@ released, no version bump.
   ROCm can't start on any card until it's back.
 - Move models… to `/mnt/Nvme-Storage-1/Maya-models` and back (Maya stopped
   and started around it).
+
+## Released Dec 10, 2026 as 0.44.0
+
+Kyle: "Release Zen and Project Maya." Tag `v0.44.0` at `f5da58e` ("Release
+0.44.0", check.sh passed on it: UI 209, private headless Mango). gimbal-nix
+main = stable = `c146597` (input bump; CHANGELOG "Project Maya, Zen 1.26b
+and Gimbal Manager 0.44.0", and "Gimbal OS 2816091." under the Claude
+Desktop section), shipping the HANDOFF-17 gimbal-nix commits (783c79b,
+c54e8db, rebased from 09ee713/09e3507) and Zen 1.26b (caa0a97). Kyle's whole
+system built from it (gimbal-manager-0.44.0). Package cache gimbal-cache
+`1fab8f2`: 14 paths, `nix store verify` passed. Hermes (M36) moves to
+0.45.0. The GPU run is still not verified: it needs the reboot above.
