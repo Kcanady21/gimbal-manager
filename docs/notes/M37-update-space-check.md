@@ -4,9 +4,14 @@ Built by Claude, Dec 10, 2026 (Kyle: "Build M37"). The brief is
 `../gimbal-manager-prompts/M37-update-space-check.md`. Logs and screenshots
 are in `../gimbal-nix-prompts/m37-logs/`.
 
-Version: not bumped (the workspace is still 0.44.0). The release takes the
-next free version (0.45.0 is reserved for M36 Hermes, which isn't built).
-Commit `bff4cfb`, LOCAL (not pushed or tagged); gimbal-nix pins v0.44.0.
+Version: Gimbal Manager 0.45.0, RELEASED Dec 10 (Kyle: "Release M37"): tag
+`v0.45.0` at `9a5c1e6` ("Release 0.45.0" on top of `bff4cfb` + `e9523eb`);
+gimbal-nix main=stable=`1f87a90` (input bump, CHANGELOG 0.45.0, and "Gimbal
+OS 6ba37e6." under Fingerprint first). Kyle's whole system built with it
+(`gimbal-manager-0.45.0`). Package cache gimbal-cache `acea1f7` (14 paths).
+M36 Hermes moves to 0.46.0. check.sh on the release commit: everything
+passed except the known search-scroll flake; Kyle: "Skip that test for now
+if it's not relevant to this update", so it was tagged without a rerun.
 
 ## Why
 
