@@ -6,7 +6,7 @@ three questions (Dec 10): an unfinished run offers only Don't install / Try
 again; skip Hermes's own setup in the sandbox; the desktop app is essential
 ("Gimbal is a GUI first OS").
 
-Version: Gimbal Manager 0.46.0, LOCAL (not pushed or tagged).
+Version: Gimbal Manager 0.46.0 at release; built as gimbal-manager `421099f`, LOCAL (not pushed or tagged; version not bumped).
 
 ## H0: what Hermes hung on
 
