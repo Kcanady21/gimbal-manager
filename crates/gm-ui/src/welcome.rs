@@ -30,13 +30,16 @@ pub enum AppState {
     Done,
     /// Installed; Maya's own setup is open in a terminal (HANDOFF-17).
     SetupOpen,
+    /// Installed, and it asks its own questions when first opened (Hermes,
+    /// whose setup the sandbox skips, M36): what to do next.
+    DoneOpenIt(&'static str),
     /// Installed, but R's setup stopped: counted as installed.
     SetupFailed(String),
     Failed(String),
 }
 
 impl AppState {
-    fn words(&self) -> String {
+    pub(crate) fn words(&self) -> String {
         match self {
             AppState::Waiting => "Waiting".into(),
             AppState::Downloading => "Downloading".into(),
@@ -44,6 +47,7 @@ impl AppState {
             AppState::SettingUp => "Setting up".into(),
             AppState::Done => "Installed".into(),
             AppState::SetupOpen => "Installed · its setup is open in a terminal window".into(),
+            AppState::DoneOpenIt(next) => format!("Installed · {next}"),
             AppState::SetupFailed(why) => format!("Installed, but its setup stopped: {why}"),
             AppState::Failed(why) => format!("Didn't install: {why}"),
         }
@@ -56,6 +60,9 @@ pub struct AppRow {
     pub row: adw::ActionRow,
     pub check: gtk::CheckButton,
     pub installed: bool,
+    /// How to install it, for an app with ways to choose from (Hermes:
+    /// Desktop app or Terminal only, M36).
+    pub variant: Option<gtk::DropDown>,
 }
 
 pub struct Welcome {
@@ -898,6 +905,17 @@ fn apps_page_(w: &Rc<Welcome>) -> adw::NavigationPage {
             label.add_css_class("dim-label");
             label.add_css_class("caption");
             row.add_suffix(&label);
+            // Its ways to install, the first chosen (M36: Hermes's desktop
+            // app, since Gimbal is GUI-first).
+            let variant = (!app.variants.is_empty()).then(|| {
+                let labels: Vec<&str> = app.variants.iter().map(|v| v.label).collect();
+                let d = gtk::DropDown::from_strings(&labels);
+                d.set_widget_name(&format!("wl-variant-{}", app.id));
+                d.set_valign(gtk::Align::Center);
+                d.set_tooltip_text(Some("How to install it"));
+                row.add_suffix(&d);
+                d
+            });
             row.add_suffix(&check);
             let p = w.clone();
             check.connect_toggled(move |_| count(&p));
@@ -907,6 +925,7 @@ fn apps_page_(w: &Rc<Welcome>) -> adw::NavigationPage {
                 row,
                 check,
                 installed: false,
+                variant,
             });
         }
         c.append(&group);
@@ -926,6 +945,16 @@ fn apps_page_(w: &Rc<Welcome>) -> adw::NavigationPage {
         next(&p, "apps");
     });
     page("apps", "Apps", &c, &w.install, None)
+}
+
+/// The way chosen for an app with variants (0, the default, otherwise).
+pub fn picked_variant(w: &Welcome, id: &str) -> usize {
+    w.rows
+        .borrow()
+        .iter()
+        .find(|r| r.app.id == id)
+        .and_then(|r| r.variant.as_ref())
+        .map_or(0, |d| d.selected() as usize)
 }
 
 /// The ticked apps that aren't installed already.
@@ -1351,7 +1380,9 @@ fn set_state(w: &Rc<Welcome>, id: &str, state: AppState) {
     // leave its Installing group, failures stay with their reason.
     let key = format!("welcome-{id}");
     match &state {
-        AppState::Done | AppState::SetupOpen => apps_page::installing_clear(&w.ui.apps, &key),
+        AppState::Done | AppState::SetupOpen | AppState::DoneOpenIt(_) => {
+            apps_page::installing_clear(&w.ui.apps, &key)
+        }
         _ => {
             let name = sa::by_id(id).map(|a| a.name).unwrap_or(id);
             apps_page::installing_set(&w.ui.apps, &key, name, &state.words());
@@ -1498,7 +1529,7 @@ pub fn start_installs(w: &Rc<Welcome>, ids: &[&'static str]) {
 }
 
 fn start_installs_now(w: &Rc<Welcome>, ids: &[&'static str]) {
-    let plan = sa::plan(ids);
+    let plan = sa::plan_picked(ids, |id| picked_variant(w, id));
     if plan.is_empty() {
         return;
     }
@@ -1713,10 +1744,7 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
     // 4. Install commands, one at a time, in Gimbal Manager's sandbox run
     // (they may ask questions).
     for cmd in &plan.commands {
-        let Some(app) = sa::LIST
-            .iter()
-            .find(|a| matches!(a.source, From::Command(c) if c == cmd))
-        else {
+        let Some(app) = sa::LIST.iter().find(|a| a.runs(cmd)) else {
             continue;
         };
         set_state(w, app.id, AppState::Installing);
@@ -1724,9 +1752,11 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
         w.ui.tabs.set_visible_child_name("store");
         w.ui.window.present();
         w.ui.apps.last_sandbox_log.replace(None);
+        w.ui.apps.last_sandbox_ending.set(None);
         apps_page::check_command_named(&w.ui.apps, cmd, app.name);
-        // Wait for that run's dialogs to close before the next one.
-        while w.ui.window.visible_dialog().is_some() {
+        // Wait for that run's dialogs to close, and Install's copy to end,
+        // before the next one.
+        while w.ui.window.visible_dialog().is_some() || w.ui.apps.busy.get() {
             glib::timeout_future(std::time::Duration::from_millis(500)).await;
         }
         refresh_apps(w);
@@ -1738,15 +1768,15 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
                 .iter()
                 .any(|r| r.app.id == app.id && r.installed)
             {
-                AppState::Done
+                match app.variant_of(cmd) {
+                    Some(way) => AppState::DoneOpenIt(way.next),
+                    None => AppState::Done,
+                }
             } else {
-                AppState::Failed(match w.ui.apps.last_sandbox_log.borrow().as_ref() {
-                    Some(path) => format!(
-                        "its installer didn't finish; its output is in {}",
-                        path.display()
-                    ),
-                    None => "its installer was cancelled".to_string(),
-                })
+                AppState::Failed(command_failure(
+                    w.ui.apps.last_sandbox_ending.get(),
+                    w.ui.apps.last_sandbox_log.borrow().as_deref(),
+                ))
             },
         );
     }
@@ -1759,7 +1789,10 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
         .filter(|(_, s, _)| {
             matches!(
                 s,
-                AppState::Done | AppState::SetupOpen | AppState::SetupFailed(_)
+                AppState::Done
+                    | AppState::SetupOpen
+                    | AppState::DoneOpenIt(_)
+                    | AppState::SetupFailed(_)
             )
         })
         .map(|(id, _, _)| name(id))
@@ -1786,6 +1819,26 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
     glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
         window::quit_when_idle(&p.ui)
     });
+}
+
+/// Why a welcome app installed by command didn't install, after "Didn't
+/// install: " (M36): how its sandbox run ended, and that nothing changed.
+pub(crate) fn command_failure(
+    ending: Option<gm_core::sandbox::Ending>,
+    log: Option<&std::path::Path>,
+) -> String {
+    use gm_core::sandbox::Ending;
+    let saved = log
+        .map(|p| format!(" Its output is in {}.", p.display()))
+        .unwrap_or_default();
+    match ending {
+        None => "its installer didn't run.".to_string(),
+        Some(Ending::Finished) => "you chose not to install it.".to_string(),
+        Some(Ending::Stopped) => {
+            "you stopped its installer. Nothing changed; try again from the Store.".to_string()
+        }
+        Some(_) => format!("its installer didn't finish. Nothing changed.{saved}"),
+    }
 }
 
 fn first_sentence(message: &str) -> String {

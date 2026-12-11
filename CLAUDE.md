@@ -68,7 +68,8 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     card from fdinfo, graphics.json (the desktop's card), the switch
                     popup's words (never "restart"), gaming.json, M28;
                     starter_apps = the welcome's 57 apps, one source each (D13), the
-                    install plan, M29; welcome = welcome.json, the changelog for What's
+                    install plan, M29; ways to install a command app (Hermes: Desktop app
+                    or Terminal only), M36; welcome = welcome.json, the changelog for What's
                     new, the tour's keys, M29; aptbridge = the apt bridge's
                     stand-ins (apt-get, dpkg, dpkg-query, pkexec): their argument
                     forms, dpkg-query's answers from apps.json, who may remove what,
@@ -90,7 +91,8 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     install, M27); sandbox.rs runs
                     install commands in bubblewrap as the user, under a terminal of their own so
                     their questions are answered in the run dialog, with `| sudo bash` scripts run
-                    as a fake root that records (P6d; examples/gm-sandbox);
+                    as a fake root that records (P6d; examples/gm-sandbox); the log keeps the
+                    questions, and a stopped run's programs and last commands (M36);
                     assistant.rs: keyring, nixpkgs lookup, the request (examples/gm-assistant);
                     udisks.rs: the drives udisks2 sees, unmount/lock/unlock as the user
                     (M3, examples/gm-drives); sound.rs: the PulseAudio API on PipeWire's

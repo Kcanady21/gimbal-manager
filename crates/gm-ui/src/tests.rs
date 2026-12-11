@@ -1369,6 +1369,213 @@ fn a_typed_answer_and_the_default() {
     review.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
 
+// ---- A run that didn't finish (M36) ---------------------------------------
+
+/// The open "didn't finish" dialog, once the run has ended.
+fn unfinished(ui: &Ui) -> adw::AlertDialog {
+    settle("the unfinished run's dialog", || {
+        ui.apps.unfinished.borrow().is_some()
+    });
+    ui.apps.unfinished.borrow().clone().unwrap()
+}
+
+/// How many check boxes are under a widget.
+fn check_buttons(w: &gtk::Widget) -> usize {
+    let mut all = Vec::new();
+    all_widgets(w, &mut all);
+    all.iter().filter(|w| w.is::<gtk::CheckButton>()).count()
+}
+
+#[gtk::test]
+fn stop_asks_first_and_a_stopped_run_offers_only_dont_install_and_try_again() {
+    let (ui, _, dir) = window_with_apps("stopped-run", "no-device\n");
+    sandbox_fixture(&dir);
+    std::fs::write(dir.join("sandbox-fixture/question"), "Where should it go? ").unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = run_form(&ui);
+    settle("the question", || form.question.is_visible());
+
+    // Stop asks; Keep going brings the run back, still running.
+    form.dialog.emit_by_name::<()>("response", &[&"stop"]);
+    let confirm = form.confirm.borrow().clone().expect("Stop the installer?");
+    assert_eq!(confirm.heading().unwrap(), "Stop the installer?");
+    assert!(confirm.body().contains("Nothing has been installed yet"));
+    assert_eq!(confirm.default_response().unwrap(), "keep");
+    confirm.emit_by_name::<()>("response", &[&"keep"]);
+    spin();
+    assert!(!form.control.was_stopped());
+    assert!(ui.apps.run.borrow().is_some());
+    assert_eq!(
+        ui.window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>(),
+        Some(form.dialog.clone()),
+        "the run's dialog is back"
+    );
+
+    // Stop, then Stop: the run ends and can't be installed.
+    form.dialog.emit_by_name::<()>("response", &[&"stop"]);
+    let confirm = form.confirm.borrow().clone().unwrap();
+    confirm.emit_by_name::<()>("response", &[&"stop"]);
+    let d = unfinished(&ui);
+    assert!(ui.apps.review.borrow().is_none(), "no install review");
+    assert!(
+        d.heading().unwrap().starts_with("You stopped "),
+        "{:?}",
+        d.heading()
+    );
+    assert!(
+        d.body()
+            .starts_with("Nothing on your computer has changed.")
+    );
+    assert!(d.body().contains("got as far as putting"), "{}", d.body());
+    assert_eq!(d.default_response().unwrap(), "cancel");
+    assert_eq!(d.response_label("cancel"), "Don't install");
+    assert_eq!(d.response_label("again"), "Try again");
+    assert!(!d.has_response("install"));
+    assert_eq!(check_buttons(d.upcast_ref()), 0, "nothing to tick");
+    assert_eq!(
+        ui.apps.last_sandbox_ending.get(),
+        Some(gm_core::sandbox::Ending::Stopped)
+    );
+
+    // Try again starts it fresh; Don't install throws it away.
+    d.emit_by_name::<()>("response", &[&"again"]);
+    let again = run_form(&ui);
+    settle("the question again", || again.question.is_visible());
+    again.default.emit_clicked();
+    let review = review(&ui);
+    // The run's end closes its dialog with "stop" too: that mustn't ask
+    // "Stop the installer?" over the review (seen live, M36).
+    assert!(
+        again.confirm.borrow().is_none(),
+        "no Stop question after the end"
+    );
+    assert_eq!(
+        ui.window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>(),
+        Some(review.dialog.clone())
+    );
+    assert!(!ui.apps.busy.get(), "the welcome can go on");
+    assert_eq!(review.dialog.response_label("cancel"), "Don't install");
+    review.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(!review.work.dir.exists());
+}
+
+#[gtk::test]
+fn a_failed_or_timed_out_run_says_nothing_changed() {
+    let (ui, _, dir) = window_with_apps("failed-run", "no-device\n");
+    sandbox_fixture(&dir);
+    std::fs::write(dir.join("sandbox-fixture/ending"), "failed 2").unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let d = unfinished(&ui);
+    assert!(d.heading().unwrap().ends_with("'s installer didn't finish"));
+    assert!(
+        d.body()
+            .starts_with("Nothing on your computer has changed.")
+    );
+    assert!(d.body().contains("error (code 2)"), "{}", d.body());
+    assert!(!d.has_response("install"));
+    d.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(ui.apps.unfinished.borrow().is_none());
+
+    std::fs::write(dir.join("sandbox-fixture/ending"), "timed-out").unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let d = unfinished(&ui);
+    assert!(d.body().contains("ran for 15 minutes"), "{}", d.body());
+    d.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn the_welcome_offers_hermes_as_a_desktop_app_or_terminal_only() {
+    let (ui, _, _dir) = window_with_apps_then("welcome-hermes-ways", "no-device\n", |_| {});
+    let w = welcome_for(&ui);
+    let drop = w
+        .rows
+        .borrow()
+        .iter()
+        .find(|r| r.app.id == "hermes")
+        .and_then(|r| r.variant.clone())
+        .expect("Hermes's dropdown");
+    assert_eq!(drop.widget_name(), "wl-variant-hermes");
+    assert_eq!(drop.selected(), 0, "the desktop app by default");
+    let labels: Vec<String> = (0..2)
+        .map(|i| {
+            drop.model()
+                .unwrap()
+                .item(i)
+                .and_downcast::<gtk::StringObject>()
+                .unwrap()
+                .string()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(labels, ["Desktop app", "Terminal only"]);
+    assert_eq!(crate::welcome::picked_variant(&w, "hermes"), 0);
+    drop.set_selected(1);
+    assert_eq!(crate::welcome::picked_variant(&w, "hermes"), 1);
+    // Only Hermes has one.
+    let others = w
+        .rows
+        .borrow()
+        .iter()
+        .filter(|r| r.app.id != "hermes" && r.variant.is_some())
+        .count();
+    assert_eq!(others, 0);
+}
+
+#[gtk::test]
+fn the_sandbox_offer_says_which_way_hermes_installs() {
+    let (ui, _, dir) = window_with_apps("cmd-way", "no-device\n");
+    std::fs::write(dir.join("nixpkgs-apps.json"), COMMAND_INDEX).unwrap();
+    for (command, says) in [
+        (gm_core::starter_apps::HERMES_DESKTOP, "desktop app"),
+        (
+            gm_core::starter_apps::HERMES_TERMINAL,
+            "only the hermes command",
+        ),
+    ] {
+        crate::apps_page::check_command_named(&ui.apps, command, "Hermes Agent");
+        let unknown = ui.apps.unknown.borrow().clone().expect("the sandbox offer");
+        assert_eq!(
+            unknown.heading().unwrap(),
+            "Install Hermes Agent? Its installer runs in a sandbox first"
+        );
+        assert!(unknown.body().contains(says), "{}", unknown.body());
+        unknown.emit_by_name::<()>("response", &[&"cancel"]);
+    }
+}
+
+#[test]
+fn the_welcome_says_how_a_command_app_didnt_install() {
+    use crate::welcome::command_failure;
+    use gm_core::sandbox::Ending;
+    let log = std::path::Path::new("/tmp/x.log");
+    assert_eq!(command_failure(None, None), "its installer didn't run.");
+    assert_eq!(
+        command_failure(Some(Ending::Finished), Some(log)),
+        "you chose not to install it."
+    );
+    assert_eq!(
+        command_failure(Some(Ending::Stopped), Some(log)),
+        "you stopped its installer. Nothing changed; try again from the Store."
+    );
+    assert_eq!(
+        command_failure(Some(Ending::Failed(1)), Some(log)),
+        "its installer didn't finish. Nothing changed. Its output is in /tmp/x.log."
+    );
+    // Hermes installed: what to do next, since its own setup was skipped.
+    let hermes = gm_core::starter_apps::by_id("hermes").unwrap();
+    let way = hermes
+        .variant_of(gm_core::starter_apps::HERMES_DESKTOP)
+        .unwrap();
+    assert_eq!(
+        crate::welcome::AppState::DoneOpenIt(way.next).words(),
+        "Installed · open Hermes Agent from your apps to set it up"
+    );
+}
+
 // ---- Saved choices (P6c3c) ------------------------------------------------
 
 const DEMO_COMMAND: &str = "curl -fsSL https://demo.example/install.sh | bash";

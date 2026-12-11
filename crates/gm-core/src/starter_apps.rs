@@ -179,7 +179,33 @@ pub struct StarterApp {
     pub icon: &'static str,
     /// The package name a `.deb` installs as, for "Installed".
     pub deb_package: &'static str,
+    /// Ways to install an install-command app, the first the default
+    /// (Hermes: its desktop app, or the terminal only; M36). Empty: just
+    /// its source.
+    pub variants: &'static [Variant],
 }
+
+/// One way to install a command app (M36): the welcome's dropdown label
+/// and the command it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Variant {
+    pub label: &'static str,
+    /// What it installs, one sentence for the run's dialogs.
+    pub line: &'static str,
+    /// What to do once it's installed, after "Installed · " on the
+    /// welcome's Done page (Hermes asks its questions when first opened).
+    pub next: &'static str,
+    pub command: &'static str,
+}
+
+/// Hermes's installer, without its own setup and background service
+/// (Kyle, M36: they're asked when Hermes is first opened; the sandbox can't
+/// make a login service, and a free-tier claim made in a throwaway home is a
+/// surprise). `--include-desktop` builds its desktop app, and `hermes
+/// desktop --build-only` (the build already up to date) writes its menu
+/// entry and icons, which the installer itself doesn't.
+pub const HERMES_DESKTOP: &str = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --skip-setup --no-gateway-service --include-desktop && \"$HOME/.local/bin/hermes\" desktop --build-only";
+pub const HERMES_TERMINAL: &str = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --skip-setup --no-gateway-service";
 
 const fn app(
     id: &'static str,
@@ -197,6 +223,7 @@ const fn app(
         source,
         icon,
         deb_package: "",
+        variants: &[],
     }
 }
 
@@ -494,14 +521,30 @@ pub const LIST: &[StarterApp] = &[
         Nixpkgs("opencode"),
         "",
     ),
-    app(
-        "hermes",
-        "Hermes Agent",
-        "Nous Research's AI agent.",
-        Ai,
-        Command("curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"),
-        "",
-    ),
+    StarterApp {
+        variants: &[
+            Variant {
+                label: "Desktop app",
+                line: "It installs Hermes's desktop app and its hermes command. Building the desktop app takes a few minutes.",
+                next: "open Hermes Agent from your apps to set it up",
+                command: HERMES_DESKTOP,
+            },
+            Variant {
+                label: "Terminal only",
+                line: "It installs only the hermes command, for a terminal.",
+                next: "type hermes in a terminal to set it up",
+                command: HERMES_TERMINAL,
+            },
+        ],
+        ..app(
+            "hermes",
+            "Hermes Agent",
+            "Nous Research's AI agent.",
+            Ai,
+            Command(HERMES_DESKTOP),
+            "",
+        )
+    },
     app(
         "ollama",
         "Ollama",
@@ -759,6 +802,18 @@ pub struct Installed<'a> {
 }
 
 impl StarterApp {
+    /// Whether `command` is this app's install command, in any of its
+    /// ways (the welcome finds the app from the plan's command).
+    pub fn runs(&self, command: &str) -> bool {
+        matches!(self.source, Command(c) if c == command)
+            || self.variants.iter().any(|v| v.command == command)
+    }
+
+    /// The way `command` installs it, when it has variants.
+    pub fn variant_of(&self, command: &str) -> Option<&'static Variant> {
+        self.variants.iter().find(|v| v.command == command)
+    }
+
     /// Whether this app is there already ("Installed", ticked and greyed).
     pub fn is_installed(&self, have: &Installed<'_>) -> bool {
         match self.source {
@@ -805,8 +860,15 @@ impl Plan {
     }
 }
 
-/// The plan for the ticked apps (by id; unknown ids are ignored).
+/// The plan for the ticked apps (by id; unknown ids are ignored), each
+/// app with variants in its first (default) way.
 pub fn plan(ids: &[&str]) -> Plan {
+    plan_picked(ids, |_| 0)
+}
+
+/// The plan, with `picked(id)` the variant chosen for an app that has
+/// them (out of range: the default).
+pub fn plan_picked(ids: &[&str], picked: impl Fn(&str) -> usize) -> Plan {
     let mut chosen: Vec<&StarterApp> = LIST.iter().filter(|a| ids.contains(&a.id)).collect();
     chosen.sort_by_key(|a| a.source.stage());
     let mut p = Plan::default();
@@ -820,7 +882,9 @@ pub fn plan(ids: &[&str]) -> Plan {
             }
             Setting(s) => p.settings.push(s),
             Flathub(id) => p.flatpaks.push(id.into()),
-            Command(c) => p.commands.push(c.into()),
+            Command(c) => p
+                .commands
+                .push(a.variants.get(picked(a.id)).map_or(c, |v| v.command).into()),
         }
     }
     p
@@ -917,6 +981,33 @@ mod tests {
         // NixOS and Flathub apps come from the index, not from here.
         assert!(ids("firefox").is_empty());
         assert!(ids("zotero").is_empty());
+    }
+
+    #[test]
+    fn hermes_installs_its_desktop_app_unless_told_terminal_only() {
+        let hermes = by_id("hermes").unwrap();
+        assert_eq!(hermes.source, Command(HERMES_DESKTOP));
+        assert_eq!(plan(&["hermes"]).commands, [HERMES_DESKTOP]);
+        assert_eq!(
+            plan_picked(&["hermes", "claude"], |id| usize::from(id == "hermes")).commands,
+            [HERMES_TERMINAL]
+        );
+        assert!(hermes.runs(HERMES_TERMINAL) && hermes.runs(HERMES_DESKTOP));
+        assert_eq!(
+            hermes.variant_of(HERMES_TERMINAL).map(|v| v.label),
+            Some("Terminal only")
+        );
+        // Both skip Hermes's own setup and background service (M36).
+        for v in hermes.variants {
+            assert!(v.command.contains("--skip-setup --no-gateway-service"));
+        }
+        assert!(HERMES_DESKTOP.contains("--include-desktop && "));
+        assert!(HERMES_DESKTOP.ends_with("desktop --build-only"));
+        assert!(!HERMES_TERMINAL.contains("desktop"));
+        // Only command apps have variants.
+        for a in LIST {
+            assert!(a.variants.is_empty() || matches!(a.source, Command(_)));
+        }
     }
 
     #[test]

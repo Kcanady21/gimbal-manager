@@ -40,6 +40,8 @@ pub struct RunForm {
     pub password: gtk::PasswordEntry,
     pub send: gtk::Button,
     pub default: gtk::Button,
+    /// "Stop the installer?", while it's open (M36).
+    pub confirm: RefCell<Option<adw::AlertDialog>>,
 }
 
 impl RunForm {
@@ -259,7 +261,11 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
         .body(format!(
-            "It runs in a throwaway home folder, with the rest of the system read-only and a fake sudo. Nothing on your computer changes yet. It can use the internet.{}",
+            "{}It runs in a throwaway home folder, with the rest of the system read-only and a fake sudo. Nothing on your computer changes yet. It can use the internet.{}",
+            match crate::apps_page::command_way(command) {
+                "" => String::new(),
+                way => format!("{way} "),
+            },
             if distro == Distro::ThisSystem {
                 String::new()
             } else {
@@ -329,6 +335,7 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
         password,
         send,
         default,
+        confirm: RefCell::default(),
     });
     {
         let f = Rc::downgrade(&form);
@@ -371,8 +378,21 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
             }
         });
     }
-    let c = control.clone();
-    dialog.connect_response(Some("stop"), move |_, _| c.stop());
+    // Stop (or Escape) asks first, so it isn't a dead end (M36).
+    {
+        let f = Rc::downgrade(&form);
+        let p = Rc::downgrade(page);
+        dialog.connect_response(None, move |_, response| {
+            // The run's end closes this dialog with its close response
+            // ("stop") too: by then it's no longer the page's run.
+            if response == "stop"
+                && let (Some(f), Some(p)) = (f.upgrade(), p.upgrade())
+                && p.run.borrow().as_ref().is_some_and(|r| Rc::ptr_eq(r, &f))
+            {
+                confirm_stop(&p, &f);
+            }
+        });
+    }
     page.run.replace(Some(form.clone()));
     let pulse = glib::timeout_add_local(Duration::from_millis(150), move || {
         bar.pulse();
@@ -389,8 +409,16 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
             Source::Fake(dir) => fake(&work, &dir.join("sandbox-fixture"), &control, on_line).await,
         };
         pulse.remove();
+        // Between this dialog and the next (reading what it did can take a
+        // minute): the welcome waits (M36).
+        p.busy.set(true);
         p.run.replace(None);
+        if let Some(c) = form.confirm.take() {
+            c.force_close();
+        }
         form.dialog.force_close();
+        p.last_sandbox_ending
+            .set(result.as_ref().ok().map(|(ending, _)| *ending));
         // Every run's output is kept, so a failure can be looked into later
         // (Kyle's laptop, Dec 9: Hermes failed and nothing was left to read).
         let saved = save_log(&p, &work, &result);
@@ -412,20 +440,52 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
                     Ok(mut report) => {
                         report.answers = control.answers();
                         let saved = check_saved(&p, &report.system_lines).await;
+                        p.busy.set(false);
                         show_review(&p, work, report, saved)
                     }
                     Err(_) => {
+                        p.busy.set(false);
                         sb::discard(&places, &work);
                         set_note(&p, "Reading what the installer did failed.", true);
                     }
                 }
             }
             Err(e) => {
+                p.busy.set(false);
                 sb::discard(&places, &work);
                 set_note(&p, &format!("{e}{saved_line}"), true);
             }
         }
     });
+}
+
+/// "Stop the installer?" over the run (M36): Keep going brings the run
+/// back; Stop stops it, and the run's end shows what to do next.
+fn confirm_stop(page: &Rc<AppsPage>, form: &Rc<RunForm>) {
+    let confirm = adw::AlertDialog::builder()
+        .heading("Stop the installer?")
+        .body("Nothing has been installed yet, and you can try again later.")
+        .default_response("keep")
+        .close_response("keep")
+        .build();
+    confirm.add_response("keep", "Keep going");
+    confirm.add_response("stop", "Stop");
+    confirm.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
+    let f = Rc::downgrade(form);
+    let p = Rc::downgrade(page);
+    confirm.connect_response(None, move |_, response| {
+        let (Some(f), Some(p)) = (f.upgrade(), p.upgrade()) else {
+            return;
+        };
+        f.confirm.replace(None);
+        if response == "stop" {
+            f.control.stop();
+        } else if p.run.borrow().is_some() {
+            present(&p, &f.dialog);
+        }
+    });
+    form.confirm.replace(Some(confirm.clone()));
+    present(page, &confirm);
 }
 
 /// Save a sandbox run's output: the command, how it ended and everything
@@ -484,7 +544,7 @@ async fn fake(
     {
         on_line("Checking...");
         control.ask(q);
-        while control.question().is_some() {
+        while control.question().is_some() && !control.was_stopped() {
             glib::timeout_future(Duration::from_millis(20)).await;
         }
     }
@@ -492,7 +552,21 @@ async fn fake(
     for line in output.lines() {
         on_line(line);
     }
-    Ok((Ending::Finished, output))
+    // `ending`: how the stand-in run ends (`stopped`, `timed-out`,
+    // `failed CODE`; M36). Stop during its question stops it too.
+    let ending = match std::fs::read_to_string(fixture.join("ending"))
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        _ if control.was_stopped() => Ending::Stopped,
+        ["stopped"] => Ending::Stopped,
+        ["timed-out"] => Ending::TimedOut,
+        ["failed", code] => Ending::Failed(code.parse().unwrap_or(1)),
+        _ => Ending::Finished,
+    };
+    Ok((ending, output))
 }
 
 fn append(log: &gtk::TextBuffer, line: &str) {
@@ -568,20 +642,6 @@ fn mono(text: &str, css: &str) -> gtk::Label {
     l
 }
 
-fn ending_sentence(report: &Report) -> String {
-    match report.ending {
-        Ending::Finished => "The installer finished in the sandbox.".into(),
-        Ending::Failed(code) => format!(
-            "The installer stopped with an error (code {code}), so what it left may be incomplete. The output is under Details."
-        ),
-        Ending::TimedOut => format!(
-            "The installer was stopped after {} minutes, so what it left may be incomplete.",
-            sb::TIME_LIMIT.as_secs() / 60
-        ),
-        Ending::Stopped => "You stopped the installer, so what it left may be incomplete.".into(),
-    }
-}
-
 /// Whether the script seems to want another Linux.
 fn wants_other_linux(report: &Report) -> bool {
     const TOOLS: &[&str] = &[
@@ -603,6 +663,12 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         .cloned()
         .unwrap_or_default();
     let name = gm_core::sandbox::app_name(&report, &link);
+    // An unfinished run is never installed: only Don't install and Try
+    // again (Kyle, M36).
+    if report.ending != Ending::Finished {
+        let name = page.command_app.borrow().clone().unwrap_or(name);
+        return show_unfinished(page, work, report, &name);
+    }
     let places = page.source.places();
     let index = page.source.index();
     let own = index.recipe_for_command(&work.command).map(|(id, _)| id);
@@ -638,15 +704,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
                 "The installer didn't install anything here".to_string()
             },
         )
-        .body({
-            let mut body = ending_sentence(&report);
-            if !matches!(report.ending, Ending::Finished)
-                && let Some(path) = page.last_sandbox_log.borrow().as_ref()
-            {
-                body.push_str(&format!(" It's also saved in {}.", path.display()));
-            }
-            body
-        })
+        .body("The installer finished in the sandbox.")
         .default_response(if installs { "install" } else { "cancel" })
         .close_response("cancel")
         .prefer_wide_layout(true)
@@ -656,10 +714,20 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
     if installs || !report.commands.is_empty() || !report.groups.is_empty() {
         content.append(&heading("What it installs in your home folder"));
         let list = boxed();
-        for c in &report.commands {
+        let (commands, more) = report.shown_commands();
+        for c in commands {
             list.append(&row(
                 &format!("Command: {}", c.name),
                 &format!("~/{}", c.path),
+            ));
+        }
+        if more > 0 {
+            list.append(&row(
+                &format!(
+                    "And {more} more {} inside its folders",
+                    if more == 1 { "program" } else { "programs" }
+                ),
+                "Its own helpers; you don't run these yourself.",
             ));
         }
         for m in &report.menu_entries {
@@ -948,17 +1016,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
     }
 
     // Show the script another Linux and run it again.
-    let labels: Vec<&str> = Distro::ALL.iter().map(|d| d.label()).collect();
-    let distro = adw::ComboRow::builder()
-        .title("Tell the script this is")
-        .model(&gtk::StringList::new(&labels))
-        .selected(
-            Distro::ALL
-                .iter()
-                .position(|d| *d == report.distro)
-                .unwrap_or(0) as u32,
-        )
-        .build();
+    let distro = distro_row(&report);
     if report.distro == Distro::ThisSystem && wants_other_linux(&report) && !installs {
         content.append(&small(
             "It may only support some other Linux versions. Run it again telling it this is Ubuntu to see what it would do there; Gimbal can translate its Ubuntu steps.",
@@ -970,27 +1028,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
     list.set_margin_top(6);
     content.append(&list);
 
-    let out = gtk::TextBuffer::new(None);
-    let script = report
-        .downloads
-        .iter()
-        .find(|d| !d.capture.is_empty())
-        .map(|d| d.capture.clone());
-    let mut details = String::new();
-    if let Some(script) = &script {
-        details.push_str("── The script ──\n");
-        details.push_str(script);
-        details.push_str("\n── What it printed ──\n");
-    }
-    details.push_str(&std::fs::read_to_string(work.dir.join("output")).unwrap_or_default());
-    out.set_text(&details);
-    let details = output_view(&out, true);
-    if matches!(report.ending, Ending::Failed(_))
-        && let Some(e) = details.downcast_ref::<gtk::Expander>()
-    {
-        e.set_expanded(true);
-    }
-    content.append(&details);
+    content.append(&run_details(&work, &report));
 
     let scroller = gtk::ScrolledWindow::builder()
         .child(&content)
@@ -999,7 +1037,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         .max_content_height(460)
         .build();
     dialog.set_extra_child(Some(&scroller));
-    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("cancel", "Don't install");
     dialog.add_response("again", "Run again");
     dialog.add_response(
         "install",
@@ -1087,6 +1125,140 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         }
     });
     page.review.replace(Some(form));
+    present(page, &dialog);
+}
+
+/// "Tell the script this is", set to the Linux the run was shown.
+fn distro_row(report: &Report) -> adw::ComboRow {
+    let labels: Vec<&str> = Distro::ALL.iter().map(|d| d.label()).collect();
+    adw::ComboRow::builder()
+        .title("Tell the script this is")
+        .model(&gtk::StringList::new(&labels))
+        .selected(
+            Distro::ALL
+                .iter()
+                .position(|d| *d == report.distro)
+                .unwrap_or(0) as u32,
+        )
+        .build()
+}
+
+/// Details: the script (when it was downloaded) and what the run printed,
+/// open when the run failed.
+fn run_details(work: &Work, report: &Report) -> gtk::Widget {
+    let out = gtk::TextBuffer::new(None);
+    let script = report
+        .downloads
+        .iter()
+        .find(|d| !d.capture.is_empty())
+        .map(|d| d.capture.clone());
+    let mut details = String::new();
+    if let Some(script) = &script {
+        details.push_str("── The script ──\n");
+        details.push_str(script);
+        details.push_str("\n── What it printed ──\n");
+    }
+    details.push_str(&std::fs::read_to_string(work.dir.join("output")).unwrap_or_default());
+    out.set_text(&details);
+    let details = output_view(&out, true);
+    if matches!(report.ending, Ending::Failed(_))
+        && let Some(e) = details.downcast_ref::<gtk::Expander>()
+    {
+        e.set_expanded(true);
+    }
+    details
+}
+
+/// The words for a run that didn't finish (M36): the heading, and the
+/// body's sentences, saying first that nothing changed.
+pub fn unfinished_words(report: &Report, name: &str) -> (String, String) {
+    let heading = match report.ending {
+        Ending::Stopped => format!("You stopped {name}'s installer"),
+        _ => format!("{name}'s installer didn't finish"),
+    };
+    let mut body = vec!["Nothing on your computer has changed.".to_string()];
+    match report.ending {
+        Ending::Failed(code) => body.push(format!(
+            "The installer ended with an error (code {code}); what it printed is under Details."
+        )),
+        Ending::TimedOut => body.push(format!(
+            "It ran for {} minutes without finishing, so Gimbal stopped it.",
+            sb::TIME_LIMIT.as_secs() / 60
+        )),
+        _ => {}
+    }
+    if report.installs_anything() {
+        body.push(format!(
+            "It had got as far as putting {name} in the sandbox's home folder, but Gimbal doesn't install a run that didn't finish."
+        ));
+    }
+    body.push("Try again runs the installer from the start.".to_string());
+    (heading, body.join(" "))
+}
+
+/// A run that didn't finish (stopped, failed or out of time): what
+/// happened, Don't install and Try again, and what it printed (M36).
+fn show_unfinished(page: &Rc<AppsPage>, work: Work, report: Report, name: &str) {
+    let (title, mut body) = unfinished_words(&report, name);
+    if let Some(path) = page.last_sandbox_log.borrow().as_ref() {
+        body.push_str(&format!(" Its output is saved in {}.", path.display()));
+    }
+    let dialog = adw::AlertDialog::builder()
+        .heading(title)
+        .body(body)
+        .default_response("cancel")
+        .close_response("cancel")
+        .prefer_wide_layout(true)
+        .build();
+    dialog.set_widget_name("unfinished-run");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    if !report.answers.is_empty() {
+        content.append(&heading("Your answers to the installer"));
+        let list = boxed();
+        for a in &report.answers {
+            let r = row(&a.question, &format!("You answered: {}", a.shown()));
+            r.set_widget_name("installer-answer");
+            list.append(&r);
+        }
+        content.append(&list);
+    }
+    let distro = distro_row(&report);
+    if report.distro == Distro::ThisSystem && wants_other_linux(&report) {
+        content.append(&small(
+            "It may only support some other Linux versions. Try again telling it this is Ubuntu; Gimbal can translate its Ubuntu steps.",
+            "accent",
+        ));
+    }
+    let list = boxed();
+    list.append(&distro);
+    list.set_margin_top(6);
+    content.append(&list);
+    content.append(&run_details(&work, &report));
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&content)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(460)
+        .build();
+    dialog.set_extra_child(Some(&scroller));
+    dialog.add_response("cancel", "Don't install");
+    dialog.add_response("again", "Try again");
+    let places = page.source.places();
+    let p = page.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.unfinished.replace(None);
+        if response == "again" {
+            sb::discard(&places, &work);
+            let d = Distro::ALL
+                .get(distro.selected() as usize)
+                .copied()
+                .unwrap_or_default();
+            start(&p, &work.command, d);
+        } else {
+            sb::discard(&places, &work);
+        }
+    });
+    page.unfinished.replace(Some(dialog.clone()));
     present(page, &dialog);
 }
 
@@ -1495,6 +1667,12 @@ fn copy_home(page: &Rc<AppsPage>, copy: CopyStep) {
     let any_shell = copy.shell.iter().any(|b| *b);
     let p = page.clone();
     page.install.set_sensitive(false);
+    page.busy.set(true);
+    set_note(
+        page,
+        &format!("Copying {} into your home folder…", copy.name),
+        false,
+    );
     glib::spawn_future_local(async move {
         let pl = places.clone();
         let CopyStep {
@@ -1510,6 +1688,7 @@ fn copy_home(page: &Rc<AppsPage>, copy: CopyStep) {
             .unwrap_or_else(|_| Err("Installing failed.".into()));
         sb::discard(&places, &work);
         p.install.set_sensitive(true);
+        p.busy.set(false);
         match result {
             Ok(app) => {
                 let more = if any_shell {

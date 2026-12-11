@@ -537,6 +537,29 @@ pub fn clean_terminal(text: &str) -> String {
     out
 }
 
+/// The fewest spaces in a row that read as a curses screen being cleared
+/// on the sandbox's dumb terminal (24 × 80 = 1920 when it's empty).
+const DRAWN_SPACES: usize = 400;
+
+/// Whether a chunk of output is a screen drawn by curses on a terminal
+/// that can't clear one (`TERM=dumb`): it writes the screen's blanks out as
+/// spaces. Hermes's "Help improve Hermes?" menu does this and then waits
+/// for a key, with no full-screen switch to notice (M36).
+pub fn drawn_screen(chunk: &str) -> bool {
+    let mut run = 0;
+    for c in chunk.chars() {
+        if c == ' ' {
+            run += 1;
+            if run >= DRAWN_SPACES {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
 /// Whether an unfinished line of output, after a second of silence, is a
 /// question (P6d A2): it ends like one (`?`, `:`, `]`, `)`, `>`) or offers
 /// a yes/no choice. Progress text (`45%`, `Downloading...`) isn't.
@@ -567,7 +590,7 @@ pub fn question(partial: &str) -> Option<Question> {
         None
     };
     let ends_like_one = text.ends_with(['?', ':', ']', ')', '>']);
-    if yes_no.is_none() && !ends_like_one {
+    if yes_no.is_none() && (!ends_like_one || reads_as_progress(&text)) {
         return None;
     }
     let secret = [
@@ -585,6 +608,32 @@ pub fn question(partial: &str) -> Option<Question> {
         yes_no,
         secret,
     })
+}
+
+/// Progress that only ends like a question: a line that starts with a
+/// word in -ing and asks nothing (Hermes's "Checking out v1.0.1 (attempt
+/// 1 of 2)", M36), or one ending in "(N of M)".
+fn reads_as_progress(text: &str) -> bool {
+    if text.contains('?') {
+        return false;
+    }
+    let first = text
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    let ing = first.len() > 4 && first.to_lowercase().ends_with("ing");
+    let n_of_m = text
+        .rsplit_once('(')
+        .map(|(_, inside)| {
+            let words: Vec<&str> = inside.trim_end_matches(')').split_whitespace().collect();
+            words.len() >= 3
+                && words[words.len() - 2] == "of"
+                && words[words.len() - 1].parse::<u32>().is_ok()
+                && words[words.len() - 3].parse::<u32>().is_ok()
+        })
+        .unwrap_or(false);
+    ing || n_of_m
 }
 
 /// A question whose prompt ended its line (flyctl's `(Y/n)`, Homebrew's
@@ -820,9 +869,34 @@ fn group_folder(path: &str) -> String {
     parts[..keep].join("/")
 }
 
-/// A name for the app: its first command, else the link's host.
+/// The most commands the review lists when none are on the PATH.
+const LISTED_COMMANDS: usize = 8;
+
+impl Report {
+    /// The commands the review lists, and how many more there are (M36:
+    /// Hermes's desktop build left 178, nearly all its own helper programs
+    /// deep in its folders). The ones in `~/.local/bin` or `~/bin` when
+    /// there are any (what the person types), otherwise the first few.
+    pub fn shown_commands(&self) -> (Vec<&NewCommand>, usize) {
+        let on_path: Vec<&NewCommand> = self
+            .commands
+            .iter()
+            .filter(|c| c.path.starts_with(".local/bin/") || c.path.starts_with("bin/"))
+            .collect();
+        let shown = if on_path.is_empty() {
+            self.commands.iter().take(LISTED_COMMANDS).collect()
+        } else {
+            on_path
+        };
+        let more = self.commands.len() - shown.len();
+        (shown, more)
+    }
+}
+
+/// A name for the app: its first command (on the PATH when one is), else
+/// the link's host.
 pub fn app_name(report: &Report, link: &str) -> String {
-    if let Some(c) = report.commands.first() {
+    if let Some(c) = report.shown_commands().0.first() {
         return c.name.clone();
     }
     let host = crate::command::normalize(link);
@@ -906,8 +980,26 @@ mod tests {
         assert!(question("Password: ").unwrap().secret);
         // Progress and plain unfinished lines aren't questions.
         assert!(question("Downloading... 45%").is_none());
+        // Hermes's checkout, quiet for a second (M36): it was sent the
+        // answer meant for its menu.
+        assert!(question("Checking out v1.0.1 (attempt 1 of 2)").is_none());
+        assert!(question("Step (2 of 5)").is_none());
+        assert!(question("Installing packages:").is_none());
+        // Still questions.
+        assert!(question("Choose a version (1-3)").is_some());
+        assert!(question("  Choice [default 1]: ").is_some());
+        assert!(question("Proceeding is risky. Continue (y/n)").is_some());
         assert!(question("#######        \r##########     ").is_none());
         assert!(question("   ").is_none());
+    }
+
+    #[test]
+    fn a_curses_screen_on_the_dumb_terminal_is_seen() {
+        // What Hermes's menu sent (M36): the screen's blanks, then the menu.
+        let screen = format!("{}Help improve Hermes?  -> No thanks", " ".repeat(1920));
+        assert!(drawn_screen(&screen));
+        assert!(!drawn_screen("  | ✓ uv ready      done"));
+        assert!(!drawn_screen(&format!("a{}b", " ".repeat(399))));
     }
 
     #[test]
@@ -1094,6 +1186,15 @@ mod tests {
         assert_eq!(r.commands[0].name, "oc");
         assert_eq!(r.commands[1].name, "opencode");
         assert_eq!(app_name(&r, "https://opencode.ai/install"), "oc");
+        // The review lists the one on the PATH; the other is counted (M36).
+        let (shown, more) = r.shown_commands();
+        assert_eq!(
+            (
+                shown.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                more
+            ),
+            (vec!["oc"], 1)
+        );
         assert_eq!(r.menu_entries, [".local/share/applications/oc.desktop"]);
         assert_eq!(
             r.groups,

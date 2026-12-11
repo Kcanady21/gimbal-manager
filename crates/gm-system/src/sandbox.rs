@@ -678,9 +678,18 @@ pub struct Control {
     /// A full-screen screen the installer opened (atuin's setup): since
     /// when, and how many of `CLOSE_KEYS` were sent to close it.
     full_screen: Cell<Option<(std::time::Instant, usize)>>,
+    /// That screen was drawn without a full-screen switch (a curses menu
+    /// on the dumb terminal), so ordinary output means it closed (M36).
+    drawn_screen: Cell<bool>,
     /// Lines Gimbal Manager adds to the log, shown with the next output.
     notes: RefCell<Vec<String>>,
+    /// The run's record folder (its `trace` names the commands it ran),
+    /// read when it's stopped (M36).
+    record: RefCell<Option<PathBuf>>,
 }
+
+/// How many of the last traced commands a stopped run's log gets (M36).
+const LAST_COMMANDS: usize = 10;
 
 /// What closes a full-screen screen the run dialog can't show, one after
 /// another, three seconds apart: Escape, `q`, Ctrl+C; then the run stops
@@ -689,10 +698,23 @@ const CLOSE_KEYS: [&[u8]; 3] = [b"\x1b", b"q", b"\x03"];
 
 impl Control {
     pub fn stop(&self) {
-        self.stopped.set(true);
+        if self.stopped.replace(true) {
+            return;
+        }
         if let Some(c) = self.child.borrow().as_ref() {
+            // What it was doing, for the log, before it's gone (M36).
+            let pid = c.identifier().and_then(|p| p.parse::<i32>().ok());
+            let record = self.record.borrow().clone();
+            self.notes
+                .borrow_mut()
+                .extend(still_running(pid, record.as_deref()));
             c.force_exit();
         }
+    }
+
+    /// Whether Stop (or the time limit) stopped the run.
+    pub fn was_stopped(&self) -> bool {
+        self.stopped.get()
     }
 
     /// A shorter time limit, for tests.
@@ -724,7 +746,7 @@ impl Control {
         let mut bytes = text.as_bytes().to_vec();
         bytes.push(b'\r');
         self.send(&bytes);
-        self.answers.borrow_mut().push(sandbox::Answer {
+        let answer = sandbox::Answer {
             question: q.text,
             answer: if q.secret {
                 String::new()
@@ -732,7 +754,11 @@ impl Control {
                 text.to_string()
             },
             secret: q.secret,
-        });
+        };
+        self.notes
+            .borrow_mut()
+            .push(format!("(You answered: {})", answer.shown()));
+        self.answers.borrow_mut().push(answer);
     }
 
     /// The questions answered so far, for the review (A3).
@@ -750,6 +776,11 @@ impl Control {
     /// Waits on a question: the run does this itself; stand-in runs (the
     /// UI tests' fake) call it to ask one.
     pub fn ask(&self, q: sandbox::Question) {
+        // The question leaves the output for the dialog; the log keeps it
+        // (M36: Kyle's Hermes log had lost every prompt).
+        self.notes
+            .borrow_mut()
+            .push(format!("(Gimbal Manager asked you: {})", q.text));
         self.waiting.set(true);
         self.asked.replace(Some(q.clone()));
         if let Some(f) = self.on_question.borrow().as_ref() {
@@ -764,6 +795,87 @@ impl Control {
                 f(None);
             }
         }
+    }
+}
+
+/// What a run was doing when it was stopped, for its log (M36): the
+/// programs still running in it (children of bubblewrap `pid`, without
+/// bubblewrap and `script` themselves) and the last commands its traced
+/// shells ran (`record`'s `trace`). Empty when there's nothing to say.
+fn still_running(pid: Option<i32>, record: Option<&Path>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(pid) = pid {
+        let programs: Vec<String> = descendants(pid)
+            .into_iter()
+            .filter_map(|p| {
+                let raw = fs::read(format!("/proc/{p}/cmdline")).ok()?;
+                let words: Vec<String> = raw
+                    .split(|b| *b == 0)
+                    .filter(|w| !w.is_empty())
+                    .map(|w| String::from_utf8_lossy(w).into_owned())
+                    .collect();
+                let first = words.first()?;
+                let name = first.rsplit('/').next().unwrap_or(first);
+                if matches!(name, "bwrap" | "script") {
+                    return None;
+                }
+                Some(format!("  {}", shorten(&words.join(" "), 200)))
+            })
+            .collect();
+        if !programs.is_empty() {
+            out.push("(Still running when it was stopped:)".to_string());
+            out.extend(programs);
+        }
+    }
+    if let Some(record) = record {
+        let trace = read_capped(&record.join("trace"), 64 * 1024, true);
+        let last: Vec<String> = trace
+            .lines()
+            .filter(|l| l.starts_with('+'))
+            .map(|l| format!("  {}", shorten(l, 200)))
+            .collect();
+        let last = &last[last.len().saturating_sub(LAST_COMMANDS)..];
+        if !last.is_empty() {
+            out.push("(The last commands it ran:)".to_string());
+            out.extend(last.iter().cloned());
+        }
+    }
+    out
+}
+
+/// Every process under `root` (not `root` itself), oldest first, from
+/// /proc's parent ids.
+fn descendants(root: i32) -> Vec<i32> {
+    let parents: Vec<(i32, i32)> = fs::read_dir("/proc")
+        .map(|d| {
+            d.filter_map(|e| {
+                let pid: i32 = e.ok()?.file_name().to_str()?.parse().ok()?;
+                let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                // `pid (comm) state ppid …`; comm may hold spaces and ')'.
+                let after = &stat[stat.rfind(')')? + 1..];
+                let ppid = after.split_whitespace().nth(1)?.parse().ok()?;
+                Some((pid, ppid))
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+    let mut found = vec![root];
+    let mut i = 0;
+    while i < found.len() {
+        let p = found[i];
+        found.extend(parents.iter().filter(|(_, pp)| *pp == p).map(|(c, _)| *c));
+        i += 1;
+    }
+    found.remove(0);
+    found.sort_unstable();
+    found
+}
+
+/// `text` cut to `max` characters, with … when cut.
+fn shorten(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_string(),
     }
 }
 
@@ -785,6 +897,7 @@ pub async fn run(
     )
     .map_err(|e| err("couldn't start the sandbox", e))?;
     control.child.replace(Some(child.clone()));
+    control.record.replace(Some(work.record()));
     let done = Rc::new(Cell::new(false));
     // The unfinished last line, when output last arrived, and the finished
     // lines since the last question (a prompt can end its line, P6d).
@@ -901,7 +1014,23 @@ pub async fn run(
                 Some(true) if control.full_screen.get().is_none() => control
                     .full_screen
                     .set(Some((std::time::Instant::now(), 0))),
-                Some(false) => control.full_screen.set(None),
+                Some(false) => {
+                    control.full_screen.set(None);
+                    control.drawn_screen.set(false);
+                }
+                // A curses screen on the dumb terminal: no full-screen
+                // switch, just a screenful of spaces and a menu waiting for
+                // a key (Hermes's "Help improve Hermes?", M36).
+                None if sandbox::drawn_screen(&chunk) && control.full_screen.get().is_none() => {
+                    control
+                        .full_screen
+                        .set(Some((std::time::Instant::now(), 0)));
+                    control.drawn_screen.set(true);
+                }
+                // Drawn again while it's open: still open.
+                None if sandbox::drawn_screen(&chunk) => {}
+                // Ordinary output after such a screen: it was closed.
+                None if control.drawn_screen.replace(false) => control.full_screen.set(None),
                 _ => {}
             }
             text.push_str(&chunk);
@@ -937,16 +1066,17 @@ pub async fn run(
                 output.drain(..cut);
             }
         }
-        for note in control.notes.take() {
-            line(&note);
-            output.push_str(&note);
-            output.push('\n');
-        }
-        // What was left unfinished at the end.
+        // What was left unfinished at the end, then Gimbal's own notes (a
+        // stopped run's "Still running", M36).
         let last = sandbox::clean_terminal(&pending.borrow().0);
         if !last.trim().is_empty() {
             line(last.trim_end());
             output.push_str(last.trim_end());
+            output.push('\n');
+        }
+        for note in control.notes.take() {
+            line(&note);
+            output.push_str(&note);
             output.push('\n');
         }
     }
@@ -1549,6 +1679,86 @@ echo done
         );
         // 5 seconds of work: stopped by the limit.
         assert_eq!(go("sleep 5; echo late", 0), Ending::TimedOut);
+    }
+
+    /// A stopped run's log keeps the questions asked, their answers, what
+    /// was still running and the last commands (M36: Kyle's Hermes log
+    /// couldn't say where it stopped).
+    #[test]
+    fn a_stopped_runs_log_says_what_it_was_doing() {
+        if !std::process::Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status()
+            .is_ok_and(|s| s.success())
+            || system_program("script").is_none()
+        {
+            eprintln!("skipped: bubblewrap or script can't run here");
+            return;
+        }
+        let root = scratch("stopped-log");
+        let places = places(&root);
+        let script = "printf 'Pick a colour: '; read -r a </dev/tty; echo got $a; sleep 30";
+        let command = format!("bash -c {}", sandbox::shell_words(&[script.to_string()]));
+        let work = prepare(&places, &command, Distro::ThisSystem).unwrap();
+        let control: Rc<Control> = Rc::default();
+        control.set_time_limit(Duration::from_secs(3));
+        let c = Rc::downgrade(&control);
+        control.on_question(move |q| {
+            if q.is_some()
+                && let Some(c) = c.upgrade()
+            {
+                c.answer("blue");
+            }
+        });
+        let (ending, output) = run_here(&work, &places, control).unwrap();
+        discard(&places, &work);
+        let _ = discard_dir(&root);
+        assert_eq!(ending, Ending::TimedOut);
+        for want in [
+            "(Gimbal Manager asked you: Pick a colour:)",
+            "(You answered: blue)",
+            "got blue",
+            "(Still running when it was stopped:)",
+            "(The last commands it ran:)",
+            "+ sleep 30",
+        ] {
+            assert!(output.contains(want), "{want:?} in:\n{output}");
+        }
+        assert!(
+            output
+                .lines()
+                .any(|l| l.starts_with("  ") && l.ends_with("sleep 30") && !l.contains('+')),
+            "sleep among the programs still running:\n{output}"
+        );
+    }
+
+    /// A curses menu on the dumb terminal (a screenful of spaces, then a
+    /// key read) is closed like a full-screen one (M36: Hermes's "Help
+    /// improve Hermes?" waited for a key with nothing on show).
+    #[test]
+    fn a_menu_drawn_on_the_dumb_terminal_is_closed() {
+        if !std::process::Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status()
+            .is_ok_and(|s| s.success())
+            || system_program("script").is_none()
+        {
+            eprintln!("skipped: bubblewrap or script can't run here");
+            return;
+        }
+        let root = scratch("drawn-menu");
+        let places = places(&root);
+        let script = "printf '%1920s' ''; printf 'Help improve?  -> No thanks'; IFS= read -rsn1 k </dev/tty; echo; echo done";
+        let command = format!("bash -c {}", sandbox::shell_words(&[script.to_string()]));
+        let work = prepare(&places, &command, Distro::ThisSystem).unwrap();
+        let control: Rc<Control> = Rc::default();
+        control.set_time_limit(Duration::from_secs(20));
+        let (ending, output) = run_here(&work, &places, control).unwrap();
+        discard(&places, &work);
+        let _ = discard_dir(&root);
+        assert_eq!(ending, Ending::Finished, "{output}");
+        assert!(output.contains("so it was closed"), "{output}");
+        assert!(output.contains("done"), "{output}");
     }
 
     /// A script piped into `sudo bash` runs with the fake sudo (P6d B):

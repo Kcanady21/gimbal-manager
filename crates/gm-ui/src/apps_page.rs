@@ -161,7 +161,16 @@ pub struct AppsPage {
     pub command_app: RefCell<Option<String>>,
     /// Where the last sandbox run's output was saved, for failure messages.
     pub last_sandbox_log: RefCell<Option<std::path::PathBuf>>,
+    /// How the last sandbox run ended (`None`: none ran), for the
+    /// welcome's words (M36).
+    pub last_sandbox_ending: std::cell::Cell<Option<gm_core::sandbox::Ending>>,
     pub review: RefCell<Option<Rc<crate::sandbox_ui::ReviewForm>>>,
+    /// A run that didn't finish: Don't install or Try again (M36).
+    pub unfinished: RefCell<Option<adw::AlertDialog>>,
+    /// A sandbox run is between dialogs: its files are being read for the
+    /// review after it ended, or Install is copying them (no dialog is open
+    /// meanwhile, and Hermes's home is 3–5 GB, M36). The welcome waits.
+    pub busy: std::cell::Cell<bool>,
     pub home_group: adw::PreferencesGroup,
     pub home_list: gtk::ListBox,
     pub found_group: adw::PreferencesGroup,
@@ -430,7 +439,10 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         run: RefCell::default(),
         command_app: RefCell::default(),
         last_sandbox_log: RefCell::default(),
+        last_sandbox_ending: std::cell::Cell::default(),
         review: RefCell::default(),
+        unfinished: RefCell::default(),
+        busy: std::cell::Cell::default(),
         home_group,
         home_list,
         found_group,
@@ -3657,6 +3669,16 @@ pub fn check_command_named(page: &Rc<AppsPage>, text: &str, app: &str) {
     check_command_for(page, text);
 }
 
+/// What an install command installs, when it's one of a welcome app's
+/// ways ("It installs Hermes's desktop app…", M36); empty otherwise.
+pub(crate) fn command_way(command: &str) -> &'static str {
+    gm_core::starter_apps::LIST
+        .iter()
+        .find(|a| a.runs(command.trim()))
+        .and_then(|a| a.variant_of(command.trim()))
+        .map_or("", |v| v.line)
+}
+
 fn check_command_for(page: &Rc<AppsPage>, text: &str) {
     let text = text.trim().to_string();
     let index = page.source.index();
@@ -3850,6 +3872,10 @@ fn show_unknown_command(page: &Rc<AppsPage>, command: String) {
     );
     if parsed.uses_sudo {
         body.push_str("\n\nThis one uses sudo, so it probably expects a different Linux. The parts that need root are written down, not run.");
+    }
+    let way = command_way(&command);
+    if !way.is_empty() {
+        body = format!("{way}\n\n{body}");
     }
     let heading = match page.command_app.borrow().as_deref() {
         Some(app) => format!("Install {app}? Its installer runs in a sandbox first"),
