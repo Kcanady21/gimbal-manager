@@ -6,7 +6,7 @@ are in `../gimbal-nix-prompts/m37-logs/`.
 
 Version: not bumped (the workspace is still 0.44.0). The release takes the
 next free version (0.45.0 is reserved for M36 Hermes, which isn't built).
-LOCAL commit, not pushed or tagged.
+Commit `bff4cfb`, LOCAL (not pushed or tagged); gimbal-nix pins v0.44.0.
 
 ## Why
 
