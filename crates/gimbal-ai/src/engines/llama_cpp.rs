@@ -1,13 +1,72 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! llama.cpp (`llama-server`): no models of its own; it opens any GGUF file
-//! as it is. Nothing starts it until the director (AI4), so it's never
-//! "loaded" here, and removing one of its models is removing the files.
+//! as it is. Removing one of its models is removing the files.
+//!
+//! The director (AI4) runs one `llama-server` per loaded model, as a
+//! transient user unit (`gimbal-ai-llama-cpp-<name>`):
+//!
+//! ```text
+//! systemd-run --user --collect --unit gimbal-ai-llama-cpp-NAME
+//!   [-p BindsTo=gimbal-ai.service -p After=gimbal-ai.service] [--slice background.slice]
+//!   llama-server -m MAIN [--mmproj P] -c CTX --host 127.0.0.1 --port PORT
+//!   --alias NAME --no-webui --fit on --fit-target MiB0,MiB1,…
+//! ```
+//!
+//! It's ready when `GET /health` answers 200 (503 while loading); idle when
+//! `GET /slots` shows no slot processing; unloaded by stopping its unit.
+//! `--fit on` with `--fit-target` is the guard inside the engine: if the
+//! estimate was wrong, llama.cpp moves layers to RAM rather than running
+//! out. Its router mode is never used: the director is the router.
 
-use super::{Adapter, EngineState, program_version};
-use crate::model::{EngineId, Format};
+use super::{
+    ASK, Adapter, EngineState, Live, Loaded, Place, own_units, program_version, start_unit,
+    systemctl, wait_ready,
+};
+use crate::model::{EngineId, Format, Model};
 use crate::sys::Sys;
 
 pub struct LlamaCpp;
+
+/// The projector among a model's files (`general.type` mmproj, or a CLIP
+/// architecture), never another part of a split set.
+pub fn projector(m: &Model) -> Option<std::path::PathBuf> {
+    m.files
+        .iter()
+        .filter(|f| **f != m.main)
+        .find(|f| {
+            crate::gguf::read(f).is_ok_and(|h| {
+                h.kind.as_deref() == Some("mmproj")
+                    || h.arch.as_deref() == Some("clip")
+                    || f.file_name()
+                        .is_some_and(|n| n.to_string_lossy().to_lowercase().contains("mmproj"))
+            })
+        })
+        .cloned()
+}
+
+/// `llama-server`'s arguments for a load.
+pub fn args(m: &Model, context: u64, place: &Place) -> Vec<String> {
+    let mut a = vec!["-m".to_string(), m.main.display().to_string()];
+    if let Some(p) = projector(m) {
+        a.extend(["--mmproj".into(), p.display().to_string()]);
+    }
+    a.extend([
+        "-c".into(),
+        context.to_string(),
+        "--host".into(),
+        "127.0.0.1".into(),
+        "--port".into(),
+        place.port.to_string(),
+        "--alias".into(),
+        place.name.clone(),
+        "--no-webui".into(),
+        "--fit".into(),
+        "on".into(),
+        "--fit-target".into(),
+        place.fit_target.clone(),
+    ]);
+    a
+}
 
 impl Adapter for LlamaCpp {
     fn id(&self) -> EngineId {
@@ -21,11 +80,209 @@ impl Adapter for LlamaCpp {
         let mut st = EngineState::missing(EngineId::LlamaCpp);
         st.installed = true;
         st.version = program_version(sys, &program, &["--version"]);
+        st.running = !own_units(sys, EngineId::LlamaCpp).is_empty();
         st.place = Some(program);
         st
     }
 
     fn opens(&self, format: Format) -> bool {
         format == Format::Gguf
+    }
+
+    fn load(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        model: &Model,
+        context: u64,
+        place: &Place,
+    ) -> Result<Loaded, String> {
+        let program = state.place.as_deref().ok_or("llama.cpp isn't installed.")?;
+        start_unit(sys, place, program, &args(model, context, place))
+            .map_err(|e| format!("llama.cpp {e}"))?;
+        let address = format!("http://127.0.0.1:{}", place.port);
+        let health = format!("{address}/health");
+        wait_ready(sys, place, "llama.cpp", &|| {
+            sys.http
+                .request("GET", &health, None, ASK)
+                .is_some_and(|(s, _)| s == 200)
+        })?;
+        Ok(Loaded {
+            address,
+            engine_name: place.name.clone(),
+            unit: Some(place.unit.clone()),
+            key: None,
+        })
+    }
+
+    fn unload_loaded(
+        &self,
+        sys: &Sys,
+        _state: &EngineState,
+        _model: &Model,
+        loaded: &Loaded,
+    ) -> Result<(), String> {
+        let Some(unit) = &loaded.unit else {
+            return Ok(());
+        };
+        match systemctl(sys, &["stop", unit]) {
+            Some(o) if o.ok => Ok(()),
+            Some(o) => Err(format!("llama.cpp couldn't be stopped: {}", o.reason())),
+            None => Err("systemctl couldn't run.".into()),
+        }
+    }
+
+    fn loaded(&self, sys: &Sys, _state: &EngineState) -> Vec<Live> {
+        own_units(sys, EngineId::LlamaCpp)
+            .into_iter()
+            .map(|u| Live {
+                name: u.clone(),
+                address: String::new(),
+                unit: Some(u),
+            })
+            .collect()
+    }
+
+    /// `GET /slots`: idle when no slot is processing (or it can't say).
+    fn idle(&self, sys: &Sys, _state: &EngineState, loaded: &Loaded) -> bool {
+        match sys.get_json(&format!("{}/slots", loaded.address), ASK) {
+            Some(serde_json::Value::Array(slots)) => !slots.iter().any(|s| {
+                s.get("is_processing")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+            }),
+            _ => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dirs::Dirs;
+    use crate::gguf::test_file;
+    use crate::sys::Recorded;
+    use std::time::Duration;
+
+    fn place() -> Place {
+        Place {
+            name: "gemma-4-e4b-q4".into(),
+            port: 13311,
+            unit: "gimbal-ai-llama-cpp-gemma-4-e4b-q4".into(),
+            bind_to: Some("gimbal-ai.service".into()),
+            slow: true,
+            fit_target: "3584,1024,1024".into(),
+            timeout: Duration::from_secs(5),
+            poll: Duration::from_millis(1),
+        }
+    }
+
+    /// The exact systemd-run and llama-server arguments, ready on /health,
+    /// idle by /slots, unload by stopping the unit.
+    #[test]
+    fn load_idle_and_unload_against_recorded_answers() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai4-llama-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let models = root.join("Models");
+        std::fs::create_dir_all(&models).unwrap();
+        let main = models.join("Gemma-4-E4B-Q4_K_M.gguf");
+        let proj = models.join("mmproj-Gemma-4-E4B-F16.gguf");
+        std::fs::write(&main, test_file::model("Gemma", "gemma4", 15, 131_072, 10)).unwrap();
+        std::fs::write(&proj, test_file::model("p", "clip", 1, 0, 10)).unwrap();
+        let mut m = Model::stub(&format!("path:{}", main.display()));
+        m.main = main.clone();
+        m.files = vec![main.clone(), proj.clone()];
+        let r = Recorded::new(&root.join("rec"));
+        std::fs::create_dir_all(&r.root).unwrap();
+        for p in ["llama-server", "systemd-run", "systemctl", "journalctl"] {
+            r.install(p);
+        }
+        let p = place();
+        let want = format!(
+            "systemd-run --user --collect --quiet --unit gimbal-ai-llama-cpp-gemma-4-e4b-q4 \
+             -p BindsTo=gimbal-ai.service -p After=gimbal-ai.service --slice background.slice \
+             {} -m {} --mmproj {} -c 32768 --host 127.0.0.1 --port 13311 --alias gemma-4-e4b-q4 \
+             --no-webui --fit on --fit-target 3584,1024,1024",
+            root.join("rec/bin/llama-server").display(),
+            main.display(),
+            proj.display()
+        );
+        r.answer(&want, "");
+        r.http_answer("GET /health", r#"{"status":"ok"}"#);
+        r.http_answer("GET /slots", r#"[{"id":0,"is_processing":true}]"#);
+        r.answer(
+            "systemctl --user stop gimbal-ai-llama-cpp-gemma-4-e4b-q4",
+            "",
+        );
+        let dirs = Dirs::under(&root);
+        let sys = Sys {
+            run: &r,
+            http: &r,
+            dirs: &dirs,
+            apps_json: root.join("none"),
+        };
+        let st = LlamaCpp.find(&sys);
+        let loaded = LlamaCpp.load(&sys, &st, &m, 32_768, &p).unwrap();
+        assert_eq!(loaded.address, "http://127.0.0.1:13311");
+        assert_eq!(loaded.engine_name, "gemma-4-e4b-q4");
+        assert!(
+            r.calls().iter().any(|c| c == &format!("run {want}")),
+            "{:?}",
+            r.calls()
+        );
+        assert!(!LlamaCpp.idle(&sys, &st, &loaded), "a slot is processing");
+        r.http_answer("GET /slots", r#"[{"id":0,"is_processing":false}]"#);
+        assert!(LlamaCpp.idle(&sys, &st, &loaded));
+        LlamaCpp.unload_loaded(&sys, &st, &m, &loaded).unwrap();
+        assert!(
+            r.calls()
+                .iter()
+                .any(|c| c == "run systemctl --user stop gimbal-ai-llama-cpp-gemma-4-e4b-q4")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A load whose unit dies ends the wait at once with the journal's last
+    /// lines.
+    #[test]
+    fn a_load_that_dies_says_why() {
+        let root =
+            std::env::temp_dir().join(format!("gimbal-ai4-llama-dies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let r = Recorded::new(&root.join("rec"));
+        std::fs::create_dir_all(&r.root).unwrap();
+        for p in ["llama-server", "systemd-run", "systemctl", "journalctl"] {
+            r.install(p);
+        }
+        let mut m = Model::stub("path:/m.gguf");
+        m.main = "/m.gguf".into();
+        let mut p = place();
+        p.bind_to = None;
+        p.slow = false;
+        let cmd = format!(
+            "systemd-run --user --collect --quiet --unit gimbal-ai-llama-cpp-gemma-4-e4b-q4 {} -m /m.gguf -c 8192 --host 127.0.0.1 --port 13311 --alias gemma-4-e4b-q4 --no-webui --fit on --fit-target 3584,1024,1024",
+            root.join("rec/bin/llama-server").display()
+        );
+        r.answer(&cmd, "");
+        r.answer(
+            "systemctl --user is-active gimbal-ai-llama-cpp-gemma-4-e4b-q4",
+            "failed\n",
+        );
+        r.answer(
+            "journalctl --user -u gimbal-ai-llama-cpp-gemma-4-e4b-q4 -n 20 --no-pager -o cat",
+            "llama_model_load: error loading model: out of memory\n",
+        );
+        let dirs = Dirs::under(&root);
+        let sys = Sys {
+            run: &r,
+            http: &r,
+            dirs: &dirs,
+            apps_json: root.join("none"),
+        };
+        let st = LlamaCpp.find(&sys);
+        let e = LlamaCpp.load(&sys, &st, &m, 8192, &p).unwrap_err();
+        assert!(e.starts_with("llama.cpp stopped while loading."), "{e}");
+        assert!(e.contains("out of memory"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

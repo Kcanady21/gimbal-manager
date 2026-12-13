@@ -170,6 +170,10 @@ pub struct Model {
     /// On a drive that isn't connected (from the catalog).
     #[serde(default)]
     pub offline: bool,
+    /// Other names clients may use for it, besides the engines' own (Maya's
+    /// `model_name`).
+    #[serde(default)]
+    pub aliases: Vec<String>,
 }
 
 impl Model {
@@ -223,6 +227,7 @@ impl Model {
             found_in: PathBuf::new(),
             hf_repo: None,
             offline: false,
+            aliases: Vec::new(),
         }
     }
 

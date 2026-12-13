@@ -13987,6 +13987,437 @@ fn with_ai_off_there_is_no_sidebar_and_no_scan() {
     );
 }
 
+// ------------------------------------------------------------- AI4 the director
+
+/// A stand-in director on a scratch socket: canned `status` and `models`,
+/// every call recorded, and a first `load` that doesn't fit.
+struct FakeDirector {
+    sock: PathBuf,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    connects: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    state: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
+    memory_first: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FakeDirector {
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+    fn set(&self, key: &str, v: serde_json::Value) {
+        self.state.lock().unwrap()[key] = v;
+    }
+    fn status(&self, key: &str, v: serde_json::Value) {
+        self.state.lock().unwrap()["status"][key] = v;
+    }
+    /// Gone: Local AI isn't running.
+    fn stop(&self) {
+        let _ = std::fs::remove_file(&self.sock);
+    }
+}
+
+impl Drop for FakeDirector {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn fake_director(dir: &std::path::Path) -> FakeDirector {
+    use std::io::{BufRead, Write};
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    let sock = PathBuf::from(format!("/tmp/gmai-{}-{unique}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
+    std::fs::write(dir.join("ai-socket"), sock.display().to_string()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let f = FakeDirector {
+        sock,
+        calls: Default::default(),
+        connects: Default::default(),
+        state: std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!({
+            "status": {
+                "version": "0.52.0", "address": "http://127.0.0.1:13300/v1",
+                "loaded": [], "loading": null, "queue": [], "last_swap": null, "engines": [],
+                "memory": { "ram_free_mib": 118784, "reserve_mib": 3584, "cards": [
+                    { "name": "card1", "pci": "0000:03:00.0", "total_mib": 20464, "free_mib": 17408, "display": true },
+                    { "name": "card0", "pci": "0000:11:00.0", "total_mib": 20464, "free_mib": 18432, "display": false }
+                ] },
+                "settings": { "schema": 2, "reserve_mib": 3584 }
+            },
+            "models": []
+        }))),
+        memory_first: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+    };
+    let (calls, connects, state, memory_first) = (
+        f.calls.clone(),
+        f.connects.clone(),
+        f.state.clone(),
+        f.memory_first.clone(),
+    );
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            connects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (calls, state, memory_first) = (calls.clone(), state.clone(), memory_first.clone());
+            std::thread::spawn(move || {
+                let mut w = s.try_clone().unwrap();
+                let r = std::io::BufReader::new(s);
+                for line in r.lines() {
+                    let Ok(line) = line else { return };
+                    let v: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+                    let (id, method) = (
+                        v["id"].clone(),
+                        v["method"].as_str().unwrap_or("").to_string(),
+                    );
+                    let params = v["params"].clone();
+                    if method != "status" && method != "models" {
+                        calls.lock().unwrap().push(format!("{method} {params}"));
+                    }
+                    let st = state.lock().unwrap().clone();
+                    let answer = match method.as_str() {
+                        "status" => {
+                            serde_json::json!({ "id": id, "ok": true, "result": st["status"] })
+                        }
+                        "models" => {
+                            serde_json::json!({ "id": id, "ok": true, "result": st["models"] })
+                        }
+                        "load"
+                            if !params["anyway"].as_bool().unwrap_or(false)
+                                && memory_first
+                                    .swap(false, std::sync::atomic::Ordering::SeqCst) =>
+                        {
+                            serde_json::json!({ "id": id, "ok": false, "code": "memory",
+                                "error": "It may not fit.",
+                                "result": { "need_mib": 51200, "usable_mib": 30000,
+                                  "sentence": "Needs about 50 GB; 33 GB is free (RAM 20 GB, graphics cards 13 GB), keeping 3.5 GB for the screens." } })
+                        }
+                        _ => {
+                            serde_json::json!({ "id": id, "ok": true, "result": { "name": params["name"] } })
+                        }
+                    };
+                    if w.write_all(format!("{answer}\n").as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    f
+}
+
+/// The models as the director would list them, from the page's scan.
+fn infos_for(ui: &Ui) -> serde_json::Value {
+    let found = ui.ai.local.found.borrow().clone().unwrap();
+    let mut out = Vec::new();
+    for m in found.models.iter().filter(|m| !m.offline) {
+        let name = gimbal_ai::names::base_name(m);
+        out.push(serde_json::json!({
+            "name": name, "key": m.key, "title": m.name,
+            "engine": m.engines.first().map(|e| e.id()),
+            "context": m.context.unwrap_or(32768), "trained_context": m.trained_context,
+            "fits_context": (m.format == gimbal_ai::Format::Gguf).then_some(98304), "need_mib": null,
+            "context_fixed": null, "loaded": false, "offline": false, "default": false,
+            "settings": {}, "aliases": []
+        }));
+    }
+    serde_json::Value::Array(out)
+}
+
+fn director_up(ui: &Ui) {
+    crate::local_ai_director::refresh(&ui.ai.local);
+    settle("the director's status", || {
+        ui.ai.local.director.up.get() && ui.ai.local.director.status.borrow().is_some()
+    });
+    spin();
+}
+
+fn systemctl_calls(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("ai-systemctl")).unwrap_or_default()
+}
+
+/// AI4 T7: the status group (loaded, loading and waiting, the last swap,
+/// memory, Unload), and "Local AI isn't running" with Start and the
+/// journal when the director doesn't answer. The unit is started with its
+/// marker once a scan finds a model.
+#[gtk::test]
+fn the_status_group_loaded_waiting_and_not_running() {
+    let (ui, _, dir) = window_with_apps_then("ai4-status", "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    fake.status(
+        "loaded",
+        serde_json::json!([{ "name": "gemma-4-e4b-q4", "engine": "llama-cpp", "context": 65536,
+            "since": 1, "uses_mib": 6144, "outside": false, "answering": 0, "beside_others": false }]),
+    );
+    fake.status(
+        "last_swap",
+        serde_json::json!({ "from": "a", "to": "gemma-4-e4b-q4", "seconds": 42.3 }),
+    );
+    open_local(&ui);
+    director_up(&ui);
+    let d = &ui.ai.local.director;
+    assert!(d.status_group.is_visible());
+    assert_eq!(
+        d.loaded_row.title(),
+        "Loaded: gemma-4-e4b-q4 · llama.cpp · 64K context"
+    );
+    assert_eq!(d.loaded_row.subtitle().unwrap(), "Uses about 6 GB");
+    assert!(d.unload.is_visible());
+    assert_eq!(d.swap_row.title(), "Last swap: 42 s");
+    let mem = d.memory_row.subtitle().unwrap().to_string();
+    assert_eq!(
+        mem,
+        "RAM 116 GB free · screens' graphics card 17 GB free of 20 GB · graphics card 18 GB free of 20 GB"
+    );
+    assert!(!d.queue_row.is_visible() && !d.down_row.is_visible());
+    // The unit and its marker follow "AI on and a model".
+    assert!(systemctl_calls(&dir).contains("systemctl --user start gimbal-ai.service"));
+    assert!(ui.ai.local.backend.dirs().marker().exists());
+    // Unload.
+    d.unload.emit_clicked();
+    settle("the unload", || {
+        fake.calls().iter().any(|c| c.starts_with("unload"))
+    });
+    assert!(
+        fake.calls()
+            .contains(&r#"unload {"name":"gemma-4-e4b-q4"}"#.to_string())
+    );
+    // A swap in progress: loading, and the queue.
+    fake.status("loading", serde_json::json!("qwen4-35b-a3b-q4"));
+    fake.status(
+        "queue",
+        serde_json::json!([{ "model": "qwen4-35b-a3b-q4", "count": 2 }]),
+    );
+    director_up(&ui);
+    settle("loading shown", || {
+        d.loaded_row.title().starts_with("Loading")
+    });
+    assert_eq!(d.loaded_row.title(), "Loading qwen4-35b-a3b-q4…");
+    assert!(d.queue_row.is_visible());
+    assert_eq!(d.queue_row.title(), "2 waiting for qwen4-35b-a3b-q4");
+    assert!(!d.unload.is_visible());
+    // Not running: Start, and its log under Details.
+    fake.stop();
+    std::fs::write(
+        dir.join("ai-journal"),
+        "gimbal-ai: 127.0.0.1:13300 is taken",
+    )
+    .unwrap();
+    crate::local_ai_director::refresh(&ui.ai.local);
+    settle("not running", || !d.up.get() && d.down_row.is_visible());
+    assert_eq!(d.down_row.title(), "Local AI isn't running");
+    assert!(!d.loaded_row.is_visible());
+    assert_eq!(
+        d.details_text.label(),
+        "gimbal-ai: 127.0.0.1:13300 is taken"
+    );
+    let before = systemctl_calls(&dir)
+        .matches("start gimbal-ai.service")
+        .count();
+    d.start.emit_clicked();
+    settle("Start", || {
+        systemctl_calls(&dir)
+            .matches("start gimbal-ai.service")
+            .count()
+            > before
+    });
+}
+
+/// AI4 T7: the opened row's Load now (the memory dialog, Load anyway), Set
+/// as default, Context size with its line, both switches, the stable name.
+#[gtk::test]
+fn the_opened_row_loads_and_sets_the_models_settings() {
+    let (ui, _, dir) = window_with_apps_then("ai4-row", "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    fake.set("models", infos_for(&ui));
+    director_up(&ui);
+    settle("the infos", || {
+        !ui.ai.local.director.infos.borrow().is_empty()
+    });
+    spin();
+    let row = model_row(&ui, "Gemma 4 E4B");
+    assert!(find_widget(row.upcast_ref(), "agent-local-loaded").is_none());
+    row.set_expanded(true);
+    let r: &gtk::Widget = row.upcast_ref();
+    assert_eq!(
+        named_row(r, "agent-local-name").subtitle().unwrap(),
+        "gemma-4-e4b-q4"
+    );
+    // Context size: the trained maximum, the estimate's line, presets.
+    let ctx = find_widget(r, "agent-local-context")
+        .unwrap()
+        .downcast::<adw::SpinRow>()
+        .unwrap();
+    assert_eq!(ctx.value(), 32768.0);
+    let line = ctx.subtitle().unwrap().to_string();
+    assert_eq!(line, "Up to 96K fits (estimate).");
+    assert!(find_widget(r, "agent-local-context-128K").is_some());
+    assert!(
+        find_widget(r, "agent-local-context-256K").is_none(),
+        "only up to 128K"
+    );
+    ctx.set_value(65536.0);
+    settle("the context", || {
+        fake.calls().contains(
+            &r#"settings.set {"models":{"gemma-4-e4b-q4":{"context":65536}}}"#.to_string(),
+        )
+    });
+    // Load now: it may not fit; Load anyway loads once with no check.
+    let load = find_widget(r, "agent-local-load")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(load.label().unwrap(), "Load now");
+    load.emit_clicked();
+    settle("the memory dialog", || {
+        ui.ai.local.director.memory_dialog.borrow().is_some()
+    });
+    let (dlg, name) = ui.ai.local.director.memory_dialog.borrow().clone().unwrap();
+    assert_eq!(name, "gemma-4-e4b-q4");
+    assert_eq!(dlg.heading().unwrap(), "gemma-4-e4b-q4 may not fit");
+    assert!(dlg.body().starts_with("Needs about 50 GB; 33 GB is free (RAM 20 GB, graphics cards 13 GB), keeping 3.5 GB for the screens."));
+    assert_eq!(dlg.default_response().as_deref(), Some("cancel"));
+    dlg.emit_by_name::<()>("response", &[&"anyway"]);
+    settle("Load anyway", || {
+        fake.calls()
+            .contains(&r#"load {"anyway":true,"name":"gemma-4-e4b-q4"}"#.to_string())
+    });
+    assert!(
+        fake.calls()
+            .contains(&r#"load {"anyway":false,"name":"gemma-4-e4b-q4"}"#.to_string())
+    );
+    // Set as default, and the switches.
+    let row = model_row(&ui, "Gemma 4 E4B");
+    let r: &gtk::Widget = row.upcast_ref();
+    find_widget(r, "agent-local-default-check")
+        .unwrap()
+        .downcast::<gtk::CheckButton>()
+        .unwrap()
+        .set_active(true);
+    settle("the default", || {
+        fake.calls()
+            .contains(&r#"settings.set {"default_model":"gemma-4-e4b-q4"}"#.to_string())
+    });
+    for (w, key) in [
+        ("agent-local-always", "always_load"),
+        ("agent-local-beside", "beside_others"),
+    ] {
+        find_widget(r, w)
+            .unwrap()
+            .downcast::<adw::SwitchRow>()
+            .unwrap()
+            .set_active(true);
+        let want = format!(r#"settings.set {{"models":{{"gemma-4-e4b-q4":{{"{key}":true}}}}}}"#);
+        settle(key, || fake.calls().contains(&want));
+    }
+    // Maya's row: its own memory check.
+    let maya = model_row(&ui, "Qwen4-35B-A3B");
+    let mctx = find_widget(maya.upcast_ref(), "agent-local-context")
+        .unwrap()
+        .downcast::<adw::SpinRow>()
+        .unwrap();
+    assert_eq!(mctx.value(), 1_048_576.0);
+    assert_eq!(
+        mctx.subtitle().unwrap(),
+        "Project Maya checks its own memory."
+    );
+}
+
+/// AI4 T7: Advanced writes the director's settings (through it, or into
+/// the file under its lock when it isn't running), and shows the address.
+#[gtk::test]
+fn advanced_sets_idle_unload_the_reserve_and_slow_down() {
+    let (ui, _, dir) = window_with_apps_then("ai4-advanced", "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    director_up(&ui);
+    let d = &ui.ai.local.director;
+    assert!(d.advanced.is_mapped());
+    assert_eq!(d.address.subtitle().unwrap(), "http://127.0.0.1:13300/v1");
+    assert_eq!(d.reserve.value(), 3.5);
+    assert!(!d.slow.is_active());
+    d.reserve.set_value(4.5);
+    settle("the reserve", || {
+        fake.calls()
+            .contains(&r#"settings.set {"reserve_mib":4608}"#.to_string())
+    });
+    d.slow.set_active(true);
+    settle("slow down", || {
+        fake.calls()
+            .contains(&r#"settings.set {"slow_when_busy":true}"#.to_string())
+    });
+    // A desktop: Off first, then the minutes.
+    d.idle.set_selected(3);
+    settle("idle", || {
+        fake.calls()
+            .contains(&r#"settings.set {"idle_unload_min":30}"#.to_string())
+    });
+    // Not running: straight into the file.
+    fake.stop();
+    crate::local_ai_director::refresh(&ui.ai.local);
+    settle("not running", || !d.up.get());
+    d.idle.set_selected(1);
+    let path = ui.ai.local.backend.dirs().settings();
+    settle("the file", || {
+        gimbal_ai::Settings::load(&path).idle_unload_min == Some(5)
+    });
+}
+
+/// AI4 + D16: with AI off, no status shows and no socket connection is
+/// made; turning AI off stops the unit and removes its marker.
+#[gtk::test]
+fn with_ai_off_the_director_is_stopped_and_never_asked() {
+    let (ui, _, dir) = window_with_apps_then("ai4-off", "no-device\n", |dir| {
+        local_ai_fixture(dir);
+        std::fs::write(dir.join("agents.json"), r#"{"enabled": false}"#).unwrap();
+    });
+    let fake = fake_director(&dir);
+    let marker = ui.ai.local.backend.dirs().marker();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "").unwrap();
+    crate::window::show_ai(&ui);
+    crate::local_ai_director::refresh(&ui.ai.local);
+    crate::local_ai_director::watch(&ui.ai.local);
+    crate::local_ai_director::set(&ui.ai.local, serde_json::json!({ "slow_when_busy": true }));
+    crate::local_ai_director::load(&ui.ai.local, "gemma-4-e4b-q4", false);
+    spin();
+    std::thread::sleep(Duration::from_millis(200));
+    spin();
+    assert_eq!(fake.connects.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(
+        ui.ai
+            .local
+            .director
+            .connects
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(!ui.ai.local.director.status_group.is_visible());
+    // Switched on, then off: the unit is asked to stop, the marker goes.
+    ui.ai.agents.enabled.set_active(true);
+    ui.ai.agents.enabled.set_active(false);
+    settle("the stop", || {
+        systemctl_calls(&dir).contains("systemctl --user stop gimbal-ai.service")
+    });
+    assert!(!marker.exists());
+    assert!(!ui.ai.local.director.status_group.is_visible());
+    fake.stop();
+}
+
+/// AI4: "context size", "default model" and "unload" find Local AI.
+#[gtk::test]
+fn searching_for_the_directors_settings_opens_local_ai() {
+    let ui = local_ui();
+    for text in ["context size", "default model", "unload"] {
+        search_for(&ui, text);
+        assert_eq!(
+            result_titles(&ui).first().map(String::as_str),
+            Some("Local AI"),
+            "{text}"
+        );
+    }
+}
+
 // ---- M41: most up to date or stable ----------------------------------------
 
 /// The search fixture with both versions: Moonlight and Spotify newer on

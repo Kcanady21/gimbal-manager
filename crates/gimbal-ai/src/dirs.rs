@@ -13,6 +13,8 @@ pub struct Dirs {
     pub cache_home: PathBuf,
     /// The Hugging Face cache's `hub` folder.
     pub hf_hub: PathBuf,
+    /// `$XDG_RUNTIME_DIR` (the control socket's folder is in it).
+    pub runtime: PathBuf,
 }
 
 fn env_dir(key: &str) -> Option<PathBuf> {
@@ -27,14 +29,18 @@ impl Dirs {
         let home = env_dir("HOME").unwrap_or_else(|| PathBuf::from("/"));
         let hf_home = env_dir("HF_HOME");
         let hf_hub = env_dir("HF_HUB_CACHE");
-        Self::with(
+        let mut d = Self::with(
             &home,
             env_dir("XDG_CONFIG_HOME"),
             env_dir("XDG_STATE_HOME"),
             env_dir("XDG_DATA_HOME"),
             env_dir("XDG_CACHE_HOME"),
             hf_hub.or_else(|| hf_home.map(|h| h.join("hub"))),
-        )
+        );
+        if let Some(r) = env_dir("XDG_RUNTIME_DIR") {
+            d.runtime = r;
+        }
+        d
     }
 
     /// The defaults under `home`, with any of the XDG folders given.
@@ -47,10 +53,14 @@ impl Dirs {
         hf_hub: Option<PathBuf>,
     ) -> Self {
         let cache_home = cache.unwrap_or_else(|| home.join(".cache"));
+        let state_home = state.unwrap_or_else(|| home.join(".local/state"));
         Dirs {
+            // Without XDG_RUNTIME_DIR (tests, or no login session): a
+            // folder of its own in the state folder.
+            runtime: state_home.join("gimbal-ai/runtime"),
             home: home.to_path_buf(),
             config_home: config.unwrap_or_else(|| home.join(".config")),
-            state_home: state.unwrap_or_else(|| home.join(".local/state")),
+            state_home,
             data_home: data.unwrap_or_else(|| home.join(".local/share")),
             hf_hub: hf_hub.unwrap_or_else(|| cache_home.join("huggingface/hub")),
             cache_home,
@@ -75,6 +85,41 @@ impl Dirs {
     /// `~/.local/state/gimbal-ai/log`.
     pub fn log(&self) -> PathBuf {
         self.state_home.join("gimbal-ai/log")
+    }
+
+    /// `~/.local/state/gimbal-ai/names.json`: each model's stable name.
+    pub fn names(&self) -> PathBuf {
+        self.state_home.join("gimbal-ai/names.json")
+    }
+
+    /// `~/.local/state/gimbal-ai/measured.json`: what each load used.
+    pub fn measured(&self) -> PathBuf {
+        self.state_home.join("gimbal-ai/measured.json")
+    }
+
+    /// `~/.config/gimbal-ai/run`: the user unit runs only while it exists.
+    pub fn marker(&self) -> PathBuf {
+        self.config_home.join("gimbal-ai/run")
+    }
+
+    /// `~/.config/gimbal/agents.json`: the AI switch (D16).
+    pub fn agents(&self) -> PathBuf {
+        self.config_home.join("gimbal/agents.json")
+    }
+
+    /// `$XDG_RUNTIME_DIR/gimbal-ai/control.sock`.
+    pub fn socket(&self) -> PathBuf {
+        self.runtime.join("gimbal-ai/control.sock")
+    }
+
+    /// Whether AI is on in `agents.json` (D16): missing or unreadable is
+    /// off.
+    pub fn ai_on(&self) -> bool {
+        std::fs::read_to_string(self.agents())
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("enabled")?.as_bool())
+            .unwrap_or(false)
     }
 }
 

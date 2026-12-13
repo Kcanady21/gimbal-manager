@@ -23,7 +23,9 @@
         # gimbal-accents: hold a key for accents (M7), a user service.
         # gimbal-portal: the Background portal's backend (M23), started by
         # D-Bus.
-        cargoBuildFlags = [ "-p" "gm-ui" "-p" "gimbald" "-p" "gm-system" "-p" "gimbal-accents" "-p" "gimbal-portal" ];
+        # gimbal-ai: the local AI director (AI4), a user service
+        # (nix/gimbal-ai.nix).
+        cargoBuildFlags = [ "-p" "gm-ui" "-p" "gimbald" "-p" "gm-system" "-p" "gimbal-accents" "-p" "gimbal-portal" "-p" "gimbal-ai" ];
         nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook4 ];
         # libpulseaudio: Settings → Sound talks to PipeWire's PulseAudio
         # server through libpulse (M4).
@@ -168,7 +170,16 @@
         inherit gm-apps gm-sandbox gm-assistant gm-sound gm-bluetooth gm-net;
         default = gimbal-manager;
       };
-      nixosModules.default = import ./nix/gimbald.nix { gimbalManager = gimbal-manager; };
+      # gimbald (root) and gimbal-ai's user unit (AI4); gimbal-nix imports
+      # this one module and enables both.
+      nixosModules.default = {
+        imports = [
+          (import ./nix/gimbald.nix { gimbalManager = gimbal-manager; })
+          (import ./nix/gimbal-ai.nix { gimbalManager = gimbal-manager; })
+        ];
+      };
+      nixosModules.gimbald = import ./nix/gimbald.nix { gimbalManager = gimbal-manager; };
+      nixosModules.gimbal-ai = import ./nix/gimbal-ai.nix { gimbalManager = gimbal-manager; };
       checks.${system}.gimbald = import ./nix/gimbald-test.nix {
         inherit pkgs;
         gimbaldModule = self.nixosModules.default;

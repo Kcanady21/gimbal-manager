@@ -21,6 +21,9 @@ use crate::sys::Sys;
 
 pub struct Strata;
 
+/// What a client hears when Strata hasn't loaded the model it asks for.
+pub const STRATA_FIRST: &str = "Load it in Strata first: Strata loads its own models.";
+
 /// Strata's entry in `apps.json`: its version.
 pub fn appimage_version(apps_json: &Path) -> Option<Option<String>> {
     let v: serde_json::Value =
@@ -220,11 +223,86 @@ impl Adapter for Strata {
                     found_in: dir.clone(),
                     hf_repo: None,
                     offline: false,
+                    aliases: Vec::new(),
                 },
                 claims: files,
             });
         }
         out
+    }
+
+    /// Strata manages itself (AI4 decision 6): it has no way to load or
+    /// unload from outside, so the director forwards to it only when it has
+    /// the model loaded already.
+    fn load(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        model: &Model,
+        _context: u64,
+        _place: &super::Place,
+    ) -> Result<super::Loaded, String> {
+        let name = model
+            .registered_with(EngineId::Strata)
+            .unwrap_or(&model.name)
+            .to_lowercase();
+        let address = state.address.clone().filter(|_| state.running);
+        let served = self.loaded(sys, state);
+        match (
+            address,
+            served
+                .iter()
+                .find(|l| l.name.to_lowercase().contains(&name)),
+        ) {
+            (Some(address), Some(l)) => Ok(super::Loaded {
+                address,
+                engine_name: l.name.clone(),
+                unit: None,
+                key: None,
+            }),
+            _ => Err(STRATA_FIRST.into()),
+        }
+    }
+
+    fn unload_loaded(
+        &self,
+        _sys: &Sys,
+        _state: &EngineState,
+        _model: &Model,
+        _loaded: &super::Loaded,
+    ) -> Result<(), String> {
+        Err("Strata manages its own models: stop it in Strata.".into())
+    }
+
+    /// `GET /v1/models` on its address.
+    fn loaded(&self, sys: &Sys, state: &EngineState) -> Vec<super::Live> {
+        let Some(a) = state.address.as_deref().filter(|_| state.running) else {
+            return Vec::new();
+        };
+        sys.get_json(&format!("{a}/v1/models"), ASK)
+            .and_then(|v| {
+                Some(
+                    v.get("data")?
+                        .as_array()?
+                        .iter()
+                        .filter_map(|m| m.get("id")?.as_str())
+                        .map(|id| super::Live {
+                            name: id.to_string(),
+                            address: a.to_string(),
+                            unit: None,
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    fn estimate(&self, _model: &Model, _context: u64) -> Option<u64> {
+        None
+    }
+
+    fn context_fixed(&self) -> Option<&'static str> {
+        Some("Context set in Strata")
     }
 
     fn unload(&self, _sys: &Sys, _state: &EngineState, model: &Model) -> Result<(), String> {

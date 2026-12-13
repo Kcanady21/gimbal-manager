@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The control socket (AI4 T6, AI-D11): `$XDG_RUNTIME_DIR/gimbal-ai/
+//! control.sock`, its folder `0700` and the socket `0600`. Line-delimited
+//! JSON, versioned (crate::protocol); `docs/director.md` documents every
+//! method and event.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+
+use super::{Director, Fail};
+use crate::protocol::{self, Hello, Request, Response};
+
+/// Makes the socket's folder (0700) and binds it (0600). Err when another
+/// director answers on it already.
+pub fn bind(path: &Path) -> std::io::Result<UnixListener> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    if path.exists() {
+        if std::os::unix::net::UnixStream::connect(path).is_ok() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                "another gimbal-ai answers on its control socket",
+            ));
+        }
+        std::fs::remove_file(path)?;
+    }
+    let l = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(l)
+}
+
+pub async fn serve(dir: Arc<Director>, listener: UnixListener) {
+    loop {
+        let stream = tokio::select! {
+            a = listener.accept() => match a {
+                Ok((s, _)) => s,
+                Err(_) => continue,
+            },
+            _ = dir.stopped() => return,
+        };
+        let d = dir.clone();
+        tokio::spawn(async move {
+            let _ = connection(d, stream).await;
+        });
+    }
+}
+
+fn ok(id: u64, result: serde_json::Value) -> Response {
+    Response {
+        id,
+        ok: true,
+        result: Some(result),
+        error: None,
+        code: None,
+    }
+}
+
+fn failed(id: u64, f: Fail) -> Response {
+    Response {
+        id,
+        ok: false,
+        result: f.data,
+        error: Some(f.message),
+        code: Some(f.code.to_string()),
+    }
+}
+
+async fn write(
+    w: &mut tokio::net::unix::OwnedWriteHalf,
+    v: &impl serde::Serialize,
+) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(v).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    w.write_all(&line).await
+}
+
+async fn connection(dir: Arc<Director>, stream: UnixStream) -> std::io::Result<()> {
+    let (r, mut w) = stream.into_split();
+    let mut lines = BufReader::new(r).lines();
+    while let Some(text) = lines.next_line().await? {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let req: Request = match serde_json::from_str(&text) {
+            Ok(r) => r,
+            Err(e) => {
+                write(
+                    &mut w,
+                    &failed(
+                        0,
+                        Fail::new(400, "bad", format!("That isn't a request ({e}).")),
+                    ),
+                )
+                .await?;
+                continue;
+            }
+        };
+        if !protocol::VERSIONS.contains(&req.v) {
+            let speaks: Vec<String> = protocol::VERSIONS.iter().map(u32::to_string).collect();
+            write(
+                &mut w,
+                &failed(
+                    req.id,
+                    Fail::new(
+                        400,
+                        "version",
+                        format!(
+                            "This director speaks protocol version {}, not {}.",
+                            speaks.join(", "),
+                            req.v
+                        ),
+                    ),
+                ),
+            )
+            .await?;
+            continue;
+        }
+        if req.method == "events" {
+            let mut rx = dir.subscribe();
+            write(&mut w, &ok(req.id, serde_json::json!({ "events": true }))).await?;
+            loop {
+                tokio::select! {
+                    e = rx.recv() => match e {
+                        Ok(v) => write(&mut w, &v).await?,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                            write(&mut w, &serde_json::json!({ "event": "lagged", "missed": n })).await?;
+                        }
+                        Err(_) => return Ok(()),
+                    },
+                    _ = dir.stopped() => return Ok(()),
+                }
+            }
+        }
+        let answer = match call(&dir, &req).await {
+            Ok(v) => ok(req.id, v),
+            Err(f) => failed(req.id, f),
+        };
+        write(&mut w, &answer).await?;
+    }
+    Ok(())
+}
+
+fn to_value(v: impl serde::Serialize) -> serde_json::Value {
+    serde_json::to_value(v).unwrap_or_default()
+}
+
+async fn call(dir: &Arc<Director>, req: &Request) -> Result<serde_json::Value, Fail> {
+    let p = &req.params;
+    let name_param = || p.get("name").and_then(|n| n.as_str()).map(str::to_string);
+    match req.method.as_str() {
+        "hello" => Ok(to_value(Hello {
+            versions: protocol::VERSIONS.to_vec(),
+            program: "gimbal-ai".into(),
+            version: dir.version.clone(),
+            address: format!("http://127.0.0.1:{}/v1", dir.cfg.port),
+        })),
+        "status" => {
+            let d = dir.clone();
+            let s = tokio::task::spawn_blocking(move || d.status_blocking())
+                .await
+                .map_err(|_| Fail::new(500, "bad", "The status couldn't be read."))?;
+            Ok(to_value(s))
+        }
+        "models" => Ok(to_value(dir.models())),
+        "engines" => {
+            let d = dir.clone();
+            let s = tokio::task::spawn_blocking(move || d.status_blocking().engines)
+                .await
+                .unwrap_or_default();
+            Ok(to_value(s))
+        }
+        "load" => {
+            let wanted = name_param().ok_or_else(|| Fail::new(400, "bad", "load needs a name."))?;
+            let name = dir.resolve(Some(&wanted))?;
+            let anyway = p.get("anyway").and_then(|a| a.as_bool()).unwrap_or(false);
+            let t = dir.acquire(&name, anyway).await?;
+            let v = serde_json::json!({ "name": t.name, "engine": t.engine.id() });
+            drop(t);
+            Ok(v)
+        }
+        "unload" => {
+            let name = match name_param() {
+                Some(w) => Some(dir.resolve(Some(&w))?),
+                None => None,
+            };
+            dir.unload(name).await?;
+            Ok(serde_json::json!({ "unloaded": true }))
+        }
+        "rescan" => {
+            let d = dir.clone();
+            tokio::task::spawn_blocking(move || d.scan_blocking())
+                .await
+                .map_err(|_| Fail::new(500, "bad", "The scan stopped unexpectedly."))?;
+            Ok(serde_json::json!({ "models": dir.models().len() }))
+        }
+        "settings.get" => Ok(to_value(dir.inner.lock().unwrap().settings.clone())),
+        "settings.set" => dir.set_settings(p).map(to_value),
+        "calibrate" => Err(Fail::new(
+            501,
+            "later",
+            "Calibration comes in a later version.",
+        )),
+        m => Err(Fail::new(
+            400,
+            "bad",
+            format!("{m} isn't a method this director has."),
+        )),
+    }
+}

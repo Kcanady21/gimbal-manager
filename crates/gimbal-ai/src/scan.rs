@@ -120,6 +120,7 @@ fn base_model(folder: &Path, found_in: &Path, main: &Path, format: Format) -> Mo
         found_in: found_in.to_path_buf(),
         hf_repo: None,
         offline: false,
+        aliases: Vec::new(),
     }
 }
 

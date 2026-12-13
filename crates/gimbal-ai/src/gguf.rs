@@ -32,6 +32,40 @@ pub struct Header {
     /// `split.count` and `split.no` for a part of a split set.
     pub split_count: Option<u16>,
     pub split_no: Option<u16>,
+    /// What the memory estimate needs (AI4, T5), all `<arch>.…`: the layer
+    /// count, the embedding width, the attention heads, the key–value heads
+    /// and each head's key and value width. A per-layer array (some models
+    /// vary heads by layer) reads as None.
+    pub block_count: Option<u64>,
+    pub embedding_length: Option<u64>,
+    pub head_count: Option<u64>,
+    pub head_count_kv: Option<u64>,
+    pub key_length: Option<u64>,
+    pub value_length: Option<u64>,
+}
+
+impl Header {
+    /// Bytes of key–value cache per token of context, at 16 bits:
+    /// `n_layer × n_kv_heads × (key_length + value_length) × 2`. The key and
+    /// value widths default to `embedding_length / head_count`; the
+    /// key–value heads to the attention heads. None when the header doesn't
+    /// say enough. Hybrid and sliding-window models need less than this: the
+    /// estimate errs high.
+    pub fn kv_bytes_per_token(&self) -> Option<u64> {
+        let layers = self.block_count.filter(|n| *n > 0)?;
+        let heads = self.head_count.filter(|n| *n > 0);
+        let kv_heads = self.head_count_kv.filter(|n| *n > 0).or(heads)?;
+        let per_head = match (self.embedding_length, heads) {
+            (Some(e), Some(h)) => Some(e / h),
+            _ => None,
+        };
+        let k = self.key_length.or(per_head)?;
+        let v = self.value_length.or(per_head)?;
+        layers
+            .checked_mul(kv_heads)?
+            .checked_mul(k.checked_add(v)?)?
+            .checked_mul(2)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +94,18 @@ const MAX_PAIRS: u64 = 1 << 20;
 const MAX_KEY: u64 = 1 << 16;
 /// The longest string value read into memory (longer ones are skipped).
 const MAX_KEPT: u64 = 1 << 16;
+/// Skips up to this long are read, not sought.
+const SMALL_SKIP: u64 = 4096;
+/// The `<arch>.…` numbers Gimbal reads.
+const ARCH_FIELDS: [&str; 7] = [
+    ".context_length",
+    ".block_count",
+    ".embedding_length",
+    ".attention.head_count",
+    ".attention.head_count_kv",
+    ".attention.key_length",
+    ".attention.value_length",
+];
 
 pub fn read(path: &Path) -> Result<Header, Error> {
     let file = File::open(path).map_err(|e| Error::Broken(e.to_string()))?;
@@ -98,10 +144,21 @@ impl<R: Read + Seek> Reader<R> {
             .checked_add(n)
             .filter(|e| *e <= self.len)
             .ok_or_else(|| Error::Broken("a length runs past the end of the file".into()))?;
-        let step = i64::try_from(n).map_err(|_| Error::Broken("a length is too big".into()))?;
-        self.r
-            .seek(SeekFrom::Current(step))
-            .map_err(|e| Error::Broken(e.to_string()))?;
+        if n <= SMALL_SKIP {
+            // A short skip (a vocabulary's word) reads through the buffer:
+            // a seek would throw the buffer away, and a 150,000-word
+            // vocabulary took 150,000 system calls (AI4).
+            let got = std::io::copy(&mut (&mut self.r).take(n), &mut std::io::sink())
+                .map_err(|e| Error::Broken(e.to_string()))?;
+            if got != n {
+                return Err(Error::Broken("the file ends inside the header".into()));
+            }
+        } else {
+            let step = i64::try_from(n).map_err(|_| Error::Broken("a length is too big".into()))?;
+            self.r
+                .seek(SeekFrom::Current(step))
+                .map_err(|e| Error::Broken(e.to_string()))?;
+        }
         self.at = end;
         Ok(())
     }
@@ -221,7 +278,8 @@ pub fn read_from<R: Read + Seek>(r: R, len: u64) -> Result<Header, Error> {
         tensors,
         ..Header::default()
     };
-    let mut contexts: BTreeMap<String, u64> = BTreeMap::new();
+    // `<prefix>.<field>` numbers, kept until the architecture is known.
+    let mut numbers: BTreeMap<String, u64> = BTreeMap::new();
     for _ in 0..pairs {
         let Some(key) = r.string(MAX_KEY)? else {
             return Err(Error::Broken("a key is too long".into()));
@@ -235,20 +293,25 @@ pub fn read_from<R: Read + Seek>(r: R, len: u64) -> Result<Header, Error> {
             ("general.file_type", Value::Uint(n)) => h.file_type = u32::try_from(n).ok(),
             ("split.count", Value::Uint(n)) => h.split_count = u16::try_from(n).ok(),
             ("split.no", Value::Uint(n)) => h.split_no = u16::try_from(n).ok(),
-            (k, Value::Uint(n)) => {
-                if let Some(arch) = k.strip_suffix(".context_length") {
-                    contexts.insert(arch.to_string(), n);
-                }
+            (k, Value::Uint(n)) if ARCH_FIELDS.iter().any(|f| k.ends_with(f)) => {
+                numbers.insert(k.to_string(), n);
             }
             _ => {}
         }
     }
-    // The architecture may come after its context length.
-    h.context_length = h
-        .arch
-        .as_ref()
-        .and_then(|a| contexts.get(a).copied())
-        .filter(|n| *n > 0);
+    // The architecture may come after its numbers.
+    let field = |f: &str| {
+        h.arch
+            .as_ref()
+            .and_then(|a| numbers.get(&format!("{a}{f}")).copied())
+    };
+    h.context_length = field(".context_length").filter(|n| *n > 0);
+    h.block_count = field(".block_count");
+    h.embedding_length = field(".embedding_length");
+    h.head_count = field(".attention.head_count");
+    h.head_count_kv = field(".attention.head_count_kv");
+    h.key_length = field(".attention.key_length");
+    h.value_length = field(".attention.value_length");
     Ok(h)
 }
 
@@ -341,6 +404,49 @@ pub mod test_file {
 #[cfg(test)]
 mod tests {
     use super::test_file::{self, Kv};
+
+    /// AI4 T5: the attention numbers are read, after the architecture or
+    /// before it, and the cache per token follows from them.
+    #[test]
+    fn the_estimates_numbers_are_read() {
+        let b = test_file::bytes(
+            &[
+                Kv::U32("qwen2.block_count", 24),
+                Kv::Str("general.architecture", "qwen2"),
+                Kv::U32("qwen2.embedding_length", 896),
+                Kv::U32("qwen2.attention.head_count", 14),
+                Kv::U32("qwen2.attention.head_count_kv", 2),
+                Kv::Strings("tokenizer.ggml.tokens", 100),
+                Kv::U32("llama.block_count", 99),
+            ],
+            500,
+        );
+        let h = parse(&b).unwrap();
+        assert_eq!(h.block_count, Some(24));
+        assert_eq!((h.head_count, h.head_count_kv), (Some(14), Some(2)));
+        assert_eq!((h.key_length, h.value_length), (None, None));
+        // 24 layers × 2 heads × (64 + 64) × 2 bytes = 12 KiB a token.
+        assert_eq!(h.kv_bytes_per_token(), Some(12_288));
+        // Explicit key and value widths win over embedding / heads.
+        let b = test_file::bytes(
+            &[
+                Kv::Str("general.architecture", "gemma3"),
+                Kv::U32("gemma3.block_count", 10),
+                Kv::U32("gemma3.attention.head_count", 8),
+                Kv::U32("gemma3.attention.key_length", 256),
+                Kv::U32("gemma3.attention.value_length", 128),
+            ],
+            0,
+        );
+        // No head_count_kv: every head is a key–value head.
+        assert_eq!(
+            parse(&b).unwrap().kv_bytes_per_token(),
+            Some(10 * 8 * 384 * 2)
+        );
+        // Too little said: no number.
+        let b = test_file::model("No heads", "llama", 15, 4096, 0);
+        assert_eq!(parse(&b).unwrap().kv_bytes_per_token(), None);
+    }
     use super::*;
     use std::io::Cursor;
 

@@ -51,8 +51,21 @@ xkbcommon = { version = "=0.8.0", default-features = false }
 cairo-rs = { version = "=0.22.11", features = ["png"] }
 pangocairo = "=0.22.9"
 rustix = { version = "=1.1.6", features = ["fs", "event"] }
+# The director (gimbal-ai serve, AI4): tokio 1.54.2 + hyper 1.13.1 with
+# hyper-util 0.1.22, http-body-util 0.1.5 and bytes 1.12.2 (all MIT). It
+# holds many waiting connections, streams answers through as they come and
+# notices a client that hangs up, so the engine's work is cancelled; a
+# hand-written HTTP/1.1 server gets chunked bodies, keep-alive and
+# cancellation subtly wrong. No web framework: the routes are few. Only in
+# gimbal-ai, behind its `director` feature (Gimbal Manager builds the
+# library without them).
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
+hyper = { version = "=1.13.1", features = ["server", "client", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio", "client-legacy", "http1"] }
+http-body-util = "=0.1.5"
+bytes = "=1.12.2"
 gm-core = { path = "crates/gm-core" }
-gimbal-ai = { path = "crates/gimbal-ai" }
+gimbal-ai = { path = "crates/gimbal-ai", default-features = false }
 gm-system = { path = "crates/gm-system" }
 gm-network = { path = "crates/gm-network" }
 

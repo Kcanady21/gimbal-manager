@@ -52,6 +52,10 @@ fn loaded(sys: &Sys, state: &EngineState) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+fn loaded_ids(sys: &Sys, state: &EngineState) -> Vec<String> {
+    loaded(sys, state).into_iter().map(|(id, _)| id).collect()
+}
+
 impl Adapter for LmStudio {
     fn id(&self) -> EngineId {
         EngineId::LmStudio
@@ -85,6 +89,50 @@ impl Adapter for LmStudio {
         loaded(sys, state).into_iter().map(|(_, p)| p).collect()
     }
 
+    fn load(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        model: &Model,
+        context: u64,
+        place: &super::Place,
+    ) -> Result<super::Loaded, String> {
+        director_load(sys, state, model, context, place)
+    }
+
+    fn unload_loaded(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        model: &Model,
+        loaded: &super::Loaded,
+    ) -> Result<(), String> {
+        let program = state.place.as_deref().ok_or("LM Studio isn't installed.")?;
+        if !loaded.engine_name.is_empty() && loaded_ids(sys, state).contains(&loaded.engine_name) {
+            let o = sys
+                .run
+                .run(program, &["unload", &loaded.engine_name], QUICK * 6)
+                .ok_or("lms couldn't run.")?;
+            return if o.ok {
+                Ok(())
+            } else {
+                Err(format!("LM Studio couldn't unload it: {}", o.reason()))
+            };
+        }
+        self.unload(sys, state, model)
+    }
+
+    fn loaded(&self, sys: &Sys, state: &EngineState) -> Vec<super::Live> {
+        loaded(sys, state)
+            .into_iter()
+            .map(|(id, _)| super::Live {
+                name: id,
+                address: ADDRESS.into(),
+                unit: None,
+            })
+            .collect()
+    }
+
     fn unload(&self, sys: &Sys, state: &EngineState, model: &Model) -> Result<(), String> {
         let Some((id, _)) = loaded(sys, state)
             .into_iter()
@@ -105,11 +153,125 @@ impl Adapter for LmStudio {
     }
 }
 
+/// The model's key for `lms load`: its folder under LM Studio's models
+/// folder (`publisher/repo`), else its file's path.
+pub fn load_key(home: &Path, m: &Model) -> String {
+    let folder = models_folder(home);
+    m.main
+        .parent()
+        .and_then(|p| p.strip_prefix(&folder).ok())
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| m.main.display().to_string())
+}
+
+/// The director's (AI4), from LM Studio's documentation (it isn't installed
+/// on Kyle's desktop; fixture tests only): `lms server start` when its
+/// server doesn't answer, then `lms load KEY --context-length CTX
+/// --identifier NAME -y`; `lms unload NAME`; `lms ps --json` for what's
+/// loaded.
+pub fn director_load(
+    sys: &Sys,
+    state: &EngineState,
+    model: &Model,
+    context: u64,
+    place: &super::Place,
+) -> Result<super::Loaded, String> {
+    let program = state.place.as_deref().ok_or("LM Studio isn't installed.")?;
+    if !state.running {
+        let o = sys
+            .run
+            .run(program, &["server", "start"], QUICK * 6)
+            .ok_or("lms couldn't run.")?;
+        if !o.ok {
+            return Err(format!("LM Studio's server didn't start: {}", o.reason()));
+        }
+    }
+    let key = load_key(&sys.dirs.home, model);
+    let ctx = context.to_string();
+    let o = sys
+        .run
+        .run(
+            program,
+            &[
+                "load",
+                &key,
+                "--context-length",
+                &ctx,
+                "--identifier",
+                &place.name,
+                "-y",
+            ],
+            place.timeout,
+        )
+        .ok_or("lms couldn't run.")?;
+    if !o.ok {
+        return Err(format!("LM Studio couldn't load it: {}", o.reason()));
+    }
+    Ok(super::Loaded {
+        address: ADDRESS.into(),
+        engine_name: place.name.clone(),
+        unit: None,
+        key: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dirs::Dirs;
     use crate::sys::Recorded;
+
+    #[test]
+    fn director_load_starts_the_server_and_loads_with_the_context() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai4-lms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let r = Recorded::new(&root.join("rec"));
+        std::fs::create_dir_all(&r.root).unwrap();
+        r.install("lms");
+        r.answer("lms version", "lms - LM Studio CLI v0.4.28\n");
+        r.answer(
+            "lms server start",
+            "Success! Server is now running on port 1234\n",
+        );
+        r.answer(
+            "lms load qwen/Qwen3-8B-GGUF --context-length 32768 --identifier qwen3-8b-q4 -y",
+            "Model loaded successfully\n",
+        );
+        let dirs = Dirs::under(&root);
+        let sys = Sys {
+            run: &r,
+            http: &r,
+            dirs: &dirs,
+            apps_json: root.join("none"),
+        };
+        let st = LmStudio.find(&sys);
+        assert!(!st.running);
+        let mut m = Model::stub("path:x");
+        m.main = root.join(".lmstudio/models/qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf");
+        let place = crate::engines::Place {
+            name: "qwen3-8b-q4".into(),
+            port: 0,
+            unit: String::new(),
+            bind_to: None,
+            slow: false,
+            fit_target: String::new(),
+            timeout: std::time::Duration::from_secs(5),
+            poll: std::time::Duration::from_millis(1),
+        };
+        let l = LmStudio.load(&sys, &st, &m, 32_768, &place).unwrap();
+        assert_eq!(l.engine_name, "qwen3-8b-q4");
+        let calls = r.calls();
+        assert!(
+            calls.contains(&"run lms server start".to_string()),
+            "{calls:?}"
+        );
+        assert!(calls.contains(
+            &"run lms load qwen/Qwen3-8B-GGUF --context-length 32768 --identifier qwen3-8b-q4 -y"
+                .to_string()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_store_what_is_loaded_and_unload() {

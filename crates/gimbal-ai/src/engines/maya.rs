@@ -124,6 +124,12 @@ fn to_model(e: &Entry) -> Registered {
         found_in: folder.parent().map(Path::to_path_buf).unwrap_or_default(),
         hf_repo: None,
         offline: false,
+        // Maya's own model name (`qwen4-35b-a3b`) is a name clients use.
+        aliases: if e.model.is_empty() {
+            Vec::new()
+        } else {
+            vec![e.model.clone()]
+        },
     };
     Registered {
         model,
@@ -249,6 +255,227 @@ fn listing(state: &EngineState) -> Option<Listing> {
         .and_then(|r| serde_json::from_str(r).ok())
 }
 
+/// Maya's config file for `name` in its clone.
+fn config(sys: &Sys, name: &str) -> Option<serde_json::Value> {
+    let p = clone_dir(sys).join(format!("{}.json", name.trim_end_matches(".json")));
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// Where Maya answers for a config: 127.0.0.1 and its port (8080 out of the
+/// box).
+fn address_of(cfg: Option<&serde_json::Value>) -> String {
+    let port = cfg
+        .and_then(|c| c.get("port")?.as_u64())
+        .filter(|p| *p > 0 && *p < 65536)
+        .unwrap_or(8080);
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Every address Maya's configs name.
+fn addresses(sys: &Sys) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in std::fs::read_dir(clone_dir(sys))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with("maya-") && n.ends_with(".json") && !n.ends_with(".shared-settings.json") {
+            let a = address_of(config(sys, &n).as_ref());
+            if !out.contains(&a) {
+                out.push(a);
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(address_of(None));
+    }
+    out
+}
+
+/// Maya's `GET /api/models`: the running config's file name, and whether
+/// its engine is loaded.
+fn running_config(sys: &Sys, base: &str) -> Option<(String, bool)> {
+    let v = sys.get_json(&format!("{base}/api/models"), super::ASK)?;
+    let running = v.get("running")?.as_str()?.to_string();
+    let loaded = v.get("loaded").and_then(|l| l.as_bool()).unwrap_or(true);
+    Some((running, loaded))
+}
+
+fn answers(sys: &Sys, base: &str) -> bool {
+    sys.http
+        .request("GET", &format!("{base}/status"), None, super::ASK)
+        .is_some_and(|(s, _)| s == 200)
+}
+
+/// Maya's own unit's state (`gimbal-maya.service`).
+fn unit_state(sys: &Sys) -> String {
+    super::systemctl(sys, &["is-active", UNIT])
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default()
+}
+
+pub const UNIT: &str = "gimbal-maya.service";
+
+/// Whether the system's gimbal-maya has `word` in its help (`start NAME`
+/// and `--when-idle` came with AI4; an older one ignores what it doesn't
+/// know).
+fn supports(sys: &Sys, program: &Path, word: &str) -> bool {
+    sys.run
+        .run(program, &["help"], QUICK)
+        .is_some_and(|o| o.stdout.contains(word))
+}
+
+/// What `load` says when the system's gimbal-maya has no `start NAME` yet.
+pub const NEEDS_START: &str = "Needs a Gimbal OS update: this version of Gimbal OS can't start a chosen Project Maya model yet.";
+
+impl Maya {
+    /// `gimbal-maya stop --when-idle`: never SIGTERM Maya while it answers
+    /// (the Nov 19 freeze). Exit 4: still answering after its wait. An
+    /// older gimbal-maya ignores `--when-idle` (its `stop` stops at once),
+    /// so with one of those the director waits for Maya's own idle first,
+    /// then stops it.
+    fn stop_when_idle(&self, sys: &Sys, program: &Path) -> Result<(), String> {
+        if !supports(sys, program, "--when-idle") {
+            let base = addresses(sys).into_iter().find(|b| answers(sys, b));
+            if let Some(base) = base {
+                let start = std::time::Instant::now();
+                loop {
+                    let idle = sys
+                        .get_json(&format!("{base}/status"), super::ASK)
+                        .is_some_and(|v| {
+                            !v.get("busy").and_then(|b| b.as_bool()).unwrap_or(false)
+                                && v.get("queued").and_then(|q| q.as_u64()).unwrap_or(0) == 0
+                        });
+                    if idle {
+                        break;
+                    }
+                    if start.elapsed() > Duration::from_secs(120) {
+                        return Err("The model in use didn't finish; try again. (Project Maya is still answering.)".into());
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+            let o = sys
+                .run
+                .run(program, &["stop"], Duration::from_secs(150))
+                .ok_or("gimbal-maya couldn't run.")?;
+            return if o.ok {
+                Ok(())
+            } else {
+                Err(format!("Project Maya couldn't be stopped: {}", o.reason()))
+            };
+        }
+        let o = sys
+            .run
+            .run(program, &["stop", "--when-idle"], Duration::from_secs(150))
+            .ok_or("gimbal-maya couldn't run.")?;
+        if o.ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "The model in use didn't finish; try again. (Project Maya: {})",
+                o.reason()
+            ))
+        }
+    }
+
+    /// Waits until Maya runs `file` with its engine loaded; Err when its
+    /// unit failed (with the journal's last lines) or the time ran out.
+    fn wait_running(
+        &self,
+        sys: &Sys,
+        base: &str,
+        file: &str,
+        place: &super::Place,
+        ours: bool,
+    ) -> Result<(), String> {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some((running, true)) = running_config(sys, base)
+                && running == file
+                && sys
+                    .get_json(&format!("{base}/health"), super::ASK)
+                    .and_then(|h| h.get("status")?.as_str().map(str::to_string))
+                    .is_some_and(|s| s == "ok")
+            {
+                return Ok(());
+            }
+            let unit = unit_state(sys);
+            if unit == "failed" || (ours && unit == "inactive") {
+                let tail = super::journal_tail(sys, UNIT);
+                return Err(if tail.is_empty() {
+                    "Project Maya stopped while loading.".into()
+                } else {
+                    format!("Project Maya stopped while loading. Its last lines:\n{tail}")
+                });
+            }
+            if start.elapsed() > place.timeout {
+                return Err(format!(
+                    "Project Maya didn't finish loading in {} minutes.",
+                    place.timeout.as_secs() / 60
+                ));
+            }
+            std::thread::sleep(place.poll);
+        }
+    }
+
+    /// Maya's context to `context`, through its own `POST /api/context`
+    /// (it reloads after the answer in flight), when it differs.
+    fn set_context(
+        &self,
+        sys: &Sys,
+        base: &str,
+        context: u64,
+        place: &super::Place,
+    ) -> Result<(), String> {
+        let current = sys
+            .get_json(&format!("{base}/api/context"), super::ASK)
+            .and_then(|v| v.get("context")?.as_u64());
+        if current.is_none() || current == Some(context) {
+            return Ok(());
+        }
+        let body = serde_json::json!({ "max_context": context }).to_string();
+        match sys.http.request(
+            "POST",
+            &format!("{base}/api/context"),
+            Some(&body),
+            super::ASK * 4,
+        ) {
+            Some((200..=299, _)) => {}
+            Some((_, b)) => {
+                let why = serde_json::from_str::<serde_json::Value>(&b)
+                    .ok()
+                    .and_then(|v| v.pointer("/error/message")?.as_str().map(str::to_string))
+                    .unwrap_or_else(|| b.trim().to_string());
+                return Err(format!("Project Maya didn't take the context size: {why}"));
+            }
+            None => return Err("Project Maya didn't answer.".into()),
+        }
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(v) = sys.get_json(&format!("{base}/api/context"), super::ASK) {
+                let state = v
+                    .pointer("/reload/state")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("");
+                if !matches!(state, "waiting" | "running") {
+                    if let Some(e) = v.pointer("/reload/error").and_then(|e| e.as_str()) {
+                        return Err(format!("Project Maya couldn't use that context size: {e}"));
+                    }
+                    return Ok(());
+                }
+            }
+            if start.elapsed() > place.timeout {
+                return Err("Project Maya didn't finish reloading in time.".into());
+            }
+            std::thread::sleep(place.poll);
+        }
+    }
+}
+
 impl Adapter for Maya {
     fn id(&self) -> EngineId {
         EngineId::Maya
@@ -308,6 +535,150 @@ impl Adapter for Maya {
         } else {
             Err(format!("Maya couldn't be stopped: {}", o.reason()))
         }
+    }
+
+    /// Not running: `gimbal-maya start NAME`. Running another config:
+    /// Maya's own switch (`POST /api/models/switch {"file": "NAME.json"}`),
+    /// after which `maya.py` starts it again on the new config (the server
+    /// `gimbal-maya serve` starts has `MAYA_RESTART_ON_UPDATE`). Then the
+    /// context size, when it differs, through Maya's `POST /api/context`.
+    fn load(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        model: &Model,
+        context: u64,
+        place: &super::Place,
+    ) -> Result<super::Loaded, String> {
+        let name = model
+            .registered_with(EngineId::Maya)
+            .ok_or("It isn't one of Maya's models.")?
+            .to_string();
+        let program = state
+            .place
+            .as_deref()
+            .ok_or("Project Maya isn't installed.")?;
+        let cfg = config(sys, &name);
+        if cfg
+            .as_ref()
+            .and_then(|c| c.get("api_key"))
+            .is_some_and(|k| !k.is_null())
+        {
+            return Err(
+                "This Project Maya model has an API key set, which Gimbal can't use yet.".into(),
+            );
+        }
+        let base = address_of(cfg.as_ref());
+        let file = format!("{name}.json");
+        // AI-D15: Maya keeps its own unit; "slow down when busy" sets its
+        // weights at runtime (background.slice's 30), else the default 100.
+        let w = if place.slow { 30 } else { 100 };
+        let _ = super::systemctl(
+            sys,
+            &[
+                "set-property",
+                "--runtime",
+                UNIT,
+                &format!("CPUWeight={w}"),
+                &format!("IOWeight={w}"),
+            ],
+        );
+        let start_it = || -> Result<(), String> {
+            if !supports(sys, program, "start [NAME]") {
+                return Err(NEEDS_START.into());
+            }
+            let o = sys
+                .run
+                .run(program, &["start", &name], QUICK * 6)
+                .ok_or("gimbal-maya couldn't run.")?;
+            if o.ok {
+                Ok(())
+            } else {
+                Err(format!("Project Maya couldn't start: {}", o.reason()))
+            }
+        };
+        let mut ours = false;
+        if !answers(sys, &base) {
+            start_it()?;
+            ours = true;
+        } else if running_config(sys, &base).is_none_or(|(r, _)| r != file) {
+            let body = serde_json::json!({ "file": file }).to_string();
+            let restarts = match sys.http.request(
+                "POST",
+                &format!("{base}/api/models/switch"),
+                Some(&body),
+                super::ASK * 4,
+            ) {
+                Some((200..=299, b)) => serde_json::from_str::<serde_json::Value>(&b)
+                    .ok()
+                    .and_then(|v| v.get("restarts")?.as_bool())
+                    .unwrap_or(false),
+                Some((_, b)) => {
+                    let why = serde_json::from_str::<serde_json::Value>(&b)
+                        .ok()
+                        .and_then(|v| v.pointer("/error/message")?.as_str().map(str::to_string))
+                        .unwrap_or_else(|| b.trim().to_string());
+                    return Err(format!("Project Maya couldn't switch: {why}"));
+                }
+                None => return Err("Project Maya didn't answer.".into()),
+            };
+            if !restarts {
+                // A Maya started by hand can't start again by itself: stop
+                // it once it's idle, then start the chosen config.
+                self.stop_when_idle(sys, program)?;
+                start_it()?;
+                ours = true;
+            }
+        }
+        self.wait_running(sys, &base, &file, place, ours)?;
+        self.set_context(sys, &base, context, place)?;
+        Ok(super::Loaded {
+            address: base,
+            engine_name: name,
+            unit: Some(UNIT.into()),
+            key: None,
+        })
+    }
+
+    fn unload_loaded(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        _model: &Model,
+        _loaded: &super::Loaded,
+    ) -> Result<(), String> {
+        let program = state
+            .place
+            .as_deref()
+            .ok_or("Project Maya isn't installed.")?;
+        self.stop_when_idle(sys, program)
+    }
+
+    /// Maya's own `GET /api/models` on its config's address.
+    fn loaded(&self, sys: &Sys, _state: &EngineState) -> Vec<super::Live> {
+        for base in addresses(sys) {
+            if !answers(sys, &base) {
+                continue;
+            }
+            if let Some((running, true)) = running_config(sys, &base) {
+                return vec![super::Live {
+                    name: running.trim_end_matches(".json").to_string(),
+                    address: base,
+                    unit: None,
+                }];
+            }
+        }
+        Vec::new()
+    }
+
+    /// `GET /status`: `busy == false && queued == 0`, as gimbal-maya's
+    /// `wait_idle`.
+    fn idle(&self, sys: &Sys, _state: &EngineState, loaded: &super::Loaded) -> bool {
+        sys.get_json(&format!("{}/status", loaded.address), super::ASK)
+            .is_none_or(|v| {
+                !v.get("busy").and_then(|b| b.as_bool()).unwrap_or(false)
+                    && v.get("queued").and_then(|q| q.as_u64()).unwrap_or(0) == 0
+            })
     }
 
     fn plan(&self, sys: &Sys, state: &EngineState, model: &Model) -> Option<Result<Plan, String>> {
@@ -450,6 +821,213 @@ mod tests {
     use super::*;
     use crate::dirs::Dirs;
     use crate::sys::Recorded;
+
+    /// A stand-in for Maya's server and gimbal-maya: what runs changes
+    /// with `start NAME` and the switch.
+    #[derive(Default)]
+    struct FakeMaya {
+        running: std::sync::Mutex<Option<String>>,
+        busy: std::sync::Mutex<bool>,
+        context: std::sync::Mutex<u64>,
+        calls: std::sync::Mutex<Vec<String>>,
+        stop_exit: std::sync::Mutex<i32>,
+    }
+
+    impl crate::sys::Runner for FakeMaya {
+        fn find(&self, program: &str) -> Option<PathBuf> {
+            (program == "gimbal-maya").then(|| PathBuf::from("/bin/gimbal-maya"))
+        }
+        fn run(&self, _p: &Path, args: &[&str], _t: Duration) -> Option<crate::sys::Output> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("run gimbal-maya {}", args.join(" ")));
+            match args {
+                ["help"] => {
+                    return Some(crate::sys::Output {
+                        ok: true,
+                        stdout: "gimbal-maya start [NAME] | stop [--when-idle [--wait S]]\n".into(),
+                        stderr: String::new(),
+                    });
+                }
+                ["start", name] => {
+                    *self.running.lock().unwrap() = Some(format!("{name}.json"));
+                }
+                ["stop", "--when-idle"] => {
+                    let code = *self.stop_exit.lock().unwrap();
+                    if code != 0 {
+                        return Some(crate::sys::Output {
+                            ok: false,
+                            stdout: String::new(),
+                            stderr: "gimbal-maya: Maya is still answering after 120 s, so it wasn't stopped.".into(),
+                        });
+                    }
+                    *self.running.lock().unwrap() = None;
+                }
+                _ => {}
+            }
+            Some(crate::sys::Output {
+                ok: true,
+                ..Default::default()
+            })
+        }
+    }
+
+    impl crate::sys::Fetch for FakeMaya {
+        fn request(
+            &self,
+            method: &str,
+            url: &str,
+            body: Option<&str>,
+            _t: Duration,
+        ) -> Option<(u16, String)> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("http {method} {url} {}", body.unwrap_or("")));
+            let running = self.running.lock().unwrap().clone()?;
+            let path = url.trim_start_matches("http://127.0.0.1:8080");
+            let v = |x: serde_json::Value| Some((200, x.to_string()));
+            match (method, path) {
+                ("GET", "/status") => {
+                    v(serde_json::json!({ "busy": *self.busy.lock().unwrap(), "queued": 0 }))
+                }
+                ("GET", "/api/models") => {
+                    v(serde_json::json!({ "running": running, "loaded": true }))
+                }
+                ("GET", "/health") => v(serde_json::json!({ "status": "ok" })),
+                ("GET", "/api/context") => v(serde_json::json!({
+                    "context": *self.context.lock().unwrap(), "reload": { "state": "done", "error": null } })),
+                ("POST", "/api/context") => {
+                    let b: serde_json::Value = serde_json::from_str(body?).ok()?;
+                    *self.context.lock().unwrap() = b["max_context"].as_u64()?;
+                    Some((202, "{}".into()))
+                }
+                ("POST", "/api/models/switch") => {
+                    let b: serde_json::Value = serde_json::from_str(body?).ok()?;
+                    *self.running.lock().unwrap() = Some(b["file"].as_str()?.to_string());
+                    Some((202, r#"{"restarts": true}"#.into()))
+                }
+                _ => None,
+            }
+        }
+    }
+
+    fn maya_model(name: &str) -> Model {
+        let mut m = Model::stub(&format!("maya:{name}"));
+        m.format = Format::Maya;
+        m.registered.push(Registration {
+            engine: EngineId::Maya,
+            name: name.into(),
+        });
+        m
+    }
+
+    fn director_place() -> crate::engines::Place {
+        crate::engines::Place {
+            name: "x".into(),
+            port: 0,
+            unit: String::new(),
+            bind_to: None,
+            slow: false,
+            fit_target: String::new(),
+            timeout: Duration::from_secs(5),
+            poll: Duration::from_millis(1),
+        }
+    }
+
+    /// AI4: not running → `gimbal-maya start NAME`; running another config
+    /// → Maya's own switch (`{"file": "NAME.json"}`); a context that
+    /// differs → `POST /api/context {"max_context": N}`; unload is `stop
+    /// --when-idle`, and exit 4 is "didn't finish"; idle is /status.
+    #[test]
+    fn director_start_switch_context_and_stop_when_idle() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai4-maya-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = Dirs::under(&root);
+        let clone = dirs.data_home.join("gimbal-maya/project-maya");
+        std::fs::create_dir_all(&clone).unwrap();
+        for n in ["maya-a", "maya-b"] {
+            std::fs::write(
+                clone.join(format!("{n}.json")),
+                r#"{"port": 8080, "model_name": "m"}"#,
+            )
+            .unwrap();
+        }
+        let f = FakeMaya::default();
+        *f.context.lock().unwrap() = 262_144;
+        let sys = Sys {
+            run: &f,
+            http: &f,
+            dirs: &dirs,
+            apps_json: root.join("none"),
+        };
+        let mut st = EngineState::missing(EngineId::Maya);
+        st.installed = true;
+        st.place = Some("/bin/gimbal-maya".into());
+        let p = director_place();
+        // Not running: start it with the chosen config.
+        let l = Maya
+            .load(&sys, &st, &maya_model("maya-a"), 262_144, &p)
+            .unwrap();
+        assert_eq!(l.address, "http://127.0.0.1:8080");
+        assert!(
+            f.calls
+                .lock()
+                .unwrap()
+                .contains(&"run gimbal-maya start maya-a".to_string())
+        );
+        assert_eq!(
+            Maya.loaded(&sys, &st)
+                .iter()
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>(),
+            ["maya-a"]
+        );
+        // Running another config: Maya's switch, then the context.
+        f.calls.lock().unwrap().clear();
+        Maya.load(&sys, &st, &maya_model("maya-b"), 131_072, &p)
+            .unwrap();
+        let calls = f.calls.lock().unwrap().clone();
+        assert!(
+            calls.contains(
+                &r#"http POST http://127.0.0.1:8080/api/models/switch {"file":"maya-b.json"}"#
+                    .to_string()
+            ),
+            "{calls:?}"
+        );
+        assert!(calls.contains(
+            &r#"http POST http://127.0.0.1:8080/api/context {"max_context":131072}"#.to_string()
+        ));
+        assert!(
+            !calls.iter().any(|c| c.contains("start")),
+            "no restart by hand"
+        );
+        // Idle, and the unload only once idle.
+        *f.busy.lock().unwrap() = true;
+        assert!(!Maya.idle(&sys, &st, &l));
+        *f.busy.lock().unwrap() = false;
+        assert!(Maya.idle(&sys, &st, &l));
+        *f.stop_exit.lock().unwrap() = 4;
+        let e = Maya
+            .unload_loaded(&sys, &st, &maya_model("maya-b"), &l)
+            .unwrap_err();
+        assert!(
+            e.starts_with("The model in use didn't finish; try again."),
+            "{e}"
+        );
+        *f.stop_exit.lock().unwrap() = 0;
+        Maya.unload_loaded(&sys, &st, &maya_model("maya-b"), &l)
+            .unwrap();
+        assert!(
+            f.calls
+                .lock()
+                .unwrap()
+                .contains(&"run gimbal-maya stop --when-idle".to_string())
+        );
+        assert!(Maya.loaded(&sys, &st).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// `gimbal-maya models` on Kyle's desktop, Dec 12 (Part B's answer).
     pub const MODELS: &str = r#"{"version": "v1.2.11", "running": false, "models": [

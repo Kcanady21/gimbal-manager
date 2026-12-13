@@ -3,9 +3,12 @@
 //! is the start of the director (AI-D11), the standalone program that will
 //! give every local model on the computer one address. It has no GTK and no
 //! glib, so it builds and runs on its own; Gimbal Manager is one of its
-//! clients. In AI2 + AI3 it's a library: it finds models on every drive and
-//! in every engine's store, knows the engines out of the box (AI-D6) and
-//! removes models (AI-D9). AI4 adds the service and its control socket.
+//! clients. As a library it finds models on every drive and in every
+//! engine's store, knows the engines out of the box (AI-D6) and removes
+//! models (AI-D9), AI2 + AI3. AI4 adds the running director (`director`,
+//! behind the `director` feature: tokio and hyper), its control protocol
+//! (`protocol`) and a blocking client (`client`) for Gimbal Manager and the
+//! `gimbal-ai` command.
 //!
 //! Its own files: `~/.config/gimbal-ai/settings.json` (the models folders,
 //! the drive used last, the folder per drive) and
@@ -16,14 +19,22 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod client;
+#[cfg(feature = "director")]
+pub mod director;
 pub mod dirs;
 pub mod drives;
 pub mod engines;
 pub mod finder;
 pub mod gguf;
+pub mod log;
+pub mod memory;
 pub mod model;
+pub mod names;
+pub mod protocol;
 pub mod quant;
 pub mod remove;
+pub mod rewrite;
 pub mod scan;
 pub mod settings;
 pub mod sys;

@@ -170,6 +170,7 @@ fn model_of(
         found_in: folder,
         hf_repo: None,
         offline: false,
+        aliases: Vec::new(),
     }
 }
 
@@ -318,6 +319,88 @@ impl Adapter for Ollama {
             )),
             None => Err("Ollama didn't answer.".into()),
         }
+    }
+
+    /// `POST /api/generate {"model", "keep_alive": -1}` with no prompt.
+    /// No `num_ctx`: Ollama's `/v1` reloads a model at its own context size
+    /// (step 0, Dec 13), so the context is Ollama's.
+    fn load(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        model: &Model,
+        _context: u64,
+        place: &super::Place,
+    ) -> Result<super::Loaded, String> {
+        if !state.running {
+            return Err("Ollama isn't running.".into());
+        }
+        let name = model
+            .registered_with(EngineId::Ollama)
+            .unwrap_or(&model.name)
+            .to_string();
+        let body = serde_json::json!({ "model": name, "keep_alive": -1 }).to_string();
+        match sys.http.request(
+            "POST",
+            &format!("{ADDRESS}/api/generate"),
+            Some(&body),
+            place.timeout,
+        ) {
+            Some((200, _)) => Ok(super::Loaded {
+                address: ADDRESS.into(),
+                engine_name: name,
+                unit: None,
+                key: None,
+            }),
+            Some((s, b)) => Err(format!(
+                "Ollama couldn't load it (HTTP {s}: {})",
+                serde_json::from_str::<serde_json::Value>(&b)
+                    .ok()
+                    .and_then(|v| v.get("error")?.as_str().map(str::to_string))
+                    .unwrap_or_else(|| b.trim().to_string())
+            )),
+            None => Err("Ollama didn't answer.".into()),
+        }
+    }
+
+    /// `GET /api/ps`.
+    fn loaded(&self, sys: &Sys, state: &EngineState) -> Vec<super::Live> {
+        if !state.running {
+            return Vec::new();
+        }
+        sys.get_json(&format!("{ADDRESS}/api/ps"), ASK)
+            .and_then(|v| {
+                v.get("models")?.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|m| m.get("name")?.as_str())
+                        .map(|n| super::Live {
+                            name: n.to_string(),
+                            address: ADDRESS.into(),
+                            unit: None,
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    /// What `/api/ps` says the loaded model uses.
+    fn footprint(&self, sys: &Sys, _state: &EngineState, loaded: &super::Loaded) -> Option<u64> {
+        let v = sys.get_json(&format!("{ADDRESS}/api/ps"), ASK)?;
+        v.get("models")?
+            .as_array()?
+            .iter()
+            .find(|m| {
+                let n = m.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                n == loaded.engine_name || n == format!("{}:latest", loaded.engine_name)
+            })?
+            .get("size")?
+            .as_u64()
+            .map(|b| b >> 20)
+    }
+
+    fn context_fixed(&self) -> Option<&'static str> {
+        Some("Context set in Ollama")
     }
 
     fn plan(&self, sys: &Sys, state: &EngineState, model: &Model) -> Option<Result<Plan, String>> {
@@ -488,6 +571,63 @@ mod tests {
             |c| c.starts_with("http DELETE http://127.0.0.1:11434/api/delete")
                 && c.contains("qwen3:8b")
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// AI4: the load is a keep-alive request with no prompt and no
+    /// num_ctx; loaded is /api/ps; the footprint is its size.
+    #[test]
+    fn director_load_loaded_and_footprint() {
+        let root = scratch("director");
+        let r = Recorded::new(&root.join("rec"));
+        std::fs::create_dir_all(&r.root).unwrap();
+        r.install("ollama");
+        r.answer("ollama --version", "ollama version is 0.40.17\n");
+        r.http_answer("GET /api/version", r#"{"version":"0.40.17"}"#);
+        r.http_answer(
+            "POST /api/generate",
+            r#"{"done":true,"done_reason":"load"}"#,
+        );
+        r.http_answer("GET /api/ps", PS);
+        let dirs = Dirs::under(&root);
+        let sys = Sys {
+            run: &r,
+            http: &r,
+            dirs: &dirs,
+            apps_json: root.join("none"),
+        };
+        let st = Ollama.find(&sys);
+        let mut m = Model::stub("ollama:qwen3:8b");
+        m.registered.push(crate::model::Registration {
+            engine: EngineId::Ollama,
+            name: "qwen3:8b".into(),
+        });
+        let place = crate::engines::Place {
+            name: "qwen3-8b-q4".into(),
+            port: 0,
+            unit: String::new(),
+            bind_to: None,
+            slow: false,
+            fit_target: String::new(),
+            timeout: std::time::Duration::from_secs(5),
+            poll: std::time::Duration::from_millis(1),
+        };
+        let l = Ollama.load(&sys, &st, &m, 32_768, &place).unwrap();
+        assert_eq!(l.engine_name, "qwen3:8b");
+        assert!(
+            r.calls()
+                .contains(&r#"http POST http://127.0.0.1:11434/api/generate {"keep_alive":-1,"model":"qwen3:8b"}"#.to_string()),
+            "{:?}",
+            r.calls()
+        );
+        let live: Vec<String> = Ollama
+            .loaded(&sys, &st)
+            .into_iter()
+            .map(|l| l.name)
+            .collect();
+        assert_eq!(live, ["qwen3:8b"]);
+        assert_eq!(Ollama.footprint(&sys, &st, &l), Some(6_000_000_000 >> 20));
+        assert_eq!(Ollama.context_fixed(), Some("Context set in Ollama"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

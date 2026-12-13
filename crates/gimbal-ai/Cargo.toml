@@ -8,7 +8,23 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The running director (gimbal-ai serve): tokio and hyper. Gimbal Manager
+# uses the library without it.
+default = ["director"]
+director = ["dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
+
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 rustix.workspace = true
+tokio = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+
+[[bin]]
+name = "gimbal-ai"
+path = "src/main.rs"
+required-features = ["director"]

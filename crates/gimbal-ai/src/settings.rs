@@ -1,14 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `~/.config/gimbal-ai/settings.json`: the models folders (chosen through
 //! AI-D12's question, or added by hand), the drive used last, and the
-//! models folder used on each drive. Schema-versioned, written whole.
+//! models folder used on each drive (schema 1, AI2); the director's own
+//! settings (schema 2, AI4): the default model, each model's context size
+//! and switches, idle unload, the reserve for the screens and AI-D15.
+//!
+//! Schema-versioned, written whole. The director and Gimbal Manager both
+//! change it, so every change goes through [`update`]: read, change and
+//! write under an `flock` on `settings.json.lock`, so neither loses the
+//! other's change. A schema-1 file loads as schema 2 with the defaults.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
+
+/// The reserve kept free on the card that drives the screens, out of the
+/// box: 3.5 GB (AI-D13).
+pub const RESERVE_MIB: u64 = 3584;
+
+/// One model's settings, by its stable name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSettings {
+    /// The context size the person set; None: the default (AI-D14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    /// **Always load this model**: no memory check for it (AI-D13).
+    #[serde(default)]
+    pub always_load: bool,
+    /// **May stay loaded beside others** (AI-D4).
+    #[serde(default)]
+    pub beside_others: bool,
+}
+
+impl ModelSettings {
+    fn is_default(&self) -> bool {
+        *self == ModelSettings::default()
+    }
+}
+
+fn default_reserve() -> u64 {
+    RESERVE_MIB
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Folder {
@@ -34,6 +69,24 @@ pub struct Settings {
     /// hand later, it stays out.
     #[serde(default)]
     pub maya_folder_added: bool,
+    /// The model a request with no model (or `"default"`) gets, by stable
+    /// name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    /// Each model's own settings, by stable name.
+    #[serde(default)]
+    pub models: BTreeMap<String, ModelSettings>,
+    /// Unload after this many idle minutes; None: this computer's default
+    /// (off on desktops; on a laptop, 15 minutes while on battery). Some(0):
+    /// never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_unload_min: Option<u32>,
+    /// MiB kept free on the card that drives the screens.
+    #[serde(default = "default_reserve")]
+    pub reserve_mib: u64,
+    /// AI-D15: engines run in `background.slice`.
+    #[serde(default)]
+    pub slow_when_busy: bool,
 }
 
 impl Default for Settings {
@@ -44,23 +97,70 @@ impl Default for Settings {
             last_drive: None,
             per_drive: BTreeMap::new(),
             maya_folder_added: false,
+            default_model: None,
+            models: BTreeMap::new(),
+            idle_unload_min: None,
+            reserve_mib: RESERVE_MIB,
+            slow_when_busy: false,
         }
     }
 }
 
+/// `settings.json.lock` beside the file.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".lock");
+    PathBuf::from(s)
+}
+
+/// Reads, changes and writes the file under its lock; returns what was
+/// written. The lock is released when the change is on disk.
+pub fn update<R>(
+    path: &Path,
+    change: impl FnOnce(&mut Settings) -> R,
+) -> std::io::Result<(Settings, R)> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(path))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    let mut s = Settings::load(path);
+    let r = change(&mut s);
+    s.schema = SCHEMA;
+    s.models.retain(|_, m| !m.is_default());
+    let saved = s.save(path);
+    let _ = rustix::fs::flock(&lock, rustix::fs::FlockOperation::Unlock);
+    saved.map(|()| (s, r))
+}
+
 impl Settings {
-    /// The file, or the defaults when it's missing or unreadable.
+    /// The file, or the defaults when it's missing or unreadable. A
+    /// schema-1 file reads as schema 2 with the defaults.
     pub fn load(path: &Path) -> Self {
         std::fs::read_to_string(path)
             .ok()
             .and_then(|t| serde_json::from_str::<Settings>(&t).ok())
             .filter(|s| s.schema <= SCHEMA)
+            .map(|mut s| {
+                s.schema = SCHEMA;
+                s
+            })
             .unwrap_or_default()
     }
 
+    /// Writes it whole. Callers that change it use [`update`].
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         crate::dirs::write_whole(path, &(text + "\n"))
+    }
+
+    /// One model's settings (the defaults when it has none).
+    pub fn model(&self, name: &str) -> ModelSettings {
+        self.models.get(name).cloned().unwrap_or_default()
     }
 
     pub fn has(&self, path: &Path) -> bool {
@@ -129,7 +229,7 @@ mod tests {
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
-                .contains("\"schema\": 1")
+                .contains("\"schema\": 2")
         );
         // Unreadable: the defaults.
         std::fs::write(&path, "{nope").unwrap();
@@ -137,6 +237,68 @@ mod tests {
         // A newer schema isn't guessed at.
         std::fs::write(&path, r#"{"schema": 9, "folders": []}"#).unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AI2's schema-1 file loads as schema 2 with the defaults, keeping its
+    /// folders.
+    #[test]
+    fn schema_1_loads_as_schema_2() {
+        let dir = std::env::temp_dir().join(format!("gimbal-ai-settings1-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"schema": 1, "folders": [{"path": "/m", "by_hand": true}], "maya_folder_added": true}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.schema, 2);
+        assert_eq!(s.folders.len(), 1);
+        assert!(s.maya_folder_added);
+        assert_eq!(s.reserve_mib, RESERVE_MIB);
+        assert_eq!(s.default_model, None);
+        assert!(!s.slow_when_busy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two writers at once, many times each: neither loses a change.
+    #[test]
+    fn two_writers_under_the_lock_lose_nothing() {
+        let dir =
+            std::env::temp_dir().join(format!("gimbal-ai-settings-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("gimbal-ai/settings.json");
+        let a = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for i in 0..40 {
+                    update(&path, |s| {
+                        s.add_folder(Path::new(&format!("/folder-{i}")), true);
+                    })
+                    .unwrap();
+                }
+            })
+        };
+        let b = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for i in 0..40 {
+                    update(&path, |s| {
+                        s.models
+                            .entry(format!("model-{i}"))
+                            .or_default()
+                            .always_load = true;
+                    })
+                    .unwrap();
+                }
+            })
+        };
+        a.join().unwrap();
+        b.join().unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.folders.len(), 40);
+        assert_eq!(s.models.len(), 40);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

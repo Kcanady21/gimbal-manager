@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# NixOS module for gimbal-ai, Gimbal's local AI director
+# (gimbal-manager-prompts/AI4-the-director.md, docs/director.md): one
+# address for every local model, http://127.0.0.1:13300/v1. A user unit,
+# never root. It runs only while ~/.config/gimbal-ai/run exists: Gimbal
+# Manager creates that marker and starts the unit when AI is on and Local AI
+# has a model, and removes it and stops the unit when AI goes off or the last
+# model goes. The director also reads ~/.config/gimbal/agents.json itself and
+# exits when AI is off. gimbal-nix enables it on installed systems.
+{ gimbalManager }:
+{ config, lib, pkgs, ... }:
+let
+  cfg = config.services.gimbal-ai;
+in
+{
+  options.services.gimbal-ai = {
+    enable = lib.mkEnableOption "gimbal-ai, Gimbal's local AI director (a user service)";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = gimbalManager;
+      defaultText = "gimbal-manager.packages.x86_64-linux.default";
+      description = "The Gimbal Manager package, which contains gimbal-ai.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    environment.systemPackages = [ cfg.package ];
+    systemd.user.services.gimbal-ai = {
+      description = "Gimbal: local AI director";
+      wantedBy = [ "default.target" ];
+      unitConfig.ConditionPathExists = "%h/.config/gimbal-ai/run";
+      # curl: the adapters' requests to the engines' own addresses. The
+      # engines themselves (llama-server, gimbal-maya, ollama, lms, vllm)
+      # and systemd-run, systemctl and journalctl are found on the PATH or
+      # in /run/current-system/sw/bin, where the system installs them.
+      path = [ pkgs.curl config.systemd.package ];
+      serviceConfig = {
+        ExecStart = "${cfg.package}/bin/gimbal-ai serve";
+        Restart = "on-failure";
+        RestartSec = 5;
+        # A stop waits for the answers in progress (up to 120 s) and stops
+        # Project Maya only once it's idle.
+        TimeoutStopSec = 150;
+        KillMode = "mixed";
+      };
+    };
+  };
+}

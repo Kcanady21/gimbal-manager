@@ -105,7 +105,15 @@ crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md A
                     (remove.rs: the plan, checks, delete, log), ~/.config/gimbal-ai/
                     settings.json, ~/.local/state/gimbal-ai/catalog.json (disconnected
                     drives); finder.rs puts it together. examples/gimbal-ai-scan: a
-                    read-only scan of this computer.
+                    read-only scan of this computer. AI4: the director (`gimbal-ai serve`,
+                    src/main.rs; director/ behind the `director` feature, tokio + hyper:
+                    the swap queue, http.rs on 127.0.0.1:13300, control.rs the socket),
+                    protocol.rs + client.rs (Gimbal Manager's blocking client), names.rs
+                    (stable names), memory.rs (the check, the display card, ROCm's order),
+                    rewrite.rs (only the model's bytes change), log.rs, settings schema 2
+                    under an flock; the adapters load/unload/loaded/idle. Its contract is
+                    docs/director.md; Gimbal Manager uses it without the `director`
+                    feature.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
                     import through nmcli, a watch (M10); zones.rs: saved networks'
@@ -274,7 +282,9 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     ai_tab.rs (the AI tab, AI1: `--ai`, `app.ai`; its sidebar, Assistant and
                     Local AI, AI2), agents_page.rs (AI & Agents, the AI tab's Assistant
                     section, D16), local_ai_page.rs (Local AI: Models, Engines, Remove,
-                    AI2 + AI3), place_ui.rs (AI-D12's drive-then-folder question; Maya's
+                    AI2 + AI3), local_ai_director.rs (AI4: the status group, Load now, Set as
+                    default, Context size, the switches, Advanced, the memory dialog, the
+                    unit and its marker, events on a thread), place_ui.rs (AI-D12's drive-then-folder question; Maya's
                     and Strata's), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
@@ -291,7 +301,8 @@ crates/gimbal-accents  hold a key for accents (M7): a Wayland input method (inpu
                     virtual-keyboard-v1, xkbcommon), the popup drawn with cairo and Pango; a
                     user service from gimbal-nix; no GTK
 nix/                gimbald's NixOS module (with gimbal-restore-<user>, M24) and its NixOS VM
-                    test (checks.gimbald)
+                    test (checks.gimbald); gimbal-ai.nix, the director's user unit (AI4); both
+                    in nixosModules.default
 packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions;
                     portal/: gimbal-portal's portal file and D-Bus service (M23)
 scripts/            check.sh, headless.sh, check-starter-apps.sh (the welcome's sources: NixOS

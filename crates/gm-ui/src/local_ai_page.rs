@@ -20,6 +20,10 @@
 //! drive is mounted or unmounted; rows show as they're found. With AI off
 //! (D16) nothing here shows and no scan runs. Every widget's name starts
 //! `agent-local-`.
+//!
+//! AI4 adds the director's parts (local_ai_director.rs): the status at the
+//! top, Load now, Set as default, Context size and the switches in an
+//! opened row, and Advanced at the bottom.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -128,6 +132,68 @@ impl Backend {
         }
     }
 
+    /// The director's control socket.
+    pub fn socket(&self) -> PathBuf {
+        match &self.fake {
+            Some(d) => crate::local_ai_director::fake_socket(d),
+            None => self.dirs().socket(),
+        }
+    }
+
+    /// Where `/proc` and `/sys` are read (a laptop's battery).
+    pub fn root(&self) -> PathBuf {
+        match &self.fake {
+            Some(d) => d.join("ai-root"),
+            None => PathBuf::from("/"),
+        }
+    }
+
+    /// `systemctl --user ARGS` (tests record it in `ai-systemctl`, never
+    /// touching the real user manager).
+    pub fn systemctl(&self, args: &[&str]) -> bool {
+        match &self.fake {
+            Some(d) => {
+                use std::io::Write;
+                let line = format!("systemctl --user {}\n", args.join(" "));
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(d.join("ai-systemctl"))
+                    .and_then(|mut f| f.write_all(line.as_bytes()))
+                    .is_ok()
+            }
+            None => std::process::Command::new("systemctl")
+                .arg("--user")
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success()),
+        }
+    }
+
+    /// The director's last 20 lines in the journal.
+    pub fn journal(&self) -> String {
+        match &self.fake {
+            Some(d) => std::fs::read_to_string(d.join("ai-journal")).unwrap_or_default(),
+            None => std::process::Command::new("journalctl")
+                .args([
+                    "--user",
+                    "-u",
+                    "gimbal-ai.service",
+                    "-n",
+                    "20",
+                    "--no-pager",
+                    "-o",
+                    "cat",
+                ])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default(),
+        }
+    }
+
     /// Maya's models folder, as gimbal-maya saved it.
     fn maya_folder(&self) -> Option<PathBuf> {
         match &self.fake {
@@ -177,6 +243,8 @@ pub struct LocalAi {
     pub remove_dialog: RefCell<Option<(adw::AlertDialog, Plan)>>,
     /// What the last action said (tests read it; the person sees a toast).
     pub last_note: RefCell<String>,
+    /// The director's parts (AI4).
+    pub director: crate::local_ai_director::Parts,
 }
 
 fn boxed_list(name: &str) -> gtk::ListBox {
@@ -227,10 +295,13 @@ pub fn build(source: Source) -> Rc<LocalAi> {
     let engines_list = boxed_list("agent-local-engine-list");
     engines_group.add(&engines_list);
 
+    let director = crate::local_ai_director::build(&backend);
     let root = adw::PreferencesPage::new();
     root.set_widget_name("agent-local");
+    root.add(&director.status_group);
     root.add(&models_group);
     root.add(&engines_group);
+    root.add(&director.advanced);
 
     let page = Rc::new(LocalAi {
         root,
@@ -254,7 +325,9 @@ pub fn build(source: Source) -> Rc<LocalAi> {
         tabs: RefCell::default(),
         remove_dialog: RefCell::default(),
         last_note: RefCell::default(),
+        director,
     });
+    crate::local_ai_director::connect(&page);
     {
         let p = page.clone();
         page.add_folder
@@ -286,6 +359,30 @@ pub fn build(source: Source) -> Rc<LocalAi> {
 /// Whether AI is on (D16): nothing here runs otherwise.
 fn ai_on(page: &LocalAi) -> bool {
     page.source.agents().enabled
+}
+
+pub fn ai_on_pub(page: &LocalAi) -> bool {
+    ai_on(page)
+}
+
+pub fn note_pub(page: &LocalAi, text: &str) {
+    note(page, text);
+}
+
+pub fn present_pub(page: &LocalAi, d: &adw::AlertDialog) {
+    present(page, d);
+}
+
+/// The AI switch changed (D16): off stops the director and hides it all;
+/// on looks for models, which starts it when there's one.
+pub fn ai_switched(page: &Rc<LocalAi>) {
+    if ai_on(page) {
+        if page.root.is_mapped() {
+            scan(page);
+        }
+    } else {
+        crate::local_ai_director::sync(page);
+    }
 }
 
 fn note(page: &LocalAi, text: &str) {
@@ -344,6 +441,21 @@ pub fn scan(page: &Rc<LocalAi>) {
         }
         p.scanning.set(false);
         draw(&p);
+        // The director's unit follows "AI on and at least one model", and
+        // it looks again too (Add a folder…, Remove, an install).
+        crate::local_ai_director::sync(&p);
+        if p.director.up.get() {
+            let (b, c) = (p.backend.clone(), p.director.connects.clone());
+            gio::spawn_blocking(move || {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Ok(mut cl) = gimbal_ai::client::Client::connect(
+                    &b.socket(),
+                    Some(std::time::Duration::from_secs(120)),
+                ) {
+                    let _ = cl.call_value("rescan", serde_json::json!({}));
+                }
+            });
+        }
         if p.again.replace(false) {
             scan(&p);
         }
@@ -404,7 +516,15 @@ fn model_row(page: &Rc<LocalAi>, i: usize, m: &Model) -> adw::ExpanderRow {
         .use_markup(false)
         .build();
     row.set_widget_name(&format!("agent-local-model-{i}"));
-    if m.loaded {
+    // Loaded by its engine (AI2's scan) or through the director (AI4).
+    let through = page.director.up.get()
+        && page
+            .director
+            .infos
+            .borrow()
+            .iter()
+            .any(|x| x.key == m.key && x.loaded);
+    if m.loaded || through {
         let l = gtk::Label::new(Some("Loaded"));
         l.add_css_class("accent");
         l.add_css_class("caption-heading");
@@ -437,6 +557,7 @@ fn model_row(page: &Rc<LocalAi>, i: usize, m: &Model) -> adw::ExpanderRow {
     actions.add_suffix(&show);
     actions.add_suffix(&remove_b);
     row.add_row(&actions);
+    crate::local_ai_director::rows(page, &row, &actions, m);
     let (p, folder) = (page.clone(), m.main.clone());
     show.connect_clicked(move |_| show_in_files(&p, &folder));
     let (p, model) = (page.clone(), m.clone());
@@ -478,11 +599,20 @@ pub fn draw(page: &Rc<LocalAi>) {
     } else {
         Some("Looking for models…")
     });
+    // Rows that were open stay open (the director's events redraw them).
+    let open: Vec<String> = page
+        .model_rows
+        .borrow()
+        .iter()
+        .filter(|(_, r)| r.is_expanded())
+        .map(|(m, _)| m.key.clone())
+        .collect();
     page.models_list.remove_all();
     let models = found.as_ref().map(|f| f.models.clone()).unwrap_or_default();
     let mut rows = Vec::new();
     for (i, m) in models.iter().enumerate() {
         let r = model_row(page, i, m);
+        r.set_expanded(open.contains(&m.key));
         page.models_list.append(&r);
         rows.push((m.clone(), r));
     }
@@ -831,6 +961,21 @@ fn remove_dialog(page: &Rc<LocalAi>, m: &Model, plan: Plan, home: &Path) {
 fn delete(page: &Rc<LocalAi>, m: &Model, plan: &Plan) {
     let backend = page.backend.clone();
     let found = page.found.borrow().clone().unwrap_or_default();
+    // AI4: a loaded model the director knows is unloaded through it first.
+    let through = page
+        .director
+        .up
+        .get()
+        .then(|| {
+            page.director
+                .infos
+                .borrow()
+                .iter()
+                .find(|i| i.key == m.key && i.loaded)
+                .map(|i| i.name.clone())
+        })
+        .flatten();
+    let connects = page.director.connects.clone();
     let (m, plan) = (m.clone(), plan.clone());
     let p = page.clone();
     glib::spawn_future_local(async move {
@@ -838,9 +983,17 @@ fn delete(page: &Rc<LocalAi>, m: &Model, plan: &Plan) {
         let result = gio::spawn_blocking(move || {
             let dirs = backend.dirs();
             backend.with_sys(|sys| {
+                if let Some(name) = &through {
+                    connects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    gimbal_ai::client::Client::connect(&backend.socket(), None)
+                        .and_then(|mut c| {
+                            c.call_value("unload", serde_json::json!({ "name": name }))
+                        })
+                        .map_err(|e| format!("{} Nothing was deleted.", e.message))?;
+                }
                 // Loaded: its engine unloads it first; if it can't, nothing
                 // is deleted.
-                if m.loaded {
+                if m.loaded && through.is_none() {
                     for id in &m.engines {
                         let st = found
                             .engine(*id)

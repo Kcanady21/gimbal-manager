@@ -110,6 +110,8 @@ pub fn build(source: Source) -> Rc<AiTab> {
         tab.agents.enabled.connect_active_notify(move |_| {
             if let Some(t) = t.upgrade() {
                 refresh(&t);
+                // AI4 (D16): the director stops with AI off.
+                local_ai_page::ai_switched(&t.local);
             }
         });
     }

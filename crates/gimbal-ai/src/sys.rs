@@ -209,7 +209,20 @@ pub struct Recorded {
 }
 
 fn file_name(s: &str) -> String {
-    s.replace('/', "|")
+    let name = s.replace('/', "|");
+    // A long command (paths in its arguments) is cut and given a hash, to
+    // stay inside the file system's 255 bytes.
+    if name.len() <= 200 {
+        return name;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    name.hash(&mut h);
+    let mut cut = 120;
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}#{:016x}", &name[..cut], h.finish())
 }
 
 fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
