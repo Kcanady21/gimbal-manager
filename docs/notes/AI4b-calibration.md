@@ -5,6 +5,14 @@ with `/gimbal-os`, Dec 13). Built Dec 13 on top of 0.52.0 (`80d688e`).
 Gimbal Manager only; commit locally, Kyle pushes. The version is the next
 free one at release (0.53.0).
 
+**Released Dec 13, 2026 as 0.53.0** (Kyle: "Just go ahead and release
+it", after he chose not to run Maya live first): tag `v0.53.0` at `4181dd7`
+("Release 0.53.0" on `4306e1f`, AI4b). check.sh on the release commit: all
+checks passed, 971 tests. gimbal-nix main=stable=`584f487` (input bump,
+CHANGELOG 0.53.0 and "Gimbal OS bf35cb6." under 0.52.0); Kyle's system
+built with `gimbal-manager-0.53.0` and the `gimbal-ai` unit; cache
+gimbal-cache `55ba966` (14 paths, verified). Maya is still not run live.
+
 The contract is `docs/director.md` (new: "Calibration (AI4b)", the
 `calibrate`, `calibrate.cancel` and `calibration` methods, the events, the
 result's shape, and Ollama's context size).
