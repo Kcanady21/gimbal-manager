@@ -662,7 +662,28 @@ pub const TABS: &[Page] = &[
         "AI & Agents",
         "ai assistant claude chatgpt llm model agents",
     ),
+    // AI2: the AI tab's Local AI section, found by its name only, and only
+    // while AI is on (the window leaves it out otherwise, D16).
+    p(
+        "local-ai",
+        "Local AI",
+        "local ai models engines gguf ollama llama maya lm studio vllm strata",
+    ),
 ];
+
+/// The window's tab a tab entry opens (Local AI is a section of the AI
+/// tab).
+pub fn tab_of(tag: &str) -> &str {
+    match tag {
+        "local-ai" => "ai",
+        t => t,
+    }
+}
+
+/// Entries shown only while AI is on (D16).
+pub fn needs_ai(tag: &str) -> bool {
+    tag == "local-ai"
+}
 
 /// Whether a hit's tag is a tab, not a Settings page.
 pub fn is_tab(tag: &str) -> bool {
@@ -906,5 +927,24 @@ mod tests {
         }
         // "ai" also starts Wi-Fi's "airplane"; the AI tab comes first.
         assert_eq!(first("ai"), "AI & Agents · AI & Agents");
+    }
+
+    /// AI2: "models" and the engines' names find Local AI by its name, a
+    /// section of the AI tab shown only while AI is on.
+    #[test]
+    fn local_ai_is_found_by_its_name_and_opens_the_ai_tab() {
+        for text in [
+            "models",
+            "local ai",
+            "ollama",
+            "gguf",
+            "lm studio",
+            "strata",
+        ] {
+            assert_eq!(titles(text), ["Local AI · Local AI"], "{text}");
+        }
+        assert_eq!(tab_of("local-ai"), "ai");
+        assert_eq!(tab_of("library"), "library");
+        assert!(needs_ai("local-ai") && !needs_ai("ai"));
     }
 }

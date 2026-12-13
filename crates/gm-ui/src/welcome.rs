@@ -1456,7 +1456,7 @@ pub fn start_installs(w: &Rc<Welcome>, ids: &[&'static str]) {
                 "Use this folder",
                 drives,
                 saved.as_deref(),
-                p.fake.is_some(),
+                p.fake.as_deref(),
             );
             p.maya_question.replace(Some(q.clone()));
             let pp = p.clone();

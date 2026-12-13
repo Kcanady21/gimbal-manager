@@ -287,6 +287,8 @@ pub struct AppsPage {
     /// Maya's drive question after its recipe installs or from the app
     /// page's "Move models…" (HANDOFF-17), kept for the tests.
     pub maya_question: RefCell<Option<Rc<crate::maya_setup_ui::Question>>>,
+    /// Strata's drive-then-folder question after its install (AI-D12).
+    pub strata_question: RefCell<Option<Rc<crate::place_ui::Question>>>,
     /// P5d: the open "Where does … publish updates?" and the web question.
     pub source_form: RefCell<Option<Rc<crate::app_page::SourceForm>>>,
     pub web_dialog: RefCell<Option<adw::AlertDialog>>,
@@ -566,6 +568,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         switch_dialog: RefCell::default(),
         r_question: RefCell::default(),
         maya_question: RefCell::default(),
+        strata_question: RefCell::default(),
         source_form: RefCell::default(),
         web_dialog: RefCell::default(),
         library_nav,
@@ -2865,6 +2868,9 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         if outcome.ok && is_maya_recipe(&job) {
             crate::maya_setup_ui::after_install(&p);
         }
+        if outcome.ok && is_strata(&job) {
+            crate::place_ui::strata_after_install(&p);
+        }
         if let Some(then) = then {
             then(&p, outcome.ok);
         }
@@ -2879,6 +2885,12 @@ fn is_r_recipe(job: &Job) -> bool {
 /// The Maya recipe (HANDOFF-17): its drive question and setup follow it.
 fn is_maya_recipe(job: &Job) -> bool {
     matches!(job, Job::Recipe { id, .. } if id == gm_core::maya_setup::RECIPE)
+}
+
+/// Strata's AppImage (Local AI's Engines row installs it; AI-D12's question
+/// follows).
+fn is_strata(job: &Job) -> bool {
+    matches!(job, Job::AppImage(_, p) if p.meta.id.eq_ignore_ascii_case("strata"))
 }
 
 /// Switching kinds (P5c, G8): installs, then removes the other kinds, in

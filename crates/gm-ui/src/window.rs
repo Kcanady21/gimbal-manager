@@ -493,6 +493,7 @@ fn show_hits(
     hits: &RefCell<Vec<Hit>>,
     pages: &Pages,
     tabs: Option<&adw::ViewStack>,
+    ai_on: bool,
     text: &str,
 ) {
     // Row by row: remove_all() takes the placeholder too.
@@ -502,9 +503,10 @@ fn show_hits(
     let found: Vec<Hit> = settings_search::query(text)
         .into_iter()
         .filter(|h| {
-            // Another tab, found by name (M40's Library).
+            // Another tab, found by name (M40's Library); Local AI only
+            // while AI is on (D16).
             if settings_search::is_tab(h.page.tag) {
-                return true;
+                return ai_on || !settings_search::needs_ai(h.page.tag);
             }
             let Some((_, page)) = page_for(pages, h.page.tag) else {
                 return false;
@@ -518,7 +520,7 @@ fn show_hits(
     for hit in &found {
         let icon = if settings_search::is_tab(hit.page.tag) {
             // The tab's own icon in the header (the Library's, the AI tab's).
-            tabs.and_then(|t| t.child_by_name(hit.page.tag))
+            tabs.and_then(|t| t.child_by_name(settings_search::tab_of(hit.page.tag)))
                 .and_then(|child| tabs.map(|t| t.page(&child)))
                 .and_then(|p| p.icon_name())
                 .unwrap_or_default()
@@ -934,13 +936,16 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     // The tabs, once they're built: a hit on the Library opens its tab.
     let tab_stack: Rc<RefCell<Option<adw::ViewStack>>> = Rc::default();
     let open_tab = {
-        let tab_stack = tab_stack.clone();
+        let (tab_stack, ai) = (tab_stack.clone(), ai.clone());
         move |hit: &Hit| -> bool {
             if !settings_search::is_tab(hit.page.tag) {
                 return false;
             }
             if let Some(t) = tab_stack.borrow().as_ref() {
-                t.set_visible_child_name(hit.page.tag);
+                t.set_visible_child_name(settings_search::tab_of(hit.page.tag));
+            }
+            if hit.page.tag == "local-ai" {
+                ai_tab::show_local(&ai);
             }
             true
         }
@@ -948,13 +953,16 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     {
         let (results, hits, by_page) = (results.clone(), hits.clone(), by_page.clone());
         let tab_stack = tab_stack.clone();
+        let agents = agents.clone();
         search.connect_search_changed(move |entry| {
             let text = entry.text();
+            let ai_on = agents.enabled.is_active();
             show_hits(
                 &results,
                 &hits,
                 &by_page,
                 tab_stack.borrow().as_ref(),
+                ai_on,
                 &text,
             );
             side.set_visible_child_name(if text.trim().is_empty() {
@@ -1013,6 +1021,9 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     );
     apps.library_tab.replace(Some(library));
     tabs.add_titled_with_icon(&ai.root, Some(ai_tab::NAME), ai_tab::TITLE, ai_tab::ICON);
+    // Local AI's Install opens the Store's pages (AI3).
+    ai.local.apps.replace(Some(apps.clone()));
+    ai.local.tabs.replace(Some(tabs.clone()));
     crate::apps_page::draw_badge(&apps);
     // The toasts show over every tab.
     apps.toasts.set_child(Some(&tabs));

@@ -85,8 +85,23 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     "Update automatically": auto-update.json's choices over the defaults
                     table (on, Maya off), D2's one-time Maya carry-over, the week's record,
                     the notification's line, staged .deb/AppImage updates and the merge
-                    the prepare and Update now share).
+                    the prepare and Update now share; place = AI-D12's drive-then-folder
+                    rules (drives from lsblk with their UUIDs, each engine's needs, the
+                    folder per drive, `Models`, the subvolume rule), maya_setup = Maya's
+                    use of them; local_ai = the engines' installs by D13, llama.cpp's
+                    package per card, vLLM's cards, AI2/AI3).
                     No GTK, no D-Bus.
+crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md AI-D11): no
+                    GTK, no glib. Finding models (scan.rs: GGUF headers through gguf.rs,
+                    split sets, projectors, safetensors folders, the Hugging Face cache,
+                    one row per file by device + inode), the engines (engines/: Project
+                    Maya through gimbal-maya models|delete-plan|delete, Strata, Ollama's
+                    API, llama.cpp, LM Studio's lms, vLLM; one trait, a command runner and
+                    HTTP fetch as parameters, sys.rs's Recorded for tests), removal
+                    (remove.rs: the plan, checks, delete, log), ~/.config/gimbal-ai/
+                    settings.json, ~/.local/state/gimbal-ai/catalog.json (disconnected
+                    drives); finder.rs puts it together. examples/gimbal-ai-scan: a
+                    read-only scan of this computer.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
                     import through nmcli, a watch (M10); zones.rs: saved networks'
@@ -153,7 +168,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     session test drives it); theming.rs: theming.json and
                     ~/.local/share/flatpak/overrides/global, `--apply-theming` (M25);
                     auto_update.rs: auto-update.json and the week's record, written whole
-                    (M40)
+                    (M40); local_ai.rs: the cards' ROCm targets (kfd), the home folder's
+                    snapshots, a models folder by the subvolume rule, Strata's data_dir
+                    (AI2)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -246,8 +263,11 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     What's new; About has What's new and Welcome & tour…; `--store`),
                     sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,
                     remote login and your keys, shared folders, remote desktop and pairing),
-                    ai_tab.rs (the AI tab, AI1: `--ai`, `app.ai`), agents_page.rs (AI & Agents, the
-                    AI tab's Assistant section, D16), app_page.rs (one page per app
+                    ai_tab.rs (the AI tab, AI1: `--ai`, `app.ai`; its sidebar, Assistant and
+                    Local AI, AI2), agents_page.rs (AI & Agents, the AI tab's Assistant
+                    section, D16), local_ai_page.rs (Local AI: Models, Engines, Remove,
+                    AI2 + AI3), place_ui.rs (AI-D12's drive-then-folder question; Maya's
+                    and Strata's), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
                     P5e's Saturday notification; no window; M40: the window updates Flatpaks

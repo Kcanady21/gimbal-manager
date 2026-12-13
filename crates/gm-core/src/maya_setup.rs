@@ -2,14 +2,16 @@
 //! Project Maya's setup (gimbal-nix-prompts/HANDOFF-17, Phase 2): the Maya
 //! recipe ("maya") installs the tools; then "Where should Maya keep its
 //! models?" with the computer's drives, and `gimbal-maya setup --models DIR`
-//! as the person (it opens Maya's own setup in a terminal). This is the
-//! question's rules: the drives from `lsblk -J`, what each row says, which
-//! ones can hold models and which one is offered first. No I/O.
+//! as the person (it opens Maya's own setup in a terminal). The question is
+//! AI-D12's drive-then-folder one (`place`), with Maya's needs: 100 GB free,
+//! no hard disks, and the roomiest NVMe off the main drive offered first.
+//! No I/O.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use crate::place::{self, FirstPick, Need};
+pub use crate::place::{Choice, Drive, FOLDER, Kind, drive_for, link_gbps, shown, size_words};
 
 /// The Maya recipe's id (gimbal-nix `recipes/index.nix`).
 pub const RECIPE: &str = "maya";
@@ -23,372 +25,53 @@ pub const QUESTION: &str = "Where should Maya keep its models?";
 pub const EXPLAIN: &str =
     "Models are 70–260 GB each. Maya's setup shows the exact size before it downloads anything.";
 
-/// The folder made on the chosen drive.
-pub const FOLDER: &str = "Maya-models";
-
 /// Less free space than this and a drive can't be chosen (Maya's smallest
 /// models are about 70 GB; gimbal-maya's MIN_FREE_GB).
 pub const MIN_FREE: u64 = 100_000_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Nvme,
-    Ssd,
-    HardDisk,
-    Usb,
-}
+/// What Maya's models need from a drive.
+pub const NEED: Need = Need {
+    engine: "Maya",
+    whose: "Maya's models",
+    min_free: MIN_FREE,
+    hard_disk_ok: false,
+    first: FirstPick::RoomiestNvmeOffMain,
+};
 
-/// A drive the models could go on: one mounted filesystem.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Drive {
-    /// The drive's model, or its device when it has none.
-    pub model: String,
-    /// The filesystem's label, if it has one.
-    pub label: String,
-    /// Where it's mounted (every place, for matching a typed folder).
-    pub mounts: Vec<PathBuf>,
-    /// Where Maya's folder goes: the home folder on the system drive, the
-    /// mount point elsewhere.
-    pub base: PathBuf,
-    /// It holds the home folder (and the system).
-    pub system: bool,
-    pub kind: Kind,
-    pub free: u64,
-    pub read_only: bool,
-    /// Whether the person can write to `base` (set by gm-system).
-    pub writable: bool,
-    /// The NVMe's PCIe link in GB/s, when known (set by gm-system).
-    pub link: Option<f64>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Lsblk {
-    blockdevices: Vec<Dev>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-#[serde(default)]
-struct Dev {
-    name: String,
-    path: Option<String>,
-    mountpoints: Vec<Option<String>>,
-    fsavail: Option<u64>,
-    rota: Option<bool>,
-    rm: Option<bool>,
-    hotplug: Option<bool>,
-    tran: Option<String>,
-    model: Option<String>,
-    label: Option<String>,
-    ro: Option<bool>,
-    children: Vec<Dev>,
-}
-
-/// Mount points that are part of the system, never a place for models.
-fn system_mount(m: &Path) -> bool {
-    let s = m.to_string_lossy();
-    s == "[SWAP]"
-        || s == "/"
-        || s == "/home"
-        || s == "/efi"
-        || s.starts_with("/boot")
-        || s.starts_with("/nix")
-        || s.starts_with("/var")
-        || s.starts_with("/usr")
-        || s.starts_with("/tmp")
-        || s.starts_with("/run/credentials")
-}
-
-/// The drives in `lsblk -J -b -o NAME,PATH,MOUNTPOINTS,FSAVAIL,ROTA,RM,
-/// HOTPLUG,TRAN,MODEL,LABEL,RO` output: each mounted filesystem the models
-/// could go on. The one holding `home` is the system drive, with `home` as
-/// its base. `links` are the NVMe drives' link speeds by disk name.
+/// The drives in `lsblk -J` output (see `place::parse_lsblk`).
 pub fn parse_lsblk(json: &str, home: &Path, links: &HashMap<String, f64>) -> Vec<Drive> {
-    let Ok(l) = serde_json::from_str::<Lsblk>(json) else {
-        return Vec::new();
-    };
-    // Which mount point holds the home folder: the longest that's a prefix.
-    let mut all: Vec<PathBuf> = Vec::new();
-    fn mounts_of(d: &Dev, out: &mut Vec<PathBuf>) {
-        out.extend(d.mountpoints.iter().flatten().map(PathBuf::from));
-        for c in &d.children {
-            mounts_of(c, out);
-        }
-    }
-    for d in &l.blockdevices {
-        mounts_of(d, &mut all);
-    }
-    let home_mount = all
-        .iter()
-        .filter(|m| home.starts_with(m))
-        .max_by_key(|m| m.as_os_str().len())
-        .cloned();
-    let mut out = Vec::new();
-    for disk in &l.blockdevices {
-        walk(disk, disk, home, home_mount.as_deref(), links, &mut out);
-    }
-    out
-}
-
-fn walk(
-    disk: &Dev,
-    d: &Dev,
-    home: &Path,
-    home_mount: Option<&Path>,
-    links: &HashMap<String, f64>,
-    out: &mut Vec<Drive>,
-) {
-    let mounts: Vec<PathBuf> = d.mountpoints.iter().flatten().map(PathBuf::from).collect();
-    if let Some(free) = d.fsavail
-        && !mounts.is_empty()
-    {
-        let system = home_mount.is_some_and(|h| mounts.iter().any(|m| m == h));
-        let base = if system {
-            Some(home.to_path_buf())
-        } else {
-            mounts.iter().find(|m| !system_mount(m)).cloned()
-        };
-        if let Some(base) = base {
-            let tran = disk.tran.as_deref().unwrap_or("");
-            let removable = disk.rm.unwrap_or(false) || disk.hotplug.unwrap_or(false);
-            let kind = if tran == "usb" || (removable && tran != "nvme") {
-                Kind::Usb
-            } else if tran == "nvme" {
-                Kind::Nvme
-            } else if disk.rota.unwrap_or(false) || d.rota.unwrap_or(false) {
-                Kind::HardDisk
-            } else {
-                Kind::Ssd
-            };
-            let model = disk
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(str::to_string)
-                .or_else(|| d.path.clone())
-                .unwrap_or_else(|| d.name.clone());
-            out.push(Drive {
-                model,
-                label: d.label.clone().unwrap_or_default(),
-                mounts,
-                base,
-                system,
-                kind,
-                free,
-                read_only: d.ro.unwrap_or(false) || disk.ro.unwrap_or(false),
-                writable: true,
-                link: links.get(&disk.name).copied(),
-            });
-        }
-    }
-    for c in &d.children {
-        walk(disk, c, home, home_mount, links, out);
-    }
-}
-
-/// A PCIe link's speed in GB/s from sysfs' current_link_speed ("16.0 GT/s
-/// PCIe") and current_link_width ("4"), after line encoding.
-pub fn link_gbps(speed: &str, width: &str) -> Option<f64> {
-    let gt: f64 = speed.split_whitespace().next()?.parse().ok()?;
-    let lanes: f64 = width.trim().parse().ok()?;
-    // PCIe 1 and 2 use 8b/10b, 3 and later 128b/130b.
-    let enc = if gt <= 5.0 { 0.8 } else { 128.0 / 130.0 };
-    Some(gt * enc / 8.0 * lanes)
-}
-
-/// Sizes the way the question shows them: whole GB, or TB with one place.
-pub fn size_words(bytes: u64) -> String {
-    let gb = bytes as f64 / 1e9;
-    if gb >= 1000.0 {
-        format!("{:.1} TB", gb / 1000.0)
-    } else {
-        format!("{} GB", gb.floor() as u64)
-    }
+    place::parse_lsblk(json, home, links)
 }
 
 /// Why `d` can't hold Maya's models, or None.
 pub fn problem(d: &Drive) -> Option<String> {
-    if d.kind == Kind::HardDisk {
-        return Some("A hard disk is too slow for Maya's models.".into());
-    }
-    if d.read_only {
-        return Some("This drive is read-only.".into());
-    }
-    if !d.writable {
-        return Some("You can't write to this drive.".into());
-    }
-    if d.free < MIN_FREE {
-        return Some(format!(
-            "Only {} free. Maya's models need at least {}.",
-            size_words(d.free),
-            size_words(MIN_FREE)
-        ));
-    }
-    None
+    place::problem(d, &NEED)
 }
 
-/// One row of the question.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Choice {
-    pub drive: Drive,
-    /// The folder the row stands for.
-    pub folder: PathBuf,
-    /// "SanDisk Ultra II 240GB" or its label.
-    pub title: String,
-    /// "Fastest · NVMe · 336 GB free".
-    pub subtitle: String,
-    pub problem: Option<String>,
+/// The question's rows, each drive's folder the one used there before
+/// (`folder_for`), else `Models` at its top.
+pub fn choices_with(
+    drives: &[Drive],
+    folder_for: &dyn Fn(&Drive) -> Option<PathBuf>,
+) -> Vec<Choice> {
+    place::choices(drives, &NEED, folder_for)
 }
 
-fn kind_words(d: &Drive, fastest: bool) -> String {
-    let mut w = match d.kind {
-        Kind::Nvme if fastest => "Fastest · NVMe".to_string(),
-        Kind::Nvme => "NVMe".to_string(),
-        Kind::Ssd => "SSD".to_string(),
-        Kind::Usb => "USB drive, not recommended".to_string(),
-        Kind::HardDisk => "Hard disk, too slow for Maya".to_string(),
-    };
-    if d.system {
-        w.push_str(" · This computer's main drive");
-    }
-    w
-}
-
-fn rank(k: Kind) -> u8 {
-    match k {
-        Kind::Nvme => 0,
-        Kind::Ssd => 1,
-        Kind::Usb => 2,
-        Kind::HardDisk => 3,
-    }
-}
-
-/// The question's rows: drives that can hold the models first (NVMe, then
-/// SSDs, then USB; faster links and more free space first), the others
-/// after them with the reason.
+/// The question's rows with `Models` on every drive.
 pub fn choices(drives: &[Drive]) -> Vec<Choice> {
-    let best_link = drives
-        .iter()
-        .filter(|d| d.kind == Kind::Nvme)
-        .filter_map(|d| d.link)
-        .fold(None, |a: Option<f64>, l| Some(a.map_or(l, |a| a.max(l))));
-    // "Fastest" only when the links differ: it says something then.
-    let links_differ = {
-        let ls: Vec<f64> = drives
-            .iter()
-            .filter(|d| d.kind == Kind::Nvme)
-            .filter_map(|d| d.link)
-            .collect();
-        ls.iter().any(|l| (l - ls[0]).abs() > 0.01)
-    };
-    let mut out: Vec<Choice> = drives
-        .iter()
-        .map(|d| {
-            let fastest =
-                links_differ && d.kind == Kind::Nvme && d.link.is_some() && d.link == best_link;
-            let title = if !d.label.is_empty() && !d.system {
-                format!("{} ({})", d.label, d.model)
-            } else {
-                d.model.clone()
-            };
-            Choice {
-                folder: d.base.join(FOLDER),
-                title,
-                subtitle: format!("{} · {} free", kind_words(d, fastest), size_words(d.free)),
-                problem: problem(d),
-                drive: d.clone(),
-            }
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        a.problem
-            .is_some()
-            .cmp(&b.problem.is_some())
-            .then(rank(a.drive.kind).cmp(&rank(b.drive.kind)))
-            .then(
-                b.drive
-                    .link
-                    .unwrap_or(0.0)
-                    .total_cmp(&a.drive.link.unwrap_or(0.0)),
-            )
-            .then(b.drive.free.cmp(&a.drive.free))
-    });
-    out
+    choices_with(drives, &|_| None)
 }
 
-/// The row offered first: the folder chosen before, when it's one of the
-/// rows; else the NVMe drive with the most free space that isn't the
-/// system drive (the system drive holds the OS and the home folder's
-/// snapshots), then the system drive, then any drive that can hold them.
+/// The row offered first: the folder chosen before, else the drive used
+/// last, else the roomiest NVMe that isn't the system drive.
 pub fn preselect(choices: &[Choice], saved: Option<&Path>) -> Option<usize> {
-    if let Some(s) = saved {
-        return choices.iter().position(|c| c.folder == s);
-    }
-    let usable = |c: &&Choice| c.problem.is_none();
-    let most_free = |pred: &dyn Fn(&Choice) -> bool| {
-        choices
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| usable(c) && pred(c))
-            .max_by_key(|(_, c)| c.drive.free)
-            .map(|(i, _)| i)
-    };
-    most_free(&|c| c.drive.kind == Kind::Nvme && !c.drive.system)
-        .or_else(|| most_free(&|c| c.drive.system))
-        .or_else(|| most_free(&|_| true))
+    place::preselect(choices, saved, None, NEED.first)
 }
 
-/// The drive a folder is on: the one whose mount point is the longest
-/// prefix of it.
-pub fn drive_for<'a>(folder: &Path, drives: &'a [Drive]) -> Option<&'a Drive> {
-    drives
-        .iter()
-        .flat_map(|d| d.mounts.iter().map(move |m| (d, m)))
-        .filter(|(_, m)| folder.starts_with(m))
-        .max_by_key(|(_, m)| m.as_os_str().len())
-        .map(|(d, _)| d)
-}
-
-/// The folder a typed answer means: `~` and `~/…` are the home folder, a
-/// relative name is in the home folder, an absolute path is itself.
 pub fn resolve(text: &str, home: &Path) -> Result<PathBuf, String> {
-    let t = text.trim();
-    if t.is_empty() {
-        return Err("Choose a folder for Maya's models.".into());
-    }
-    let path = if t == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = t.strip_prefix("~/") {
-        home.join(rest)
-    } else if Path::new(t).is_absolute() {
-        PathBuf::from(t)
-    } else {
-        home.join(t)
-    };
-    let path = normalize(&path);
-    if path == home || path == Path::new("/") {
-        return Err("Choose a folder of its own for Maya's models.".into());
-    }
-    Ok(path)
+    place::resolve(text, home, &NEED)
 }
 
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// Why a typed or chosen folder can't hold the models, from its drive's
-/// rules, or from what gm-system found for a folder on no listed drive
-/// (`fs` is statfs' type name, e.g. "nfs").
 pub fn folder_problem(
     folder: &Path,
     drives: &[Drive],
@@ -396,39 +79,7 @@ pub fn folder_problem(
     writable: bool,
     free: u64,
 ) -> Option<String> {
-    if matches!(
-        fs,
-        "nfs" | "nfs4" | "cifs" | "smb2" | "smb3" | "fuse.sshfs" | "9p"
-    ) {
-        return Some(
-            "That folder is on a network drive, which is too slow for Maya's models.".into(),
-        );
-    }
-    if !writable {
-        return Some("You can't write to that folder.".into());
-    }
-    match drive_for(folder, drives) {
-        Some(d) => problem(&Drive {
-            writable,
-            free,
-            ..d.clone()
-        }),
-        None if free < MIN_FREE => Some(format!(
-            "Only {} free there. Maya's models need at least {}.",
-            size_words(free),
-            size_words(MIN_FREE)
-        )),
-        None => None,
-    }
-}
-
-/// How a folder is shown: `~/Maya-models` for one in the home folder.
-pub fn shown(path: &Path, home: &Path) -> String {
-    match path.strip_prefix(home) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.display().to_string(),
-    }
+    place::folder_problem(folder, drives, fs, writable, free, &NEED)
 }
 
 /// `gimbal-maya`'s arguments to set Maya up with this folder.
@@ -559,8 +210,8 @@ mod tests {
         );
         assert_eq!(c[2].subtitle, "NVMe · 336 GB free");
         assert_eq!(c[3].subtitle, "SSD · 670 GB free");
-        assert_eq!(c[0].folder, Path::new("/home/kyle/Maya-models"));
-        assert_eq!(c[2].folder, Path::new("/mnt/Nvme-Storage-1/Maya-models"));
+        assert_eq!(c[0].folder, Path::new("/home/kyle/Models"));
+        assert_eq!(c[2].folder, Path::new("/mnt/Nvme-Storage-1/Models"));
         // The 120 GB SanDisk still has 103 GB free: enough.
         assert!(c.iter().all(|c| c.problem.is_none()));
     }
@@ -622,9 +273,9 @@ mod tests {
     fn the_first_offer_is_the_roomiest_nvme_that_isnt_the_system_drive() {
         let c = choices(&kyle());
         let i = preselect(&c, None).unwrap();
-        assert_eq!(c[i].folder, Path::new("/mnt/Nvme-Storage-1/Maya-models"));
+        assert_eq!(c[i].folder, Path::new("/mnt/Nvme-Storage-1/Models"));
         // A folder chosen before wins.
-        let i = preselect(&c, Some(Path::new("/home/kyle/Maya-models"))).unwrap();
+        let i = preselect(&c, Some(Path::new("/home/kyle/Models"))).unwrap();
         assert!(c[i].drive.system);
         assert_eq!(preselect(&c, Some(Path::new("/srv/elsewhere"))), None);
         // Only the system drive and an SSD: the system drive.
@@ -688,24 +339,21 @@ mod tests {
     fn answers_become_folders() {
         let home = Path::new("/home/kyle");
         assert_eq!(
-            resolve("~/Maya-models", home).unwrap(),
-            Path::new("/home/kyle/Maya-models")
+            resolve("~/Models", home).unwrap(),
+            Path::new("/home/kyle/Models")
         );
         assert_eq!(
             resolve(" AI/Maya ", home).unwrap(),
             Path::new("/home/kyle/AI/Maya")
         );
         assert_eq!(
-            resolve("/mnt/NVME_3/a/../Maya-models", home).unwrap(),
-            Path::new("/mnt/NVME_3/Maya-models")
+            resolve("/mnt/NVME_3/a/../Models", home).unwrap(),
+            Path::new("/mnt/NVME_3/Models")
         );
         assert!(resolve("", home).is_err());
         assert!(resolve("~", home).is_err());
         assert!(resolve("/", home).is_err());
-        assert_eq!(
-            shown(Path::new("/home/kyle/Maya-models"), home),
-            "~/Maya-models"
-        );
+        assert_eq!(shown(Path::new("/home/kyle/Models"), home), "~/Models");
         assert_eq!(shown(Path::new("/mnt/x"), home), "/mnt/x");
     }
 

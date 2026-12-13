@@ -17,7 +17,8 @@ use gm_core::maya_setup::{self as ms, Drive};
 use gm_core::maya_update as mu;
 
 /// The columns `parse_lsblk` reads.
-const LSBLK_COLUMNS: &str = "NAME,PATH,MOUNTPOINTS,FSAVAIL,ROTA,RM,HOTPLUG,TRAN,MODEL,LABEL,RO";
+const LSBLK_COLUMNS: &str =
+    "NAME,PATH,MOUNTPOINTS,FSAVAIL,ROTA,RM,HOTPLUG,TRAN,MODEL,LABEL,RO,UUID";
 
 fn output(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(program)

@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Local AI's engines in Gimbal Manager (SCOPE-AI.md, AI3): how each one is
+//! installed when it isn't (D13's order: a Gimbal recipe or NixOS package
+//! first, the developer's own build next), what its row says about updates,
+//! and llama.cpp's package for this computer's graphics card. No I/O.
+//!
+//! Checked against gimbal-nix's pinned nixpkgs on Dec 12, 2026: `ollama`
+//! 0.40.17, `llama-cpp`, `llama-cpp-rocm` and `llama-cpp-vulkan` 1.0.0,
+//! `vllm` 0.34.0, `lmstudio` 0.4.28 (unfree; it puts `lms` in its `bin`).
+//! ROCm (`rocmPackages.clr.gpuTargets`) is built for the targets in
+//! `ROCM_TARGETS`. Gimbal's nixpkgs sets neither `cudaSupport` nor
+//! `rocmSupport`, so its `vllm` runs on the processor only.
+
+/// The engines' ids, as `gimbal-ai` names them.
+pub const MAYA: &str = "maya";
+pub const STRATA: &str = "strata";
+pub const OLLAMA: &str = "ollama";
+pub const LLAMA_CPP: &str = "llama-cpp";
+pub const LM_STUDIO: &str = "lm-studio";
+pub const VLLM: &str = "vllm";
+
+/// The AMD targets nixpkgs' ROCm is built for (pinned nixpkgs, Dec 12).
+pub const ROCM_TARGETS: &[&str] = &[
+    "gfx900", "gfx906", "gfx908", "gfx90a", "gfx942", "gfx950", "gfx1010", "gfx1030", "gfx1100",
+    "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201",
+];
+
+/// Whether Gimbal's `vllm` package is built for NVIDIA (CUDA) or AMD (ROCm)
+/// cards. Neither, in the pinned nixpkgs: it runs on the processor only.
+pub const VLLM_CUDA: bool = false;
+pub const VLLM_ROCM: bool = false;
+
+/// Strata's releases: the developer's AppImage (P5a's install).
+pub const STRATA_REPO: &str = "Niko1221/Strata";
+pub const STRATA_ASSET: &str = "Strata-*-linux-x86_64.AppImage";
+
+pub const AMD: u16 = 0x1002;
+pub const NVIDIA: u16 = 0x10de;
+
+/// A graphics card, as far as engines care.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gpu {
+    pub vendor: u16,
+    /// AMD's ROCm target ("gfx1100"), from the kernel's `gfx_target_version`.
+    pub gfx: Option<String>,
+}
+
+/// AMD's `gfx_target_version` (110000, 90010) as a target ("gfx1100",
+/// "gfx90a").
+pub fn gfx_target(version: u32) -> Option<String> {
+    if version == 0 {
+        return None;
+    }
+    let major = version / 10_000;
+    let minor = (version / 100) % 100;
+    let step = version % 100;
+    Some(format!("gfx{major}{minor:x}{step:x}"))
+}
+
+pub fn rocm_supports(gpu: &Gpu) -> bool {
+    gpu.vendor == AMD
+        && gpu
+            .gfx
+            .as_deref()
+            .is_some_and(|g| ROCM_TARGETS.contains(&g))
+}
+
+/// llama.cpp's NixOS package for this computer: ROCm on an AMD card ROCm
+/// supports, Vulkan on any other card, the plain build with none.
+pub fn llama_cpp_package(gpus: &[Gpu]) -> &'static str {
+    if gpus.iter().any(rocm_supports) {
+        "llama-cpp-rocm"
+    } else if !gpus.is_empty() {
+        "llama-cpp-vulkan"
+    } else {
+        "llama-cpp"
+    }
+}
+
+/// How an engine that isn't installed gets installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Install {
+    /// A Gimbal recipe, through the Store's recipe page and its dialog.
+    Recipe(&'static str),
+    /// A NixOS package, through the Store's page for it.
+    Nix(&'static str),
+    /// The developer's AppImage from their latest GitHub release.
+    AppImage {
+        repo: &'static str,
+        asset: &'static str,
+    },
+    /// Not on this computer, and why, in plain words.
+    No(String),
+}
+
+/// How `engine` is installed here (D13).
+pub fn install(engine: &str, gpus: &[Gpu]) -> Install {
+    match engine {
+        MAYA => Install::Recipe("maya"),
+        OLLAMA => Install::Recipe("ollama"),
+        LLAMA_CPP => Install::Nix(llama_cpp_package(gpus)),
+        LM_STUDIO => Install::Nix("lmstudio"),
+        STRATA => Install::AppImage {
+            repo: STRATA_REPO,
+            asset: STRATA_ASSET,
+        },
+        VLLM => vllm_install(gpus),
+        _ => Install::No("Gimbal doesn't know this engine.".into()),
+    }
+}
+
+fn vllm_install(gpus: &[Gpu]) -> Install {
+    let fits = gpus
+        .iter()
+        .any(|g| (VLLM_CUDA && g.vendor == NVIDIA) || (VLLM_ROCM && rocm_supports(g)));
+    if fits {
+        Install::Nix("vllm")
+    } else {
+        Install::No(
+            "vLLM needs an NVIDIA graphics card, or an AMD card ROCm supports. Gimbal OS's vLLM package isn't built for either card yet."
+                .into(),
+        )
+    }
+}
+
+/// What an installed engine's row says about updates.
+pub fn updates_line(engine: &str) -> &'static str {
+    match engine {
+        STRATA => "Updates through the Library",
+        _ => "Updates with Gimbal OS",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn amd(v: u32) -> Gpu {
+        Gpu {
+            vendor: AMD,
+            gfx: gfx_target(v),
+        }
+    }
+
+    #[test]
+    fn amd_targets_from_the_kernels_numbers() {
+        assert_eq!(gfx_target(110000).as_deref(), Some("gfx1100"));
+        assert_eq!(gfx_target(90010).as_deref(), Some("gfx90a"));
+        assert_eq!(gfx_target(100306).as_deref(), Some("gfx1036"));
+        assert_eq!(gfx_target(0), None);
+    }
+
+    /// Kyle's desktop: two RX 7900s (gfx1100) and the processor's graphics
+    /// (gfx1036, which ROCm isn't built for).
+    #[test]
+    fn llama_cpp_follows_the_card() {
+        assert_eq!(
+            llama_cpp_package(&[amd(110000), amd(110000), amd(100306)]),
+            "llama-cpp-rocm"
+        );
+        assert_eq!(llama_cpp_package(&[amd(100306)]), "llama-cpp-vulkan");
+        let nvidia = Gpu {
+            vendor: NVIDIA,
+            gfx: None,
+        };
+        assert_eq!(
+            llama_cpp_package(std::slice::from_ref(&nvidia)),
+            "llama-cpp-vulkan"
+        );
+        let intel = Gpu {
+            vendor: 0x8086,
+            gfx: None,
+        };
+        assert_eq!(llama_cpp_package(&[intel]), "llama-cpp-vulkan");
+        assert_eq!(llama_cpp_package(&[]), "llama-cpp");
+        assert_eq!(
+            install(LLAMA_CPP, &[nvidia]),
+            Install::Nix("llama-cpp-vulkan")
+        );
+    }
+
+    #[test]
+    fn engines_install_by_d13() {
+        assert_eq!(install(MAYA, &[]), Install::Recipe("maya"));
+        assert_eq!(install(OLLAMA, &[]), Install::Recipe("ollama"));
+        assert_eq!(install(LM_STUDIO, &[]), Install::Nix("lmstudio"));
+        assert!(matches!(
+            install(STRATA, &[]),
+            Install::AppImage {
+                repo: "Niko1221/Strata",
+                ..
+            }
+        ));
+        assert_eq!(updates_line(STRATA), "Updates through the Library");
+        assert_eq!(updates_line(OLLAMA), "Updates with Gimbal OS");
+    }
+
+    /// Gimbal's vLLM is built for no card today: no Install anywhere, and
+    /// the row says which cards it needs.
+    #[test]
+    fn vllm_only_where_its_build_has_the_card() {
+        for gpus in [
+            vec![amd(110000)],
+            vec![Gpu {
+                vendor: NVIDIA,
+                gfx: None,
+            }],
+            vec![],
+        ] {
+            match install(VLLM, &gpus) {
+                Install::No(why) => assert!(why.contains("NVIDIA") && why.contains("AMD"), "{why}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}

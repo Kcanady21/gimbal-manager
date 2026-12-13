@@ -2336,6 +2336,8 @@ fn with_ai_off_nothing_agentic_exists_anywhere() {
         ui.tabs.set_visible_child_name(tab);
         assert_vanilla(&ui, tab);
     }
+    // AI2: no Local AI scan ran (no engine store read, no engine asked).
+    assert_eq!(ui.ai.local.scans.get(), 0);
     // An imported .deb Gimbal doesn't know: no "Ask the assistant".
     ui.tabs.set_visible_child_name("library");
     let ap = open_installed(&ui, "Mystery");
@@ -2908,9 +2910,6 @@ fn too_little_space_for_the_next_gimbal_os_is_said_with_a_way_out() {
     // Free up space… opens Settings → Storage at Free up space, marked.
     ui.tabs.set_visible_child_name("library");
     s.free_up.emit_clicked();
-    spin();
-    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("settings"));
-    assert_eq!(ui.pages.selected_row().as_ref(), Some(&ui.storage_row));
     let (_, page) = ui
         .settings_pages
         .iter()
@@ -2923,8 +2922,13 @@ fn too_little_space_for_the_next_gimbal_os_is_said_with_a_way_out() {
         label: "",
         words: "",
     };
+    // Marked as it opens (the mark goes after 1.6 s; late in the whole
+    // suite one pass of the main loop here takes about that long, AI2).
     let found = window::find_setting(page, &group).expect("the group");
     assert!(found.has_css_class("search-found"), "the group is marked");
+    spin();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("settings"));
+    assert_eq!(ui.pages.selected_row().as_ref(), Some(&ui.storage_row));
 
     // Space freed (anywhere): coming back to the Library, the row is gone,
     // before the next night's prepare and without a refresh.
@@ -12748,8 +12752,8 @@ fn maya_asks_which_drive_then_installs_and_opens_its_setup() {
     assert!(q.dialog.body().contains("70–260 GB"));
     assert!(!w.installing.get(), "nothing starts before the answer");
     // The roomiest NVMe that isn't the system drive is offered first.
-    assert_eq!(q.entry.text(), "/mnt/fast/Maya-models");
-    assert!(maya_row(&q, "/mnt/fast/Maya-models").is_active());
+    assert_eq!(q.entry.text(), "/mnt/fast/Models");
+    assert!(maya_row(&q, "/mnt/fast/Models").is_active());
     let titles: Vec<String> = q.rows.iter().map(|(_, c)| c.title.clone()).collect();
     assert_eq!(
         titles,
@@ -12762,7 +12766,7 @@ fn maya_asks_which_drive_then_installs_and_opens_its_setup() {
         ]
     );
     // The hard disk and the small drive can't be chosen, and say why.
-    let hdd = maya_row(&q, "/mnt/hdd/Maya-models");
+    let hdd = maya_row(&q, "/mnt/hdd/Models");
     let hdd_row = hdd
         .parent()
         .and_then(|x| x.ancestor(adw::ActionRow::static_type()));
@@ -12779,8 +12783,8 @@ fn maya_asks_which_drive_then_installs_and_opens_its_setup() {
         "A hard disk is too slow for Maya's models."
     );
     // Kyle's choice: the system drive, in the home folder.
-    maya_row(&q, &format!("{}/Maya-models", glib::home_dir().display())).set_active(true);
-    assert_eq!(q.entry.text(), "~/Maya-models");
+    maya_row(&q, &format!("{}/Models", glib::home_dir().display())).set_active(true);
+    assert_eq!(q.entry.text(), "~/Models");
     assert!(!q.error.is_visible() && q.dialog.is_response_enabled("use"));
     q.dialog.emit_by_name::<()>("response", &[&"use"]);
     settle("the installs", || !w.states.borrow().is_empty());
@@ -12790,7 +12794,7 @@ fn maya_asks_which_drive_then_installs_and_opens_its_setup() {
         calls.contains("install-many recipe:maya files 0"),
         "{calls}"
     );
-    let want = glib::home_dir().join("Maya-models");
+    let want = glib::home_dir().join("Models");
     assert_eq!(
         maya_call_lines(&dir),
         [
@@ -12971,7 +12975,7 @@ fn mayas_app_page_moves_its_models_to_another_drive() {
         q.dialog.heading().unwrap(),
         "Move Maya's models? They're in /mnt/ssd/Maya-models now."
     );
-    maya_row(&q, "/mnt/fast/Maya-models").set_active(true);
+    maya_row(&q, "/mnt/fast/Models").set_active(true);
     q.dialog.emit_by_name::<()>("response", &[&"use"]);
     settle("the move", || {
         ui.apps
@@ -12981,12 +12985,9 @@ fn mayas_app_page_moves_its_models_to_another_drive() {
     });
     assert_eq!(
         *ui.apps.last_toast.borrow(),
-        "Maya's models are now in /mnt/fast/Maya-models."
+        "Maya's models are now in /mnt/fast/Models."
     );
-    assert_eq!(
-        maya_call_lines(&dir),
-        ["move --models /mnt/fast/Maya-models"]
-    );
+    assert_eq!(maya_call_lines(&dir), ["move --models /mnt/fast/Models"]);
 }
 
 // ---- HANDOFF-20: Project Maya's updates in the Library ----
@@ -13527,4 +13528,454 @@ fn without_apps_that_update_themselves_there_is_no_switch_for_all() {
     });
     settle("the list", || !rows(&ui.apps.list).is_empty());
     assert!(!ui.apps.auto_all_list.is_visible());
+}
+
+// ------------------------------------------------------------ AI2 + AI3 Local AI
+
+/// AI on, and a computer with: a models folder (Gemma with its projector
+/// and a note of the person's), Maya's folder (recorded `gimbal-maya
+/// models` and `delete-plan` answers), llama.cpp installed, and a folder on
+/// a drive that isn't connected (from the last scan's catalog).
+fn local_ai_fixture(dir: &std::path::Path) {
+    use gimbal_ai::gguf::test_file;
+    std::fs::write(dir.join("agents.json"), r#"{"enabled": true}"#).unwrap();
+    let home = dir.join("ai-home");
+    let models = home.join("Models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(
+        models.join("Gemma-4-E4B-it-Q4_K_M.gguf"),
+        test_file::model("Gemma 4 E4B", "gemma4", 15, 131_072, 5000),
+    )
+    .unwrap();
+    std::fs::write(
+        models.join("mmproj-Gemma-4-E4B-F16.gguf"),
+        test_file::model("proj", "clip", 1, 0, 100),
+    )
+    .unwrap();
+    std::fs::write(models.join("notes.txt"), "mine").unwrap();
+    let maya = home.join("Maya-models/Qwen4-35B-A3B");
+    std::fs::create_dir_all(maya.join("pack")).unwrap();
+    std::fs::write(maya.join("pack/model.fitq"), [0u8; 64]).unwrap();
+    std::fs::create_dir_all(dir.join("gimbal-maya")).unwrap();
+    std::fs::write(
+        dir.join("gimbal-maya/settings.json"),
+        format!(r#"{{"models": "{}"}}"#, home.join("Maya-models").display()),
+    )
+    .unwrap();
+    let gone = PathBuf::from("/run/media/gimbal-test/Gone/Models");
+    let mut s = gimbal_ai::Settings::default();
+    s.add_folder(&models, false);
+    s.add_folder(&gone, true);
+    let dirs = gimbal_ai::Dirs::under(&home);
+    s.save(&dirs.settings()).unwrap();
+    let mut old = gimbal_ai::Model::stub("path:/run/media/gimbal-test/Gone/Models/old.gguf");
+    old.name = "Old Model".into();
+    old.size = 4_000_000_000;
+    let catalog = gimbal_ai::catalog::Catalog {
+        schema: 1,
+        folders: vec![gimbal_ai::catalog::Folder {
+            path: gone,
+            drive: Some(gimbal_ai::model::DriveRef {
+                uuid: Some("gone-uuid".into()),
+                mount: "/run/media/gimbal-test/Gone".into(),
+                source: "/dev/sdz1".into(),
+                name: "Gone drive".into(),
+            }),
+            models: vec![old],
+        }],
+    };
+    catalog.save(&dirs.catalog()).unwrap();
+    let rec = gimbal_ai::sys::Recorded::new(&dir.join("ai-rec"));
+    std::fs::create_dir_all(&rec.root).unwrap();
+    rec.install("gimbal-maya");
+    rec.install("llama-server");
+    rec.answer("llama-server --version", "version: 7001 (abc1234)\n");
+    rec.answer(
+        "gimbal-maya models",
+        &format!(
+            r#"{{"version": "v1.2.11", "running": false, "models": [{{"name": "maya-qwen4-fitq-4.0bpw",
+              "model": "qwen4-35b-a3b", "quant": "FITQ-4.0bpw", "folder": "{}", "context": 1048576,
+              "trained_context": 1048576, "bytes": 31097182226, "files": [], "running": false, "ok": true}}]}}"#,
+            maya.display()
+        ),
+    );
+    rec.answer(
+        "gimbal-maya delete-plan maya-qwen4-fitq-4.0bpw",
+        &format!(
+            r#"{{"ok": true, "items": [{{"path": "{}", "what": "folder", "bytes": 31097182226, "linked": 0}}],
+              "bytes": 31097182226, "shared": [{{"path": "/m/dflash2/d.pack", "what": "drafter", "users": ["maya-other.json"]}}],
+              "kept": [], "linked": 0}}"#,
+            maya.display()
+        ),
+    );
+}
+
+fn local_ui() -> Rc<Ui> {
+    let (ui, _, _) = window_with_apps_then("local-ai", "no-device\n", local_ai_fixture);
+    ui
+}
+
+fn local_done(ui: &Ui) {
+    settle("the scan", || {
+        ui.ai.local.found.borrow().as_ref().is_some_and(|f| f.done) && !ui.ai.local.scanning.get()
+    });
+}
+
+fn open_local(ui: &Ui) {
+    crate::window::show_ai(ui);
+    crate::ai_tab::show_local(&ui.ai);
+    local_done(ui);
+}
+
+fn model_row(ui: &Ui, name: &str) -> adw::ExpanderRow {
+    ui.ai
+        .local
+        .model_rows
+        .borrow()
+        .iter()
+        .find(|(m, _)| m.name == name)
+        .map(|(_, r)| r.clone())
+        .unwrap_or_else(|| panic!("no row {name}"))
+}
+
+fn engine_subtitle(ui: &Ui, id: gimbal_ai::EngineId) -> String {
+    ui.ai
+        .local
+        .engine_rows
+        .borrow()
+        .iter()
+        .find(|(e, _)| *e == id)
+        .and_then(|(_, r)| r.subtitle())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// AI2: with AI on, the AI tab has a sidebar with Assistant and Local AI;
+/// Local AI shows its two groups.
+#[gtk::test]
+fn the_ai_tab_has_assistant_and_local_ai() {
+    let ui = local_ui();
+    crate::window::show_ai(&ui);
+    spin();
+    assert!(ui.ai.split.shows_sidebar());
+    assert_eq!(
+        ui.ai.content.visible_child_name().as_deref(),
+        Some("assistant")
+    );
+    let mut labels = Vec::new();
+    let mut widgets = Vec::new();
+    all_widgets(ui.ai.sidebar.upcast_ref(), &mut widgets);
+    for w in widgets {
+        if let Some(l) = w.downcast_ref::<gtk::Label>() {
+            labels.push(l.label().to_string());
+        }
+    }
+    assert_eq!(labels, ["Assistant", "Local AI"]);
+    assert_eq!(
+        ui.ai.local.scans.get(),
+        0,
+        "nothing looked at until it opens"
+    );
+    open_local(&ui);
+    assert_eq!(ui.ai.content.visible_child_name().as_deref(), Some("local"));
+    assert!(ui.ai.local.models_group.is_mapped() && ui.ai.local.engines_group.is_mapped());
+    // Every widget of the section is named for the D16 walk.
+    let mut ws = Vec::new();
+    all_widgets(ui.ai.local.root.upcast_ref(), &mut ws);
+    for w in ws.iter().filter(|w| w.widget_name().starts_with("agent-")) {
+        assert!(
+            w.widget_name().starts_with("agent-local"),
+            "{}",
+            w.widget_name()
+        );
+    }
+}
+
+/// AI2 T2–T4: the fixture's models, one row each, and all six engines.
+#[gtk::test]
+fn local_ai_lists_every_model_and_engine() {
+    let ui = local_ui();
+    open_local(&ui);
+    let names: Vec<String> = ui
+        .ai
+        .local
+        .model_rows
+        .borrow()
+        .iter()
+        .map(|(m, _)| m.name.clone())
+        .collect();
+    assert_eq!(names, ["Gemma 4 E4B", "Old Model", "Qwen4-35B-A3B"]);
+    let gemma = model_row(&ui, "Gemma 4 E4B");
+    let line = gemma.subtitle().to_string();
+    assert!(line.starts_with("4-bit, "), "{line}");
+    assert!(
+        line.contains("llama.cpp") && line.contains("up to 128K context"),
+        "{line}"
+    );
+    assert!(!line.contains("GGUF"), "no format in the main line: {line}");
+    let maya = model_row(&ui, "Qwen4-35B-A3B");
+    let line = maya.subtitle().to_string();
+    assert!(line.starts_with("4-bit, 31 GB"), "{line}");
+    assert!(
+        line.contains("Project Maya") && line.contains("1M context"),
+        "{line}"
+    );
+    // The drive that isn't connected: greyed, and it can't be opened.
+    let old = model_row(&ui, "Old Model");
+    assert!(!old.is_sensitive());
+    assert!(old.subtitle().contains("on a drive that isn't connected"));
+    // Maya's existing folder joined the models folders once (AI-D12).
+    let s = gimbal_ai::Settings::load(&ui.ai.local.backend.dirs().settings());
+    assert!(s.maya_folder_added);
+    assert!(s.folders.iter().any(|f| f.path.ends_with("Maya-models")));
+    use gimbal_ai::EngineId as E;
+    assert_eq!(
+        engine_subtitle(&ui, E::Maya),
+        "Version 1.2.11 · Not running · 1 model · Updates with Gimbal OS"
+    );
+    assert_eq!(
+        engine_subtitle(&ui, E::LlamaCpp),
+        "Version 7001 · Not running · 1 model · Updates with Gimbal OS"
+    );
+    assert_eq!(engine_subtitle(&ui, E::Ollama), "Not installed");
+    assert_eq!(
+        engine_subtitle(&ui, E::LmStudio),
+        "Not installed · Not open source"
+    );
+    assert!(
+        engine_subtitle(&ui, E::Vllm)
+            .starts_with("Not installed. vLLM needs an NVIDIA graphics card")
+    );
+    let installs: Vec<String> = {
+        let mut ws = Vec::new();
+        all_widgets(ui.ai.local.engines_list.upcast_ref(), &mut ws);
+        ws.iter()
+            .map(|w| w.widget_name().to_string())
+            .filter(|n| n.starts_with("agent-local-install-"))
+            .collect()
+    };
+    assert_eq!(
+        installs,
+        [
+            "agent-local-install-strata",
+            "agent-local-install-ollama",
+            "agent-local-install-lm-studio"
+        ]
+    );
+}
+
+/// AI-D9: the dialog names the files, the drive and the size; Delete
+/// deletes exactly them. The person's other file and the folder stay.
+#[gtk::test]
+fn remove_deletes_exactly_what_its_dialog_lists() {
+    let ui = local_ui();
+    open_local(&ui);
+    let m = ui
+        .ai
+        .local
+        .model_rows
+        .borrow()
+        .iter()
+        .find(|(m, _)| m.name == "Gemma 4 E4B")
+        .unwrap()
+        .0
+        .clone();
+    crate::local_ai_page::ask_remove(&ui.ai.local, &m);
+    settle("the dialog", || {
+        ui.ai.local.remove_dialog.borrow().is_some()
+    });
+    let (d, plan) = ui.ai.local.remove_dialog.borrow().clone().unwrap();
+    assert_eq!(d.heading().unwrap(), "Delete Gemma 4 E4B?");
+    assert!(
+        d.body().starts_with("2 files and folders, "),
+        "{}",
+        d.body()
+    );
+    assert_eq!(d.default_response().as_deref(), Some("cancel"));
+    assert_eq!(
+        d.response_appearance("delete"),
+        adw::ResponseAppearance::Destructive
+    );
+    let mut ws = Vec::new();
+    all_widgets(d.extra_child().unwrap().upcast_ref(), &mut ws);
+    let text: Vec<String> = ws
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::Label>())
+        .map(|l| l.label().to_string())
+        .collect();
+    assert!(text.contains(&"These 2 go:".to_string()), "{text:?}");
+    assert!(
+        text.iter()
+            .any(|t| t.contains("Gemma-4-E4B-it-Q4_K_M.gguf"))
+    );
+    assert!(text.contains(&"This deletes them for good. It can't be undone.".to_string()));
+    assert!(
+        !text.iter().any(|t| t.contains("snapshots")),
+        "no snapshots here"
+    );
+    assert_eq!(plan.items.len(), 2);
+    let models = ui.ai.local.backend.dirs().home.join("Models");
+    d.emit_by_name::<()>("response", &[&"delete"]);
+    settle("the delete", || !ui.ai.local.last_note.borrow().is_empty());
+    local_done(&ui);
+    assert!(!models.join("Gemma-4-E4B-it-Q4_K_M.gguf").exists());
+    assert!(!models.join("mmproj-Gemma-4-E4B-F16.gguf").exists());
+    assert!(models.join("notes.txt").exists() && models.is_dir());
+    assert!(
+        ui.ai
+            .local
+            .last_note
+            .borrow()
+            .starts_with("Gemma 4 E4B is deleted")
+    );
+    let log = std::fs::read_to_string(ui.ai.local.backend.dirs().log()).unwrap();
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(
+        !ui.ai
+            .local
+            .model_rows
+            .borrow()
+            .iter()
+            .any(|(m, _)| m.name == "Gemma 4 E4B")
+    );
+}
+
+/// Maya's own plan in the dialog: its folder, what stays and why. Cancel
+/// deletes nothing.
+#[gtk::test]
+fn removing_a_maya_model_shows_mayas_own_plan() {
+    let ui = local_ui();
+    open_local(&ui);
+    let m = ui
+        .ai
+        .local
+        .model_rows
+        .borrow()
+        .iter()
+        .find(|(m, _)| m.name == "Qwen4-35B-A3B")
+        .unwrap()
+        .0
+        .clone();
+    crate::local_ai_page::ask_remove(&ui.ai.local, &m);
+    settle("the dialog", || {
+        ui.ai.local.remove_dialog.borrow().is_some()
+    });
+    let (d, plan) = ui.ai.local.remove_dialog.borrow().clone().unwrap();
+    assert_eq!(d.heading().unwrap(), "Delete Qwen4-35B-A3B?");
+    assert!(
+        d.body().starts_with("1 file or folder, 31 GB"),
+        "{}",
+        d.body()
+    );
+    assert_eq!(
+        plan.keeps,
+        ["/m/dflash2/d.pack stays: Maya's maya-other uses it too."]
+    );
+    d.emit_by_name::<()>("response", &[&"cancel"]);
+    spin();
+    let calls = std::fs::read_to_string(
+        ui.ai
+            .local
+            .backend
+            .fake
+            .as_ref()
+            .unwrap()
+            .join("ai-rec/calls"),
+    )
+    .unwrap();
+    assert!(calls.contains("run gimbal-maya delete-plan maya-qwen4-fitq-4.0bpw"));
+    assert!(!calls.contains("run gimbal-maya delete maya"), "{calls}");
+    assert!(
+        ui.ai
+            .local
+            .backend
+            .dirs()
+            .home
+            .join("Maya-models/Qwen4-35B-A3B")
+            .is_dir()
+    );
+}
+
+/// Add a folder… adds its models; Stop looking here takes them away again
+/// and leaves the files.
+#[gtk::test]
+fn add_a_folder_adds_rows_and_stop_looking_takes_them_away() {
+    use gimbal_ai::gguf::test_file;
+    let ui = local_ui();
+    open_local(&ui);
+    let extra = ui.ai.local.backend.dirs().home.join("More");
+    std::fs::create_dir_all(&extra).unwrap();
+    std::fs::write(
+        extra.join("Phi-5-mini-Q8_0.gguf"),
+        test_file::model("Phi 5 mini", "phi3", 7, 16384, 10),
+    )
+    .unwrap();
+    crate::local_ai_page::add_folder(&ui.ai.local, &extra);
+    local_done(&ui);
+    let row = model_row(&ui, "Phi 5 mini");
+    assert!(row.subtitle().starts_with("8-bit"));
+    let s = gimbal_ai::Settings::load(&ui.ai.local.backend.dirs().settings());
+    assert!(s.folders.iter().any(|f| f.path == extra && f.by_hand));
+    crate::local_ai_page::stop_looking(&ui.ai.local, &extra);
+    local_done(&ui);
+    assert!(
+        !ui.ai
+            .local
+            .model_rows
+            .borrow()
+            .iter()
+            .any(|(m, _)| m.name == "Phi 5 mini")
+    );
+    assert!(extra.join("Phi-5-mini-Q8_0.gguf").exists());
+}
+
+/// T7: "models" finds Local AI by its name, opening the AI tab on it, only
+/// while AI is on.
+#[gtk::test]
+fn searching_for_models_opens_local_ai() {
+    let ui = local_ui();
+    search_for(&ui, "models");
+    assert_eq!(result_titles(&ui), ["Local AI"]);
+    ui.search.emit_activate();
+    local_done(&ui);
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("ai"));
+    assert_eq!(ui.ai.content.visible_child_name().as_deref(), Some("local"));
+    // AI off: no Local AI in the search.
+    ui.ai.agents.enabled.set_active(false);
+    ui.tabs.set_visible_child_name("settings");
+    search_for(&ui, "models");
+    assert!(result_titles(&ui).is_empty());
+}
+
+/// AI-D2 + D16: with AI off, the AI tab has no sidebar, Local AI can't be
+/// opened, and no scan runs (nothing reads an engine's store or calls an
+/// engine).
+#[gtk::test]
+fn with_ai_off_there_is_no_sidebar_and_no_scan() {
+    let (ui, _, dir) = window_with_apps_then("local-ai-off", "no-device\n", |dir| {
+        local_ai_fixture(dir);
+        std::fs::write(dir.join("agents.json"), r#"{"enabled": false}"#).unwrap();
+    });
+    crate::window::show_ai(&ui);
+    crate::ai_tab::show_local(&ui.ai);
+    ui.ai.sidebar.select_row(Some(&ui.ai.local_row));
+    spin();
+    assert!(!ui.ai.split.shows_sidebar());
+    assert_eq!(
+        ui.ai.content.visible_child_name().as_deref(),
+        Some("assistant")
+    );
+    crate::local_ai_page::scan(&ui.ai.local);
+    spin();
+    assert_eq!(ui.ai.local.scans.get(), 0);
+    assert!(!dir.join("ai-rec/calls").exists(), "no engine was asked");
+    // On, then off again: the sidebar comes and goes.
+    ui.ai.agents.enabled.set_active(true);
+    assert!(ui.ai.split.shows_sidebar());
+    ui.ai.agents.enabled.set_active(false);
+    assert!(!ui.ai.split.shows_sidebar());
+    assert_eq!(
+        ui.ai.content.visible_child_name().as_deref(),
+        Some("assistant")
+    );
 }

@@ -23,6 +23,7 @@ pub mod firmware;
 pub mod flatpak;
 pub mod graphics;
 pub mod keyboard;
+pub mod local_ai;
 pub mod maya;
 pub mod pointer;
 pub mod power;
