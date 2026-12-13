@@ -64,9 +64,27 @@ pub(crate) struct Tool {
 struct ToolOutput {
     text: String,
     structured: Option<Value>,
+    /// A shared server's `content` array, given back unchanged (F3).
+    content: Option<Value>,
     backend: String,
     is_error: bool,
     local: bool,
+}
+
+/// A failed call: a JSON-RPC error's code and message.
+#[derive(Debug)]
+pub struct CallFail {
+    pub code: i64,
+    pub message: String,
+}
+
+impl CallFail {
+    fn args(message: impl Into<String>) -> CallFail {
+        CallFail {
+            code: -32602,
+            message: message.into(),
+        }
+    }
 }
 
 fn text_output(backend: &str, text: String) -> ToolOutput {
@@ -100,16 +118,42 @@ fn is_local_address(url: &str) -> bool {
     tools::check_public_url(url, Duration::from_secs(5)).is_err_and(|e| e == LOCAL_REFUSAL)
 }
 
-/// Checks an address the model asked for. Returns whether it is on this
-/// computer or the home network (for the log); with the administrator's
-/// switch on, the check is skipped.
-fn guard(dir: &Director, url: &str) -> Result<bool, String> {
+/// Checks an address the model asked for and returns it in the form that
+/// was checked (F2), plus whether it is on this computer or the home network
+/// (for the log). With the administrator's switch on, the check is skipped.
+fn guard(dir: &Director, url: &str) -> Result<(String, bool), String> {
+    let clean = tools::clean_url(url).map_err(|e| match e.as_str() {
+        "only http and https" => "Only http and https pages can be opened.".to_string(),
+        "a user name or password" => {
+            "Gimbal's tools don't open addresses with a user name or password.".to_string()
+        }
+        _ => "That isn't a web address Gimbal can open.".to_string(),
+    })?;
     if local_pages_allowed(dir) {
-        Ok(is_local_address(url))
+        let local = is_local_address(&clean);
+        Ok((clean, local))
     } else {
-        tools::check_public_url(url, Duration::from_secs(5))?;
-        Ok(false)
+        tools::check_public_url(&clean, Duration::from_secs(5))?;
+        Ok((clean, false))
     }
+}
+
+/// Checks an address Camofox reports (after a redirect, a click, Enter, a
+/// script): refused, the tab is closed and forgotten, and the refusal is the
+/// answer (F1).
+fn check_tab_address(dir: &Director, app: &str, tab: &str, url: &str) -> Result<(), String> {
+    if local_pages_allowed(dir) {
+        return Ok(());
+    }
+    if tools::check_public_url(url, Duration::from_secs(5)).is_ok() {
+        return Ok(());
+    }
+    camofox_close(dir, app, tab);
+    dir.camofox_tabs
+        .lock()
+        .unwrap()
+        .remove(&(app.to_string(), tab.to_string()));
+    Err(LOCAL_REFUSAL.to_string())
 }
 
 fn default_search_description(backend: &str) -> String {
@@ -551,14 +595,16 @@ pub async fn post(dir: Arc<Director>, app: &str, headers: &HeaderMap, body: &[u8
             let modern = matches!(era, Era::Modern);
             match call(&dir, app, &name, args).await {
                 Ok(out) => {
-                    let mut r = json!({"content":[{"type":"text","text":out.text}],
-                                       "isError":out.is_error});
+                    let content = out
+                        .content
+                        .unwrap_or_else(|| json!([{"type":"text","text":out.text}]));
+                    let mut r = json!({"content":content,"isError":out.is_error});
                     if let Some(s) = out.structured {
                         r["structuredContent"] = s;
                     }
                     Reply::Json(result(id, r, modern))
                 }
-                Err(message) => Reply::Json(error(id, -32602, &message)),
+                Err(f) => Reply::Json(error(id, f.code, &f.message)),
             }
         }
         _ => Reply::Json(error(id, -32601, &format!("Method not found: {method}"))),
@@ -570,19 +616,19 @@ async fn call(
     app: &str,
     name: &str,
     args: Value,
-) -> Result<ToolOutput, String> {
+) -> Result<ToolOutput, CallFail> {
     let cfg = dir.tools_config();
     let tool = catalog(dir, app)
         .into_iter()
         .find(|t| t.name == name)
-        .ok_or_else(|| format!("Unknown tool: {name}"))?;
+        .ok_or_else(|| CallFail::args(format!("Unknown tool: {name}")))?;
     let started = Instant::now();
     let out = match &tool.source {
         Source::Shared { id, tool } => {
             let shared = cfg
                 .shared_named(id)
                 .cloned()
-                .ok_or_else(|| "That tool isn't shared any more.".to_string())?;
+                .ok_or_else(|| CallFail::args("That tool isn't shared any more."))?;
             let id = id.clone();
             let tool = tool.clone();
             let args2 = args.clone();
@@ -598,22 +644,20 @@ async fn call(
                         backend: id,
                         ..Default::default()
                     };
-                    if let Some(content) = v.get("content") {
-                        out.text = content
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|c| c.get("text").and_then(Value::as_str))
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            })
-                            .unwrap_or_default();
-                        if out.text.is_empty() {
-                            out.text = "The tool answered.".into();
-                        }
-                    } else {
-                        out.text = "The tool answered.".into();
-                    }
+                    // The server's content goes back as it came: pictures,
+                    // audio, resource links and embedded resources too.
+                    out.content = Some(v.get("content").cloned().unwrap_or_else(|| json!([])));
+                    out.text = out
+                        .content
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|c| c.get("text").and_then(Value::as_str))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default();
                     out.structured = v.get("structuredContent").cloned();
                     out.is_error = v.get("isError").and_then(Value::as_bool).unwrap_or(false);
                     out
@@ -622,7 +666,7 @@ async fn call(
                 Err(_) => error_output(&backend, "The tool call stopped unexpectedly.".into()),
             }
         }
-        Source::Own(kind) => call_own(dir, app, kind, &args).await,
+        Source::Own(kind) => call_own(dir, app, kind, &args).await?,
     };
     let ms = started.elapsed().as_millis();
     let code = if out.is_error { "error" } else { "ok" };
@@ -640,16 +684,20 @@ async fn call(
     Ok(out)
 }
 
-async fn call_own(dir: &Arc<Director>, app: &str, kind: &str, args: &Value) -> ToolOutput {
+async fn call_own(
+    dir: &Arc<Director>,
+    app: &str,
+    kind: &str,
+    args: &Value,
+) -> Result<ToolOutput, CallFail> {
     let (base, backend) = kind.split_once(':').unwrap_or((kind, kind));
     match base {
         "web_search" => {
-            let Some(query) = args.get("query").and_then(Value::as_str) else {
-                return error_output("web_search", "web_search needs a query.".into());
-            };
-            if query.trim().is_empty() {
-                return error_output("web_search", "web_search needs a query.".into());
-            }
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .filter(|q| !q.trim().is_empty())
+                .ok_or_else(|| CallFail::args("web_search needs a query."))?;
             let n = args
                 .get("max_results")
                 .and_then(Value::as_u64)
@@ -659,48 +707,54 @@ async fn call_own(dir: &Arc<Director>, app: &str, kind: &str, args: &Value) -> T
             let q = query.to_string();
             let backend = backend.to_string();
             let run_backend = backend.clone();
-            match tokio::task::spawn_blocking(move || search(&d, &run_backend, &q, n)).await {
-                Ok(Ok(results)) => {
-                    let text = results
-                        .iter()
-                        .enumerate()
-                        .map(|(i, r)| format!("{}. {}\n{}\n{}", i + 1, r.title, r.url, r.snippet))
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    let structured = json!({"results": results.iter().map(|r| json!({
+            Ok(
+                match tokio::task::spawn_blocking(move || search(&d, &run_backend, &q, n)).await {
+                    Ok(Ok(results)) => {
+                        let text = results
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| {
+                                format!("{}. {}\n{}\n{}", i + 1, r.title, r.url, r.snippet)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        let structured = json!({"results": results.iter().map(|r| json!({
                         "title":r.title,"url":r.url,"snippet":r.snippet
                     })).collect::<Vec<_>>()});
-                    ToolOutput {
-                        text: if text.is_empty() {
-                            "No results.".into()
-                        } else {
-                            text
-                        },
-                        structured: Some(structured),
-                        backend: backend.to_string(),
-                        ..Default::default()
+                        ToolOutput {
+                            text: if text.is_empty() {
+                                "No results.".into()
+                            } else {
+                                text
+                            },
+                            structured: Some(structured),
+                            backend: backend.to_string(),
+                            ..Default::default()
+                        }
                     }
-                }
-                Ok(Err(e)) => error_output(&backend, e),
-                Err(_) => error_output(&backend, "The search stopped unexpectedly.".into()),
-            }
+                    Ok(Err(e)) => error_output(&backend, e),
+                    Err(_) => error_output(&backend, "The search stopped unexpectedly.".into()),
+                },
+            )
         }
         "read_page" => {
-            let Some(url) = args.get("url").and_then(Value::as_str) else {
-                return error_output("read_page", "read_page needs a URL.".into());
-            };
+            let url = args
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CallFail::args("read_page needs a URL."))?
+                .to_string();
             let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let local = match guard(dir, url) {
-                Ok(l) => l,
-                Err(e) => return error_output(backend, e),
-            };
             let d = dir.clone();
             let app = app.to_string();
-            let url = url.to_string();
             let backend = backend.to_string();
             let run_backend = backend.clone();
-            match tokio::task::spawn_blocking(move || read(&d, &app, &run_backend, &url)).await {
-                Ok(Ok(page)) => {
+            // The guard's DNS lookup runs away from the async workers too.
+            let work = move || -> Result<(Page, bool), String> {
+                let (url, local) = guard(&d, &url)?;
+                read(&d, &app, &run_backend, &url).map(|p| (p, local))
+            };
+            Ok(match tokio::task::spawn_blocking(work).await {
+                Ok(Ok((page, local))) => {
                     let total = page.text.chars().count();
                     let chunk: String = page.text.chars().skip(offset).take(40_000).collect();
                     let end = offset.saturating_add(chunk.chars().count()).min(total);
@@ -718,50 +772,44 @@ async fn call_own(dir: &Arc<Director>, app: &str, kind: &str, args: &Value) -> T
                     out.local = local;
                     out
                 }
-                Ok(Err(e)) => {
-                    let mut out = error_output(&backend, e);
-                    out.local = local;
-                    out
-                }
-                Err(_) => {
-                    let mut out =
-                        error_output(&backend, "Reading the page stopped unexpectedly.".into());
-                    out.local = local;
-                    out
-                }
-            }
+                Ok(Err(e)) => error_output(&backend, e),
+                Err(_) => error_output(&backend, "Reading the page stopped unexpectedly.".into()),
+            })
         }
         _ if base.starts_with("browser_") => {
             let backend = "camofox".to_string();
-            let local = if base == "browser_open" {
-                let Some(url) = args.get("url").and_then(Value::as_str) else {
-                    return error_output(&backend, "browser_open needs a URL.".into());
-                };
-                match guard(dir, url) {
-                    Ok(l) => l,
-                    Err(e) => return error_output(&backend, e),
-                }
-            } else {
-                false
-            };
+            if base != "browser_open" && args.get("tab").and_then(Value::as_str).is_none() {
+                return Err(CallFail::args(format!(
+                    "{base} needs the tab id from browser_open."
+                )));
+            }
+            if base == "browser_open" && args.get("url").and_then(Value::as_str).is_none() {
+                return Err(CallFail::args("browser_open needs a URL."));
+            }
+            let mut args = args.clone();
             let d = dir.clone();
             let app = app.to_string();
             let op = base.to_string();
-            let args = args.clone();
-            match tokio::task::spawn_blocking(move || browser(&d, &app, &op, &args)).await {
-                Ok(Ok(mut out)) => {
+            let work = move || -> Result<(ToolOutput, bool), String> {
+                let mut local = false;
+                if op == "browser_open" {
+                    let url = args.get("url").and_then(Value::as_str).unwrap_or("");
+                    let (clean, l) = guard(&d, url)?;
+                    args["url"] = json!(clean);
+                    local = l;
+                }
+                browser(&d, &app, &op, &args).map(|out| (out, local))
+            };
+            Ok(match tokio::task::spawn_blocking(work).await {
+                Ok(Ok((mut out, local))) => {
                     out.local = local;
                     out
                 }
-                Ok(Err(e)) => {
-                    let mut out = error_output(&backend, e);
-                    out.local = local;
-                    out
-                }
+                Ok(Err(e)) => error_output(&backend, e),
                 Err(_) => error_output(&backend, "The browser action stopped unexpectedly.".into()),
-            }
+            })
         }
-        _ => error_output("tool", "That tool isn't available.".into()),
+        _ => Err(CallFail::args("That tool isn't available.")),
     }
 }
 
@@ -835,8 +883,8 @@ fn search(
     match backend {
         "searxng" => {
             let url = format!(
-                "http://127.0.0.1:{}/search?q={}&format=json",
-                tools::SEARXNG_PORT,
+                "{}/search?q={}&format=json",
+                dir.world.endpoints.searxng,
                 encode(query)
             );
             let (status, body) = net::json("GET", &url, &BTreeMap::new(), None, TOOL_TIMEOUT)
@@ -870,7 +918,7 @@ fn search(
             let body = json!({"query":query,"max_results":n});
             let (status, v) = net::json(
                 "POST",
-                "https://api.tavily.com/search",
+                &format!("{}/search", dir.world.endpoints.tavily),
                 &api_headers("tavily", &key),
                 Some(&body),
                 TOOL_TIMEOUT,
@@ -900,7 +948,8 @@ fn search(
         "brave" => {
             let key = key_for(dir, "brave", "BRAVE_API_KEY")?;
             let url = format!(
-                "https://api.search.brave.com/res/v1/web/search?q={}&count={n}&text_decorations=false",
+                "{}/res/v1/web/search?q={}&count={n}&text_decorations=false",
+                dir.world.endpoints.brave,
                 encode(query)
             );
             let (status, v) =
@@ -934,7 +983,7 @@ fn search(
                               "contents":{"text":{"maxCharacters":600}}});
             let (status, v) = net::json(
                 "POST",
-                "https://api.exa.ai/search",
+                &format!("{}/search", dir.world.endpoints.exa),
                 &api_headers("exa", &key),
                 Some(&body),
                 TOOL_TIMEOUT,
@@ -970,7 +1019,7 @@ fn search(
             let body = json!({"query":query,"limit":n});
             let (status, v) = net::json(
                 "POST",
-                "https://api.firecrawl.dev/v2/search",
+                &format!("{}/v2/search", dir.world.endpoints.firecrawl),
                 &api_headers("firecrawl", &key),
                 Some(&body),
                 TOOL_TIMEOUT,
@@ -1050,7 +1099,7 @@ fn read(dir: &Director, app: &str, backend: &str, url: &str) -> Result<Page, Str
         "firecrawl" => {
             let key = key_for(dir, "firecrawl", "FIRECRAWL_API_KEY")?;
             firecrawl_scrape(
-                "https://api.firecrawl.dev/v2/scrape",
+                &format!("{}/v2/scrape", dir.world.endpoints.firecrawl),
                 url,
                 &api_headers("firecrawl", &key),
                 Some(&key),
@@ -1062,7 +1111,7 @@ fn read(dir: &Director, app: &str, backend: &str, url: &str) -> Result<Page, Str
             let body = json!({"urls":[url]});
             let (status, v) = net::json(
                 "POST",
-                "https://api.tavily.com/extract",
+                &format!("{}/extract", dir.world.endpoints.tavily),
                 &api_headers("tavily", &key),
                 Some(&body),
                 READ_TIMEOUT,
@@ -1099,7 +1148,7 @@ fn read(dir: &Director, app: &str, backend: &str, url: &str) -> Result<Page, Str
             let body = json!({"urls":[url],"text":{"maxCharacters":200_000}});
             let (status, v) = net::json(
                 "POST",
-                "https://api.exa.ai/contents",
+                &format!("{}/contents", dir.world.endpoints.exa),
                 &api_headers("exa", &key),
                 Some(&body),
                 READ_TIMEOUT,
@@ -1174,24 +1223,43 @@ fn firecrawl_scrape(
 
 // ---------------------------------------------------------------- camofox
 
-fn camofox_url(path: &str) -> String {
-    format!("http://127.0.0.1:{}{path}", tools::CAMOFOX_PORT)
+fn camofox_url(dir: &Director, path: &str) -> String {
+    format!("{}{path}", dir.world.endpoints.camofox)
 }
 
 fn camofox_user(app: &str) -> String {
     format!("gimbal-{app}")
 }
 
+/// Camofox's own key, when its first start made one (F8): every request
+/// but `/health` carries it, so a web page in the person's browser can't
+/// drive it through DNS rebinding.
+fn camofox_headers(dir: &Director) -> BTreeMap<String, String> {
+    let mut h = BTreeMap::new();
+    if let Ok(key) = std::fs::read_to_string(dir.world.dirs.camofox_access_key()) {
+        let key = key.trim();
+        if !key.is_empty() {
+            h.insert("Authorization".to_string(), format!("Bearer {key}"));
+        }
+    }
+    h
+}
+
 fn camofox_request(
+    dir: &Director,
     method: &str,
     path: &str,
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let (status, v) = net::json(method, &camofox_url(path), &BTreeMap::new(), body, timeout)
-        .map_err(|_| {
-            "Camofox didn't answer. Start it in Gimbal Manager → AI → Tools.".to_string()
-        })?;
+    let (status, v) = net::json(
+        method,
+        &camofox_url(dir, path),
+        &camofox_headers(dir),
+        body,
+        timeout,
+    )
+    .map_err(|_| "Camofox didn't answer. Start it in Gimbal Manager → AI → Tools.".to_string())?;
     if status >= 400 {
         let reason = v
             .get("error")
@@ -1202,7 +1270,7 @@ fn camofox_request(
     Ok(v)
 }
 
-fn camofox_close(app: &str, tab: &str) {
+fn camofox_close(dir: &Director, app: &str, tab: &str) {
     let path = format!(
         "/tabs/{}?userId={}",
         encode(tab),
@@ -1210,8 +1278,8 @@ fn camofox_close(app: &str, tab: &str) {
     );
     let _ = net::request(
         "DELETE",
-        &camofox_url(&path),
-        &BTreeMap::new(),
+        &camofox_url(dir, &path),
+        &camofox_headers(dir),
         None,
         Duration::from_secs(10),
     );
@@ -1220,6 +1288,7 @@ fn camofox_close(app: &str, tab: &str) {
 fn camofox_read(dir: &Director, app: &str, url: &str) -> Result<Page, String> {
     let user = camofox_user(app);
     let opened = camofox_request(
+        dir,
         "POST",
         "/tabs",
         Some(&json!({"userId":user,"sessionKey":"gimbal-read","url":url})),
@@ -1231,7 +1300,7 @@ fn camofox_read(dir: &Director, app: &str, url: &str) -> Result<Page, String> {
         .ok_or("Camofox didn't give a tab id.")?
         .to_string();
     let finish = |page: Result<Page, String>| {
-        camofox_close(app, &tab);
+        camofox_close(dir, app, &tab);
         page
     };
     let final_url = opened
@@ -1239,11 +1308,11 @@ fn camofox_read(dir: &Director, app: &str, url: &str) -> Result<Page, String> {
         .and_then(Value::as_str)
         .unwrap_or(url)
         .to_string();
-    if let Err(e) = guard(dir, &final_url) {
-        return finish(Err(e));
-    }
+    // `check_tab_address` closes and forgets the tab when it refuses.
+    check_tab_address(dir, app, &tab, &final_url)?;
     let expression = "({title: document.title, text: document.body ? document.body.innerText : '', url: location.href})";
     let v = match camofox_request(
+        dir,
         "POST",
         &format!("/tabs/{}/evaluate", encode(&tab)),
         Some(&json!({"userId":camofox_user(app),"expression":expression,"timeoutMs":30_000})),
@@ -1257,17 +1326,21 @@ fn camofox_read(dir: &Director, app: &str, url: &str) -> Result<Page, String> {
         Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
         other => other,
     };
+    // The page may have moved on since it opened (a script or a meta
+    // refresh): its last address is checked before its text is given back.
+    let last_url = result
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or(&final_url)
+        .to_string();
+    check_tab_address(dir, app, &tab, &last_url)?;
     finish(Ok(Page {
         title: result
             .get("title")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        url: result
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or(&final_url)
-            .to_string(),
+        url: last_url,
         text: result
             .get("text")
             .and_then(Value::as_str)
@@ -1289,6 +1362,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 .and_then(Value::as_str)
                 .ok_or("browser_open needs a URL.")?;
             let opened = camofox_request(
+                dir,
                 "POST",
                 "/tabs",
                 Some(&json!({"userId":user,"sessionKey":"gimbal-browser","url":url})),
@@ -1304,10 +1378,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 .and_then(Value::as_str)
                 .unwrap_or(url)
                 .to_string();
-            if let Err(e) = guard(dir, &final_url) {
-                camofox_close(app, &tab);
-                return Err(e);
-            }
+            check_tab_address(dir, app, &tab, &final_url)?;
             dir.camofox_tabs
                 .lock()
                 .unwrap()
@@ -1322,6 +1393,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
         "browser_snapshot" => {
             let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
             let v = camofox_request(
+                dir,
                 "GET",
                 &format!(
                     "/tabs/{}/snapshot?userId={}&offset={offset}",
@@ -1331,6 +1403,11 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 None,
                 BROWSER_TIMEOUT,
             )?;
+            if let Some(u) = v.get("url").and_then(Value::as_str)
+                && let Err(e) = check_tab_address(dir, app, tab, u)
+            {
+                return Err(e);
+            }
             touch(dir, app, tab);
             let snapshot = v
                 .get("snapshot")
@@ -1351,6 +1428,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 body["selector"] = s.clone();
             }
             let v = camofox_request(
+                dir,
                 "POST",
                 &format!("/tabs/{}/click", encode(tab)),
                 Some(&body),
@@ -1359,13 +1437,8 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
             touch(dir, app, tab);
             let url = v.get("url").and_then(Value::as_str).map(str::to_string);
             if let Some(u) = &url
-                && let Err(e) = guard(dir, u)
+                && let Err(e) = check_tab_address(dir, app, tab, u)
             {
-                camofox_close(app, tab);
-                dir.camofox_tabs
-                    .lock()
-                    .unwrap()
-                    .remove(&(app.to_string(), tab.to_string()));
                 return Err(e);
             }
             let mut out = text_output(
@@ -1388,11 +1461,17 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 body["pressEnter"] = json!(p);
             }
             let v = camofox_request(
+                dir,
                 "POST",
                 &format!("/tabs/{}/type", encode(tab)),
                 Some(&body),
                 BROWSER_TIMEOUT,
             )?;
+            if let Some(u) = v.get("url").and_then(Value::as_str)
+                && let Err(e) = check_tab_address(dir, app, tab, u)
+            {
+                return Err(e);
+            }
             touch(dir, app, tab);
             let mut out = text_output("camofox", "Typed.".into());
             out.structured = Some(v);
@@ -1404,17 +1483,24 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 .and_then(Value::as_str)
                 .unwrap_or("down");
             let amount = args.get("amount").and_then(Value::as_u64).unwrap_or(500);
-            camofox_request(
+            let v = camofox_request(
+                dir,
                 "POST",
                 &format!("/tabs/{}/scroll", encode(tab)),
                 Some(&json!({"userId":user,"direction":direction,"amount":amount})),
                 BROWSER_TIMEOUT,
             )?;
+            if let Some(u) = v.get("url").and_then(Value::as_str)
+                && let Err(e) = check_tab_address(dir, app, tab, u)
+            {
+                return Err(e);
+            }
             touch(dir, app, tab);
             Ok(text_output("camofox", "Scrolled.".into()))
         }
         "browser_back" => {
             let v = camofox_request(
+                dir,
                 "POST",
                 &format!("/tabs/{}/back", encode(tab)),
                 Some(&json!({"userId":user})),
@@ -1423,13 +1509,8 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
             touch(dir, app, tab);
             let url = v.get("url").and_then(Value::as_str).map(str::to_string);
             if let Some(u) = &url
-                && let Err(e) = guard(dir, u)
+                && let Err(e) = check_tab_address(dir, app, tab, u)
             {
-                camofox_close(app, tab);
-                dir.camofox_tabs
-                    .lock()
-                    .unwrap()
-                    .remove(&(app.to_string(), tab.to_string()));
                 return Err(e);
             }
             Ok(text_output(
@@ -1438,7 +1519,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
             ))
         }
         "browser_close" => {
-            camofox_close(app, tab);
+            camofox_close(dir, app, tab);
             dir.camofox_tabs
                 .lock()
                 .unwrap()
@@ -1461,6 +1542,7 @@ fn touch(dir: &Director, app: &str, tab: &str) {
 /// Called from the director's loop: shared servers and Camofox tabs stop
 /// after 10 minutes unused.
 pub fn tick(dir: &Arc<Director>) {
+    dir.prune_tool_keys();
     mcp_client::stop_idle(dir);
     let expired: Vec<(String, String)> = {
         let tabs = dir.camofox_tabs.lock().unwrap();
@@ -1470,7 +1552,7 @@ pub fn tick(dir: &Arc<Director>) {
             .collect()
     };
     for (app, tab) in &expired {
-        camofox_close(app, tab);
+        camofox_close(dir, app, tab);
     }
     if !expired.is_empty()
         && let Ok(mut tabs) = dir.camofox_tabs.lock()
@@ -1485,7 +1567,7 @@ pub fn stop_all(dir: &Arc<Director>) {
     mcp_client::stop_all(dir);
     let tabs: Vec<(String, String)> = dir.camofox_tabs.lock().unwrap().keys().cloned().collect();
     for (app, tab) in &tabs {
-        camofox_close(app, tab);
+        camofox_close(dir, app, tab);
     }
     dir.camofox_tabs.lock().unwrap().clear();
 }
@@ -1529,7 +1611,7 @@ pub fn tools_state(dir: &Arc<Director>) -> Value {
                 row["running"] = json!(
                     net::json(
                         "GET",
-                        &camofox_url("/health"),
+                        &camofox_url(dir, "/health"),
                         &BTreeMap::new(),
                         None,
                         Duration::from_secs(2)
@@ -1702,6 +1784,15 @@ mod tests {
     use crate::dirs::Dirs;
 
     fn dir(root: &std::path::Path, tools: &Tools) -> Arc<Director> {
+        dir_full(root, tools, crate::director::Endpoints::default(), None)
+    }
+
+    fn dir_full(
+        root: &std::path::Path,
+        tools: &Tools,
+        endpoints: crate::director::Endpoints,
+        secret_tool: Option<std::path::PathBuf>,
+    ) -> Arc<Director> {
         let dirs = Dirs::under(root);
         std::fs::create_dir_all(dirs.config_home.join("gimbal-ai")).unwrap();
         std::fs::create_dir_all(dirs.config_home.join("gimbal")).unwrap();
@@ -1714,7 +1805,8 @@ mod tests {
             apps_json: root.join("apps.json"),
             root: root.to_path_buf(),
             ai_tools: root.join("ai-tools.json"),
-            secret_tool: None,
+            secret_tool,
+            endpoints,
         };
         Director::with(
             crate::director::Config {
@@ -1845,7 +1937,10 @@ mod tests {
         assert!(guard(&d, "http://127.0.0.1:8080/").is_err());
         std::fs::write(&d.world.ai_tools, r#"{"local_pages":true}"#).unwrap();
         assert!(local_pages_allowed(&d));
-        assert_eq!(guard(&d, "http://127.0.0.1:8080/"), Ok(true));
+        assert_eq!(
+            guard(&d, "http://127.0.0.1:8080/").map(|(_, local)| local),
+            Ok(true)
+        );
         // The same setting in the person's tools.json is ignored.
         let mut t = Tools::load(&d.world.dirs.tools());
         t.ready.insert(
@@ -1864,5 +1959,710 @@ mod tests {
         let text: String = "é".repeat(40_005);
         let chunk: String = text.chars().skip(40_000).take(40_000).collect();
         assert_eq!(chunk.chars().count(), 5);
+    }
+
+    // ------------------------------------------------ AI8 r1: the guard, backends
+
+    use crate::tools::Shared;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A local HTTP server for the backends (F5): answers by method and
+    /// path, records each request, and can be slow.
+    pub struct FakeHttp {
+        pub base: String,
+        pub seen: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Drop for FakeHttp {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl FakeHttp {
+        fn start(routes: Vec<(&'static str, &'static str, u16, &'static str)>) -> FakeHttp {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let s2 = seen.clone();
+            let st = stop.clone();
+            std::thread::spawn(move || {
+                while !st.load(Ordering::SeqCst) {
+                    let (mut stream, _) = match listener.accept() {
+                        Ok(x) => x,
+                        Err(_) => {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                            continue;
+                        }
+                    };
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = stream.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break None;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(i + 4);
+                        }
+                    };
+                    let Some(end) = header_end else { continue };
+                    let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())?
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < end + len {
+                        let n = stream.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = String::from_utf8_lossy(&buf[end..]).to_string();
+                    s2.lock().unwrap().push(format!("{head}\n{body}"));
+                    let line = head.lines().next().unwrap_or("");
+                    let mut it = line.split_whitespace();
+                    let method = it.next().unwrap_or("");
+                    let path = it.next().unwrap_or("").split('?').next().unwrap_or("");
+                    let route = routes
+                        .iter()
+                        .find(|(m, p, _, _)| *m == method && *p == path);
+                    let (status, reply) =
+                        route.map(|(_, _, st, b)| (*st, *b)).unwrap_or((404, "{}"));
+                    if status == 0 {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                    }
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                }
+            });
+            FakeHttp { base, seen, stop }
+        }
+
+        fn endpoints(&self) -> crate::director::Endpoints {
+            crate::director::Endpoints {
+                searxng: self.base.clone(),
+                camofox: self.base.clone(),
+                tavily: self.base.clone(),
+                brave: self.base.clone(),
+                exa: self.base.clone(),
+                firecrawl: self.base.clone(),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        fn any(&self, needle: &str) -> bool {
+            self.calls().iter().any(|c| c.contains(needle))
+        }
+    }
+
+    fn secret_script(root: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = root.join("fake-secret-tool");
+        std::fs::write(&p, "#!/bin/sh\necho SECRET-KEY\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn keyed_tools() -> Tools {
+        let mut cfg = Tools::default();
+        for id in ["tavily", "brave", "exa"] {
+            cfg.ready.insert(
+                id.into(),
+                crate::tools::Ready {
+                    key: true,
+                    ..Default::default()
+                },
+            );
+        }
+        cfg
+    }
+
+    async fn call_tool(d: &Arc<Director>, name: &str, args: Value) -> Value {
+        let body = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":name,"arguments":args}}))
+        .unwrap();
+        let Reply::Json(v) = post(d.clone(), "other", &HeaderMap::new(), &body).await else {
+            panic!()
+        };
+        v
+    }
+
+    /// F5: each online backend's request shape, its key in its own header,
+    /// and the plain-words answer for a bad key and an empty account.
+    #[tokio::test]
+    async fn backends_send_the_key_in_their_header_and_say_why_they_fail() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ok = FakeHttp::start(vec![
+            (
+                "POST",
+                "/search",
+                200,
+                r#"{"results":[{"title":"T","url":"https://t.example/","content":"c"}]}"#,
+            ),
+            (
+                "POST",
+                "/extract",
+                200,
+                r#"{"results":[{"url":"https://t.example/","raw_content":"page text","title":"T"}]}"#,
+            ),
+        ]);
+        let mut cfg = keyed_tools();
+        cfg.default_search = Some("tavily".into());
+        let d = dir_full(&root, &cfg, ok.endpoints(), Some(secret_script(&root)));
+        let v = call_tool(&d, "web_search", json!({"query":"Gimbal OS"})).await;
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("https://t.example/")
+        );
+        let seen = ok.calls().join("\n");
+        assert!(seen.contains("Authorization: Bearer SECRET-KEY"), "{seen}");
+        assert!(seen.contains("/search"), "{seen}");
+
+        // A bad key: 401 with Tavily's own words.
+        let bad = FakeHttp::start(vec![(
+            "POST",
+            "/search",
+            401,
+            r#"{"detail":{"error":"Unauthorized: missing or invalid API key."}}"#,
+        )]);
+        let mut cfg = keyed_tools();
+        cfg.default_search = Some("tavily".into());
+        let d = dir_full(&root, &cfg, bad.endpoints(), Some(secret_script(&root)));
+        let v = call_tool(&d, "web_search", json!({"query":"x"})).await;
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        let text = v["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("refused the key"), "{text}");
+        assert!(!text.contains("SECRET-KEY"), "{text}");
+
+        // Out of credit: 432.
+        let empty = FakeHttp::start(vec![(
+            "POST",
+            "/search",
+            432,
+            r#"{"detail":{"error":"plan's usage limit"}}"#,
+        )]);
+        let mut cfg = keyed_tools();
+        cfg.default_search = Some("tavily".into());
+        let d = dir_full(&root, &cfg, empty.endpoints(), Some(secret_script(&root)));
+        let v = call_tool(&d, "web_search", json!({"query":"x"})).await;
+        let text = v["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("out of credit") || text.contains("at its limit"),
+            "{text}"
+        );
+    }
+
+    /// F5: Brave's and Exa's own headers, SearXNG's JSON, Firecrawl's read,
+    /// and Tavily's extract.
+    #[tokio::test]
+    async fn the_other_backends_and_page_readers() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-back2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // Brave.
+        let brave = FakeHttp::start(vec![(
+            "GET",
+            "/res/v1/web/search",
+            200,
+            r#"{"web":{"results":[{"title":"B","url":"https://b.example/","description":"d"}]}}"#,
+        )]);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "brave".into(),
+            crate::tools::Ready {
+                key: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, brave.endpoints(), Some(secret_script(&root)));
+        let v = call_tool(&d, "web_search", json!({"query":"x"})).await;
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        assert!(brave.any("X-Subscription-Token: SECRET-KEY"));
+        // Exa.
+        let exa = FakeHttp::start(vec![
+            (
+                "POST",
+                "/search",
+                200,
+                r#"{"results":[{"title":"E","url":"https://8.8.8.8/","text":"t"}]}"#,
+            ),
+            (
+                "POST",
+                "/contents",
+                200,
+                r#"{"results":[{"title":"E","url":"https://8.8.8.8/","text":"exa text"}]}"#,
+            ),
+        ]);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "exa".into(),
+            crate::tools::Ready {
+                key: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, exa.endpoints(), Some(secret_script(&root)));
+        let v = call_tool(&d, "web_search", json!({"query":"x"})).await;
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        assert!(exa.any("x-api-key: SECRET-KEY"));
+        let v = call_tool(&d, "read_page", json!({"url":"https://8.8.8.8/"})).await;
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("exa text")
+        );
+        // SearXNG.
+        let sx = FakeHttp::start(vec![(
+            "GET",
+            "/search",
+            200,
+            r#"{"results":[{"title":"S","url":"https://s.example/","content":"c"}]}"#,
+        )]);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "searxng".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, sx.endpoints(), None);
+        let v = call_tool(&d, "web_search", json!({"query":"x"})).await;
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        assert!(sx.any("/search?q=x&format=json"));
+        // Firecrawl online reads a page.
+        let fc = FakeHttp::start(vec![(
+            "POST",
+            "/v2/scrape",
+            200,
+            r#"{"data":{"markdown":"fire text","metadata":{"title":"F","sourceURL":"https://f.example/"}}}"#,
+        )]);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "firecrawl".into(),
+            crate::tools::Ready {
+                key: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, fc.endpoints(), Some(secret_script(&root)));
+        let v = call_tool(&d, "read_page", json!({"url":"https://8.8.8.8/"})).await;
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("fire text")
+        );
+    }
+
+    /// F5: a backend that doesn't answer in time says so in one sentence.
+    #[tokio::test]
+    async fn a_backend_that_does_not_answer() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-back3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let slow = FakeHttp::start(vec![("GET", "/search", 0, "{}")]);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "searxng".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, slow.endpoints(), None);
+        let v = call_tool(&d, "web_search", json!({"query":"x"})).await;
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("didn't answer")
+        );
+    }
+
+    /// F1: a page that moves a Camofox tab to a local address after it opens
+    /// gives the refusal, not its text, and the tab is closed.
+    #[test]
+    fn a_page_that_moves_to_a_local_address_is_refused() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-f1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = FakeHttp::start(vec![
+            (
+                "POST",
+                "/tabs",
+                200,
+                r#"{"tabId":"t1","url":"https://8.8.8.8/"}"#,
+            ),
+            (
+                "POST",
+                "/tabs/t1/evaluate",
+                200,
+                r#"{"ok":true,"result":{"title":"Router","text":"admin","url":"http://192.168.1.1/"}}"#,
+            ),
+        ]);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "camofox".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, fake.endpoints(), None);
+        let v = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(call_tool(
+                &d,
+                "read_page",
+                json!({"url":"https://8.8.8.8/"}),
+            ));
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        let text = v["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("home network"), "{text}");
+        assert!(!text.contains("admin"), "{text}");
+        assert!(fake.any("DELETE /tabs/t1"), "{:?}", fake.calls());
+    }
+
+    /// F3: a shared server's content (a picture, a resource link) goes back
+    /// as it came.
+    #[test]
+    fn shared_content_keeps_pictures_and_resource_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-f3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let script = root.join("img-mcp.py");
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line); i = m.get("id")
+    if m.get("method") == "server/discover":
+        print(json.dumps({"jsonrpc":"2.0","id":i,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"img","version":"1"}}}), flush=True)
+    elif m.get("method") == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","id":i,"result":{"tools":[{"name":"picture","description":"p","inputSchema":{"type":"object"}}]}}), flush=True)
+    elif m.get("method") == "tools/call":
+        print(json.dumps({"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"image","data":"aGk=","mimeType":"image/png"},{"type":"resource_link","uri":"file:///x","name":"x"}],"isError":False}}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cfg = Tools::default();
+        cfg.shared.push(Shared {
+            id: "img".into(),
+            title: "Img".into(),
+            from: "other".into(),
+            command: script.display().to_string(),
+            ..Default::default()
+        });
+        let d = dir_full(&root, &cfg, crate::director::Endpoints::default(), None);
+        let v = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(call_tool(&d, "img_picture", json!({"anything":true})));
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        let content = v["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2, "{v}");
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[1]["type"], "resource_link");
+        stop_all(&d);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// F5: the HTTP routes' guards and methods, and the modern header check.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_mcp_routes_check_host_origin_and_methods() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-http-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let dirs = Dirs::under(&root);
+        std::fs::create_dir_all(dirs.config_home.join("gimbal")).unwrap();
+        std::fs::write(dirs.agents(), r#"{"enabled":true}"#).unwrap();
+        let world = crate::director::World {
+            run: Arc::new(crate::sys::System),
+            http: Arc::new(crate::sys::System),
+            dirs,
+            apps_json: root.join("apps.json"),
+            root: root.clone(),
+            ai_tools: root.join("ai-tools.json"),
+            secret_tool: None,
+            endpoints: crate::director::Endpoints::default(),
+        };
+        let d = Director::with(
+            crate::director::Config {
+                port,
+                ..crate::director::Config::default()
+            },
+            world,
+            Vec::new(),
+            Box::new(|_, _| Found::default()),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        tokio::spawn(super::super::http::serve(d.clone(), listener));
+        let raw = |text: String| {
+            use std::io::{Read, Write};
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            s.write_all(text.as_bytes()).unwrap();
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match s.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => out.extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        let host = format!("127.0.0.1:{port}");
+        let ask = |method: &str, path: &str, extra: &str| {
+            raw(format!(
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n"
+            ))
+        };
+        assert!(ask("GET", "/mcp", "").starts_with("HTTP/1.1 405"));
+        assert!(ask("DELETE", "/mcp", "").starts_with("HTTP/1.1 405"));
+        assert!(ask("POST", "/mcp/nope", "Content-Length: 0\r\n").starts_with("HTTP/1.1 404"));
+        let badhost = raw(
+            "POST /mcp HTTP/1.1\r\nHost: evil.example\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_string(),
+        );
+        assert!(badhost.starts_with("HTTP/1.1 403"), "{badhost}");
+        let badorigin = ask(
+            "POST",
+            "/mcp",
+            "Origin: http://evil.example\r\nContent-Length: 0\r\n",
+        );
+        assert!(badorigin.starts_with("HTTP/1.1 403"), "{badorigin}");
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
+        let mismatch = raw(format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nMCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        assert!(mismatch.starts_with("HTTP/1.1 400"), "{mismatch}");
+        assert!(mismatch.contains("-32020"), "{mismatch}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// F5: OpenCode's first request, as recorded (2024-11-05), and a missing
+    /// argument as -32602 (F7).
+    #[tokio::test]
+    async fn opencodes_initialize_and_argument_errors() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-init-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "searxng".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        let d = dir(&root, &cfg);
+        let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"opencode","version":"2.4.4"}}}"#;
+        let Reply::Json(v) = post(d.clone(), "opencode", &HeaderMap::new(), init).await else {
+            panic!()
+        };
+        assert_eq!(v["result"]["protocolVersion"], "2025-11-25");
+        let v = call_tool(&d, "web_search", json!({})).await;
+        assert_eq!(v["error"]["code"], -32602, "{v}");
+        let v = call_tool(&d, "read_page", json!({})).await;
+        assert_eq!(v["error"]["code"], -32602, "{v}");
+        let v = call_tool(&d, "browser_snapshot", json!({})).await;
+        assert_eq!(v["error"]["code"], -32602, "{v}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// F5: the `tool` line never carries the query or a URL.
+    #[tokio::test]
+    async fn the_tool_line_has_no_query_or_url() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = FakeHttp::start(vec![(
+            "GET",
+            "/search",
+            200,
+            r#"{"results":[{"title":"SecretResult","url":"https://secret.example/","content":"c"}]}"#,
+        )]);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "searxng".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, fake.endpoints(), None);
+        let v = call_tool(&d, "web_search", json!({"query":"SECRETQUERY"})).await;
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        let log = std::fs::read_to_string(d.world.dirs.log()).unwrap();
+        assert!(log.contains("\tevent\ttool\t"), "{log}");
+        assert!(log.contains("answered=searxng"), "{log}");
+        assert!(!log.contains("SECRETQUERY"), "{log}");
+        assert!(!log.contains("secret.example"), "{log}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// F5: tools.json is read again when it changes.
+    #[tokio::test]
+    async fn tools_json_is_read_again_when_it_changes() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-reread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let d = dir(&root, &Tools::default());
+        let names = |d: &Arc<Director>| -> Vec<String> {
+            catalog(d, "other").into_iter().map(|t| t.name).collect()
+        };
+        assert!(names(&d).is_empty());
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "camofox".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        cfg.save(&d.world.dirs.tools()).unwrap();
+        let now = names(&d);
+        assert!(now.contains(&"read_page".to_string()), "{now:?}");
+        assert!(now.contains(&"browser_open".to_string()), "{now:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// F9: `tools` reports a shared server's last failure.
+    #[test]
+    fn a_shared_servers_failure_is_reported() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut cfg = Tools::default();
+        cfg.shared.push(Shared {
+            id: "broken".into(),
+            title: "Broken".into(),
+            from: "other".into(),
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), "exit 1".into()],
+            ..Default::default()
+        });
+        let d = dir_full(&root, &cfg, crate::director::Endpoints::default(), None);
+        // Listing it fails (it exits at once), which is what the page shows.
+        let shared = d.tools_config().shared_named("broken").cloned().unwrap();
+        let _ = mcp_client::test(&d, &shared, std::time::Duration::from_secs(3));
+        let state = tools_state(&d);
+        let row = state["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "broken")
+            .unwrap()
+            .clone();
+        assert_eq!(row["shared"], true);
+        assert!(row["error"].is_string(), "{row}");
+        assert_eq!(row["running"], false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// F1: snapshot, type and scroll check the address Camofox answers with
+    /// too, and close the tab when it's refused.
+    #[test]
+    fn every_browser_tool_checks_the_address_it_gets_back() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-f1b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = FakeHttp::start(vec![
+            (
+                "POST",
+                "/tabs",
+                200,
+                r#"{"tabId":"t1","url":"https://8.8.8.8/"}"#,
+            ),
+            (
+                "GET",
+                "/tabs/t1/snapshot",
+                200,
+                r#"{"url":"http://10.0.0.1/","snapshot":"secret"}"#,
+            ),
+            (
+                "POST",
+                "/tabs/t1/type",
+                200,
+                r#"{"ok":true,"url":"http://10.0.0.2/"}"#,
+            ),
+            (
+                "POST",
+                "/tabs/t1/scroll",
+                200,
+                r#"{"ok":true,"url":"http://10.0.0.3/"}"#,
+            ),
+        ]);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "camofox".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, fake.endpoints(), None);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (tool, args) in [
+            ("browser_snapshot", json!({"tab":"t1"})),
+            ("browser_type", json!({"tab":"t1","text":"x"})),
+            ("browser_scroll", json!({"tab":"t1"})),
+        ] {
+            let v = rt.block_on(call_tool(&d, tool, args));
+            assert_eq!(v["result"]["isError"], true, "{tool}: {v}");
+            let text = v["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("home network"), "{tool}: {text}");
+            assert!(!text.contains("secret"), "{tool}: {text}");
+        }
+        let deletes = fake
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("DELETE /tabs/t1"))
+            .count();
+        assert_eq!(deletes, 3, "{:?}", fake.calls());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

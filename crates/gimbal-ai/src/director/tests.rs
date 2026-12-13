@@ -600,6 +600,7 @@ async fn start_with(
         root: root.join("sys-root"),
         ai_tools: root.join("ai-tools.json"),
         secret_tool: None,
+        endpoints: crate::director::Endpoints::default(),
     };
     let engine = Engine::start();
     let fake = Fake::new(engine.clone());
@@ -1501,6 +1502,7 @@ async fn ai_off_at_the_start_exits() {
         root: root.clone(),
         ai_tools: root.join("ai-tools.json"),
         secret_tool: None,
+        endpoints: crate::director::Endpoints::default(),
     };
     let cfg = Config {
         port,

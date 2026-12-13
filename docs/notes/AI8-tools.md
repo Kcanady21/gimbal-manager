@@ -206,3 +206,89 @@ Part A in gimbal-manager, Part B in gimbal-nix. Built Dec 13, 2026.
   still tried with `initialize`, as the spec's stdio probe says.
 - **Claude Code** is not installed on this desktop, so its real run is
   Kyle's to do; OpenCode's was run.
+
+## r1: the review's fixes
+
+Review: `AI8-r1-fixes.md` (Dec 13, 2026).
+
+- **F1.** Every address Camofox reports is now checked, in every answer that
+  carries one: `read_page`'s `location.href`, `snapshot`'s `url`, and
+  `type`'s and `scroll`'s `url` (open, click and back did already). A refused
+  one closes the tab, forgets it and gives back the refusal instead of the
+  text. Tests: `a_page_that_moves_to_a_local_address_is_refused` and
+  `every_browser_tool_checks_the_address_it_gets_back`, against a fake
+  Camofox that answers a private address (it checks the `DELETE`s).
+- **F2.** The address is read the way a browser reads it: tab, CR and LF
+  dropped; `\` as `/` for http(s); a user name or password refused; an
+  all-digit or `0x` host is the IPv4 address it stands for; a trailing dot
+  dropped. `clean_url` rebuilds it and Camofox is given that string.
+  Tests in `tools`: `http://127.0.0.1\@example.com/`,
+  `http://example.com@127.0.0.1/`, `http://127.0.0.1%09/`,
+  `http://[::ffff:127.0.0.1]/`, `http://2130706433/`, `http://localhost./`
+  and `0x7f000001`, with a public one still allowed.
+  Live: `read_page` on `http://127.0.0.1\@example.com/` and `browser_open`
+  on `http://example.com@127.0.0.1/` through `/mcp` (a real Camofox, on
+  13302) were both refused, and Camofox's log gained no new tab.
+- **F3.** A shared server's `content` array goes back unchanged (pictures,
+  audio, resource links, embedded resources), with `isError` and
+  `structuredContent`; the text is still joined for the log.
+  Test: `shared_content_keeps_pictures_and_resource_links` with a fake stdio
+  server returning an `image` and a `resource_link`.
+- **F4.** One lock per server (`Arc<Mutex<Running>>`), the map's lock held
+  only to find or insert; `mcp::tick` runs in `spawn_blocking`; the guard's
+  DNS lookup moved into the blocking work (`read_page` and `browser_open`).
+  Test: `one_slow_server_does_not_hold_up_another` (2 s slow server, the
+  quick one answers under 2 s).
+- **F5.** The tests the brief listed now exist: `director::mcp` has 16:
+  both revisions and OpenCode's recorded `initialize` (2024-11-05 →
+  2025-11-25), `server/discover`, a wrong `MCP-Protocol-Version` (`-32022`),
+  `Mcp-Method` mismatch (`-32020`), `GET`/`DELETE` 405, Host and Origin 403,
+  unknown app 404, per-app switches, `-32601`, `-32602` (an unknown tool and
+  each missing argument), `isError`, every backend against a local fake HTTP
+  server (Tavily, Brave, Exa, SearXNG, Firecrawl; the key in its own header;
+  a bad key; out of credit; a silent server), the `tool` line with neither
+  query nor URL, `tools.json` read again on change, and a shared server's
+  failure in `tools`. `director::mcp_client` has 2: start, list, call,
+  restart once after dying, idle stop, the cache by the file's mtime; and
+  two servers not blocking each other.
+- **F6.** Claude Code **is** installed (`~/.config/Claude/claude-code/
+  2.1.345/6a14abf06806/claude`), but the CLI answers "Not logged in · Please
+  run /login": the desktop app's sign-in isn't shared with it, and its
+  credentials file isn't there. The Haiku run therefore couldn't be done
+  without Kyle signing the CLI in; it is left for him. Screenshots of the
+  Tools section are in `docs/notes/ai8-shots/` (nothing set up;
+  SearXNG installed with a key and Found on this computer; Choose tools…).
+  They were taken on a private headless Mango with a scratch fake source:
+
+  ![Nothing set up](ai8-shots/tools-nothing.png)
+  ![SearXNG, a key, Found on this computer](ai8-shots/tools-searxng-key-found.png)
+  ![Choose tools…](ai8-shots/tools-choose.png)
+- **F7.** A missing `query`, `url`, `tab` or `text` is JSON-RPC `-32602`
+  again, for the director's own tools (`CallFail`).
+- **F8.** Camofox has its own key now: the wrapper in `packages/camofox`
+  writes `~/.config/gimbal-ai/tools/camofox/access-key` on first start
+  (0600, fresh, never overwritten) and exports `CAMOFOX_ACCESS_KEY`; the
+  director reads it and sends `Authorization: Bearer …` through
+  `curl -K -`. `checks.ai-tools-recipes` starts Camofox and checks the file's
+  mode, a 401 with no key, and not-401 with it.
+- **F9.** `mcp_client::state` answers the last failure (start, list or call),
+  kept in `tool_errors`; `tools` shows it. Test:
+  `a_shared_servers_failure_is_reported`.
+- **F10.** Expired keys are dropped in `tick` (`prune_tool_keys`).
+- **F11.** The address row shows the director's own address from `tools`
+  when it answers (13409 in the screenshot), and How to add it builds the
+  same port.
+- **F12.** Install and Remove go through the Store's `run_then` job, so
+  they show the same progress dialog (and the Library's "In progress")
+  as Maya's setup; a one-line note remains for the fake source.
+
+Checks after r1: `scripts/check.sh` and `nix flake check` (below).
+
+- `scripts/check.sh` after r1: exit 0, "all checks passed" (fmt, clippy
+  `-D warnings`, the tests on a private headless Mango, the release build,
+  `cargo deny check`).
+- `nix flake check` after r1 (F8): exit 0, "all checks passed!", including
+  `ai-tools-recipes` with the access-key check.
+- Nothing was left listening on 13301–13302 or 13400–13499, and no Camofox,
+  SearXNG or test director stayed behind; the director on 13300 is Kyle's
+  own 0.55.0.

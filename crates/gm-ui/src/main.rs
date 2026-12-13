@@ -146,6 +146,7 @@ fn own_flags_removed(args: Vec<String>) -> Vec<String> {
         "--library",
         "--store",
         "--ai",
+        "--ai-tools",
         "--updates",
         "--displays",
         "--history",
@@ -230,6 +231,20 @@ fn activate(app: &adw::Application, ui: &std::rc::Rc<window::Ui>, args: &[String
     }
     if has("--ai") {
         window::show_ai(ui);
+    }
+    // The AI tab's Tools section (AI8; used by the live checks' screenshots).
+    if has("--ai-tools") {
+        window::show_ai(ui);
+        ai_tab::show_tools(&ui.ai);
+        // The live checks' screenshot of Choose tools… (with a fake source).
+        if std::env::var_os("GIMBAL_MANAGER_FAKE_APPS").is_some()
+            && std::env::var("GIMBAL_MANAGER_TOOLS_DIALOG").is_ok_and(|v| v == "choose")
+        {
+            let t = ui.ai.tools.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(900), move || {
+                ai_tools::show_choices(&t, "opencode", "OpenCode");
+            });
+        }
     }
     for (flag, show) in PAGES {
         if has(flag) {

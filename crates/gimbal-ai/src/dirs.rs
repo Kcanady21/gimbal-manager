@@ -128,6 +128,12 @@ impl Dirs {
         self.tools_dir().join("camofox.on")
     }
 
+    /// `~/.config/gimbal-ai/tools/camofox/access-key`: Camofox's own key,
+    /// made on its first start (F8).
+    pub fn camofox_access_key(&self) -> PathBuf {
+        self.tools_dir().join("camofox/access-key")
+    }
+
     /// `~/.local/state/gimbal-ai/tool-lists.json`: shared servers' tools,
     /// keyed by command and its file's modification time.
     pub fn tool_lists(&self) -> PathBuf {

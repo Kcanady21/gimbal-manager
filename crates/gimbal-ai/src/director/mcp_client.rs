@@ -624,6 +624,40 @@ fn save_cache(dir: &Director, cache: &Cache) {
     }
 }
 
+/// The server's slot: started on first use. The map's lock is held only to
+/// find or insert (F4).
+fn slot(dir: &Director, shared: &Shared) -> Result<Arc<Mutex<Running>>, String> {
+    let mut servers = dir
+        .tool_servers
+        .lock()
+        .map_err(|_| "The tool servers are busy.".to_string())?;
+    if let Some(s) = servers.get(&shared.id) {
+        return Ok(s.clone());
+    }
+    let started = start(dir, shared);
+    let running = match started {
+        Ok(r) => Arc::new(Mutex::new(r)),
+        Err(e) => {
+            note_error(dir, &shared.id, e.clone());
+            return Err(e);
+        }
+    };
+    servers.insert(shared.id.clone(), running.clone());
+    Ok(running)
+}
+
+fn note_error(dir: &Director, id: &str, message: String) {
+    if let Ok(mut e) = dir.tool_errors.lock() {
+        e.insert(id.to_string(), message);
+    }
+}
+
+fn clear_error(dir: &Director, id: &str) {
+    if let Ok(mut e) = dir.tool_errors.lock() {
+        e.remove(id);
+    }
+}
+
 /// The tools a shared server offers, from the cache when the command (and its
 /// file's modification time) hasn't changed.
 pub fn tools_for(dir: &Director, shared: &Shared, timeout: Duration) -> Result<Vec<Value>, String> {
@@ -635,24 +669,22 @@ pub fn tools_for(dir: &Director, shared: &Shared, timeout: Duration) -> Result<V
     let result = if shared.url.is_some() {
         http_tools(dir, shared, timeout)
     } else {
-        let mut servers = dir
-            .tool_servers
+        let running = slot(dir, shared)?;
+        running
             .lock()
-            .map_err(|_| "The tool servers are busy.".to_string())?;
-        if !servers.contains_key(&shared.id) {
-            let running = start(dir, shared)?;
-            servers.insert(shared.id.clone(), running);
-        }
-        let running = servers.get_mut(&shared.id).unwrap();
-        running.list(timeout).map_err(|e| e.words())
+            .map_err(|_| "The tool server is busy.".to_string())?
+            .list(timeout)
+            .map_err(|e| e.words())
     };
     match result {
         Ok(tools) => {
+            clear_error(dir, &shared.id);
             cache.entries.insert(key, tools.clone());
             save_cache(dir, &cache);
             Ok(tools)
         }
         Err(e) => {
+            note_error(dir, &shared.id, e.clone());
             // A previous answer still describes this server: better than
             // losing its tools while it is being fixed.
             if let Some(old) = cache
@@ -670,6 +702,7 @@ pub fn tools_for(dir: &Director, shared: &Shared, timeout: Duration) -> Result<V
 }
 
 /// A forwarded `tools/call`; the arguments are passed to the server as given.
+/// Only its own server's lock is held, and only while it answers (F4).
 pub fn call(
     dir: &Director,
     shared: &Shared,
@@ -678,29 +711,35 @@ pub fn call(
     timeout: Duration,
 ) -> Result<Value, String> {
     if shared.url.is_some() {
-        return http_call(dir, shared, tool, arguments, timeout);
+        return http_call(dir, shared, tool, arguments, timeout)
+            .inspect_err(|e| note_error(dir, &shared.id, e.clone()));
     }
-    let mut servers = dir
-        .tool_servers
+    let running = slot(dir, shared)?;
+    let first = running
         .lock()
-        .map_err(|_| "The tool servers are busy.".to_string())?;
-    if !servers.contains_key(&shared.id) {
-        let running = start(dir, shared)?;
-        servers.insert(shared.id.clone(), running);
-    }
-    let first = servers
-        .get_mut(&shared.id)
-        .unwrap()
+        .map_err(|_| "The tool server is busy.".to_string())?
         .call(tool, arguments.clone(), timeout);
     let answer = match first {
         // A server that died is started again once, then the call fails
         // with its last error lines.
         Err(CallError::Failed(e)) if e.contains("stopped") => {
-            servers.remove(&shared.id);
-            let mut fresh = start(dir, shared)?;
-            let r = fresh.call(tool, arguments, timeout);
-            servers.insert(shared.id.clone(), fresh);
-            r
+            let last = running.lock().map(|r| r.last_error()).unwrap_or_default();
+            stop(dir, &shared.id);
+            let fresh = slot(dir, shared)?;
+            let r = fresh
+                .lock()
+                .map_err(|_| "The tool server is busy.".to_string())?
+                .call(tool, arguments, timeout);
+            if r.is_ok() {
+                clear_error(dir, &shared.id);
+                r
+            } else {
+                Err(CallError::Failed(if last.is_empty() {
+                    e
+                } else {
+                    format!("{e} ({last})")
+                }))
+            }
         }
         other => other,
     };
@@ -708,22 +747,26 @@ pub fn call(
         Err(CallError::Timeout) => {
             // A timed-out exchange must not leave half a conversation: start
             // this server again next time.
-            servers.remove(&shared.id);
-            Err("The tool server didn't answer in time.".into())
+            stop(dir, &shared.id);
+            let message = "The tool server didn't answer in time.".to_string();
+            note_error(dir, &shared.id, message.clone());
+            Err(message)
         }
         Err(e) => {
-            let last = servers
-                .get(&shared.id)
-                .map(|r| r.last_error())
-                .unwrap_or_default();
+            let last = running.lock().map(|r| r.last_error()).unwrap_or_default();
             let message = e.words();
-            Err(if last.is_empty() {
+            let message = if last.is_empty() {
                 message
             } else {
                 format!("{message} ({last})")
-            })
+            };
+            note_error(dir, &shared.id, message.clone());
+            Err(message)
         }
-        Ok(v) => Ok(v),
+        Ok(v) => {
+            clear_error(dir, &shared.id);
+            Ok(v)
+        }
     }
 }
 
@@ -738,11 +781,11 @@ pub fn test(dir: &Director, shared: &Shared, timeout: Duration) -> Result<usize,
         .lock()
         .map_err(|_| "The tool servers are busy.".to_string())?
         .contains_key(&shared.id);
-    let tools = tools_for(dir, shared, timeout)?;
+    let tools = tools_for(dir, shared, timeout);
     if !was_running {
         stop(dir, &shared.id);
     }
-    Ok(tools.len())
+    tools.map(|t| t.len())
 }
 
 pub fn stop(dir: &Director, id: &str) {
@@ -757,30 +800,41 @@ pub fn stop_all(dir: &Director) {
     }
 }
 
-/// Stops servers nobody used for 10 minutes.
+/// Stops servers nobody used for 10 minutes, and drops keys past their
+/// minute (F10). It locks one server at a time.
 pub fn stop_idle(dir: &Director) {
-    if let Ok(mut servers) = dir.tool_servers.lock() {
-        let idle: Vec<String> = servers
-            .iter()
-            .filter(|(_, s)| s.last_used.elapsed() >= Duration::from_secs(10 * 60))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in idle {
-            servers.remove(&id);
-        }
+    let servers: Vec<(String, Arc<Mutex<Running>>)> = dir
+        .tool_servers
+        .lock()
+        .map(|s| s.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    let idle: Vec<String> = servers
+        .iter()
+        .filter(|(_, s)| {
+            s.lock()
+                .is_ok_and(|r| r.last_used.elapsed() >= Duration::from_secs(10 * 60))
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in idle {
+        stop(dir, &id);
     }
 }
 
-/// `tools` for Test and the Tools section: a server's state and any error.
+/// `tools` for Test and the Tools section: a server's state and its last
+/// failure (F9).
 pub fn state(dir: &Director, shared: &Shared) -> (bool, Option<String>) {
-    // The page shows a server's state without starting it: the cache has its
-    // tool count, and Test does the real start and list.
     let running = dir
         .tool_servers
         .lock()
         .map(|s| s.contains_key(&shared.id))
         .unwrap_or(false);
-    (running, None)
+    let error = dir
+        .tool_errors
+        .lock()
+        .ok()
+        .and_then(|e| e.get(&shared.id).cloned());
+    (running, error)
 }
 
 /// Something ready with the given key is set up; used by the Tools section.
@@ -791,4 +845,236 @@ pub fn keyed(ready: &Ready) -> bool {
 /// A failure as a socket error (the director's socket methods use it).
 pub fn fail(message: String) -> Fail {
     Fail::new(500, "tool", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dirs::Dirs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn script(root: &std::path::Path) -> std::path::PathBuf {
+        let p = root.join("fake-mcp.py");
+        std::fs::write(
+            &p,
+            r#"#!/usr/bin/env python3
+import json, os, sys
+open(os.environ["COUNT"], "a").write("start\n")
+def send(o): print(json.dumps(o), flush=True)
+for line in sys.stdin:
+    m = json.loads(line); i = m.get("id"); method = m.get("method")
+    if method == "server/discover":
+        send({"jsonrpc":"2.0","id":i,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}})
+    elif method == "tools/list":
+        send({"jsonrpc":"2.0","id":i,"result":{"tools":[{"name":"echo","title":"Echo","description":"E.","inputSchema":{"type":"object"}}]}})
+    elif method == "tools/call":
+        if (m.get("params") or {}).get("name") == "die":
+            sys.stderr.write("it died on purpose\n"); sys.stderr.flush(); sys.exit(1)
+        send({"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":"echoed"}],"isError":False}})
+    elif i is not None:
+        send({"jsonrpc":"2.0","id":i,"error":{"code":-32601,"message":"no"}})
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn director(
+        root: &std::path::Path,
+        cmd: &std::path::Path,
+        count: &std::path::Path,
+    ) -> Arc<Director> {
+        let dirs = Dirs::under(root);
+        std::fs::create_dir_all(dirs.config_home.join("gimbal-ai")).unwrap();
+        std::fs::create_dir_all(dirs.config_home.join("gimbal")).unwrap();
+        std::fs::write(dirs.agents(), r#"{"enabled":true}"#).unwrap();
+        let mut tools = crate::tools::Tools::default();
+        tools.shared.push(crate::tools::Shared {
+            id: "fake".into(),
+            title: "Fake".into(),
+            from: "other".into(),
+            command: cmd.display().to_string(),
+            env: [("COUNT".to_string(), count.display().to_string())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        });
+        tools.save(&dirs.tools()).unwrap();
+        let world = crate::director::World {
+            run: Arc::new(crate::sys::System),
+            http: Arc::new(crate::sys::System),
+            dirs,
+            apps_json: root.join("apps.json"),
+            root: root.to_path_buf(),
+            ai_tools: root.join("ai-tools.json"),
+            secret_tool: None,
+            endpoints: crate::director::Endpoints::default(),
+        };
+        Director::with(
+            crate::director::Config::default(),
+            world,
+            Vec::new(),
+            Box::new(|_, _| crate::Found::default()),
+        )
+    }
+
+    fn starts(count: &std::path::Path) -> usize {
+        std::fs::read_to_string(count)
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    }
+
+    /// F5: a shared stdio server is started, listed, called, restarted once
+    /// after dying, and stopped after idle; the tool list is kept until the
+    /// command's file changes.
+    #[test]
+    fn a_shared_server_starts_lists_calls_and_restarts() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-client-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cmd = script(&root);
+        let count = root.join("starts");
+        let d = director(&root, &cmd, &count);
+        let shared = d.tools_config().shared_named("fake").cloned().unwrap();
+        let tools = tools_for(&d, &shared, Duration::from_secs(5)).unwrap();
+        assert_eq!(tools[0]["name"], "echo");
+        assert_eq!(starts(&count), 1);
+        // The list is cached: no second process.
+        let again = tools_for(&d, &shared, Duration::from_secs(5)).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(starts(&count), 1);
+        let v = call(
+            &d,
+            &shared,
+            "echo",
+            serde_json::json!({}),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(v["content"][0]["text"], "echoed");
+        // A tool list from a changed command is read again.
+        let future = std::time::SystemTime::now() + Duration::from_secs(5);
+        let f = std::fs::File::options().write(true).open(&cmd).unwrap();
+        f.set_modified(future).unwrap();
+        drop(f);
+        let _ = tools_for(&d, &shared, Duration::from_secs(5)).unwrap();
+        assert_eq!(starts(&count), 1, "the running server answered");
+        // A server that dies is started again once, then says why.
+        let err = call(
+            &d,
+            &shared,
+            "die",
+            serde_json::json!({}),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(err.contains("stopped") || err.contains("died"), "{err}");
+        assert!(err.contains("it died on purpose"), "{err}");
+        assert!(starts(&count) >= 2, "{}", starts(&count));
+        // Idle: a server nobody used is stopped.
+        {
+            let servers = d.tool_servers.lock().unwrap();
+            for s in servers.values() {
+                s.lock().unwrap().last_used -= Duration::from_secs(11 * 60);
+            }
+        }
+        stop_idle(&d);
+        assert!(d.tool_servers.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// F4: a slow call to one server doesn't hold up another's.
+    #[test]
+    fn one_slow_server_does_not_hold_up_another() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-client2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // One server: a tool that sleeps 2 s. Another: it answers at once.
+        let slow = root.join("slow.py");
+        std::fs::write(
+            &slow,
+            r#"#!/usr/bin/env python3
+import json, sys, time
+def send(o): print(json.dumps(o), flush=True)
+for line in sys.stdin:
+    m = json.loads(line); i = m.get("id")
+    if m.get("method") == "server/discover":
+        send({"jsonrpc":"2.0","id":i,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}})
+    elif m.get("method") == "tools/call":
+        time.sleep(2); send({"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":"slow"}],"isError":False}})
+    elif i is not None:
+        send({"jsonrpc":"2.0","id":i,"result":{"tools":[]}})
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let quick = root.join("quick.py");
+        std::fs::write(
+            &quick,
+            r#"#!/usr/bin/env python3
+import json, sys
+def send(o): print(json.dumps(o), flush=True)
+for line in sys.stdin:
+    m = json.loads(line); i = m.get("id")
+    if m.get("method") == "server/discover":
+        send({"jsonrpc":"2.0","id":i,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"q","version":"1"}}})
+    elif m.get("method") == "tools/call":
+        send({"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":"quick"}],"isError":False}})
+    elif i is not None:
+        send({"jsonrpc":"2.0","id":i,"result":{"tools":[]}})
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&quick, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let d = director(&root, &slow, &root.join("n1"));
+        // Add the second server to tools.json.
+        let dirs = d.world.dirs.clone();
+        crate::tools::Tools::update(&dirs.tools(), |t| {
+            t.shared.push(crate::tools::Shared {
+                id: "quick".into(),
+                title: "Quick".into(),
+                from: "other".into(),
+                command: quick.display().to_string(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        let cfg = d.tools_config();
+        let s1 = cfg.shared_named("fake").unwrap().clone();
+        let s2 = cfg.shared_named("quick").unwrap().clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let d1 = d.clone();
+        let h = std::thread::spawn(move || {
+            tx.send(
+                call(
+                    &d1,
+                    &s1,
+                    "slow",
+                    serde_json::json!({}),
+                    Duration::from_secs(10),
+                )
+                .is_ok(),
+            )
+            .unwrap();
+        });
+        // While the slow one runs, the quick one answers.
+        let start = std::time::Instant::now();
+        let q = call(
+            &d,
+            &s2,
+            "quick",
+            serde_json::json!({}),
+            Duration::from_secs(5),
+        );
+        assert!(q.is_ok(), "{q:?}");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "the quick server waited for the slow one"
+        );
+        assert!(rx.recv().unwrap());
+        h.join().unwrap();
+        stop_all(&d);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

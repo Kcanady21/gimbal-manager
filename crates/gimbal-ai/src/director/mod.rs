@@ -40,6 +40,31 @@ pub mod mcp;
 pub mod mcp_client;
 pub mod net;
 
+/// Where the tools' backends answer. The real ones, or a test's local fake
+/// HTTP server (F5).
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    pub searxng: String,
+    pub camofox: String,
+    pub tavily: String,
+    pub brave: String,
+    pub exa: String,
+    pub firecrawl: String,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Endpoints {
+            searxng: format!("http://127.0.0.1:{}", crate::tools::SEARXNG_PORT),
+            camofox: format!("http://127.0.0.1:{}", crate::tools::CAMOFOX_PORT),
+            tavily: "https://api.tavily.com".into(),
+            brave: "https://api.search.brave.com".into(),
+            exa: "https://api.exa.ai".into(),
+            firecrawl: "https://api.firecrawl.dev".into(),
+        }
+    }
+}
+
 /// What the director reads and runs: the real computer, or a test's.
 pub struct World {
     pub run: Arc<dyn Runner>,
@@ -53,6 +78,8 @@ pub struct World {
     pub ai_tools: PathBuf,
     /// Tests' stand-in for `secret-tool`; None: look it up on PATH.
     pub secret_tool: Option<PathBuf>,
+    /// Where the tools' backends answer.
+    pub endpoints: Endpoints,
 }
 
 impl World {
@@ -74,6 +101,7 @@ impl World {
             root: PathBuf::from("/"),
             ai_tools: PathBuf::from("/etc/gimbal/ai-tools.json"),
             secret_tool: None,
+            endpoints: Endpoints::default(),
         }
     }
 }
@@ -302,8 +330,11 @@ pub struct Director {
     pub version: String,
     /// Tool keys read from the keyring, kept for at most 60 seconds.
     tool_keys: Mutex<BTreeMap<(String, String), (Instant, String)>>,
-    /// Shared command tool servers, started on first use (AI8).
-    pub tool_servers: Mutex<BTreeMap<String, mcp_client::Running>>,
+    /// Shared command tool servers, started on first use (AI8). One lock
+    /// per server, so a slow call holds up only its own (F4).
+    pub tool_servers: Mutex<BTreeMap<String, Arc<Mutex<mcp_client::Running>>>>,
+    /// Each shared server's last failure, for the Tools section (F9).
+    pub tool_errors: Mutex<BTreeMap<String, String>>,
     /// Camofox tabs: (app, tab id) → last use (AI8).
     pub camofox_tabs: Mutex<BTreeMap<(String, String), Instant>>,
 }
@@ -443,6 +474,7 @@ impl Director {
             version: env!("CARGO_PKG_VERSION").to_string(),
             tool_keys: Mutex::new(BTreeMap::new()),
             tool_servers: Mutex::new(BTreeMap::new()),
+            tool_errors: Mutex::new(BTreeMap::new()),
             camofox_tabs: Mutex::new(BTreeMap::new()),
         })
     }
@@ -489,6 +521,13 @@ impl Director {
     /// it again).
     pub fn tools_config(&self) -> crate::tools::Tools {
         crate::tools::Tools::load(&self.world.dirs.tools())
+    }
+
+    /// Drops tool keys that are past their minute (F10).
+    pub fn prune_tool_keys(&self) {
+        if let Ok(mut keys) = self.tool_keys.lock() {
+            keys.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
+        }
     }
 
     /// A tool's key from the desktop keyring, held in memory for at most 60
@@ -1633,7 +1672,10 @@ impl Director {
         }
         self.calibration_tick();
         self.ollama_retry();
-        mcp::tick(self);
+        // Shared servers and Camofox tabs: their locks and HTTP calls must
+        // not block the loop (F4).
+        let d = self.clone();
+        let _ = tokio::task::spawn_blocking(move || mcp::tick(&d)).await;
     }
 
     /// Idle unload: a model nobody used for the set minutes goes.

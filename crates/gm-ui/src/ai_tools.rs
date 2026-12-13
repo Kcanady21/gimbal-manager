@@ -688,6 +688,12 @@ fn draw(page: &Rc<AiTools>) {
         &page.search_ids,
     );
     combo(&page.read_row, &reads, read_sel.as_deref(), &page.read_ids);
+    let address = state
+        .get("address")
+        .and_then(|a| a.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}/mcp", gimbal_ai::protocol::PORT));
+    page.address.set_subtitle(&address);
     page.local_pages.set_active(read_local_pages(&page.backend));
     // Found servers, directly from their apps' settings (the values that
     // would go to the keyring stay in this process).
@@ -1058,6 +1064,32 @@ fn install(page: &Rc<AiTools>, id: &'static str, title: &'static str) {
     let backend = page.backend.clone();
     let p = page.clone();
     if page.source == Source::System {
+        // The Store's own progress dialog, as Maya's setup has (F12).
+        if let Some(apps) = page.apps.borrow().clone() {
+            let p = page.clone();
+            let job = crate::apps_page::Job::Recipe {
+                id: id.to_string(),
+                name: title.to_string(),
+                instead_of: String::new(),
+                channel: Channel::Stable,
+            };
+            crate::apps_page::run_then(
+                &apps,
+                job,
+                Some(Box::new(move |_, ok| {
+                    if ok {
+                        let _ = Tools::update(&p.backend.dirs().tools(), |t| {
+                            t.ready.entry(id.to_string()).or_default().on = true;
+                        });
+                        note(&p, &format!("{title} is installed."));
+                        sync_units(&p.backend, true);
+                        sync_director(&p);
+                        refresh(&p);
+                    }
+                })),
+            );
+            return;
+        }
         glib::spawn_future_local(async move {
             note(&p, &format!("Installing {title}…"));
             match Client::system().await {
@@ -1125,6 +1157,25 @@ fn do_remove(page: &Rc<AiTools>, id: &'static str, title: &'static str) {
     let backend = page.backend.clone();
     let p = page.clone();
     if page.source == Source::System {
+        if let Some(apps) = page.apps.borrow().clone() {
+            let p = page.clone();
+            crate::apps_page::run_then(
+                &apps,
+                crate::apps_page::Job::Remove(id.to_string()),
+                Some(Box::new(move |_, ok| {
+                    if ok {
+                        let _ = Tools::update(&p.backend.dirs().tools(), |t| {
+                            t.ready.entry(id.to_string()).or_default().on = false;
+                        });
+                        note(&p, &format!("{title} is removed."));
+                        sync_units(&p.backend, ai_on(&p));
+                        sync_director(&p);
+                        refresh(&p);
+                    }
+                })),
+            );
+            return;
+        }
         glib::spawn_future_local(async move {
             match Client::system().await {
                 Ok(client) => match client.remove(id, |_| {}).await {
@@ -1319,7 +1370,7 @@ fn show_how(page: &Rc<AiTools>, app: &'static str, title: &str) {
     present(page, &d);
 }
 
-fn show_choices(page: &Rc<AiTools>, app: &'static str, title: &str) {
+pub fn show_choices(page: &Rc<AiTools>, app: &'static str, title: &str) {
     let Some(list) = page.lists.borrow().get(app).cloned() else {
         note(
             page,

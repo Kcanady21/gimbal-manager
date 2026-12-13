@@ -876,9 +876,19 @@ fn unquote(s: &str) -> String {
     }
 }
 
-/// `http://host[:port]/path` (no query: the caller asks for the path).
+/// `http://host[:port]/path`, read the way a browser reads it before the
+/// check (F2): tab, CR and LF are dropped; `\` ends the host for http and
+/// https, as `/` does; a `@` (a user name or password) is refused; an
+/// all-digit or `0x` host is the IPv4 address it stands for; a trailing dot
+/// is dropped. The host comes back canonical, and [`clean_url`] rebuilds the
+/// address from these parts, so Camofox is given exactly what was checked.
 pub fn parse_http_url(url: &str) -> Result<(String, u16, String), String> {
-    let (scheme, rest) = url.split_once("://").ok_or("not an http address")?;
+    let cleaned: String = url
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
+    let (scheme, rest) = cleaned.split_once("://").ok_or("not an http address")?;
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
         return Err("only http and https".into());
@@ -887,17 +897,30 @@ pub fn parse_http_url(url: &str) -> Result<(String, u16, String), String> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if authority.contains('@') {
+        return Err("a user name or password".into());
+    }
     let (host, port) = if let Some(a) = authority.strip_prefix('[') {
         let (h, tail) = a.split_once(']').ok_or("bad IPv6 address")?;
-        let port = tail
-            .strip_prefix(':')
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(if scheme == "https" { 443 } else { 80 });
+        let port = match tail.strip_prefix(':') {
+            Some(p) if !p.is_empty() => p.parse().map_err(|_| "bad port")?,
+            Some(_) => return Err("bad port".into()),
+            None if tail.is_empty() => {
+                if scheme == "https" {
+                    443
+                } else {
+                    80
+                }
+            }
+            None => return Err("bad IPv6 address".into()),
+        };
         (h.to_string(), port)
     } else {
         match authority.rsplit_once(':') {
-            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => {
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !h.is_empty() => {
+                if p.is_empty() {
+                    return Err("bad port".into());
+                }
                 (h.to_string(), p.parse().map_err(|_| "bad port")?)
             }
             _ => (
@@ -906,10 +929,66 @@ pub fn parse_http_url(url: &str) -> Result<(String, u16, String), String> {
             ),
         }
     };
+    let host = clean_host(&host)?;
+    Ok((host, port, path.to_string()))
+}
+
+/// The checked parts as one address: `scheme://host[:port]/path`.
+pub fn clean_url(url: &str) -> Result<String, String> {
+    let (host, port, path) = parse_http_url(url)?;
+    let scheme = if url.to_ascii_lowercase().starts_with("https") {
+        "https"
+    } else {
+        "http"
+    };
+    let default = if scheme == "https" { 443 } else { 80 };
+    let authority = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    Ok(if port == default {
+        format!("{scheme}://{authority}{path}")
+    } else {
+        format!("{scheme}://{authority}:{port}{path}")
+    })
+}
+
+fn clean_host(host: &str) -> Result<String, String> {
     if host.is_empty() {
         return Err("no host".into());
     }
-    Ok((host.to_ascii_lowercase(), port, path.to_string()))
+    // A percent sign, space or control character isn't a host a browser
+    // would keep as text.
+    if host
+        .chars()
+        .any(|c| c == '%' || c.is_whitespace() || c.is_control())
+    {
+        return Err("bad host".into());
+    }
+    if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return v6
+            .parse::<Ipv6Addr>()
+            .map(|a| a.to_string())
+            .map_err(|_| "bad IPv6 address".into());
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    // 2130706433 and 0x7f000001 are 127.0.0.1 to a browser.
+    if let Ok(n) = host.parse::<u32>() {
+        return Ok(Ipv4Addr::from(n).to_string());
+    }
+    if let Some(hex) = host.strip_prefix("0x").or_else(|| host.strip_prefix("0X"))
+        && let Ok(n) = u32::from_str_radix(hex, 16)
+    {
+        return Ok(Ipv4Addr::from(n).to_string());
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return Err("no host".into());
+    }
+    Ok(host)
 }
 
 fn blocked_ip(ip: IpAddr) -> bool {
@@ -1167,6 +1246,41 @@ mod tests {
         }
         assert!(check_public_url("https://example.com/", Duration::from_secs(2)).is_ok());
         assert!(check_public_url("http://8.8.8.8/", Duration::from_secs(1)).is_ok());
+    }
+
+    /// F2: the address is read the way a browser reads it, and Camofox is
+    /// handed the checked form.
+    #[test]
+    fn addresses_are_read_like_a_browser() {
+        for u in [
+            "http://127.0.0.1\\@example.com/",
+            "http://example.com@127.0.0.1/",
+            "http://127.0.0.1%09/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://2130706433/",
+            "http://localhost./",
+            "http://0x7f000001/",
+            "http://user:pass@example.com/",
+        ] {
+            assert!(check_public_url(u, Duration::from_secs(1)).is_err(), "{u}");
+        }
+        assert_eq!(
+            clean_url("HTTPS://Example.COM./a?b=1").unwrap(),
+            "https://example.com/a?b=1"
+        );
+        assert_eq!(
+            clean_url("http://127.0.0.1:8080/x").unwrap(),
+            "http://127.0.0.1:8080/x"
+        );
+        assert_eq!(
+            clean_url("http://[::1]:8080/x").unwrap(),
+            "http://[::1]:8080/x"
+        );
+        // A backslash is a slash, and tabs are dropped, as a browser does.
+        assert_eq!(
+            clean_url("http://example.com\\a\tb").unwrap(),
+            "http://example.com/ab"
+        );
     }
 
     #[test]
