@@ -15,10 +15,14 @@
 //! - `download-*`: what a download printed instead of saving (the script
 //!   piped into `bash`).
 
-/// The Linux the script is shown. Gimbal OS is the real system; Ubuntu adds
-/// a matching `/etc/os-release`, `lsb_release` and fake apt tools, so a
-/// script that only supports Debian-based Linux takes its usual path and
-/// the sandbox records it.
+/// The Linux the script is shown. Gimbal OS is the real system, which to
+/// an installer is NixOS: `/etc/os-release` has `ID=nixos`,
+/// `VENDOR_NAME=NixOS` and a NixOS `CPE_NAME`, `/etc/lsb-release` has
+/// `DISTRIB_ID=nixos`; only the display names (`NAME`, `PRETTY_NAME`,
+/// `DISTRIB_DESCRIPTION`) say Gimbal OS. The person still sees "Gimbal OS"
+/// (Kyle, M44 D1). Ubuntu adds a matching `/etc/os-release`, `lsb_release`
+/// and fake apt tools, so a script that only supports Debian-based Linux
+/// takes its usual path and the sandbox records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Distro {
     #[default]
@@ -378,6 +382,64 @@ pub enum EntryKind {
     Dir,
     File { size: u64, executable: bool },
     Symlink(String),
+}
+
+/// Package tools another Linux has and Gimbal OS doesn't.
+pub const OTHER_LINUX_TOOLS: &[&str] = &[
+    "apt", "apt-get", "dpkg", "dnf", "yum", "rpm", "zypper", "pacman",
+];
+
+/// Why the installer may want another Linux (M44 D3), in words: it
+/// checked which Linux this is, and which package tools it tried that
+/// Gimbal OS doesn't have. `None` when it did neither.
+pub fn other_linux_reason(looked_for: &[String], missing: &[String]) -> Option<String> {
+    let checked = looked_for.iter().any(|l| l.starts_with("Which Linux"));
+    let tools: Vec<&str> = missing
+        .iter()
+        .map(String::as_str)
+        .filter(|m| OTHER_LINUX_TOOLS.contains(m))
+        .collect();
+    let tried = match tools.as_slice() {
+        [] => None,
+        [one] => Some(format!("tried {one}, which Gimbal OS doesn't have")),
+        [rest @ .., last] => Some(format!(
+            "tried {} and {last}, which Gimbal OS doesn't have",
+            rest.join(", ")
+        )),
+    };
+    match (checked, tried) {
+        (true, Some(t)) => Some(format!("It checked which Linux this is and {t}.")),
+        (false, Some(t)) => Some(format!("It {t}.")),
+        (true, None) => Some("It checked which Linux this is.".into()),
+        (false, None) => None,
+    }
+}
+
+/// A line where the installer itself talks about NixOS (M44 D6): it
+/// refuses NixOS or points at a Nix package. The first such line, without
+/// colours, at most 240 characters.
+pub fn nixos_said(output: &str) -> Option<String> {
+    output
+        .lines()
+        .map(|l| clean_terminal(l).trim().to_string())
+        .find(|l| {
+            let lower = l.to_lowercase();
+            (lower.contains("nixos")
+                && (lower.contains("not supported")
+                    || lower.contains("unsupported")
+                    || lower.contains("isn't supported")
+                    || lower.contains("is not supported")
+                    || lower.contains("nixpkgs")
+                    || lower.contains("use nix")))
+                || lower.contains("nix-env -i")
+                || lower.contains("nix profile install")
+                || lower.contains("nixpkgs#")
+                || lower.contains("nix-shell -p")
+        })
+        .map(|l| match l.char_indices().nth(240) {
+            Some((i, _)) => format!("{}…", &l[..i]),
+            None => l,
+        })
 }
 
 /// Shell start-up files: their changes are shown and applied as lines,
@@ -1234,5 +1296,42 @@ mod tests {
         assert_eq!(r.outside.len(), 1);
         assert!(r.installs_anything());
         assert_eq!(r.looked_for, ["The processor and kernel (uname)"]);
+    }
+
+    #[test]
+    fn why_another_linux_in_words() {
+        let looked = vec!["Which Linux this is (/etc/os-release)".to_string()];
+        let missing = vec![
+            "apt-get".to_string(),
+            "curl".to_string(),
+            "dpkg".to_string(),
+        ];
+        assert_eq!(
+            other_linux_reason(&looked, &missing).as_deref(),
+            Some(
+                "It checked which Linux this is and tried apt-get and dpkg, which Gimbal OS doesn't have."
+            )
+        );
+        assert_eq!(
+            other_linux_reason(&[], &["apt".to_string()]).as_deref(),
+            Some("It tried apt, which Gimbal OS doesn't have.")
+        );
+        assert_eq!(other_linux_reason(&[], &["curl".to_string()]), None);
+    }
+
+    #[test]
+    fn an_installer_talking_about_nixos() {
+        assert_eq!(
+            nixos_said("Checking...\n\u{1b}[31mERROR: NixOS is not supported, install it from nixpkgs\u{1b}[0m\n").as_deref(),
+            Some("ERROR: NixOS is not supported, install it from nixpkgs")
+        );
+        assert_eq!(
+            nixos_said("On Nix, run: nix profile install nixpkgs#demo\n").as_deref(),
+            Some("On Nix, run: nix profile install nixpkgs#demo")
+        );
+        assert_eq!(
+            nixos_said("Detected nixos 26.11\nInstalling to ~/.demo\n"),
+            None
+        );
     }
 }

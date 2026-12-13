@@ -703,17 +703,6 @@ fn mono(text: &str, css: &str) -> gtk::Label {
 }
 
 /// Whether the script seems to want another Linux.
-fn wants_other_linux(report: &Report) -> bool {
-    const TOOLS: &[&str] = &[
-        "apt", "apt-get", "dpkg", "dnf", "yum", "rpm", "zypper", "pacman",
-    ];
-    report
-        .looked_for
-        .iter()
-        .any(|l| l.starts_with("Which Linux"))
-        || report.missing.iter().any(|m| TOOLS.contains(&m.as_str()))
-}
-
 /// The review: what the run did, what Install copies, and what Gimbal
 /// can't do yet.
 pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: SavedCheck) {
@@ -834,26 +823,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         ));
     }
 
-    let mut shell = Vec::new();
-    if !report.shell.is_empty() {
-        content.append(&heading("Changes to your shell's start-up files"));
-        let list = boxed();
-        for edit in &report.shell {
-            let check = gtk::CheckButton::new();
-            // On by default where you have that file (your shell reads it).
-            check.set_active(places.home.join(&edit.file).exists());
-            let r = row(&format!("Add to ~/{}", edit.file), &edit.lines.join("\n"));
-            r.add_prefix(&check);
-            r.set_activatable_widget(Some(&check));
-            list.append(&r);
-            shell.push(check);
-        }
-        content.append(&list);
-        content.append(&small(
-            "Gimbal adds these lines at the end of the file in a marked block, and Remove takes them out again.",
-            "dim-label",
-        ));
-    }
+    let shell = shell_section(&content, &places, &report, &name);
 
     // What was answered during the run (P6d A3). Install copies this run's
     // results; nothing is asked again.
@@ -1075,20 +1045,23 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         );
     }
 
-    // Show the script another Linux and run it again.
-    let distro = distro_row(&report);
-    if report.distro == Distro::ThisSystem && wants_other_linux(&report) && !installs {
-        content.append(&small(
-            "It may only support some other Linux versions. Run it again telling it this is Ubuntu to see what it would do there; Gimbal can translate its Ubuntu steps.",
-            "accent",
-        ));
-    }
-    let list = boxed();
-    list.append(&distro);
-    list.set_margin_top(6);
-    content.append(&list);
+    // Show the script another Linux and run it again (M44 Part D).
+    let distro = distro_row(&report, &dialog, "Run again");
+    let other = linux_part(
+        page,
+        &content,
+        &dialog,
+        &work,
+        &report,
+        &distro,
+        !installs,
+        "Run again",
+    );
 
     content.append(&run_details(&work, &report));
+    if let Some(other) = other {
+        content.append(&other);
+    }
 
     let scroller = gtk::ScrolledWindow::builder()
         .child(&content)
@@ -1188,11 +1161,189 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
     present(page, &dialog);
 }
 
-/// "Tell the script this is", set to the Linux the run was shown.
-fn distro_row(report: &Report) -> adw::ComboRow {
+/// The folders a terminal already looks in, as Gimbal Manager's own
+/// PATH has them, under `home` written with `~` (M44 A1).
+fn on_path(home: &std::path::Path) -> Vec<String> {
+    let home = home.to_string_lossy();
+    std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .filter_map(|d| {
+            d.strip_prefix(home.as_ref())
+                .filter(|rest| rest.starts_with('/'))
+                .map(|rest| format!("~{}", rest.trim_end_matches('/')))
+        })
+        .collect()
+}
+
+/// "Lines it adds to your terminal's settings" (M44 Part B): each start-up
+/// file by what it's for, what its lines do and what leaving them out
+/// means, with the lines themselves under each. When none of it is needed
+/// on Gimbal OS (Hermes's `~/.local/bin`), one sentence and nothing to
+/// tick. Returns one check box per `report.shell`, for Install.
+fn shell_section(
+    content: &gtk::Box,
+    places: &Places,
+    report: &Report,
+    name: &str,
+) -> Vec<gtk::CheckButton> {
+    use gm_core::shell_lines as sl;
+    if report.shell.is_empty() {
+        return Vec::new();
+    }
+    let home = places.home.to_string_lossy().into_owned();
+    let commands: Vec<String> = report.commands.iter().map(|c| c.path.clone()).collect();
+    let path = on_path(&places.home);
+    let ctx = sl::Context {
+        home: &home,
+        commands: &commands,
+        on_path: &path,
+    };
+    let login = std::env::var("SHELL")
+        .ok()
+        .and_then(|s| s.rsplit('/').next().map(str::to_string))
+        .unwrap_or_else(|| "bash".into());
+    let meanings: Vec<Vec<sl::Part>> = report
+        .shell
+        .iter()
+        .map(|e| sl::parts(&e.lines, &ctx))
+        .collect();
+    content.append(&heading("Lines it adds to your terminal's settings"));
+    let lines_of = |edits: &[&gm_core::sandbox::ShellEdit]| {
+        let text: Vec<String> = edits
+            .iter()
+            .map(|e| format!("~/{}:\n{}", e.file, e.lines.join("\n")))
+            .collect();
+        let shown = gtk::Expander::builder()
+            .label("Show the lines")
+            .child(&mono(&text.join("\n\n"), "dim-label"))
+            .build();
+        shown.set_widget_name("shell-lines");
+        shown
+    };
+    if meanings.iter().all(|m| sl::not_needed(m)) {
+        // B4: nothing to decide.
+        let mut dirs: Vec<String> = Vec::new();
+        for m in &meanings {
+            for p in m {
+                if let sl::Kind::AlreadyDone { dir } = &p.kind
+                    && !dirs.contains(dir)
+                {
+                    dirs.push(dir.clone());
+                }
+            }
+        }
+        let files: Vec<String> = report
+            .shell
+            .iter()
+            .map(|e| format!("~/{}", e.file))
+            .collect();
+        let what = if dirs.is_empty() {
+            "some comments".to_string()
+        } else {
+            format!(
+                "{} to the folders your terminal looks in for commands",
+                join_words(&dirs)
+            )
+        };
+        let line = small(
+            &format!(
+                "{name} also wanted to add {what}, in {}. Gimbal OS already does that, so nothing is added.",
+                join_words(&files)
+            ),
+            "dim-label",
+        );
+        line.set_widget_name("shell-not-needed");
+        content.append(&line);
+        content.append(&lines_of(&report.shell.iter().collect::<Vec<_>>()));
+        return report
+            .shell
+            .iter()
+            .map(|_| gtk::CheckButton::new())
+            .collect();
+    }
+    content.append(&small(
+        "Installers often add lines here so you can type their commands in a terminal. Gimbal adds them at the end of the file in a marked block, and Remove takes them out again.",
+        "dim-label",
+    ));
+    let list = boxed();
+    let mut checks = Vec::new();
+    for (edit, parts) in report.shell.iter().zip(&meanings) {
+        let check = gtk::CheckButton::new();
+        check.set_valign(gtk::Align::Center);
+        let needed = !sl::not_needed(parts);
+        // B3: not needed is unticked; otherwise ticked where your shell
+        // reads that file and you have it, as before.
+        check.set_active(
+            needed && sl::used_by(&edit.file, &login) && places.home.join(&edit.file).exists(),
+        );
+        let mut words = vec![sl::file_line(&edit.file, &login).to_string()];
+        words.extend(parts.iter().map(|p| p.words.clone()));
+        if let Some(w) = sl::without(parts) {
+            words.push(w);
+        }
+        let r = adw::ExpanderRow::builder()
+            .title(sl::file_title(&edit.file))
+            .subtitle(words.join("\n"))
+            .subtitle_lines(0)
+            .use_markup(false)
+            .build();
+        r.set_widget_name("shell-file");
+        r.add_prefix(&check);
+        let lines = adw::ActionRow::builder()
+            .title(edit.lines.join("\n"))
+            .title_lines(0)
+            .use_markup(false)
+            .build();
+        lines.add_css_class("monospace");
+        lines.set_widget_name("shell-file-lines");
+        r.add_row(&lines);
+        list.append(&r);
+        checks.push(check);
+    }
+    content.append(&list);
+    checks
+}
+
+/// "a", "a and b", "a, b and c".
+fn join_words(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What showing the installer each Linux does (M44 D1). The row keeps
+/// saying Gimbal OS, though installers see NixOS (Kyle, Dec 13).
+fn distro_words(d: Distro) -> &'static str {
+    match d {
+        Distro::ThisSystem => {
+            "The installer sees this computer as it is. Most installers that only put files in your home folder need nothing else."
+        }
+        Distro::Ubuntu => {
+            "The installer is told this is Ubuntu, and Gimbal turns the Ubuntu steps it records into Gimbal OS software. Use it when an installer says your Linux isn't supported or needs apt."
+        }
+    }
+}
+
+fn distro_short(d: Distro) -> &'static str {
+    match d {
+        Distro::ThisSystem => "Gimbal OS",
+        Distro::Ubuntu => "Ubuntu",
+    }
+}
+
+/// "Tell the script this is", set to the Linux the run was shown, with
+/// what the selected one does. Changing it renames the dialog's `again`
+/// button to "Run again as Ubuntu" (D2); back to the run's own Linux, it's
+/// `again` again.
+fn distro_row(report: &Report, dialog: &adw::AlertDialog, again: &'static str) -> adw::ComboRow {
     let labels: Vec<&str> = Distro::ALL.iter().map(|d| d.label()).collect();
-    adw::ComboRow::builder()
+    let row = adw::ComboRow::builder()
         .title("Tell the script this is")
+        .subtitle(distro_words(report.distro))
+        .subtitle_lines(0)
         .model(&gtk::StringList::new(&labels))
         .selected(
             Distro::ALL
@@ -1200,7 +1351,136 @@ fn distro_row(report: &Report) -> adw::ComboRow {
                 .position(|d| *d == report.distro)
                 .unwrap_or(0) as u32,
         )
-        .build()
+        .build();
+    row.set_widget_name("tell-the-script");
+    let ran = report.distro;
+    let d = dialog.downgrade();
+    row.connect_selected_notify(move |row| {
+        let picked = Distro::ALL
+            .get(row.selected() as usize)
+            .copied()
+            .unwrap_or_default();
+        row.set_subtitle(distro_words(picked));
+        if let Some(d) = d.upgrade() {
+            if picked == ran {
+                d.set_response_label("again", again);
+            } else {
+                d.set_response_label("again", &format!("{again} as {}", distro_short(picked)));
+            }
+        }
+    });
+    row
+}
+
+/// The Linux part of a run's dialog (M44 D3, D4, D6): what the installer
+/// said about NixOS (with the NixOS version when the Store has it), who
+/// chose Ubuntu, why Ubuntu may help (with "Run again as Ubuntu", when
+/// `hint`), and the row. The row is in the content when the run gave a
+/// sign either way; otherwise it's returned in "Run it showing another
+/// Linux", for after Details.
+#[allow(clippy::too_many_arguments)]
+fn linux_part(
+    page: &Rc<AppsPage>,
+    content: &gtk::Box,
+    dialog: &adw::AlertDialog,
+    work: &Work,
+    report: &Report,
+    distro: &adw::ComboRow,
+    hint: bool,
+    again: &'static str,
+) -> Option<gtk::Expander> {
+    let output = std::fs::read_to_string(work.dir.join("output")).unwrap_or_default();
+    let said = gm_core::sandbox::nixos_said(&output);
+    let index = page.source.index();
+    let entry = index
+        .for_command(&work.command)
+        .map(|(k, e)| (k.to_string(), e.clone()));
+    // D6: the installer itself talks about NixOS.
+    if let Some(line) = &said {
+        let l = small(&format!("The installer said: “{line}”"), "accent");
+        l.set_widget_name("installer-nixos-line");
+        content.append(&l);
+        if let Some((key, app)) = entry.clone() {
+            let b = gtk::Button::builder()
+                .label("Install the NixOS version instead")
+                .halign(gtk::Align::Start)
+                .build();
+            b.set_widget_name("install-nixos-version");
+            let (p, d, w) = (page.clone(), dialog.clone(), work.clone());
+            b.connect_clicked(move |_| {
+                p.review.replace(None);
+                p.unfinished.replace(None);
+                p.failure_form.replace(None);
+                sb::discard(&p.source.places(), &w);
+                d.force_close();
+                crate::apps_page::run(
+                    &p,
+                    crate::apps_page::Job::Nix {
+                        attr: app.attr.clone(),
+                        name: app.name.clone(),
+                        version: app.version.clone(),
+                        instead_of: key.clone(),
+                        channel: crate::versions_ui::default_channel(&p),
+                    },
+                );
+            });
+            content.append(&b);
+        }
+    }
+    // D3: who chose Ubuntu, or why it may help.
+    let store_chose = report.distro == Distro::Ubuntu
+        && entry.as_ref().is_some_and(|(_, e)| e.distro == "ubuntu");
+    let reason = gm_core::sandbox::other_linux_reason(&report.looked_for, &report.missing);
+    if store_chose {
+        let l = small(
+            "Gimbal shows this installer Ubuntu: it only supports Debian-based Linux.",
+            "dim-label",
+        );
+        l.set_widget_name("store-chose-ubuntu");
+        content.append(&l);
+    } else if hint
+        && report.distro == Distro::ThisSystem
+        && let Some(reason) = &reason
+    {
+        let l = small(
+            &format!(
+                "{reason} It may only support other Linux versions; Gimbal can translate its Ubuntu steps."
+            ),
+            "accent",
+        );
+        l.set_widget_name("other-linux-reason");
+        content.append(&l);
+        let b = gtk::Button::builder()
+            .label(format!("{again} as Ubuntu"))
+            .halign(gtk::Align::Start)
+            .build();
+        b.set_widget_name("run-as-ubuntu");
+        let (d, row) = (dialog.clone(), distro.clone());
+        b.connect_clicked(move |_| {
+            if let Some(i) = Distro::ALL.iter().position(|x| *x == Distro::Ubuntu) {
+                row.set_selected(i as u32);
+            }
+            d.emit_by_name::<()>("response", &[&"again"]);
+            d.force_close();
+        });
+        content.append(&b);
+    }
+    let list = boxed();
+    list.append(distro);
+    list.set_margin_top(6);
+    // D4: no sign either way: the row waits under Details.
+    let no_sign = report.distro == Distro::ThisSystem && reason.is_none() && said.is_none();
+    if no_sign {
+        let e = gtk::Expander::builder()
+            .label("Run it showing another Linux")
+            .child(&list)
+            .build();
+        e.set_widget_name("other-linux");
+        Some(e)
+    } else {
+        content.append(&list);
+        None
+    }
 }
 
 /// Details: the script (when it was downloaded) and what the run printed,
@@ -1326,18 +1606,21 @@ fn show_unfinished(page: &Rc<AppsPage>, work: Work, report: Report, name: &str) 
         }
         content.append(&list);
     }
-    let distro = distro_row(&report);
-    if report.distro == Distro::ThisSystem && wants_other_linux(&report) {
-        content.append(&small(
-            "It may only support some other Linux versions. Try again telling it this is Ubuntu; Gimbal can translate its Ubuntu steps.",
-            "accent",
-        ));
-    }
-    let list = boxed();
-    list.append(&distro);
-    list.set_margin_top(6);
-    content.append(&list);
+    let distro = distro_row(&report, &dialog, "Try again");
+    let other = linux_part(
+        page,
+        &content,
+        &dialog,
+        &work,
+        &report,
+        &distro,
+        true,
+        "Try again",
+    );
     content.append(&run_details(&work, &report));
+    if let Some(other) = other {
+        content.append(&other);
+    }
     let scroller = gtk::ScrolledWindow::builder()
         .child(&content)
         .hscrollbar_policy(gtk::PolicyType::Never)

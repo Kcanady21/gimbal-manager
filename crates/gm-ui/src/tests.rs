@@ -880,6 +880,256 @@ fn a_run_again_shows_the_script_another_linux() {
     second.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
 
+// ---- The review's choices in plain words (M44) -----------------------------
+
+#[test]
+fn own_flags_and_their_values_are_kept_from_gapplication() {
+    let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        crate::own_flags_removed(args(&[
+            "gimbal-manager",
+            "--install-command",
+            "curl -fsSL https://x/install.sh | bash",
+            "--store"
+        ])),
+        ["gimbal-manager"]
+    );
+    assert_eq!(
+        crate::own_flags_removed(args(&[
+            "gimbal-manager",
+            "--welcome-app",
+            "hermes",
+            "/tmp/a.deb"
+        ])),
+        ["gimbal-manager", "/tmp/a.deb"]
+    );
+}
+
+/// The demo stand-in with Hermes's own shell lines instead of the demo's:
+/// `~/.local/bin`, which Gimbal OS already has, in .bashrc and .profile.
+fn hermes_lines_fixture(dir: &std::path::Path) {
+    sandbox_fixture(dir);
+    let line = "# Hermes Agent command\ncase \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\" ;; esac\n";
+    let home = dir.join("sandbox-fixture/home");
+    std::fs::write(home.join(".bashrc"), line).unwrap();
+    std::fs::write(home.join(".profile"), line).unwrap();
+}
+
+#[gtk::test]
+fn lines_gimbal_os_already_has_are_one_sentence_and_not_added() {
+    let (ui, _, dir) = window_with_apps("shell-not-needed", "no-device\n");
+    hermes_lines_fixture(&dir);
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = review(&ui);
+    assert_eq!(form.report.shell.len(), 2);
+    let d: &gtk::Widget = form.dialog.upcast_ref();
+    let line: gtk::Label = find_named(d, "shell-not-needed").expect("the one sentence");
+    assert_eq!(
+        line.label(),
+        "demo also wanted to add ~/.local/bin to the folders your terminal looks in for commands, in ~/.bashrc and ~/.profile. Gimbal OS already does that, so nothing is added."
+    );
+    assert!(
+        find_named::<gtk::Expander>(d, "shell-lines").is_some(),
+        "the lines stay visible"
+    );
+    assert!(
+        find_named::<adw::ExpanderRow>(d, "shell-file").is_none(),
+        "nothing to tick"
+    );
+    assert!(form.shell.iter().all(|c| !c.is_active()));
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    settle("the install", || {
+        ui.apps.note.label().starts_with("Installed")
+    });
+    let home = dir.join("home");
+    assert_eq!(
+        std::fs::read_to_string(home.join(".bashrc")).unwrap(),
+        "alias ll='ls -l'\n"
+    );
+    assert!(!home.join(".profile").exists());
+}
+
+#[gtk::test]
+fn each_file_says_what_it_is_for_what_its_lines_do_and_what_leaving_them_out_means() {
+    let (ui, _, dir) = window_with_apps("shell-words", "no-device\n");
+    sandbox_fixture(&dir);
+    std::fs::write(
+        dir.join("sandbox-fixture/home/.bashrc"),
+        "export PATH=\"$HOME/.demo/bin:$PATH\"\nexport DEMO_API_TOKEN=abc123\n",
+    )
+    .unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = review(&ui);
+    let d: &gtk::Widget = form.dialog.upcast_ref();
+    let row: adw::ExpanderRow = find_named(d, "shell-file").expect("the .bashrc row");
+    assert_eq!(row.title(), "Each terminal window you open (~/.bashrc)");
+    let sub = row.subtitle();
+    assert!(sub.contains("Read each time a terminal opens."), "{sub}");
+    assert!(
+        sub.contains("Lets you type demo in a terminal: adds ~/.demo/bin to the folders a terminal looks in for commands."),
+        "{sub}"
+    );
+    assert!(
+        sub.contains("Without it, type demo by its full path (~/.demo/bin/demo)."),
+        "{sub}"
+    );
+    assert!(
+        sub.contains("Sets DEMO_API_TOKEN (a value the installer chose)"),
+        "{sub}"
+    );
+    assert!(!sub.contains("abc123"));
+    assert!(form.shell[0].is_active(), "needed, and you have a .bashrc");
+    assert!(shown_text(d).contains("Lines it adds to your terminal's settings"));
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn tell_the_script_says_what_each_choice_does_and_when_it_applies() {
+    let (ui, _, dir) = window_with_apps("tell-the-script", "no-device\n");
+    sandbox_fixture(&dir);
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = review(&ui);
+    let row = &form.distro;
+    assert_eq!(row.title(), "Tell the script this is");
+    assert!(
+        row.subtitle()
+            .unwrap()
+            .starts_with("The installer sees this computer as it is.")
+    );
+    assert_eq!(form.dialog.response_label("again"), "Run again");
+    row.set_selected(1);
+    assert!(
+        row.subtitle()
+            .unwrap()
+            .starts_with("The installer is told this is Ubuntu")
+    );
+    assert_eq!(form.dialog.response_label("again"), "Run again as Ubuntu");
+    row.set_selected(0);
+    assert_eq!(form.dialog.response_label("again"), "Run again");
+    // It never says NixOS (D5).
+    assert!(!shown_text(form.dialog.upcast_ref()).contains("NixOS"));
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+/// A stand-in run that installs nothing, with `trace`, `events` and
+/// `output` of its own.
+fn nothing_fixture(dir: &std::path::Path, trace: &str, events: &str, output: &str) {
+    let fx = dir.join("sandbox-fixture");
+    std::fs::create_dir_all(fx.join("home")).unwrap();
+    std::fs::write(fx.join("trace"), trace).unwrap();
+    std::fs::write(fx.join("events"), events).unwrap();
+    std::fs::write(fx.join("output"), output).unwrap();
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+}
+
+#[gtk::test]
+fn the_hint_says_why_and_runs_again_as_ubuntu() {
+    let (ui, _, dir) = window_with_apps("why-ubuntu", "no-device\n");
+    nothing_fixture(
+        &dir,
+        "+ . /etc/os-release\n+ command -v apt-get\n",
+        "missing\x1fapt-get\n",
+        "Unsupported Linux.\n",
+    );
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = review(&ui);
+    let d: &gtk::Widget = form.dialog.upcast_ref();
+    let why: gtk::Label = find_named(d, "other-linux-reason").expect("the reason");
+    assert!(
+        why.label().starts_with(
+            "It checked which Linux this is and tried apt-get, which Gimbal OS doesn't have."
+        ),
+        "{}",
+        why.label()
+    );
+    assert!(
+        find_named::<gtk::Expander>(d, "other-linux").is_none(),
+        "the row is in view"
+    );
+    find_button(d, "run-as-ubuntu")
+        .expect("the button")
+        .emit_clicked();
+    settle("the run as Ubuntu", || {
+        ui.apps
+            .review
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| f.report.distro == gm_core::sandbox::Distro::Ubuntu)
+    });
+    let second = ui.apps.review.borrow().clone().unwrap();
+    assert!(find_named::<gtk::Label>(second.dialog.upcast_ref(), "store-chose-ubuntu").is_none());
+    second.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn with_no_sign_the_row_waits_under_details() {
+    let (ui, _, dir) = window_with_apps("no-sign", "no-device\n");
+    nothing_fixture(&dir, "+ uname -m\n", "", "Done.\n");
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = review(&ui);
+    let d: &gtk::Widget = form.dialog.upcast_ref();
+    let other: gtk::Expander = find_named(d, "other-linux").expect("Run it showing another Linux");
+    assert_eq!(other.label().unwrap(), "Run it showing another Linux");
+    // Closed, the expander keeps its content out of the window.
+    let inside = other.child().expect("the row's list");
+    assert!(form.distro.is_ancestor(&inside));
+    assert!(find_named::<gtk::Label>(d, "other-linux-reason").is_none());
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn the_store_says_it_chose_ubuntu() {
+    let (ui, _, dir) = window_with_apps("store-ubuntu", "no-device\n");
+    std::fs::write(
+        dir.join("nixpkgs-apps.json"),
+        r#"{"version":1,"apps":{},"commands":{"demo.example/install.sh":{"attr":"demo","name":"Demo","version":"1.0","distro":"ubuntu"}}}"#,
+    )
+    .unwrap();
+    sandbox_fixture(&dir);
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::Ubuntu);
+    let form = review(&ui);
+    let l: gtk::Label =
+        find_named(form.dialog.upcast_ref(), "store-chose-ubuntu").expect("who chose it");
+    assert_eq!(
+        l.label(),
+        "Gimbal shows this installer Ubuntu: it only supports Debian-based Linux."
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn an_installer_that_refuses_nixos_is_quoted_with_the_nixos_version_offered() {
+    let (ui, _, dir) = window_with_apps("says-nixos", "no-device\n");
+    std::fs::write(
+        dir.join("nixpkgs-apps.json"),
+        r#"{"version":1,"apps":{},"commands":{"demo.example/install.sh":{"attr":"demo","name":"Demo","version":"1.0"}}}"#,
+    )
+    .unwrap();
+    nothing_fixture(
+        &dir,
+        "+ . /etc/os-release\n",
+        "",
+        "Detected nixos.\nNixOS is not supported: install demo from nixpkgs instead.\n",
+    );
+    std::fs::write(dir.join("sandbox-fixture/ending"), "failed 1").unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let d = unfinished(&ui);
+    let w: &gtk::Widget = d.upcast_ref();
+    let said: gtk::Label = find_named(w, "installer-nixos-line").expect("the installer's line");
+    assert_eq!(
+        said.label(),
+        "The installer said: “NixOS is not supported: install demo from nixpkgs instead.”"
+    );
+    let b = find_button(w, "install-nixos-version").expect("the NixOS version");
+    assert_eq!(b.label().unwrap(), "Install the NixOS version instead");
+    // The didn't-finish dialog's button follows the choice too.
+    let row: adw::ComboRow = find_named(w, "tell-the-script").unwrap();
+    row.set_selected(1);
+    assert_eq!(d.response_label("again"), "Try again as Ubuntu");
+    b.emit_clicked();
+    assert!(ui.apps.unfinished.borrow().is_none());
+}
+
 #[gtk::test]
 fn menu_entries_gimbal_didnt_install_are_listed_without_remove() {
     let (ui, _, dir) = window_with_apps("found", "no-device\n");

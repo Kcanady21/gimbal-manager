@@ -2,9 +2,11 @@
 //! `gm-sandbox`: runs an install command in Gimbal Manager's sandbox from a
 //! terminal and prints the review, for the build VM. Not shipped.
 //!
-//! gm-sandbox [--distro ubuntu] [--install] [--json] COMMAND
+//! gm-sandbox [--distro ubuntu|nixos] [--install] [--json] COMMAND
 //!   --json prints the run and each line's verdict as one JSON object on
-//!   standard output (P6c4); the script's own output goes to standard error.
+//!   standard output (P6c4), with each shell edit's `kinds` (M44); the
+//!   script's own output goes to standard error. `--distro nixos` (or no
+//!   --distro) is the system as it is.
 //! gm-sandbox --answer TEXT ... COMMAND
 //!   answers the installer's questions in order (repeat it); a question with
 //!   no answer left gets the default (Enter alone) (P6d A7). The answer
@@ -151,6 +153,8 @@ fn main() -> ExitCode {
     while let Some(a) = args.first().cloned() {
         match a.as_str() {
             "--distro" if args.len() > 1 => {
+                // `nixos` and `this-system` both mean the system as it is
+                // (installers see NixOS; the app calls it Gimbal OS).
                 distro = match args[1].as_str() {
                     "ubuntu" => Distro::Ubuntu,
                     _ => Distro::ThisSystem,
@@ -270,6 +274,23 @@ fn main() -> ExitCode {
     let translation = gm_core::translate::translate_with(&r.system_lines, &index, &choices, own);
     if as_json {
         let mut v = gm_core::translate::report_json(&r, &translation);
+        // What each shell edit's lines were taken for (M44 C2).
+        let home = places.home.to_string_lossy().into_owned();
+        let commands: Vec<String> = r.commands.iter().map(|c| c.path.clone()).collect();
+        let ctx = gm_core::shell_lines::Context {
+            home: &home,
+            commands: &commands,
+            on_path: &[],
+        };
+        if let Some(edits) = v["shell"].as_array_mut() {
+            for (edit, s) in edits.iter_mut().zip(&r.shell) {
+                edit["kinds"] = gm_core::shell_lines::parts(&s.lines, &ctx)
+                    .iter()
+                    .map(|p| p.kind.id())
+                    .collect::<Vec<_>>()
+                    .into();
+            }
+        }
         v["seconds"] = started.elapsed().as_secs_f64().into();
         // Which of Gimbal's known links and recipes this command is, by the
         // app's own matching (P6c4's coverage check).

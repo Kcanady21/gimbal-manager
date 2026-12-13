@@ -58,6 +58,7 @@ pub mod search;
 pub mod settings;
 pub mod settings_search;
 pub mod sharing;
+pub mod shell_lines;
 pub mod shortcuts;
 pub mod sound;
 pub mod starter_apps;

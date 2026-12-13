@@ -135,6 +135,65 @@ const PAGES: &[(&str, ShowPage)] = &[
     ("--windows", window::show_windows),
 ];
 
+/// Gimbal Manager's own flags, which GApplication would refuse as unknown
+/// options, taken out of the arguments, with the value after
+/// `--install-command` and `--welcome-app` (M44 found `gimbal install
+/// URL` opening nothing when the Manager was closed: "Unknown option
+/// --install-command").
+fn own_flags_removed(args: Vec<String>) -> Vec<String> {
+    const FLAGS: &[&str] = &[
+        "--library",
+        "--store",
+        "--ai",
+        "--updates",
+        "--displays",
+        "--history",
+        "--drives",
+        "--sound",
+        "--bluetooth",
+        "--keyboard",
+        "--shortcuts",
+        "--mouse",
+        "--power",
+        "--network",
+        "--exit-nodes",
+        "--users",
+        "--time",
+        "--printers",
+        "--default-apps",
+        "--about",
+        "--storage",
+        "--accessibility",
+        "--privacy",
+        "--startup",
+        "--export",
+        "--appearance",
+        "--sharing",
+        "--firewall",
+        "--graphics",
+        "--windows",
+        "--welcome",
+        "--welcome-at-login",
+    ];
+    const WITH_VALUE: &[&str] = &["--install-command", "--welcome-app"];
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if WITH_VALUE.contains(&a.as_str()) {
+            skip = true;
+            continue;
+        }
+        if !FLAGS.contains(&a.as_str()) {
+            out.push(a);
+        }
+    }
+    out
+}
+
 /// The value after a flag (`--install-command TEXT`).
 fn value_of(args: &[String], flag: &str) -> Option<String> {
     let i = args.iter().position(|a| a == flag)?;
@@ -812,43 +871,8 @@ fn main() -> glib::ExitCode {
             }
         }
     });
-    // GApplication would refuse the flag as an unknown option.
-    let rest: Vec<String> = std::env::args()
-        .filter(|a| {
-            a != "--library"
-                && a != "--store"
-                && a != "--ai"
-                && a != "--updates"
-                && a != "--displays"
-                && a != "--history"
-                && a != "--drives"
-                && a != "--sound"
-                && a != "--bluetooth"
-                && a != "--keyboard"
-                && a != "--shortcuts"
-                && a != "--mouse"
-                && a != "--power"
-                && a != "--network"
-                && a != "--exit-nodes"
-                && a != "--users"
-                && a != "--time"
-                && a != "--printers"
-                && a != "--default-apps"
-                && a != "--about"
-                && a != "--storage"
-                && a != "--accessibility"
-                && a != "--privacy"
-                && a != "--startup"
-                && a != "--export"
-                && a != "--appearance"
-                && a != "--sharing"
-                && a != "--firewall"
-                && a != "--graphics"
-                && a != "--windows"
-                && a != "--welcome"
-                && a != "--welcome-at-login"
-        })
-        .collect();
+    // GApplication would refuse the flags as unknown options.
+    let rest = own_flags_removed(std::env::args().collect());
     app.run_with_args(&rest)
 }
 
