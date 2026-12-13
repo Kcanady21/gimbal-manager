@@ -12,6 +12,7 @@ pub mod appimage_update;
 pub mod apps;
 pub mod aptbridge;
 pub mod assistant;
+pub mod auto_update;
 pub mod background;
 pub mod bluetooth;
 pub mod bootmenu;

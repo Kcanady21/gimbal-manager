@@ -24,8 +24,20 @@ case $args in
     fi
     exit 0 ;;
   *" build "*"--out-link"*)
-    out=""; prev=""
-    for a in "$@"; do [ "$prev" = "--out-link" ] && out=$a; prev=$a; done
+    out=""; prev=""; flake=""
+    for a in "$@"; do
+      [ "$prev" = "--out-link" ] && out=$a; prev=$a
+      case $a in *"#nixosConfigurations."*) flake=${a%%#*} ;; esac
+    done
+    # M40: the folder built (the configuration, or the prepare's copy with
+    # app updates in); an app whose version says "nobuild" fails.
+    echo "$flake" >> "$s/built-from"
+    cp "$flake/apps.json" "$s/built-apps.json" 2>/dev/null
+    bad=$(grep -B3 '"version": "[^"]*nobuild' "$flake/apps.json" 2>/dev/null | sed -n 's/.*"id": "\([^"]*\)".*/\1/p' | head -1)
+    if [ -n "$bad" ]; then
+      echo "error: builder for '/nix/store/cccc-$bad-2.0-nobuild.drv' failed with exit code 1"
+      exit 1
+    fi
     echo "building '/nix/store/bbbb-zoom-7.2.5.drv'..."
     [ -e "$s/slow-build" ] && sleep 3
     if [ -e "$s/prepare-fails" ]; then

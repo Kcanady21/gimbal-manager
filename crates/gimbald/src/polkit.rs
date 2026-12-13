@@ -43,6 +43,11 @@ pub const HISTORY: &str = "io.github.kcanady21.gimbal.history";
 /// Free space: earlier systems, unused store paths, home snapshots (M16).
 pub const CLEANUP: &str = "io.github.kcanady21.gimbal.cleanup";
 
+/// Hand the weekly run's app updates over for the next Gimbal OS update
+/// (M40 Part C). Nothing installs; gimbald's module lets admins do it with
+/// no password, since the weekly run has no one to ask.
+pub const STAGE_UPDATES: &str = "io.github.kcanady21.gimbal.stage-updates";
+
 /// `AllowUserInteraction`: polkit may show the password prompt.
 const ALLOW_USER_INTERACTION: u32 = 1;
 /// Long enough to type a password.

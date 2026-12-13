@@ -493,6 +493,10 @@ fn show_hits(results: &gtk::ListBox, hits: &RefCell<Vec<Hit>>, pages: &Pages, te
     let found: Vec<Hit> = settings_search::query(text)
         .into_iter()
         .filter(|h| {
+            // Another tab, found by name (M40's Library).
+            if settings_search::is_tab(h.page.tag) {
+                return true;
+            }
             let Some((_, page)) = page_for(pages, h.page.tag) else {
                 return false;
             };
@@ -503,9 +507,13 @@ fn show_hits(results: &gtk::ListBox, hits: &RefCell<Vec<Hit>>, pages: &Pages, te
         })
         .collect();
     for hit in &found {
-        let icon = page_for(pages, hit.page.tag)
-            .and_then(|(row, _)| row_icon(row))
-            .unwrap_or_default();
+        let icon = if settings_search::is_tab(hit.page.tag) {
+            gtk::glib::GString::from("folder-download-symbolic")
+        } else {
+            page_for(pages, hit.page.tag)
+                .and_then(|(row, _)| row_icon(row))
+                .unwrap_or_default()
+        };
         results.append(&result_row(hit, &icon));
     }
     hits.replace(found);
@@ -921,6 +929,20 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         });
     }
     let hits: Rc<RefCell<Vec<Hit>>> = Rc::default();
+    // The tabs, once they're built: a hit on the Library opens its tab.
+    let tab_stack: Rc<RefCell<Option<adw::ViewStack>>> = Rc::default();
+    let open_tab = {
+        let tab_stack = tab_stack.clone();
+        move |hit: &Hit| -> bool {
+            if !settings_search::is_tab(hit.page.tag) {
+                return false;
+            }
+            if let Some(t) = tab_stack.borrow().as_ref() {
+                t.set_visible_child_name(hit.page.tag);
+            }
+            true
+        }
+    };
     {
         let (results, hits, by_page) = (results.clone(), hits.clone(), by_page.clone());
         search.connect_search_changed(move |entry| {
@@ -938,11 +960,14 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         let (pages, split, by_page, hits) =
             (pages.clone(), split.clone(), by_page.clone(), hits.clone());
         let keyboard = keyboard.clone();
+        let open_tab = open_tab.clone();
         results.connect_row_activated(move |_, row| {
             let hit = usize::try_from(row.index())
                 .ok()
                 .and_then(|i| hits.borrow().get(i).copied());
-            if let Some(hit) = hit {
+            if let Some(hit) = hit
+                && !open_tab(&hit)
+            {
                 open_hit(&hit, &pages, &split, &by_page, &keyboard);
             }
         });
@@ -954,13 +979,16 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         // Enter opens the first result.
         search.connect_activate(move |_| {
             let hit = hits.borrow().first().copied();
-            if let Some(hit) = hit {
+            if let Some(hit) = hit
+                && !open_tab(&hit)
+            {
                 open_hit(&hit, &pages, &split, &by_page, &keyboard);
             }
         });
     }
 
     let tabs = adw::ViewStack::new();
+    tab_stack.replace(Some(tabs.clone()));
     tabs.add_titled_with_icon(
         &split,
         Some("settings"),

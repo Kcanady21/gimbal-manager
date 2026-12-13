@@ -64,6 +64,36 @@ impl Source {
         }
     }
 
+    /// The automatic-update switches (M40): `~/.config/gimbal-manager/
+    /// auto-update.json`.
+    pub(crate) fn auto_update_path(&self) -> PathBuf {
+        match self {
+            Source::System => gm_system::auto_update::path(),
+            Source::Fake(dir) => dir.join(gm_core::auto_update::FILE_NAME),
+        }
+    }
+
+    /// The weekly window's record of what it updated and what failed.
+    pub(crate) fn week_path(&self) -> PathBuf {
+        match self {
+            Source::System => gm_system::auto_update::week_path(),
+            Source::Fake(dir) => dir.join(gm_core::auto_update::WEEK_FILE),
+        }
+    }
+
+    /// Maya's clone exists (D2's carry-over).
+    pub(crate) fn maya_cloned(&self) -> bool {
+        match self {
+            Source::System => gm_system::auto_update::maya_cloned(&gm_system::maya::data_home()),
+            Source::Fake(dir) => gm_system::auto_update::maya_cloned(&dir.join("data")),
+        }
+    }
+
+    /// The person's switches, after D2's carry-over.
+    pub(crate) fn auto_choices(&self) -> gm_core::auto_update::Choices {
+        gm_system::auto_update::load(&self.auto_update_path(), self.maya_cloned())
+    }
+
     /// The `.deb` checks' cache.
     pub(crate) fn deb_cache(&self) -> PathBuf {
         match self {
@@ -161,6 +191,8 @@ pub struct AppsPage {
     /// its recipe is installed and set up, and when it was asked.
     pub maya: RefCell<Option<gm_core::maya_update::Status>>,
     pub maya_checked: std::cell::Cell<Option<std::time::Instant>>,
+    /// The automatic-update switches (M40), as last read or set.
+    pub auto: RefCell<gm_core::auto_update::Choices>,
     pub checking: std::cell::Cell<bool>,
     pub from_command: gtk::Button,
     pub command: RefCell<Option<Rc<CommandForm>>>,
@@ -449,6 +481,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         deb_checks: RefCell::default(),
         maya: RefCell::default(),
         maya_checked: std::cell::Cell::new(None),
+        auto: RefCell::new(source.auto_choices()),
         checking: std::cell::Cell::new(false),
         from_command,
         command: RefCell::default(),
@@ -960,6 +993,52 @@ fn deb_available(page: &AppsPage, d: &DebApp) -> Option<gm_core::appimage_update
         .filter(|a| gm_core::debver::is_newer(&a.version, &d.version))
 }
 
+/// What a Library row adds for M40 (D1, D3, D4): "Automatic updates off";
+/// for a waiting `.deb` or AppImage update built into the next Gimbal OS,
+/// "Ready: installs with the next Gimbal OS update"; and why this week's
+/// automatic update didn't work, while the update still waits.
+pub(crate) fn auto_suffix(
+    page: &AppsPage,
+    kind: gm_core::auto_update::Switch,
+    id: &str,
+    available: Option<&str>,
+) -> String {
+    use gm_core::auto_update as au;
+    let mut out = String::new();
+    let on = page.auto.borrow().is_on(kind, id);
+    if !on {
+        out.push_str(" · ");
+        out.push_str(au::OFF_TEXT);
+    }
+    let Some(version) = available else {
+        return out;
+    };
+    let prepared = crate::library_page::prepared(&page.source);
+    let ready = prepared
+        .as_ref()
+        .filter(|p| p.ok)
+        .is_some_and(|p| p.apps.iter().any(|a| a.id == id && a.version == version));
+    if on && ready {
+        out.push_str(" · ");
+        out.push_str(au::READY_TEXT);
+        return out;
+    }
+    let week = gm_system::auto_update::read_week(&page.source.week_path());
+    let left_out = prepared.as_ref().and_then(|p| {
+        p.left_out
+            .iter()
+            .find(|l| l.id == id && l.version == version)
+            .map(|l| l.reason.clone())
+    });
+    if let Some(reason) = week.failure(id).map(str::to_string).or(left_out)
+        && on
+    {
+        out.push_str(" · ");
+        out.push_str(&au::failed_text(&reason));
+    }
+    out
+}
+
 /// Every app update waiting, as jobs: "Update all" runs them in turn (all
 /// the Flatpaks are one job, as Flatpak does them together).
 fn update_jobs(page: &AppsPage) -> Vec<Job> {
@@ -1179,6 +1258,15 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
     if let Some(a) = &available {
         subtitle.push_str(&format!(" · Update available: version {}", a.version));
     }
+    // The apt bridge's apps update through their own app: no switch.
+    if d.updated_by.is_none() {
+        subtitle.push_str(&auto_suffix(
+            page,
+            gm_core::auto_update::Switch::Deb,
+            &d.id,
+            available.as_ref().map(|a| a.version.as_str()),
+        ));
+    }
     let row = adw::ActionRow::builder()
         .title(title)
         .subtitle(subtitle)
@@ -1270,6 +1358,16 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
     }) {
         subtitle = line;
     }
+    // Maya updates on its own, with the switch (M40).
+    if r.id == gm_core::auto_update::MAYA && page.source.maya_program().is_some() {
+        let waiting = maya.as_ref().map(|_| "");
+        subtitle.push_str(&auto_suffix(
+            page,
+            gm_core::auto_update::Switch::Maya,
+            &r.id,
+            waiting,
+        ));
+    }
     let row = adw::ActionRow::builder()
         .title(&r.name)
         .subtitle(subtitle)
@@ -1324,6 +1422,12 @@ fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
     if let Some(new) = &available {
         subtitle.push_str(&format!(" · Update available: version {}", new.version));
     }
+    subtitle.push_str(&auto_suffix(
+        page,
+        gm_core::auto_update::Switch::AppImage,
+        &a.id,
+        available.as_ref().map(|n| n.version.as_str()),
+    ));
     let row = adw::ActionRow::builder()
         .title(&a.name)
         .subtitle(subtitle)
@@ -2883,7 +2987,7 @@ fn downloads_dir() -> PathBuf {
 
 /// Checks a downloaded `.deb` is the update it should be (U7): this
 /// package, for amd64, newer than what's installed. Blocking.
-fn check_download(file: &Path, id: &str, installed: &str) -> Result<String, String> {
+pub(crate) fn check_download(file: &Path, id: &str, installed: &str) -> Result<String, String> {
     let preview = gm_system::inspect_deb(file, "dpkg-deb")?;
     let c = &preview.control;
     if c.package != id {

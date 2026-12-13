@@ -1461,6 +1461,248 @@ fn update_now_stops_before_building_when_the_update_does_not_fit() {
     assert_eq!(locked_rev(&s), NEW);
 }
 
+// ---- M40 Part C: app updates ready for the next Gimbal OS update ---------
+
+fn staged(s: &Setup) -> gm_core::auto_update::Staged {
+    std::fs::read_to_string(s.dir.join("state/prepared/staged.json"))
+        .map(|t| gm_core::auto_update::Staged::parse(&t))
+        .unwrap_or_default()
+}
+
+#[test]
+fn app_updates_are_staged_prepared_and_installed_by_update_now() {
+    let s = updating("staged");
+    // Gimbal OS itself has nothing newer this week.
+    std::fs::write(s.dir.join("state/remote-rev"), OLD).unwrap();
+    std::fs::write(s.dir.join("state/next-lock"), lock(OLD, "nixold")).unwrap();
+    for (id, v) in [("zoom", "1.0"), ("badapp", "1.0")] {
+        let deb = s.deb(id, v, "amd64");
+        assert!(
+            s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap())
+                .ok
+        );
+    }
+    let image = s.appimage("notes", "Notes", "1.0", 2);
+    assert!(
+        s.with(async |c| c.install_appimage(&image, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let zoom_1 = s.root("zoom").unwrap();
+    std::fs::remove_file(s.dir.join("state/rebuilds")).unwrap();
+
+    // The weekly run hands its downloads over: newer versions of installed
+    // apps only.
+    let files = vec![
+        (
+            s.deb("zoom", "2.0", "amd64"),
+            "deb".to_string(),
+            "https://zoom.us/zoom.deb".to_string(),
+        ),
+        (
+            s.deb("badapp", "2.0-nobuild", "amd64"),
+            "deb".into(),
+            String::new(),
+        ),
+        (
+            s.deb("stranger", "9.0", "amd64"),
+            "deb".into(),
+            String::new(),
+        ),
+        (s.deb("zoom", "0.5", "amd64"), "deb".into(), String::new()),
+        (
+            s.appimage("notes", "Notes", "1.1", 2),
+            "appimage".into(),
+            String::new(),
+        ),
+    ];
+    let out = s.with(async |c| c.stage_updates(&files, |_| {}).await.unwrap());
+    assert!(out.ok, "{}", out.message);
+    assert!(
+        out.message
+            .starts_with("Ready for the next Gimbal OS update: zoom 2.0, badapp 2.0-nobuild"),
+        "{}",
+        out.message
+    );
+    assert!(
+        out.message
+            .contains("stranger 9.0 isn't a newer version of an installed app"),
+        "{}",
+        out.message
+    );
+    let st = staged(&s);
+    assert_eq!(st.ids(), ["zoom", "badapp", "notes"]);
+    assert_eq!(st.debs[0].url.as_deref(), Some("https://zoom.us/zoom.deb"));
+    assert!(s.root("staged-zoom").is_some() && s.root("staged-notes").is_some());
+    assert_eq!(
+        s.apps().deb("zoom").unwrap().version,
+        "1.0",
+        "nothing installs"
+    );
+    assert!(!s.dir.join("state/rebuilds").exists(), "no switch");
+
+    // The nightly prepare builds a copy with them in; the one that doesn't
+    // build is left out and the rest go on.
+    let prep = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(prep.ok, "{}", prep.message);
+    assert_eq!(
+        prep.message,
+        "Updates for zoom for tests 2.0 and Notes 1.1 are prepared. badapp for tests 2.0-nobuild didn't build, so it was left out."
+    );
+    let built: Apps = Apps::parse(Some(
+        &std::fs::read_to_string(s.dir.join("state/built-apps.json")).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(built.deb("zoom").unwrap().version, "2.0");
+    assert_eq!(built.deb("badapp").unwrap().version, "1.0");
+    assert_eq!(built.appimage("notes").unwrap().version, "1.1");
+    let from = std::fs::read_to_string(s.dir.join("state/built-from")).unwrap();
+    assert!(
+        from.lines().all(|l| l.ends_with("state/prepared/config")),
+        "{from}"
+    );
+    assert_eq!(
+        s.apps().deb("zoom").unwrap().version,
+        "1.0",
+        "the installed one stays"
+    );
+    let calls = std::fs::read_to_string(s.dir.join("state/nix-calls")).unwrap();
+    assert!(
+        !calls.contains("--override-input"),
+        "no newer Gimbal OS: {calls}"
+    );
+    let st = prepared(&s);
+    assert!(st.ok && st.rev == OLD);
+    assert_eq!(
+        st.apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        ["zoom", "notes"]
+    );
+    assert_eq!(st.left_out[0].id, "badapp");
+    assert_eq!(
+        staged(&s).ids(),
+        ["zoom", "notes"],
+        "left out: retried next week"
+    );
+    assert!(s.root("staged-badapp").is_none());
+    let again = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(again.message, "Your app updates are already prepared.");
+
+    // "Update now": the same app updates, one switch.
+    let up = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(up.ok, "{}", up.message);
+    assert_eq!(
+        up.message,
+        "Your apps are updated: zoom for tests 2.0 and Notes 1.1."
+    );
+    let apps = s.apps();
+    assert_eq!(apps.deb("zoom").unwrap().version, "2.0");
+    assert_eq!(
+        apps.deb("zoom").unwrap().url.as_deref(),
+        Some("https://zoom.us/zoom.deb")
+    );
+    assert_eq!(apps.deb("badapp").unwrap().version, "1.0");
+    assert_eq!(apps.appimage("notes").unwrap().version, "1.1");
+    assert_ne!(s.root("zoom").unwrap(), zoom_1, "the root follows");
+    assert!(staged(&s).is_empty() && s.root("staged-zoom").is_none());
+    assert!(!s.dir.join("state/prepared/state.json").exists());
+    let nothing = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(
+        nothing
+            .message
+            .starts_with("Gimbal OS is already up to date"),
+        "{}",
+        nothing.message
+    );
+}
+
+#[test]
+fn a_failed_update_now_puts_the_app_updates_back_and_new_gimbal_os_takes_them() {
+    let s = updating("staged-fails");
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    let deb = s.deb("zoom", "1.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let zoom_1 = s.root("zoom").unwrap();
+    let files = vec![(
+        s.deb("zoom", "2.0", "amd64"),
+        "deb".to_string(),
+        String::new(),
+    )];
+    assert!(
+        s.with(async |c| c.stage_updates(&files, |_| {}).await.unwrap())
+            .ok
+    );
+    let prep = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(
+        prep.message,
+        "Gimbal OS bbbbbbb is prepared, with updates for zoom for tests 2.0."
+    );
+    let calls = std::fs::read_to_string(s.dir.join("state/nix-calls")).unwrap();
+    assert!(calls.contains("--override-input gimbal github:Kcanady21/gimbal-nix/bbbbbbb"));
+    // The switch fails: the lock, apps.json and the root go back, and the
+    // update stays ready.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let failed = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(!failed.ok);
+    assert_eq!(locked_rev(&s), OLD);
+    assert_eq!(s.apps().deb("zoom").unwrap().version, "1.0");
+    assert_eq!(s.root("zoom").unwrap(), zoom_1);
+    assert_eq!(staged(&s).ids(), ["zoom"]);
+    std::fs::remove_file(s.dir.join("state/switch-fails")).unwrap();
+    let up = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(up.ok, "{}", up.message);
+    assert!(
+        up.message
+            .starts_with("Gimbal OS is updated from aaaaaaa to bbbbbbb")
+    );
+    assert!(
+        up.message.ends_with("Also updated: zoom for tests 2.0."),
+        "{}",
+        up.message
+    );
+    assert_eq!(s.apps().deb("zoom").unwrap().version, "2.0");
+}
+
+#[test]
+fn an_update_the_prepare_never_built_isnt_installed() {
+    let s = updating("staged-unprepared");
+    let deb = s.deb("zoom", "1.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let files = vec![(
+        s.deb("zoom", "2.0", "amd64"),
+        "deb".to_string(),
+        String::new(),
+    )];
+    assert!(
+        s.with(async |c| c.stage_updates(&files, |_| {}).await.unwrap())
+            .ok
+    );
+    // Update now before the night: Gimbal OS only; the app waits for a
+    // prepare that tried it.
+    let up = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(up.ok, "{}", up.message);
+    assert!(!up.message.contains("Also updated"), "{}", up.message);
+    assert_eq!(s.apps().deb("zoom").unwrap().version, "1.0");
+    assert_eq!(staged(&s).ids(), ["zoom"]);
+    // Updating the app by its own Update makes the staged one stale.
+    let newer = s.deb("zoom", "3.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&newer, "", |_| {}).await.unwrap())
+            .ok
+    );
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    let nothing = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(
+        nothing.message,
+        "Gimbal OS is up to date; there is nothing to prepare."
+    );
+    assert!(staged(&s).is_empty() && s.root("staged-zoom").is_none());
+}
+
 #[test]
 fn a_prepare_steps_aside_for_the_user() {
     let s = updating("prepare-cancel");

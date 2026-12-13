@@ -6,11 +6,13 @@
 
 use std::path::{Path, PathBuf};
 
+use gm_core::apps::Apps;
+use gm_core::auto_update::{self as au, LeftOut, ReadyApp};
 use gm_core::sysupdate::{self as su, Prepared};
 
 use crate::Config;
 use crate::run;
-use crate::service::{Job, rebuild};
+use crate::service::{Job, read_apps, rebuild, set_root, write_apps};
 
 const FEATURES: [&str; 2] = ["--extra-experimental-features", "nix-command flakes"];
 
@@ -26,10 +28,10 @@ pub fn prepared_dir(c: &Config) -> PathBuf {
     c.state_dir.join("prepared")
 }
 
-fn toplevel(c: &Config) -> String {
+fn toplevel(dir: &Path) -> String {
     format!(
         "{}#nixosConfigurations.gimbal.config.system.build.toplevel",
-        c.config_dir.display()
+        dir.display()
     )
 }
 
@@ -66,9 +68,9 @@ fn running_kernel(c: &Config) -> String {
 
 /// The dry run of the system at `target` (S3, M37): the kernel it would
 /// compile, if any, and how much it fetches.
-async fn dry_run(job: &mut Job, extra: &[&str]) -> Result<su::DryRun, String> {
+async fn dry_run(job: &mut Job, dir: &Path, extra: &[&str]) -> Result<su::DryRun, String> {
     let c = job.config().clone();
-    let target = toplevel(&c);
+    let target = toplevel(dir);
     let mut argv: Vec<&str> = vec![c.nix.as_str()];
     argv.extend(FEATURES);
     argv.extend(["build", "--dry-run", target.as_str()]);
@@ -145,7 +147,51 @@ async fn space_check(job: &mut Job, dry: &su::DryRun) -> Result<(), su::Space> {
 
 use su::kernel_message;
 
-/// S1: update to the followed branch's newest commit and switch.
+/// What "Update now" changed, to put back when it fails: the lock, the
+/// kernel guard's file, and (M40) `apps.json` and the roots of the app
+/// updates it took from the prepare.
+struct Undo {
+    lock: PathBuf,
+    lock_text: String,
+    skip: PathBuf,
+    skip_text: Option<String>,
+    apps_text: Option<String>,
+    apps_changed: bool,
+    roots: Vec<(String, Option<String>)>,
+}
+
+impl Undo {
+    async fn put_back(&self, c: &Config, msg: String) -> Result<String, String> {
+        restore(&self.lock, &Some(self.lock_text.clone()));
+        restore(&self.skip, &self.skip_text);
+        if self.apps_changed {
+            let _ = write_apps(c, self.apps_text.as_deref());
+            for (id, old) in &self.roots {
+                let _ = set_root(c, id, old.as_deref()).await;
+            }
+        }
+        Err(msg)
+    }
+}
+
+fn read_prepared(c: &Config) -> Prepared {
+    read_optional(&prepared_dir(c).join("state.json"))
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// "Zoom 6.1 and Obsidian 1.9.0".
+fn ready_words(ready: &[ReadyApp]) -> String {
+    let names: Vec<String> = ready
+        .iter()
+        .map(|r| format!("{} {}", r.name, r.version))
+        .collect();
+    au::and_list(&names)
+}
+
+/// S1: update to the followed branch's newest commit and switch. With M40,
+/// the `.deb` and AppImage updates the nightly prepare built in go in too
+/// (D3 (a)), also when Gimbal OS itself has nothing newer.
 pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> {
     let c = job.config().clone();
     let lock = lock_path(&c);
@@ -169,26 +215,68 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
     let after = read_optional(&lock)
         .and_then(|t| su::parse_lock(&t))
         .ok_or("The new lock file can't be read.")?;
-    if after.rev == before.rev {
+    // M40: the app updates the prepared system was built and tried with.
+    let apps_text = read_apps(&c)?;
+    let installed = Apps::parse(apps_text.as_deref())?;
+    let prepared = read_prepared(&c);
+    let staged = crate::staged::tidy(&c, &installed).await;
+    let take = if prepared.ok && prepared.rev == after.rev {
+        staged.only(&prepared.apps)
+    } else {
+        au::Staged::default()
+    };
+    let mut merged = installed.clone();
+    let ready = au::merge(&mut merged, &take);
+    if after.rev == before.rev && ready.is_empty() {
         return Ok(format!(
             "Gimbal OS is already up to date ({}, {}).",
             after.short(),
             date(after.last_modified)
         ));
     }
-    job.log(&format!(
-        "Updating Gimbal OS from {} to {}",
-        before.short(),
-        after.short()
-    ));
-    let put_back = |msg: String| -> Result<String, String> {
-        restore(&lock, &Some(before_text.clone()));
-        restore(&skip, &skip_before);
-        Err(msg)
+    let mut undo = Undo {
+        lock: lock.clone(),
+        lock_text: before_text.clone(),
+        skip: skip.clone(),
+        skip_text: skip_before.clone(),
+        apps_text: apps_text.clone(),
+        apps_changed: false,
+        roots: Vec::new(),
     };
+    if after.rev != before.rev {
+        job.log(&format!(
+            "Updating Gimbal OS from {} to {}",
+            before.short(),
+            after.short()
+        ));
+    }
+    if !ready.is_empty() {
+        job.log(&format!("Updating apps too: {}", ready_words(&ready)));
+        undo.apps_changed = true;
+        for r in &ready {
+            let Some(path) = crate::staged::store_path(&c, &r.id) else {
+                return undo
+                    .put_back(
+                        &c,
+                        format!("The update for {} is missing. Nothing was changed.", r.name),
+                    )
+                    .await;
+            };
+            let old = std::fs::read_link(c.gcroots.join(&r.id))
+                .ok()
+                .map(|p| p.to_string_lossy().to_string());
+            undo.roots.push((r.id.clone(), old));
+            if let Err(e) = set_root(&c, &r.id, Some(&path)).await {
+                return undo.put_back(&c, e).await;
+            }
+        }
+        if let Err(e) = write_apps(&c, Some(&merged.to_json())) {
+            return undo.put_back(&c, e).await;
+        }
+    }
     job.progress(0.1, "Checking what the update needs");
-    let dry = match dry_run(job, &[]).await {
-        Err(e) => return put_back(format!("{e} Nothing was changed.")),
+    let dry = match dry_run(job, &c.config_dir, &[]).await {
+        Err(e) => return undo.put_back(&c, format!("{e} Nothing was changed.")).await,
         Ok(d) => d,
     };
     let dry = match dry.kernel.clone() {
@@ -196,46 +284,59 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
         Some(new) => {
             let running = running_kernel(&c);
             if !keep_kernel {
-                return put_back(kernel_message(&new, &running));
+                return undo.put_back(&c, kernel_message(&new, &running)).await;
             }
             let Some((rev, nar)) = before.nixpkgs.clone() else {
-                return put_back(
+                return undo.put_back(&c,
                     "Gimbal couldn't tell which nixpkgs this computer runs, so it can't keep the current kernel. Nothing was changed.".into(),
-                );
+                ).await;
             };
             job.log(&format!("Keeping Linux {running} and skipping {new}"));
             if let Err(e) = std::fs::write(&skip, su::keep_kernel_json(&new, &running, &rev, &nar))
             {
-                return put_back(format!("Couldn't write kernel-skip.json: {e}"));
+                return undo
+                    .put_back(&c, format!("Couldn't write kernel-skip.json: {e}"))
+                    .await;
             }
-            match dry_run(job, &[]).await {
+            match dry_run(job, &c.config_dir, &[]).await {
                 Ok(d) if d.kernel.is_none() => d,
                 Ok(d) => {
                     let still = d.kernel.unwrap_or_default();
-                    return put_back(format!(
+                    return undo.put_back(&c, format!(
                         "Even keeping Linux {running}, this update needs Linux {still}, which isn't built yet. Nothing was changed. Try again tomorrow."
-                    ));
+                    )).await;
                 }
-                Err(e) => return put_back(format!("{e} Nothing was changed.")),
+                Err(e) => return undo.put_back(&c, format!("{e} Nothing was changed.")).await,
             }
         }
     };
     if let Err(space) = space_check(job, &dry).await {
-        return put_back(su::space_update_message(space));
+        return undo.put_back(&c, su::space_update_message(space)).await;
     }
     if rebuild(job).await? {
         clear_prepared(&c, &after.rev);
-        Ok(format!(
+        let ids: Vec<String> = ready.iter().map(|r| r.id.clone()).collect();
+        crate::staged::drop_ids(&c, &ids).await;
+        if after.rev == before.rev {
+            return Ok(format!("Your apps are updated: {}.", ready_words(&ready)));
+        }
+        let mut msg = format!(
             "Gimbal OS is updated from {} to {} ({}).",
             before.short(),
             after.short(),
             date(after.last_modified)
-        ))
+        );
+        if !ready.is_empty() {
+            msg.push_str(&format!(" Also updated: {}.", ready_words(&ready)));
+        }
+        Ok(msg)
     } else {
-        put_back(
+        undo.put_back(
+            &c,
             "The update failed. The running system wasn't changed. The build log is under Details."
                 .into(),
         )
+        .await
     }
 }
 
@@ -336,15 +437,25 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
     if !remote.ok || rev.len() < 7 {
         return Err("Couldn't reach the Gimbal OS update source.".into());
     }
-    if rev == locked.rev {
+    // M40 Part C: the `.deb` and AppImage updates the weekly run handed
+    // over go into the prepared system too, and alone when Gimbal OS has
+    // nothing newer.
+    let newer = rev != locked.rev;
+    let installed = Apps::parse(read_apps(&c)?.as_deref())?;
+    let staged = crate::staged::tidy(&c, &installed).await;
+    if !newer && staged.is_empty() {
         clear_prepared(&c, &rev);
         return Ok("Gimbal OS is up to date; there is nothing to prepare.".into());
     }
-    let state: Prepared = read_optional(&prepared_dir(&c).join("state.json"))
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
-    if state.rev == rev && (state.ok || state.kernel.is_some()) {
-        return Ok(format!("Gimbal OS {} is already prepared.", &rev[..7]));
+    let mut merged = installed.clone();
+    let mut ready = au::merge(&mut merged, &staged);
+    let state = read_prepared(&c);
+    if state.rev == rev && state.apps == ready && (state.ok || state.kernel.is_some()) {
+        return Ok(if newer {
+            format!("Gimbal OS {} is already prepared.", &rev[..7])
+        } else {
+            "Your app updates are already prepared.".into()
+        });
     }
     if let Err(why) = moment_ok(job).await {
         return Ok(format!(
@@ -352,27 +463,50 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
         ));
     }
     let at = origin.at(&rev);
-    let over = [
-        "--override-input",
-        "gimbal",
-        at.as_str(),
-        "--no-write-lock-file",
-    ];
+    let mut over: Vec<&str> = Vec::new();
+    if newer {
+        over.extend(["--override-input", "gimbal", at.as_str()]);
+    }
+    over.push("--no-write-lock-file");
+    // A copy of the configuration with the app updates in; never the
+    // installed one.
+    let mut dir = if ready.is_empty() {
+        c.config_dir.clone()
+    } else {
+        copy_config(&c, &merged).await?
+    };
     job.progress(0.1, "Checking what the update needs");
-    let dry = dry_run(job, &over).await?;
+    let dry = dry_run(job, &dir, &over).await?;
+    let record = |ok: bool,
+                  kernel: Option<String>,
+                  failed: Vec<String>,
+                  space: Option<su::Space>,
+                  apps: Vec<ReadyApp>,
+                  left_out: Vec<LeftOut>,
+                  message: String| Prepared {
+        rev: rev.clone(),
+        time: now(),
+        ok,
+        kernel,
+        failed,
+        space,
+        message,
+        apps,
+        left_out,
+    };
     if let Some(kernel) = dry.kernel.clone() {
         let msg = kernel_message(&kernel, &running_kernel(&c));
         write_state(
             &c,
-            &Prepared {
-                rev: rev.clone(),
-                time: now(),
-                ok: false,
-                kernel: Some(kernel),
-                failed: Vec::new(),
-                space: None,
-                message: msg.clone(),
-            },
+            &record(
+                false,
+                Some(kernel),
+                Vec::new(),
+                None,
+                ready.clone(),
+                Vec::new(),
+                msg.clone(),
+            ),
         );
         return Ok(format!("Not prepared: {msg}"));
     }
@@ -381,90 +515,195 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
         let msg = su::space_prepare_message(space);
         write_state(
             &c,
-            &Prepared {
-                rev: rev.clone(),
-                time: now(),
-                ok: false,
-                kernel: None,
-                failed: Vec::new(),
-                space: Some(space),
-                message: msg.clone(),
-            },
+            &record(
+                false,
+                None,
+                Vec::new(),
+                Some(space),
+                ready.clone(),
+                Vec::new(),
+                msg.clone(),
+            ),
         );
         return Ok(format!("Not prepared: {msg}"));
     }
     let out_link = prepared_dir(&c).join("system");
     let _ = std::fs::create_dir_all(prepared_dir(&c));
-    let target = toplevel(&c);
     let out_link_s = out_link.display().to_string();
-    let mut argv: Vec<&str> = vec!["nice", "-n", "19", "ionice", "-c", "3", c.nix.as_str()];
-    argv.extend(FEATURES);
-    argv.extend(["build", target.as_str()]);
-    argv.extend(over);
-    argv.extend([
-        "--out-link",
-        out_link_s.as_str(),
-        "--max-jobs",
-        "1",
-        "--cores",
-        "2",
-    ]);
+    let mut left_out: Vec<LeftOut> = Vec::new();
     job.progress(0.2, "Preparing the next Gimbal OS in the background");
-    let mut log = String::new();
-    let job_cell = std::cell::RefCell::new(&mut *job);
-    let result = run::streamed_cancellable(
-        &argv,
-        |line| {
-            log.push_str(line);
-            log.push('\n');
-            job_cell.borrow_mut().log(line);
-        },
-        cancel,
-    )
-    .await;
-    match result {
-        Err(e) if e == "stopped" => {
-            Err("Stopped: someone needed Gimbal. It prepares again tomorrow night.".into())
-        }
-        Err(e) => Err(e),
-        Ok(true) => {
-            write_state(
-                &c,
-                &Prepared {
-                    rev: rev.clone(),
-                    time: now(),
-                    ok: true,
-                    kernel: None,
-                    failed: Vec::new(),
-                    space: None,
-                    message: "Ready to install".into(),
-                },
-            );
-            Ok(format!("Gimbal OS {} is prepared.", &rev[..7]))
-        }
-        Ok(false) => {
-            let failed = su::failed_builds(&log);
-            let msg = if failed.is_empty() {
-                "The next Gimbal OS didn't build. The log is under Details.".to_string()
-            } else {
-                format!(
-                    "These didn't build with the next Gimbal OS: {}.",
-                    failed.join(", ")
-                )
-            };
-            write_state(
-                &c,
-                &Prepared {
-                    rev,
-                    time: now(),
-                    ok: false,
-                    kernel: None,
-                    failed,
-                    space: None,
-                    message: msg.clone(),
-                },
-            );
-            Err(msg)
+    loop {
+        let target = toplevel(&dir);
+        let mut argv: Vec<&str> = vec!["nice", "-n", "19", "ionice", "-c", "3", c.nix.as_str()];
+        argv.extend(FEATURES);
+        argv.extend(["build", target.as_str()]);
+        argv.extend(over.iter().copied());
+        argv.extend([
+            "--out-link",
+            out_link_s.as_str(),
+            "--max-jobs",
+            "1",
+            "--cores",
+            "2",
+        ]);
+        let mut log = String::new();
+        let job_cell = std::cell::RefCell::new(&mut *job);
+        let result = run::streamed_cancellable(
+            &argv,
+            |line| {
+                log.push_str(line);
+                log.push('\n');
+                job_cell.borrow_mut().log(line);
+            },
+            cancel,
+        )
+        .await;
+        match result {
+            Err(e) if e == "stopped" => {
+                return Err(
+                    "Stopped: someone needed Gimbal. It prepares again tomorrow night.".into(),
+                );
+            }
+            Err(e) => return Err(e),
+            Ok(true) => {
+                let msg = prepared_message(newer, &rev, &ready, &left_out);
+                write_state(
+                    &c,
+                    &record(
+                        true,
+                        None,
+                        Vec::new(),
+                        None,
+                        ready,
+                        left_out,
+                        "Ready to install".into(),
+                    ),
+                );
+                return Ok(msg);
+            }
+            Ok(false) => {
+                let failed = su::failed_builds(&log);
+                // An app update that doesn't build is left out, and the
+                // prepare goes on with the rest (S7's wording).
+                let mut culprits: Vec<ReadyApp> = Vec::new();
+                for f in &failed {
+                    if let Some(r) = au::staged_for(f, &ready)
+                        && !culprits.contains(r)
+                    {
+                        culprits.push(r.clone());
+                    }
+                }
+                if !culprits.is_empty() {
+                    let short = &rev[..7];
+                    for r in &culprits {
+                        job.log(&format!(
+                            "Leaving out {} {}: it didn't build",
+                            r.name, r.version
+                        ));
+                        left_out.push(LeftOut {
+                            id: r.id.clone(),
+                            name: r.name.clone(),
+                            version: r.version.clone(),
+                            reason: format!(
+                                "Version {} didn't build with Gimbal OS {short}",
+                                r.version
+                            ),
+                        });
+                        if let Some(d) = installed.deb(&r.id) {
+                            merged.upsert(d.clone());
+                        }
+                        if let Some(a) = installed.appimage(&r.id) {
+                            merged.upsert_appimage(a.clone());
+                        }
+                    }
+                    ready.retain(|r| !culprits.contains(r));
+                    let ids: Vec<String> = culprits.iter().map(|r| r.id.clone()).collect();
+                    crate::staged::drop_ids(&c, &ids).await;
+                    if ready.is_empty() {
+                        if !newer {
+                            write_state(
+                                &c,
+                                &record(
+                                    false,
+                                    None,
+                                    Vec::new(),
+                                    None,
+                                    Vec::new(),
+                                    left_out.clone(),
+                                    "Nothing to install".into(),
+                                ),
+                            );
+                            return Ok(format!("Not prepared: {}.", left_words(&left_out)));
+                        }
+                        dir = c.config_dir.clone();
+                    } else {
+                        dir = copy_config(&c, &merged).await?;
+                    }
+                    continue;
+                }
+                let msg = if failed.is_empty() {
+                    "The next Gimbal OS didn't build. The log is under Details.".to_string()
+                } else {
+                    format!(
+                        "These didn't build with the next Gimbal OS: {}.",
+                        failed.join(", ")
+                    )
+                };
+                write_state(
+                    &c,
+                    &record(false, None, failed, None, Vec::new(), left_out, msg.clone()),
+                );
+                return Err(msg);
+            }
         }
     }
+}
+
+/// "Zoom 6.2 didn't build, so it was left out".
+fn left_words(left_out: &[LeftOut]) -> String {
+    let names: Vec<String> = left_out
+        .iter()
+        .map(|l| format!("{} {}", l.name, l.version))
+        .collect();
+    let it = if left_out.len() == 1 {
+        "it was"
+    } else {
+        "they were"
+    };
+    format!("{} didn't build, so {it} left out", au::and_list(&names))
+}
+
+fn prepared_message(newer: bool, rev: &str, ready: &[ReadyApp], left_out: &[LeftOut]) -> String {
+    let mut msg = match (newer, ready.is_empty()) {
+        (true, true) => format!("Gimbal OS {} is prepared.", &rev[..7]),
+        (true, false) => format!(
+            "Gimbal OS {} is prepared, with updates for {}.",
+            &rev[..7],
+            ready_words(ready)
+        ),
+        (false, _) => format!("Updates for {} are prepared.", ready_words(ready)),
+    };
+    if !left_out.is_empty() {
+        msg.push_str(&format!(" {}.", left_words(left_out)));
+    }
+    msg
+}
+
+/// A copy of the configuration folder with `apps` as its `apps.json`, for
+/// the prepare to build (root's, under gimbald's state folder). The same
+/// files, so "Update now" builds the same system from `/etc/nixos`.
+async fn copy_config(c: &Config, apps: &Apps) -> Result<PathBuf, String> {
+    let dir = prepared_dir(c).join("config");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(prepared_dir(c)).map_err(|e| e.to_string())?;
+    let from = format!("{}/.", c.config_dir.display());
+    let to = dir.display().to_string();
+    run::checked(&["cp", "-a", from.as_str(), to.as_str()])
+        .await
+        .map_err(|e| format!("Couldn't copy the configuration to prepare it: {e}"))?;
+    let path = dir.join(gm_core::apps::FILE_NAME);
+    std::fs::write(&path, apps.to_json()).map_err(|e| e.to_string())?;
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+    Ok(dir)
 }

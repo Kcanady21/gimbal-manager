@@ -394,6 +394,14 @@ pub struct Prepared {
     /// In plain words.
     #[serde(default)]
     pub message: String,
+    /// `.deb` and AppImage updates built into it (M40, D3 (a)): the next
+    /// "Update now" installs them. With no newer Gimbal OS, `rev` is the
+    /// installed one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<crate::auto_update::ReadyApp>,
+    /// App updates left out because they didn't build (M40, D4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<crate::auto_update::LeftOut>,
 }
 
 /// The derivations a build log says failed (`error: builder for

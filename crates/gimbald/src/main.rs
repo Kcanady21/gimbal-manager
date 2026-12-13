@@ -27,6 +27,7 @@ mod restore;
 mod run;
 mod service;
 mod sharing;
+mod staged;
 mod update;
 mod users;
 

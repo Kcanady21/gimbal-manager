@@ -385,7 +385,7 @@ struct Cached {
 /// (`apps.tsv` installed, `updates.tsv`, `available.tsv`, `info/ID`,
 /// `meta/ID`), recording each call in `calls.log` and touching `.changed`
 /// after a change, as Flatpak does. `fail` in its folder makes changes fail
-/// the way a polkit refusal does.
+/// the way a polkit refusal does; `fail-ID`, any update naming that app.
 pub mod testing {
     use std::path::Path;
 
@@ -430,8 +430,14 @@ case "$1" in
     changed "$where" ;;
   update)
     [ -e "$d/fail" ] && refused
+    # Every app ref named (M40 updates several at once); none means all.
+    ids=" "
+    for a in "$@"; do case "$a" in app/*) ids="$ids$(echo "$a" | cut -d/ -f2) " ;; esac; done
+    for i in $ids; do
+      [ -e "$d/fail-$i" ] && { echo "error: Failed to update $i: Could not connect to flathub"; exit 1; }
+    done
     while IFS="$tab" read -r uid uversion ubranch uarch uorigin uref; do
-      case "$last" in app/*) [ "$uid" = "$id" ] || continue ;; esac
+      if [ "$ids" != " " ]; then case "$ids" in *" $uid "*) ;; *) continue ;; esac; fi
       echo "Updating $uref"
       awk -F'\t' -v OFS='\t' -v id="$uid" -v v="$uversion" '$1==id {$3=v} {print}' "$d/apps.tsv" > "$d/apps.new"
       mv "$d/apps.new" "$d/apps.tsv"

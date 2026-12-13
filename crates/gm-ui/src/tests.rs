@@ -12899,7 +12899,7 @@ fn the_library_lists_project_mayas_update_and_installs_it() {
     assert_eq!(row.widget_name(), "maya-update");
     assert_eq!(
         row.subtitle().unwrap(),
-        "1.2.11 → 1.2.14 · Faster starts for local AI models. · The first start after the update rebuilds Maya's engine, which can take a few minutes"
+        "1.2.11 → 1.2.14 · Faster starts for local AI models. · The first start after the update rebuilds Maya's engine, which can take a few minutes · Automatic updates off"
     );
     assert_eq!(badge(&ui), 1);
     assert!(ui.apps.check_updates.is_visible());
@@ -12912,7 +12912,7 @@ fn the_library_lists_project_mayas_update_and_installs_it() {
             .unwrap()
             .subtitle()
             .unwrap()
-            .ends_with("Maya updates after the answer it's writing, then starts again; rebuilding its engine can take a few minutes")
+            .ends_with("Maya updates after the answer it's writing, then starts again; rebuilding its engine can take a few minutes · Automatic updates off")
     );
     assert_eq!(ui.apps.note.label(), "An update is available.");
 
@@ -13056,4 +13056,232 @@ fn with_ai_off_mayas_update_still_shows() {
     });
     ui.tabs.set_visible_child_name("library");
     assert_vanilla(&ui, "the Library with Maya's update");
+}
+
+// ---- M40: apps update automatically, with a switch per app -----------------
+
+/// Maya's entry in the Store's index, so its page opens.
+fn maya_index(dir: &std::path::Path) {
+    std::fs::write(
+        dir.join("nixpkgs-apps.json"),
+        r#"{"version":1,"apps":{},"recipes":{"maya":{"name":"Project Maya",
+          "summary":"Runs big AI models on your own AMD graphics cards.","distro":"ubuntu"}}}"#,
+    )
+    .unwrap();
+}
+
+fn auto_switch(ap: &crate::app_page::AppPage, kind: &str) -> Option<adw::SwitchRow> {
+    find_widget(ap.kinds.upcast_ref(), &format!("auto-update-{kind}"))
+        .and_then(|w| w.downcast::<adw::SwitchRow>().ok())
+}
+
+fn auto_file(dir: &std::path::Path) -> gm_core::auto_update::Choices {
+    gm_core::auto_update::Choices::parse(
+        std::fs::read_to_string(dir.join("auto-update.json"))
+            .ok()
+            .as_deref(),
+    )
+    .0
+}
+
+fn row_subtitle(ui: &Ui, title: &str) -> String {
+    rows(&ui.apps.list)
+        .iter()
+        .find(|r| r.title() == title)
+        .map(|r| r.subtitle().unwrap_or_default().to_string())
+        .unwrap_or_default()
+}
+
+#[gtk::test]
+fn a_flatpak_has_update_automatically_and_update_still_works_when_off() {
+    use gm_system::flatpak::testing::row;
+    let mut f = PathBuf::new();
+    let (ui, _, dir) = window_with_apps_then("auto-flatpak", "no-device\n", |dir| {
+        f = search_fixture(dir);
+        std::fs::write(
+            f.join("apps.tsv"),
+            row(
+                "org.localsend.localsend_app",
+                "LocalSend",
+                "1.18.2",
+                "system",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            f.join("updates.tsv"),
+            "org.localsend.localsend_app\t1.19.0\tstable\tx86_64\tflathub\tapp/org.localsend.localsend_app/x86_64/stable\n",
+        )
+        .unwrap();
+        // A NixOS app updates with Gimbal OS.
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0"}]}"#,
+        )
+        .unwrap();
+    });
+    settle("the update", || {
+        row_subtitle(&ui, "LocalSend").contains("Update available")
+    });
+    assert!(!row_subtitle(&ui, "LocalSend").contains("Automatic updates off"));
+    let ap = open_installed(&ui, "LocalSend");
+    let switch = auto_switch(&ap, "flatpak").expect("Update automatically");
+    assert!(switch.is_active(), "on by default");
+    assert_eq!(switch.title(), "Update automatically");
+    assert!(find_widget(ap.kinds.upcast_ref(), "updates-with-os").is_none());
+    switch.set_active(false);
+    assert_eq!(auto_file(&dir).off, ["org.localsend.localsend_app"]);
+    settle("the Library row", || {
+        row_subtitle(&ui, "LocalSend")
+            .ends_with(" · Update available: version 1.19.0 · Automatic updates off")
+    });
+    // Redrawn: the page's switch stays off.
+    settle("the page", || {
+        auto_switch(&ap, "flatpak").is_some_and(|s| !s.is_active())
+    });
+    // Update still installs it.
+    find_button(
+        ui.apps.list.upcast_ref(),
+        "update-flatpak-org.localsend.localsend_app",
+    )
+    .unwrap()
+    .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert!(calls(&f).contains(
+        "update --system --noninteractive -y app/org.localsend.localsend_app/x86_64/stable"
+    ));
+    settle("the row", || {
+        row_subtitle(&ui, "LocalSend")
+            == "Flatpak · version 1.19.0 · from Tien Do Nam · Automatic updates off"
+    });
+    // Back on.
+    ui.apps.library_nav.pop();
+    let ap = open_installed(&ui, "LocalSend");
+    auto_switch(&ap, "flatpak").unwrap().set_active(true);
+    assert_eq!(auto_file(&dir).on, ["org.localsend.localsend_app"]);
+    assert!(auto_file(&dir).off.is_empty());
+    settle("the row", || {
+        !row_subtitle(&ui, "LocalSend").contains("Automatic updates off")
+    });
+
+    // The NixOS app: no switch, "Updates with Gimbal OS".
+    ui.apps.library_nav.pop();
+    let ap = open_installed(&ui, "Moonlight");
+    assert!(find_widget(ap.kinds.upcast_ref(), "updates-with-os").is_some());
+    assert!(auto_switch(&ap, "nix").is_none());
+    assert!(find_label(ap.kinds.upcast_ref(), "Updates with Gimbal OS"));
+}
+
+#[gtk::test]
+fn mayas_switch_starts_off_for_a_new_setup_and_turns_on() {
+    let (ui, _, dir) = window_with_apps_then("auto-maya", "no-device\n", |dir| {
+        maya_fixture(dir, MAYA_NEWER, true);
+        maya_index(dir);
+    });
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    crate::apps_page::refresh(&ui.apps);
+    settle("Maya's row", || {
+        maya_lib_row(&ui).is_some_and(|r| {
+            r.subtitle()
+                .unwrap_or_default()
+                .ends_with("Automatic updates off")
+        })
+    });
+    assert!(
+        auto_file(&dir).maya_carried,
+        "the carry-over ran once, with no clone"
+    );
+    let ap = open_installed(&ui, "Project Maya");
+    let switch = auto_switch(&ap, "recipe").expect("Maya's switch");
+    assert!(!switch.is_active());
+    switch.set_active(true);
+    assert_eq!(auto_file(&dir).on, ["maya"]);
+    settle("the Library row", || {
+        maya_lib_row(&ui).is_some_and(|r| {
+            !r.subtitle()
+                .unwrap_or_default()
+                .contains("Automatic updates off")
+        })
+    });
+    // Update still works the same.
+    assert!(find_button(ui.apps.list.upcast_ref(), "update-maya").is_some());
+}
+
+#[gtk::test]
+fn a_maya_set_up_before_m40_stays_on() {
+    let (ui, _, _) = window_with_apps_then("auto-maya-carried", "no-device\n", |dir| {
+        maya_fixture(dir, MAYA_NEWER, true);
+        maya_index(dir);
+        std::fs::create_dir_all(dir.join("data/gimbal-maya/project-maya/.git")).unwrap();
+    });
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    crate::apps_page::refresh(&ui.apps);
+    settle("Maya's row", || {
+        find_button(ui.apps.list.upcast_ref(), "update-maya").is_some()
+    });
+    assert!(
+        !maya_lib_row(&ui)
+            .unwrap()
+            .subtitle()
+            .unwrap()
+            .contains("Automatic updates off")
+    );
+    let ap = open_installed(&ui, "Project Maya");
+    assert!(auto_switch(&ap, "recipe").unwrap().is_active());
+}
+
+#[gtk::test]
+fn deb_updates_built_into_the_prepare_say_ready_and_update_now_is_offered() {
+    let (ui, _, dir) = window_with_apps_then("auto-ready", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+        system_fixture(dir, OLD_REV);
+        std::fs::create_dir_all(dir.join("prepared")).unwrap();
+        std::fs::write(
+            dir.join("prepared/state.json"),
+            format!(
+                r#"{{"rev":"{OLD_REV}","time":1,"ok":true,"message":"Ready to install","apps":[{{"id":"slack-desktop","name":"Slack","version":"4.54.1"}}]}}"#
+            ),
+        )
+        .unwrap();
+        // Last week's automatic update for Mystery didn't work.
+        std::fs::write(
+            dir.join("auto-updates.json"),
+            r#"{"week_start":1,"updated":[],"failed":[{"id":"mystery-app","name":"Mystery","reason":"The download wasn't what Gimbal expected."}]}"#,
+        )
+        .unwrap();
+    });
+    settle("the check", || {
+        deb_subtitle(&ui, "Slack").contains("Update available: version 4.54.1")
+    });
+    assert!(
+        deb_subtitle(&ui, "Slack").ends_with(
+            "Update available: version 4.54.1 · Ready: installs with the next Gimbal OS update"
+        ),
+        "{}",
+        deb_subtitle(&ui, "Slack")
+    );
+    let (_, subtitle) = system_lines(&ui);
+    assert_eq!(subtitle, "This is the latest version.");
+    settle("Update now", || ui.apps.system.update.is_visible());
+    assert_eq!(
+        ui.apps.system.prepared.title(),
+        "App updates are ready to install: Slack 4.54.1."
+    );
+    // Its own Update still works first.
+    assert!(find_button(ui.apps.list.upcast_ref(), "update-slack-desktop").is_some());
+    // Switched off, it isn't "ready" any more.
+    ui.apps.auto.borrow_mut().set("slack-desktop", false);
+    crate::apps_page::draw(&ui.apps);
+    assert!(deb_subtitle(&ui, "Slack").ends_with("4.54.1 · Automatic updates off"));
+    let _ = dir;
+}
+
+#[gtk::test]
+fn searching_automatic_updates_opens_the_library() {
+    let (ui, _) = window("search-auto-updates", "no-device\n");
+    search_for(&ui, "automatic updates");
+    assert_eq!(result_titles(&ui), ["Library"]);
+    ui.results.row_at_index(0).unwrap().emit_activate();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("library"));
 }

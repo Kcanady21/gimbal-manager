@@ -19,11 +19,25 @@
 //! newer. The Apps tab shows the results. Everything else it downloads is
 //! deleted at once, never trashed.
 //!
-//! Project Maya (HANDOFF-20) is the one app this window installs by itself:
-//! `gimbal-maya status --json`, then `gimbal-maya update --if-idle`. A Maya
-//! that's answering is left alone (exit 4) and marked; the hourly runs then
-//! retry Maya alone while the window's conditions hold, until it's done or
-//! the week is over. Gimbal never stops Maya for it.
+//! M40 (gimbal-manager-prompts/M40-auto-update-switch.md): apps switched on
+//! under **Update automatically** (`~/.config/gimbal-manager/
+//! auto-update.json`) update in the same run:
+//! - Flatpaks: every waiting update in one `flatpak update --system
+//!   --noninteractive -y REF…` (and `--user`), with no password (Flatpak's
+//!   own app-update rule); after a failure, one at a time, so each failure
+//!   is named;
+//! - Project Maya (HANDOFF-20): `gimbal-maya status --json`, then
+//!   `gimbal-maya update --if-idle`. A Maya that's answering is left alone
+//!   (exit 4) and marked; the hourly runs then retry Maya alone while the
+//!   window's conditions hold, until it's done or the week is over. Gimbal
+//!   never stops Maya for it. Off by default (D1);
+//! - `.deb`s and AppImages (Part C): downloaded and checked here, then
+//!   handed to gimbald by file descriptor (`StageUpdates`) for the nightly
+//!   prepare; the next "Update now" installs them with Gimbal OS.
+//!
+//! What updated and what failed goes in the week's record
+//! (`~/.cache/gimbal-manager/auto-updates.json`) for the notification and
+//! the Library. A failure is tried again next week, never in a loop.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -162,7 +176,11 @@ pub fn run(args: &[String]) -> glib::ExitCode {
         if gm_core::maya_update::retry_go(&record, &m)
             && let Ok(apps) = gm_system::installed(Path::new("/etc/nixos"))
         {
-            maya_auto(&apps, m.week_start);
+            let choices = choices();
+            let path = gm_system::auto_update::week_path();
+            let mut week = gm_system::auto_update::read_week(&path).for_week(m.week_start);
+            maya_auto(&apps, m.week_start, &choices, &mut week);
+            gm_system::auto_update::write_week(&path, &week);
         }
         return glib::ExitCode::SUCCESS;
     }
@@ -174,6 +192,9 @@ pub fn run(args: &[String]) -> glib::ExitCode {
         }
     };
     let index = crate::apps_page::Source::System.index();
+    let choices = choices();
+    let week_path = gm_system::auto_update::week_path();
+    let mut week = gm_system::auto_update::read_week(&week_path).for_week(m.week_start);
     let ctx = glib::MainContext::new();
     let _ = ctx.with_thread_default(|| {
         ctx.block_on(async {
@@ -227,7 +248,6 @@ pub fn run(args: &[String]) -> glib::ExitCode {
                     }
                 }
             }
-            gm_system::deb_update::write_cache(&gm_system::deb_update::cache_path(), &checks);
             for (id, c) in &checks {
                 if let Some(a) = &c.available {
                     println!("{id}: update available, version {}", a.version);
@@ -235,31 +255,47 @@ pub fn run(args: &[String]) -> glib::ExitCode {
             }
             // AppImages too, so the week's results are all ready.
             use gm_system::appimage_update as u;
+            let mut images = u::read_cache(&u::cache_path());
             if !apps.appimages.is_empty() {
                 let path = u::cache_path();
-                let found = u::check_all(
+                images = u::check_all(
                     &apps.appimages,
-                    &u::read_cache(&path),
+                    &images,
                     true,
                     Path::new("/nix/var/nix/gcroots/gimbal"),
                 );
-                u::write_cache(&path, &found);
+                u::write_cache(&path, &images);
             }
+            // M40: the Flatpaks switched on update now; the .debs and
+            // AppImages switched on go to gimbald for the next Gimbal OS
+            // update.
+            flatpak_auto(&gm_system::flatpak::Flatpak::system(), &choices, &mut week).await;
+            stage_auto(&apps, &choices, &mut checks, &images, &mut week).await;
+            gm_system::deb_update::write_cache(&gm_system::deb_update::cache_path(), &checks);
         })
     });
-    maya_auto(&apps, m.week_start);
+    maya_auto(&apps, m.week_start, &choices, &mut week);
+    gm_system::auto_update::write_week(&week_path, &week);
     let _ = std::fs::create_dir_all(cache_dir());
     let _ = std::fs::write(last_run_file(), now().to_string());
     glib::ExitCode::SUCCESS
 }
 
-/// Project Maya in the weekly window (HANDOFF-20): asks for its latest
-/// release and, when it's newer, installs it while Maya isn't answering
-/// (`gimbal-maya update --if-idle`). The record keeps the status for the
-/// notification's count, the week Maya was busy (retried hourly), and the
-/// release installed (the notification says so).
-fn maya_auto(apps: &gm_core::apps::Apps, week_start: u64) {
-    use gm_core::maya_update::{self as mu, Ran};
+/// The person's automatic-update choices, after D2's Maya carry-over.
+fn choices() -> gm_core::auto_update::Choices {
+    gm_system::auto_update::load(
+        &gm_system::auto_update::path(),
+        gm_system::auto_update::maya_cloned(&gm_system::maya::data_home()),
+    )
+}
+
+/// Project Maya in the weekly window (HANDOFF-20), when it's set up.
+fn maya_auto(
+    apps: &gm_core::apps::Apps,
+    week_start: u64,
+    choices: &gm_core::auto_update::Choices,
+    week: &mut gm_core::auto_update::Week,
+) {
     use gm_system::maya;
     let program = PathBuf::from(gm_core::maya_setup::GIMBAL_MAYA);
     if apps.recipe(gm_core::maya_setup::RECIPE).is_none()
@@ -267,9 +303,30 @@ fn maya_auto(apps: &gm_core::apps::Apps, week_start: u64) {
     {
         return;
     }
-    let path = maya::record_path();
-    let mut record = maya::read_record(&path);
-    let status = match maya::status(&program) {
+    let on = choices.is_on(
+        gm_core::auto_update::Switch::Maya,
+        gm_core::auto_update::MAYA,
+    );
+    maya_auto_with(&program, &maya::record_path(), week_start, on, week);
+}
+
+/// Asks for Maya's latest release and, when it's newer and Maya's switch is
+/// on (M40), installs it while Maya isn't answering (`gimbal-maya update
+/// --if-idle`). Off, Maya is checked and listed, never installed here. The
+/// record keeps the status for the notification's count and the week Maya
+/// was busy (retried hourly); the week's record, what was updated or
+/// failed.
+pub(crate) fn maya_auto_with(
+    program: &Path,
+    path: &Path,
+    week_start: u64,
+    on: bool,
+    week: &mut gm_core::auto_update::Week,
+) {
+    use gm_core::maya_update::{self as mu, Ran};
+    use gm_system::maya;
+    let mut record = maya::read_record(path);
+    let status = match maya::status(program) {
         Ok(s) => s,
         Err(e) => {
             println!("maya: {e}");
@@ -289,32 +346,292 @@ fn maya_auto(apps: &gm_core::apps::Apps, week_start: u64) {
             ),
         }
         record.waiting_week = None;
-        maya::write_record(&path, &record);
+        maya::write_record(path, &record);
         return;
     };
+    if !on {
+        println!(
+            "maya: {from} -> {to} is available; automatic updates are off, so it waits for Update"
+        );
+        record.waiting_week = None;
+        maya::write_record(path, &record);
+        return;
+    }
     println!("maya: {from} -> {to} is available; installing it while Maya isn't answering");
-    // M40's per-app "Update automatically" switch is read here once it's
-    // built: off means Maya is checked and listed, never installed here.
-    let (code, text) = maya::update_blocking(&program, true);
+    let (code, text) = maya::update_blocking(program, true);
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         println!("maya: {line}");
     }
     match mu::ran(code) {
         Ran::Done => {
             record.waiting_week = None;
-            record.updated_to = Some(to.clone());
             record.status = Some(mu::Status {
                 installed: Some(to),
                 newer: false,
                 summary: None,
                 ..status
             });
+            week.updated(mu::NAME);
         }
         Ran::Skipped => record.waiting_week = Some(week_start),
         // Not retried hourly: next week's run, or Update in the Library.
-        Ran::Failed => record.waiting_week = None,
+        Ran::Failed => {
+            record.waiting_week = None;
+            let why = text
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| l.trim_start_matches("gimbal-maya: ").to_string())
+                .unwrap_or_else(|| "gimbal-maya update failed".into());
+            week.failed(gm_core::auto_update::MAYA, mu::NAME, &why);
+        }
     }
-    maya::write_record(&path, &record);
+    maya::write_record(path, &record);
+}
+
+/// The Flatpaks with an update waiting and their switch on, updated in one
+/// command per installation (M40 Part B). Runtimes come with their apps.
+/// After a failure, each one alone, so each failure has its own reason.
+pub(crate) async fn flatpak_auto(
+    flatpak: &gm_system::flatpak::Flatpak,
+    choices: &gm_core::auto_update::Choices,
+    week: &mut gm_core::auto_update::Week,
+) {
+    use gm_core::auto_update::Switch;
+    use gm_core::flatpak::Installation;
+    let installed = match flatpak.installed() {
+        Ok(i) => i,
+        Err(e) => {
+            println!("flatpak: {e}");
+            return;
+        }
+    };
+    if installed.is_empty() {
+        return;
+    }
+    let Some(updates) = flatpak.updates_cached(true) else {
+        println!("flatpak: Flathub couldn't be asked for updates");
+        return;
+    };
+    let waiting: Vec<&gm_core::flatpak::Installed> = installed
+        .iter()
+        .filter(|a| {
+            updates
+                .iter()
+                .any(|u| u.id == a.id && u.version != a.version)
+        })
+        .collect();
+    let mut changed = false;
+    for inst in [Installation::System, Installation::User] {
+        let mut group = Vec::new();
+        for a in waiting.iter().filter(|a| a.installation == inst) {
+            if choices.is_on(Switch::Flatpak, &a.id) {
+                group.push(*a);
+            } else {
+                println!("{}: automatic updates are off; it waits for Update", a.id);
+            }
+        }
+        if group.is_empty() {
+            continue;
+        }
+        changed = true;
+        let refs: Vec<String> = group.iter().map(|a| a.app_ref()).collect();
+        let mut args: Vec<&str> = vec!["update", inst.flag(), "--noninteractive", "-y"];
+        args.extend(refs.iter().map(String::as_str));
+        println!("flatpak: updating {}", refs.join(" "));
+        match flatpak.run(&args, |l| println!("flatpak: {l}")).await {
+            Ok(()) => group.iter().for_each(|a| week.updated(a.display_name())),
+            Err(e) if group.len() == 1 => {
+                println!("{}: {e}", group[0].id);
+                week.failed(&group[0].id, group[0].display_name(), &e);
+            }
+            Err(e) => {
+                println!("flatpak: {e}; trying each app alone");
+                for a in group {
+                    match flatpak.update(Some(a), |l| println!("flatpak: {l}")).await {
+                        Ok(()) => week.updated(a.display_name()),
+                        Err(e) => {
+                            println!("{}: {e}", a.id);
+                            week.failed(&a.id, a.display_name(), &e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The Library's list of updates, fresh after the change.
+    if changed {
+        let _ = flatpak.updates_cached(true);
+    }
+}
+
+/// Part C: the `.deb` and AppImage updates switched on, downloaded as the
+/// person and checked as Update checks them, then handed to gimbald for the
+/// nightly prepare. One already handed over at the same version is left.
+async fn stage_auto(
+    apps: &gm_core::apps::Apps,
+    choices: &gm_core::auto_update::Choices,
+    checks: &mut std::collections::BTreeMap<String, gm_system::deb_update::DebCheck>,
+    images: &std::collections::BTreeMap<String, gm_system::appimage_update::UpdateCheck>,
+    week: &mut gm_core::auto_update::Week,
+) {
+    use gm_core::auto_update::Switch;
+    let staged = gm_system::auto_update::read_staged(Path::new(gm_system::auto_update::STAGED));
+    let already = |id: &str, version: &str| {
+        staged
+            .debs
+            .iter()
+            .any(|d| d.id == id && d.version == version)
+            || staged
+                .appimages
+                .iter()
+                .any(|a| a.id == id && a.version == version)
+    };
+    let downloads = cache_dir().join("downloads");
+    // (file, kind, url), and (id, name) for the record.
+    let mut files: Vec<(PathBuf, String, String)> = Vec::new();
+    let mut who: Vec<(String, String)> = Vec::new();
+    let mut throwaway: Vec<PathBuf> = Vec::new();
+    for d in &apps.debs {
+        // The apt bridge's apps update through their own app (M30).
+        if d.updated_by.is_some() || !choices.is_on(Switch::Deb, &d.id) {
+            continue;
+        }
+        let name = if d.summary.is_empty() {
+            d.id.clone()
+        } else {
+            d.summary.clone()
+        };
+        let Some(check) = checks.get_mut(&d.id) else {
+            continue;
+        };
+        let Some(available) = check
+            .available
+            .clone()
+            .filter(|a| gm_core::debver::is_newer(&a.version, &d.version))
+        else {
+            continue;
+        };
+        if already(&d.id, &available.version) {
+            println!(
+                "{}: {} is ready for the next Gimbal OS update",
+                d.id, available.version
+            );
+            continue;
+        }
+        let file = match check.downloaded.clone().filter(|p| p.is_file()) {
+            Some(f) => f,
+            None => {
+                match gm_system::appimage_update::download(&available, &downloads, |_| {}).await {
+                    Ok(f) => f,
+                    Err(e) => {
+                        println!("{}: {e}", d.id);
+                        week.failed(&d.id, &name, &e);
+                        continue;
+                    }
+                }
+            }
+        };
+        let checked = {
+            let (f, id, installed) = (file.clone(), d.id.clone(), d.version.clone());
+            gio::spawn_blocking(move || crate::apps_page::check_download(&f, &id, &installed))
+                .await
+                .unwrap_or_else(|_| Err("Reading the download failed.".into()))
+        };
+        match checked {
+            Ok(version) => {
+                println!("{}: downloaded {version} (checked)", d.id);
+                // Kept for the Library's own Update too.
+                check.downloaded = Some(file.clone());
+                files.push((file, "deb".into(), available.url.clone()));
+                who.push((d.id.clone(), name));
+            }
+            Err(e) => {
+                println!("{}: {e}", d.id);
+                let _ = std::fs::remove_file(&file);
+                check.downloaded = None;
+                week.failed(&d.id, &name, &e);
+            }
+        }
+    }
+    for a in &apps.appimages {
+        if !choices.is_on(Switch::AppImage, &a.id) {
+            continue;
+        }
+        let Some(available) = images.get(&a.id).and_then(|c| c.available.clone()) else {
+            continue;
+        };
+        if already(&a.id, &available.version) {
+            println!(
+                "{}: {} is ready for the next Gimbal OS update",
+                a.id, available.version
+            );
+            continue;
+        }
+        let file = match gm_system::appimage_update::download(&available, &downloads, |_| {}).await
+        {
+            Ok(f) => f,
+            Err(e) => {
+                println!("{}: {e}", a.id);
+                week.failed(&a.id, &a.name, &e);
+                continue;
+            }
+        };
+        let checked = {
+            let path = file.clone();
+            gio::spawn_blocking(move || gm_system::inspect_appimage(&path, "unsquashfs"))
+                .await
+                .unwrap_or_else(|_| Err("Reading the download failed.".into()))
+        };
+        match checked {
+            Ok(p) if p.meta.id == a.id => {
+                println!("{}: downloaded {} (checked)", a.id, p.meta.version);
+                files.push((file.clone(), "appimage".into(), available.url.clone()));
+                who.push((a.id.clone(), a.name.clone()));
+                throwaway.push(file);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(&file);
+                week.failed(
+                    &a.id,
+                    &a.name,
+                    "The download is a different app, so it wasn't used.",
+                );
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&file);
+                week.failed(&a.id, &a.name, &e);
+            }
+        }
+    }
+    if files.is_empty() {
+        return;
+    }
+    let result = match gm_system::Client::system().await {
+        Ok(client) => client
+            .stage_updates(&files, |e| {
+                if let gm_system::Event::Log(l) = e {
+                    println!("gimbald: {l}");
+                }
+            })
+            .await
+            .and_then(|o| if o.ok { Ok(o.message) } else { Err(o.message) }),
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(message) => println!("gimbal-manager: {message}"),
+        Err(e) => {
+            println!("gimbal-manager: couldn't hand the app updates to Gimbal: {e}");
+            for (id, name) in &who {
+                week.failed(id, name, &format!("Gimbal couldn't get it ready: {e}"));
+            }
+        }
+    }
+    // Gimbal's own cache files: deleted, not trashed. (A .deb stays for
+    // the Library's Update until it installs.)
+    for f in throwaway {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 fn notified_file() -> PathBuf {
@@ -541,15 +858,35 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
         .with_thread_default(|| ctx.block_on(gm_system::firmware::waiting()))
         .map(|w| w.len())
         .unwrap_or(0);
-    // An automatic Maya update the window made says so in the same
-    // notification (HANDOFF-20).
+    // What the window updated, what failed and what's ready with the next
+    // Gimbal OS update: one line, in the same notification (M40, D5).
+    // A Maya update recorded by 0.48's weekly run counts too.
     let maya_path = gm_system::maya::record_path();
     let mut maya_record = gm_system::maya::read_record(&maya_path);
+    let week_path = gm_system::auto_update::week_path();
+    let mut week = gm_system::auto_update::read_week(&week_path);
+    if maya_record.updated_to.is_some() {
+        week.updated(gm_core::maya_update::NAME);
+    }
+    let prepared_apps: Vec<String> =
+        crate::library_page::prepared_apps(&crate::apps_page::Source::System)
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
     let ready = gm_core::sysupdate::ready_text(system, apps, firmware);
     let anything_ready = ready.is_some();
-    let Some((text, maya_line)) =
-        gm_core::maya_update::notification(ready, maya_record.updated_to.as_deref())
-    else {
+    let failed: Vec<String> = week.failed.iter().map(|f| f.name.clone()).collect();
+    let line = if week.updated.is_empty() && failed.is_empty() {
+        None
+    } else {
+        let mut ready_names: Vec<String> = Vec::new();
+        if system {
+            ready_names.push("Gimbal OS".into());
+        }
+        ready_names.extend(prepared_apps);
+        gm_core::auto_update::week_line(&week.updated, &failed, &ready_names)
+    };
+    let Some((text, week_line)) = gm_core::auto_update::notification(ready, line) else {
         println!("gimbal-manager: nothing is waiting; no notification");
         return glib::ExitCode::SUCCESS;
     };
@@ -562,10 +899,10 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
     };
     let body = if anything_ready {
         let base = gm_core::sysupdate::ready_body(needs_space);
-        if maya_line.is_empty() {
+        if week_line.is_empty() {
             base.to_string()
         } else {
-            format!("{maya_line}\n{base}")
+            format!("{week_line}\n{base}")
         }
     } else {
         "Open Library to see your apps.".to_string()
@@ -581,6 +918,12 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
     if maya_record.updated_to.take().is_some() {
         gm_system::maya::write_record(&maya_path, &maya_record);
     }
+    // Told: the updates aren't news any more (failures stay for the
+    // Library until next week's run).
+    if !week.updated.is_empty() {
+        week.updated.clear();
+        gm_system::auto_update::write_week(&week_path, &week);
+    }
     let _ = std::fs::create_dir_all(cache_dir());
     let _ = std::fs::write(notified_file(), now.to_unix().to_string());
     wait_for_answer(&bus, id);
@@ -590,6 +933,173 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::latest_saturday;
+    use gm_core::auto_update::{Choices, MAYA, Week};
+    use gm_system::flatpak::{Flatpak, testing};
+    use std::path::{Path, PathBuf};
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "gimbal-weekly-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(|| ctx.block_on(f)).unwrap()
+    }
+
+    fn update_line(id: &str, version: &str) -> String {
+        format!("{id}\t{version}\tstable\tx86_64\tflathub\tapp/{id}/x86_64/stable\n")
+    }
+
+    fn calls(d: &Path) -> Vec<String> {
+        std::fs::read_to_string(d.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("update"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn flatpaks_switched_on_update_together_and_the_rest_wait() {
+        let d = scratch("flatpak");
+        testing::install(&d);
+        let f = Flatpak::fake(&d);
+        std::fs::write(
+            d.join("apps.tsv"),
+            testing::row("org.mozilla.firefox", "Firefox", "140", "system")
+                + &testing::row("org.gimp.GIMP", "GIMP", "3.0", "system")
+                + &testing::row("org.example.Off", "Off App", "1.0", "system")
+                + &testing::row("org.example.Mine", "Mine", "2.0", "user")
+                + &testing::row("org.example.Same", "Same", "5.0", "system"),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("updates.tsv"),
+            update_line("org.mozilla.firefox", "141")
+                + &update_line("org.gimp.GIMP", "3.1")
+                + &update_line("org.example.Off", "1.1")
+                + &update_line("org.example.Mine", "2.1"),
+        )
+        .unwrap();
+        let mut choices = Choices::default();
+        choices.set("org.example.Off", false);
+        let mut week = Week::default();
+        block(super::flatpak_auto(&f, &choices, &mut week));
+        assert_eq!(
+            calls(&d),
+            [
+                "update --system --noninteractive -y app/org.mozilla.firefox/x86_64/stable app/org.gimp.GIMP/x86_64/stable",
+                "update --user --noninteractive -y app/org.example.Mine/x86_64/stable",
+            ]
+        );
+        assert_eq!(week.updated, ["Firefox", "GIMP", "Mine"]);
+        assert!(week.failed.is_empty());
+        let after = f.installed().unwrap();
+        let v = |id: &str| after.iter().find(|a| a.id == id).unwrap().version.clone();
+        assert_eq!(v("org.mozilla.firefox"), "141");
+        assert_eq!(v("org.example.Off"), "1.0", "switched off: still waiting");
+        assert_eq!(f.updates().unwrap().len(), 1, "it stays listed");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_flatpak_is_recorded_and_the_others_still_update() {
+        let d = scratch("flatpak-fail");
+        testing::install(&d);
+        let f = Flatpak::fake(&d);
+        std::fs::write(
+            d.join("apps.tsv"),
+            testing::row("org.mozilla.firefox", "Firefox", "140", "system")
+                + &testing::row("us.zoom.Zoom", "Zoom", "6.0", "system"),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("updates.tsv"),
+            update_line("org.mozilla.firefox", "141") + &update_line("us.zoom.Zoom", "6.1"),
+        )
+        .unwrap();
+        std::fs::write(d.join("fail-us.zoom.Zoom"), "").unwrap();
+        let mut week = Week::default();
+        block(super::flatpak_auto(&f, &Choices::default(), &mut week));
+        // Together first, then each alone: one try each, no loop.
+        assert_eq!(calls(&d).len(), 3, "{:?}", calls(&d));
+        assert_eq!(week.updated, ["Firefox"]);
+        assert_eq!(week.failed.len(), 1);
+        assert_eq!(week.failed[0].id, "us.zoom.Zoom");
+        assert_eq!(
+            week.failure("us.zoom.Zoom"),
+            Some("Failed to update us.zoom.Zoom: Could not connect to flathub")
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A stand-in `gimbal-maya`: status says 1.2.11 → 1.2.14; update logs
+    /// its arguments and exits with the code in `update-exit` (0 if none).
+    fn fake_maya(d: &Path) -> PathBuf {
+        let program = d.join("gimbal-maya");
+        gm_system::write_script(
+            &program,
+            &format!(
+                "#!/bin/sh\nd='{}'\ncase \"$1\" in\n  status) echo '{{\"installed\": \"v1.2.11\", \"latest\": \"v1.2.14\", \"newer\": true, \"running\": false, \"error\": null, \"summary\": null}}' ;;\n  update) echo \"$*\" >> \"$d/maya-calls\"; code=$(cat \"$d/update-exit\" 2>/dev/null || echo 0); [ \"$code\" = 1 ] && echo 'gimbal-maya: the build failed'; exit $code ;;\nesac\n",
+                d.display()
+            ),
+        )
+        .unwrap();
+        program
+    }
+
+    fn maya_calls(d: &Path) -> Vec<String> {
+        std::fs::read_to_string(d.join("maya-calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn maya_updates_only_when_switched_on_and_waits_while_answering() {
+        let d = scratch("maya");
+        let program = fake_maya(&d);
+        let record = d.join("maya-update.json");
+        // Off (the default for a new setup): checked, never installed.
+        let mut week = Week::default();
+        let off = Choices::default().is_on(gm_core::auto_update::Switch::Maya, MAYA);
+        super::maya_auto_with(&program, &record, 100, off, &mut week);
+        assert!(maya_calls(&d).is_empty());
+        assert!(week.updated.is_empty());
+        assert!(
+            gm_system::maya::read_record(&record).newer(),
+            "still listed"
+        );
+        // On, Maya answering: exit 4, kept for the hourly retry.
+        std::fs::write(d.join("update-exit"), "4").unwrap();
+        super::maya_auto_with(&program, &record, 100, true, &mut week);
+        assert_eq!(maya_calls(&d), ["update --if-idle"]);
+        let r = gm_system::maya::read_record(&record);
+        assert!(r.retry_due(100));
+        assert!(week.updated.is_empty() && week.failed.is_empty());
+        // The retry, Maya idle now: done.
+        std::fs::write(d.join("update-exit"), "0").unwrap();
+        super::maya_auto_with(&program, &record, 100, true, &mut week);
+        assert_eq!(week.updated, ["Project Maya"]);
+        assert!(!gm_system::maya::read_record(&record).retry_due(100));
+        // A failure is recorded with its reason, and not retried hourly.
+        std::fs::write(d.join("update-exit"), "1").unwrap();
+        let mut week = Week::default();
+        super::maya_auto_with(&program, &record, 200, true, &mut week);
+        assert_eq!(week.failure(MAYA), Some("the build failed"));
+        assert!(!gm_system::maya::read_record(&record).retry_due(200));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn at(y: i32, m: i32, d: i32, h: i32, min: i32) -> glib::DateTime {
         glib::DateTime::from_local(y, m, d, h, min, 0.0).unwrap()

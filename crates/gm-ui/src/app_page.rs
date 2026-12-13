@@ -462,6 +462,18 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
     for line in &k.details {
         row.add_row(&line_row(line));
     }
+    // M40, D1: the installed kind's "Update automatically", or "Updates
+    // with Gimbal OS" for a kind with no updater of its own.
+    if k.state.installed() {
+        match gm_core::auto_update::switch_for(k.kind, &k.id) {
+            Some(kind) => row.add_row(&auto_switch(page, kind, &k.id, name)),
+            None => {
+                let r = line_row(gm_core::auto_update::WITH_OS_TEXT);
+                r.set_widget_name("updates-with-os");
+                row.add_row(&r);
+            }
+        }
+    }
     if k.kind == Kind::Flatpak {
         match &*ap.remote.borrow() {
             Remote::Checking => row.add_row(&line_row("Checking with Flathub…")),
@@ -497,6 +509,40 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
         }
     }
     row.set_expanded(ap.expanded.borrow().contains(&k.kind));
+    row
+}
+
+/// "Update automatically" (M40): saved to `auto-update.json` at once; the
+/// Library's rows follow.
+fn auto_switch(
+    page: &Rc<AppsPage>,
+    kind: gm_core::auto_update::Switch,
+    id: &str,
+    name: &str,
+) -> adw::SwitchRow {
+    use gm_core::auto_update as au;
+    let row = adw::SwitchRow::builder()
+        .title(au::SWITCH_TITLE)
+        .subtitle(kind.subtitle())
+        .subtitle_lines(0)
+        .active(page.auto.borrow().is_on(kind, id))
+        .build();
+    row.set_widget_name(&format!("auto-update-{name}"));
+    let (p, id) = (page.clone(), id.to_string());
+    row.connect_active_notify(move |r| {
+        let on = r.is_active();
+        if p.auto.borrow().is_on(kind, &id) == on {
+            return;
+        }
+        let path = p.source.auto_update_path();
+        let result = gm_system::auto_update::set(&path, &mut p.auto.borrow_mut(), &id, on);
+        if let Err(e) = result {
+            apps_page::set_note(&p, &e, true);
+        }
+        // Redrawn after this handler: the row itself is rebuilt.
+        let p = p.clone();
+        glib::idle_add_local_once(move || apps_page::draw(&p));
+    });
     row
 }
 

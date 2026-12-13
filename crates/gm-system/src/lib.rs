@@ -11,6 +11,7 @@ pub mod appimage;
 pub mod appimage_update;
 pub mod aptbridge;
 pub mod assistant;
+pub mod auto_update;
 pub mod bluetooth;
 pub mod deb_update;
 pub mod defaults;
@@ -181,6 +182,37 @@ impl Client {
         let refs: Vec<&std::fs::File> = opened.iter().collect();
         let args = (packages.to_vec(), entries, updated_by).to_variant();
         self.job("InstallMany", Some(args), &refs, on).await
+    }
+
+    /// Hands `.deb` and AppImage updates to gimbald for the next Gimbal OS
+    /// update (M40 Part C): each file as (path, `deb` | `appimage`, url),
+    /// passed as a file descriptor. gimbald checks each one again, adds it
+    /// to the store and keeps it for the nightly prepare; nothing installs.
+    pub async fn stage_updates(
+        &self,
+        files: &[(PathBuf, String, String)],
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let mut opened = Vec::new();
+        let mut entries = Vec::new();
+        for (i, (path, kind, url)) in files.iter().enumerate() {
+            opened.push(
+                std::fs::File::open(path).map_err(|e| format!("Couldn't open the file: {e}"))?,
+            );
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            entries.push((
+                glib::variant::Handle(i as i32),
+                kind.clone(),
+                url.clone(),
+                name,
+            ));
+        }
+        let refs: Vec<&std::fs::File> = opened.iter().collect();
+        let args = (entries,).to_variant();
+        self.job("StageUpdates", Some(args), &refs, on).await
     }
 
     /// Installs the NixOS version of an app (an attribute from the index)

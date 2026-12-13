@@ -65,6 +65,18 @@ in
 
   config = lib.mkIf cfg.enable (lib.mkMerge [ {
     security.polkit.enable = true;
+    # M40 Part C: the weekly run (a user timer, with no one to type a
+    # password) hands an admin's app updates to gimbald for the next Gimbal
+    # OS update. Nothing installs then: "Update now" still asks, and
+    # gimbald takes only newer versions of apps already installed.
+    security.polkit.extraConfig = ''
+      polkit.addRule(function (action, subject) {
+        if (action.id == "io.github.kcanady21.gimbal.stage-updates" &&
+            subject.isInGroup("wheel")) {
+          return polkit.Result.YES;
+        }
+      });
+    '';
     environment.systemPackages = [ cfg.package ];
     services.dbus.packages = [ cfg.package ];
 

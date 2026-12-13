@@ -57,6 +57,24 @@ impl SystemState {
         let rev = self.newer()?;
         self.prepared.as_ref().filter(|p| p.rev == rev)
     }
+
+    /// App updates ready to install (M40 Part C): built into the prepared
+    /// system, for the newest Gimbal OS or, when there's nothing newer, for
+    /// the installed one.
+    pub fn apps_ready(&self) -> Vec<gm_core::auto_update::ReadyApp> {
+        let p = match self.newer() {
+            Some(_) => self.prepared_for_latest(),
+            None => {
+                let cur = self.current.as_ref();
+                self.prepared
+                    .as_ref()
+                    .filter(|p| cur.is_some_and(|c| c.rev == p.rev))
+            }
+        };
+        p.filter(|p| p.ok)
+            .map(|p| p.apps.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// The Gimbal OS group's widgets.
@@ -250,6 +268,22 @@ fn state_path(source: &Source) -> PathBuf {
         Source::System => PathBuf::from("/var/lib/gimbal/prepared/state.json"),
         Source::Fake(dir) => dir.join("prepared").join("state.json"),
     }
+}
+
+/// The nightly prepare's record, as anyone may read it.
+pub(crate) fn prepared(source: &Source) -> Option<Prepared> {
+    std::fs::read_to_string(state_path(source))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Prepared>(&t).ok())
+}
+
+/// The app updates built into the prepared system (M40 Part C), for the
+/// notification.
+pub(crate) fn prepared_apps(source: &Source) -> Vec<gm_core::auto_update::ReadyApp> {
+    prepared(source)
+        .filter(|p| p.ok)
+        .map(|p| p.apps)
+        .unwrap_or_default()
 }
 
 /// Free bytes on the store's drive now, as the user (M37). The tests'
@@ -458,7 +492,9 @@ pub fn draw(page: &Rc<AppsPage>) {
     s.version.set_subtitle(&subtitle);
     // Offered when there's something newer, or when we couldn't tell (the
     // update itself finds out).
-    let offer = st.current.is_some() && (newer.is_some() || matches!(st.latest, Latest::Failed(_)));
+    let apps_ready = st.apps_ready();
+    let offer = st.current.is_some()
+        && (newer.is_some() || matches!(st.latest, Latest::Failed(_)) || !apps_ready.is_empty());
     s.update.set_visible(offer);
 
     let ready = st.prepared_for_latest().cloned();
@@ -485,12 +521,25 @@ pub fn draw(page: &Rc<AppsPage>) {
             })
         })
     };
+    let names: Vec<String> = apps_ready
+        .iter()
+        .map(|a| format!("{} {}", a.name, a.version))
+        .collect();
+    let apps_words = gm_core::auto_update::and_list(&names);
     let prepared_line = match (&newer, &ready) {
+        // M40: app updates alone, with the installed Gimbal OS.
+        (None, _) if !apps_ready.is_empty() => Some(format!(
+            "App updates are ready to install: {apps_words}."
+        )),
         (None, _) => None,
         // The guard's row says what happens instead.
         (Some(_), _) if kernel.is_some() => None,
         // So does the space row.
         (Some(_), _) if space.is_some() => None,
+        (Some(_), Some(p)) if p.ok && !apps_ready.is_empty() => Some(format!(
+            "{} It includes updates for {apps_words}.",
+            prepared_text(p)
+        )),
         (Some(_), Some(p)) if p.ok => Some(prepared_text(p)),
         (Some(_), _) => Some(
             "It will be downloaded and built during the update. That can take a while; the computer stays usable."

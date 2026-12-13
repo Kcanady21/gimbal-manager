@@ -651,6 +651,20 @@ pub const SETTINGS: &[Setting] = &[
     s("about", "Firmware", "", "bios uefi update fwupd"),
 ];
 
+/// Gimbal Manager's other tabs, found by name, never by what's in them
+/// (M40: "automatic updates" finds the Library, where each app has its
+/// switch, not every app).
+pub const TABS: &[Page] = &[p(
+    "library",
+    "Library",
+    "automatic updates auto-update update all installed apps",
+)];
+
+/// Whether a hit's tag is a tab, not a Settings page.
+pub fn is_tab(tag: &str) -> bool {
+    TABS.iter().any(|t| t.tag == tag)
+}
+
 /// The page with this tag.
 pub fn page(tag: &str) -> Option<Page> {
     PAGES.iter().copied().find(|p| p.tag == tag)
@@ -727,6 +741,21 @@ pub fn query(text: &str) -> Vec<Hit> {
             },
         ));
     }
+    for (j, t) in TABS.iter().enumerate() {
+        let s = match score(&query, &words, t.title, t.words, "") {
+            0 => continue,
+            20 => 19,
+            n => n + 1,
+        };
+        scored.push((
+            s,
+            (PAGES.len() + j) * 1000,
+            Hit {
+                page: *t,
+                setting: None,
+            },
+        ));
+    }
     for (j, s) in SETTINGS.iter().enumerate() {
         let Some(p) = page(s.page) else { continue };
         let at = PAGES.iter().position(|x| x.tag == p.tag).unwrap_or(0);
@@ -755,6 +784,18 @@ pub fn query(text: &str) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_updates_finds_the_library_tab_once() {
+        for text in ["automatic updates", "auto update", "Library"] {
+            let hits = query(text);
+            assert_eq!(hits.len(), 1, "{text}: {:?}", hits);
+            assert_eq!(hits[0].page.tag, "library");
+            assert!(hits[0].setting.is_none());
+            assert!(is_tab(hits[0].page.tag));
+        }
+        assert!(!is_tab("wifi"));
+    }
 
     fn titles(text: &str) -> Vec<String> {
         query(text)

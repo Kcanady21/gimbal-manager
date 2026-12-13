@@ -81,7 +81,11 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     `gimbal install|remove|search|list|try` as data: the arguments, finding
                     NAME in the Store's index (recipe id, attribute, Flatpak id, name, the
                     welcome's own apps, then mainProgram), the app page's D13 choice, the
-                    lines and JSON, `nix shell` for try, M39).
+                    lines and JSON, `nix shell` for try, M39; auto_update = M40's
+                    "Update automatically": auto-update.json's choices over the defaults
+                    table (on, Maya off), D2's one-time Maya carry-over, the week's record,
+                    the notification's line, staged .deb/AppImage updates and the merge
+                    the prepare and Update now share).
                     No GTK, no D-Bus.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
@@ -147,7 +151,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     `gimbal install|remove|search|list|try` run against the index files,
                     apps.json, Flatpak, gimbald and `nix shell` (Env, Io; gimbald's
                     session test drives it); theming.rs: theming.json and
-                    ~/.local/share/flatpak/overrides/global, `--apply-theming` (M25)
+                    ~/.local/share/flatpak/overrides/global, `--apply-theming` (M25);
+                    auto_update.rs: auto-update.json and the week's record, written whole
+                    (M40)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
                     D-Bus, polkit, jobs, rollback; Update and Prepare (update.rs, P5e: Gimbal OS
                     updates, the kernel guard, the nightly prepare that steps aside for any other
@@ -166,6 +172,12 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     many.rs (M29: InstallMany: packages, recipes, .debs and AppImages
                     in one rebuild, one at a time after a failure; M30: `updated_by` for
                     the apt bridge, only apps on gimbal-nix's bridge list);
+                    staged.rs (M40 Part C: StageUpdates takes the weekly run's .deb and
+                    AppImage downloads as fds, only newer versions of installed apps, into
+                    the store with `staged-ID` roots and prepared/staged.json; the prepare
+                    builds a copy of the config with them in and leaves out what doesn't
+                    build; Update now installs what was prepared; polkit stage-updates,
+                    no password for wheel by the module's rule);
                     sharing.rs (M21: SetSharing writes sharing.json and rebuilds;
                     SetSharingPassword sets the caller's Samba password with smbpasswd,
                     the password on an fd);
@@ -237,7 +249,9 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
-                    P5e's Saturday notification; no window). `--library` opens the Library tab.
+                    P5e's Saturday notification; no window; M40: the window updates Flatpaks
+                    and Maya switched on and hands .debs/AppImages to gimbald), the
+                    app page's "Update automatically" (M40). `--library` opens the Library tab.
 crates/gimbal-portal  the Background portal's backend (M23): a session-bus service started by
                     D-Bus (org.freedesktop.impl.portal.desktop.gimbal-manager): GetAppState from
                     mmsg's client list, RunningApplicationsChanged, NotifyBackground as a

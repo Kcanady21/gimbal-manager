@@ -170,6 +170,12 @@ pub fn row(page: &Rc<AppsPage>, a: &Installed) -> adw::ActionRow {
             subtitle.push_str(&format!(" · Update available: version {}", u.version));
         }
     }
+    subtitle.push_str(&apps_page::auto_suffix(
+        page,
+        gm_core::auto_update::Switch::Flatpak,
+        &a.id,
+        update.map(|u| u.version.as_str()),
+    ));
     let name = a.display_name().to_string();
     let row = adw::ActionRow::builder()
         .title(&name)

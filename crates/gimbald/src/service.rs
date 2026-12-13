@@ -20,6 +20,11 @@
 //!   id) with each one's usual checks, files as (fd, `deb` | `appimage`,
 //!   url, file name); a failed rebuild is retried one item at a time, so
 //!   the rest still go in (many.rs);
+//! - `StageUpdates(a(hsss) files) -> u job` (M40 Part C): the weekly run's
+//!   `.deb` and AppImage downloads, as (fd, `deb` | `appimage`, url, file
+//!   name), checked like an install, added to the store and kept in
+//!   `prepared/staged.json` for the nightly prepare; only newer versions of
+//!   installed apps; nothing installs until "Update now" (staged.rs);
 //! - `InstallTranslated(s id, s name, s instead_of, as debs, as packages,
 //!   as libraries) -> u job`: an install command's translated packages: by
 //!   Debian name (P6c2, only names in the index's `debPackages`), and
@@ -150,6 +155,10 @@ const XML: &str = r#"
     <method name="InstallRecipe">
       <arg type="s" name="id" direction="in"/>
       <arg type="s" name="instead_of" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="StageUpdates">
+      <arg type="a(hsss)" name="files" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="InstallMany">
@@ -626,6 +635,7 @@ impl Daemon {
             "SetGaming" => polkit::GAMING,
             "RestoreChoices" => polkit::RESTORE,
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
+            "StageUpdates" => polkit::STAGE_UPDATES,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -738,6 +748,31 @@ impl Daemon {
                 }
                 let updated_by = params.child_value(2).str().unwrap_or_default().to_string();
                 Work::InstallMany(packages, files, user, updated_by)
+            }
+            // M40 Part C: the weekly run's downloads, for the next Gimbal
+            // OS update. Files as file descriptors, like InstallMany's.
+            "StageUpdates" => {
+                let list = invocation.message().unix_fd_list();
+                let mut files = Vec::new();
+                for v in params.child_value(0).iter() {
+                    let Some((h, kind, url, file_name)) =
+                        v.get::<(glib::variant::Handle, String, String, String)>()
+                    else {
+                        invocation.return_dbus_error(ERROR_FAILED, "A file entry is malformed.");
+                        return;
+                    };
+                    let Some(fd) = list.as_ref().and_then(|l| l.get(h.0).ok()) else {
+                        invocation.return_dbus_error(ERROR_FAILED, "No file was passed.");
+                        return;
+                    };
+                    files.push(crate::many::ManyFile {
+                        fd,
+                        kind,
+                        url,
+                        file_name,
+                    });
+                }
+                Work::StageUpdates(files)
             }
             "InstallTranslated" => Work::InstallTranslated(TranslatedApp {
                 id: params.child_value(0).str().unwrap_or_default().to_string(),
@@ -943,6 +978,7 @@ impl Daemon {
         // system's record.
         let (records, append) = match &work {
             Work::Prepare
+            | Work::StageUpdates(_)
             | Work::SetHistory(_)
             | Work::DeleteHistory
             | Work::RemoveSystems(_)
@@ -973,6 +1009,7 @@ impl Daemon {
             Work::InstallMany(packages, files, user, updated_by) => {
                 crate::many::install_many(&mut job, packages, files, &user, &updated_by).await
             }
+            Work::StageUpdates(files) => crate::staged::stage(&mut job, files).await,
             Work::Remove(app, user) => remove(&mut job, &app, user.as_deref()).await,
             Work::SetDebMode(app, mode) => set_deb_mode(&mut job, &app, &mode).await,
             Work::Apply => apply(&mut job).await,
@@ -1082,6 +1119,8 @@ enum Work {
         String,
     ),
     InstallTranslated(TranslatedApp),
+    /// `.deb` and AppImage updates for the next Gimbal OS update (M40).
+    StageUpdates(Vec<crate::many::ManyFile>),
     Remove(String, Option<String>),
     SetDebMode(String, String),
     Apply,
