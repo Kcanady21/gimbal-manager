@@ -408,6 +408,18 @@ impl Client {
             .await
     }
 
+    /// AI8's local-pages switch (decision 6). gimbald asks polkit's
+    /// `auth_admin` every time, then writes the root-owned
+    /// `/etc/gimbal/ai-tools.json`; no rebuild.
+    pub async fn set_ai_local_pages(
+        &self,
+        on: bool,
+        events: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job("SetAiLocalPages", Some((on,).to_variant()), &[], events)
+            .await
+    }
+
     /// `sharing.json`, a rebuild.
     pub async fn set_sharing(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("SetSharing", Some((json,).to_variant()), &[], on)

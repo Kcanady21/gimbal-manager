@@ -241,6 +241,48 @@ async fn call(dir: &Arc<Director>, req: &Request) -> Result<serde_json::Value, F
                 .map_err(|_| Fail::new(500, "bad", "The result couldn't be read."))??;
             Ok(to_value(info))
         }
+        // AI8: the Tools section. `tools` is the setup; `tools.found` reads
+        // other apps' settings; `tools.list` is what one app gets; `tools.test`
+        // runs one real check.
+        "tools" => {
+            let d = dir.clone();
+            tokio::task::spawn_blocking(move || super::mcp::tools_state(&d))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The tools couldn't be read."))
+        }
+        "tools.found" => {
+            let d = dir.clone();
+            tokio::task::spawn_blocking(move || super::mcp::found_state(&d))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The other apps' settings couldn't be read."))
+        }
+        "tools.list" => {
+            let app = p
+                .get("app")
+                .and_then(|a| a.as_str())
+                .unwrap_or("other")
+                .to_string();
+            if !super::mcp::known_app(&app) {
+                return Err(Fail::new(400, "bad", "There's no such app."));
+            }
+            let all = p.get("all").and_then(|a| a.as_bool()).unwrap_or(false);
+            let d = dir.clone();
+            tokio::task::spawn_blocking(move || super::mcp::tools_for_app(&d, &app, all))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The app's tools couldn't be listed."))
+        }
+        "tools.test" => {
+            let id = p
+                .get("id")
+                .and_then(|i| i.as_str())
+                .ok_or_else(|| Fail::new(400, "bad", "tools.test needs an id."))?
+                .to_string();
+            let d = dir.clone();
+            tokio::task::spawn_blocking(move || super::mcp::test(&d, &id))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The test stopped unexpectedly."))?
+                .map_err(super::mcp_client::fail)
+        }
         m => Err(Fail::new(
             400,
             "bad",

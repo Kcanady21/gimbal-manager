@@ -13,6 +13,7 @@
 //! `GIMBALD_*` variables (see `Config::from_env`).
 #![forbid(unsafe_code)]
 
+mod ai_tools;
 mod cleanup;
 mod computer;
 mod drives;
@@ -84,6 +85,9 @@ pub struct Config {
     pub booted: Option<PathBuf>,
     /// `nix-env`, to point the profile at an earlier system (H3).
     pub nix_env: String,
+    /// AI8's local-pages switch, root-owned (`/etc/gimbal/ai-tools.json`;
+    /// `GIMBALD_AI_TOOLS` in tests).
+    pub ai_tools_file: PathBuf,
     /// What runs `switch-to-configuration`: on the system, `systemd-run` as
     /// `nixos-rebuild` does, so the switch runs outside gimbald's unit;
     /// nothing in tests.
@@ -167,6 +171,7 @@ impl Config {
             profile: Some(PathBuf::from(gm_core::generations::PROFILE)),
             booted: Some(PathBuf::from(gm_core::generations::BOOTED)),
             nix_env: "nix-env".into(),
+            ai_tools_file: PathBuf::from("/etc/gimbal/ai-tools.json"),
             switch_prefix: [
                 "systemd-run",
                 "-E",
@@ -237,6 +242,9 @@ impl Config {
             profile: std::env::var("GIMBALD_PROFILE").ok().map(PathBuf::from),
             booted: std::env::var("GIMBALD_BOOTED").ok().map(PathBuf::from),
             nix_env: std::env::var("GIMBALD_NIX_ENV").unwrap_or_else(|_| "nix-env".into()),
+            ai_tools_file: std::env::var("GIMBALD_AI_TOOLS")
+                .unwrap_or_else(|_| "/etc/gimbal/ai-tools.json".into())
+                .into(),
             switch_prefix: Vec::new(),
             mount: env_or("GIMBALD_MOUNT", "mount"),
             umount: env_or("GIMBALD_UMOUNT", "umount"),

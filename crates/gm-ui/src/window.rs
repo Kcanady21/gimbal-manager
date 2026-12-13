@@ -1023,6 +1023,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     tabs.add_titled_with_icon(&ai.root, Some(ai_tab::NAME), ai_tab::TITLE, ai_tab::ICON);
     // Local AI's Install opens the Store's pages (AI3).
     ai.local.apps.replace(Some(apps.clone()));
+    ai.tools.apps.replace(Some(apps.clone()));
     ai.local.tabs.replace(Some(tabs.clone()));
     crate::apps_page::draw_badge(&apps);
     // The toasts show over every tab.

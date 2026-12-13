@@ -46,11 +46,21 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let json = args.iter().any(|a| a == "--json");
     let anyway = args.iter().any(|a| a == "--anyway");
-    let words: Vec<&str> = args
-        .iter()
-        .filter(|a| !a.starts_with("--"))
-        .map(String::as_str)
-        .collect();
+    // Words, with a flag's value (`--port N`) left out: `serve --port 13400`
+    // is still `serve`.
+    let mut words: Vec<&str> = Vec::new();
+    let mut skip_next = false;
+    for a in &args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a.starts_with("--") {
+            skip_next = matches!(a.as_str(), "--port");
+            continue;
+        }
+        words.push(a.as_str());
+    }
     match words.as_slice() {
         ["serve"] => serve(&args),
         ["status"] => talk(None, |c| {

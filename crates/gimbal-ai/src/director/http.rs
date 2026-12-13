@@ -252,6 +252,20 @@ async fn handle(
             Ok(b) => api_show(&dir, &b),
             Err(f) => error(&f),
         },
+        (&Method::POST, "/mcp") => mcp_post(dir, "other", req).await,
+        (&Method::POST, p) if p.starts_with("/mcp/") => {
+            let app = p.trim_start_matches("/mcp/");
+            if super::mcp::known_app(app) {
+                mcp_post(dir, app, req).await
+            } else {
+                error(&Fail::new(404, "not_found", "No such tools address."))
+            }
+        }
+        (_, p) if p == "/mcp" || p.starts_with("/mcp/") => error(&Fail::new(
+            405,
+            "method",
+            "The tools address takes POST requests.",
+        )),
         (&Method::POST, p) if p.starts_with("/v1/") => forward(dir, client, peer, req).await,
         (m, p) => error(&Fail::new(
             404,
@@ -260,6 +274,23 @@ async fn handle(
         )),
     };
     Ok(r)
+}
+
+async fn mcp_post(dir: Arc<Director>, app: &str, req: Request<Incoming>) -> Response<Out> {
+    let (parts, body) = req.into_parts();
+    let body = match body_of(&dir, body).await {
+        Ok(b) => b,
+        Err(f) => return error(&f),
+    };
+    match super::mcp::post(dir, app, &parts.headers, &body).await {
+        super::mcp::Reply::Json(v) => json(200, &v),
+        super::mcp::Reply::Status(status, v) => json(status, &v),
+        super::mcp::Reply::Accepted => {
+            let mut r = Response::new(full(Bytes::new()));
+            *r.status_mut() = StatusCode::ACCEPTED;
+            r
+        }
+    }
 }
 
 fn models_loaded(dir: &Director) -> Vec<String> {

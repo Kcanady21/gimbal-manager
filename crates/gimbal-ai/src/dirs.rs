@@ -108,6 +108,32 @@ impl Dirs {
         self.config_home.join("gimbal-ai/run")
     }
 
+    /// `~/.config/gimbal-ai/tools.json`: AI8's tool setup (no keys).
+    pub fn tools(&self) -> PathBuf {
+        self.config_home.join("gimbal-ai/tools.json")
+    }
+
+    /// `~/.config/gimbal-ai/tools`: local tools' markers and settings.
+    pub fn tools_dir(&self) -> PathBuf {
+        self.config_home.join("gimbal-ai/tools")
+    }
+
+    /// `~/.config/gimbal-ai/tools/searxng.on`.
+    pub fn searxng_marker(&self) -> PathBuf {
+        self.tools_dir().join("searxng.on")
+    }
+
+    /// `~/.config/gimbal-ai/tools/camofox.on`.
+    pub fn camofox_marker(&self) -> PathBuf {
+        self.tools_dir().join("camofox.on")
+    }
+
+    /// `~/.local/state/gimbal-ai/tool-lists.json`: shared servers' tools,
+    /// keyed by command and its file's modification time.
+    pub fn tool_lists(&self) -> PathBuf {
+        self.state_home.join("gimbal-ai/tool-lists.json")
+    }
+
     /// `~/.config/gimbal/agents.json`: the AI switch (D16).
     pub fn agents(&self) -> PathBuf {
         self.config_home.join("gimbal/agents.json")

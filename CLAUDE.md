@@ -289,12 +289,15 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     What's new; About has What's new and Welcome & tour…; `--store`),
                     sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,
                     remote login and your keys, shared folders, remote desktop and pairing),
-                    ai_tab.rs (the AI tab, AI1: `--ai`, `app.ai`; its sidebar, Assistant and
-                    Local AI, AI2), agents_page.rs (AI & Agents, the AI tab's Assistant
-                    section, D16), local_ai_page.rs (Local AI: Models, Engines, Remove,
-                    AI2 + AI3), local_ai_director.rs (AI4: the status group, Load now, Set as
-                    default, Context size, the switches, Advanced, the memory dialog, the
-                    unit and its marker, events on a thread), local_ai_calib.rs (AI4b:
+                    ai_tab.rs (the AI tab, AI1: `--ai`, `app.ai`; its sidebar, Assistant,
+                    Local AI and Tools, AI2 + AI8), agents_page.rs (AI & Agents, the AI tab's
+                    Assistant section, D16), local_ai_page.rs (Local AI: Models, Engines,
+                    Remove, AI2 + AI3), ai_tools.rs (AI8: the Tools section: local tools,
+                    online keys, defaults, Advanced's local-pages switch, found servers,
+                    each app's tools and How to add it), local_ai_director.rs (AI4: the
+                    status group, Load now, Set as default, Context size, the switches,
+                    Advanced, the memory dialog, the unit and its marker, events on a
+                    thread; AI8: the director runs for a tool too), local_ai_calib.rs (AI4b:
                     Find the largest size that fits…, its dialog, progress, Stop, the
                     result and Use this size), place_ui.rs (AI-D12's drive-then-folder question; Maya's
                     and Strata's), app_page.rs (one page per app

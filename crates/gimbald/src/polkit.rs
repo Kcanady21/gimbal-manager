@@ -36,6 +36,9 @@ pub const SHARING: &str = "io.github.kcanady21.gimbal.sharing";
 pub const GAMING: &str = "io.github.kcanady21.gimbal.gaming";
 /// The person's firewall openings (M26).
 pub const FIREWALL: &str = "io.github.kcanady21.gimbal.firewall";
+/// AI8: let tools open pages on this computer and the home network. Its
+/// policy is `auth_admin`, not `_keep`: the password is asked every time.
+pub const AI_LOCAL_PAGES: &str = "io.github.kcanady21.gimbal.ai-local-pages";
 /// Bring Gimbal's settings and imported apps over from an export (M24).
 pub const RESTORE: &str = "io.github.kcanady21.gimbal.restore";
 /// Turn the history on or off, or delete it (H1, H8).

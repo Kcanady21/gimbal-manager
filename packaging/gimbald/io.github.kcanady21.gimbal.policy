@@ -157,6 +157,16 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="io.github.kcanady21.gimbal.ai-local-pages">
+    <description>Let AI tools open local pages</description>
+    <message>Authentication is required to let AI tools open pages on this computer and your home network. The password is asked every time.</message>
+    <icon_name>security-high</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
   <action id="io.github.kcanady21.gimbal.computer">
     <description>Change the time zone setting, language, formats or name</description>
     <message>Authentication is required to change how the time zone is set, the language and formats, or this computer's name.</message>

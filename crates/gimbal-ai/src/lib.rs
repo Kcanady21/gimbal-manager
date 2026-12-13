@@ -39,6 +39,7 @@ pub mod rewrite;
 pub mod scan;
 pub mod settings;
 pub mod sys;
+pub mod tools;
 
 pub use dirs::Dirs;
 pub use finder::{Found, Place, find};

@@ -598,6 +598,8 @@ async fn start_with(
         dirs,
         apps_json: root.join("apps.json"),
         root: root.join("sys-root"),
+        ai_tools: root.join("ai-tools.json"),
+        secret_tool: None,
     };
     let engine = Engine::start();
     let fake = Fake::new(engine.clone());
@@ -1497,6 +1499,8 @@ async fn ai_off_at_the_start_exits() {
         dirs,
         apps_json: root.join("apps.json"),
         root: root.clone(),
+        ai_tools: root.join("ai-tools.json"),
+        secret_tool: None,
     };
     let cfg = Config {
         port,

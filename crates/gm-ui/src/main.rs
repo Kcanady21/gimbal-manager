@@ -6,6 +6,7 @@ mod about_page;
 mod accessibility_page;
 mod agents_page;
 mod ai_tab;
+mod ai_tools;
 mod app_icons;
 mod app_page;
 mod appearance_page;

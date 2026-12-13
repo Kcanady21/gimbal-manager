@@ -14206,7 +14206,7 @@ fn the_ai_tab_has_assistant_and_local_ai() {
             labels.push(l.label().to_string());
         }
     }
-    assert_eq!(labels, ["Assistant", "Local AI"]);
+    assert_eq!(labels, ["Assistant", "Local AI", "Tools"]);
     assert_eq!(
         ui.ai.local.scans.get(),
         0,
@@ -14225,6 +14225,259 @@ fn the_ai_tab_has_assistant_and_local_ai() {
             w.widget_name()
         );
     }
+}
+
+// ------------------------------------------------------------- AI8 Tools (AI-D16)
+
+fn tools_ui(name: &str, tools_json: Option<&str>) -> Rc<Ui> {
+    let (ui, _, _) = window_with_apps_then(name, "no-device\n", |dir| {
+        let home = dir.join("ai-home");
+        std::fs::create_dir_all(home.join(".config/gimbal-ai")).unwrap();
+        // The AI switch is Gimbal's own file, beside apps.json (the AI tab's
+        // source is the Apps tab's folder in tests).
+        std::fs::write(dir.join("agents.json"), r#"{"enabled": true}"#).unwrap();
+        if let Some(t) = tools_json {
+            std::fs::write(home.join(".config/gimbal-ai/tools.json"), t).unwrap();
+        }
+    });
+    ui
+}
+
+fn open_tools(ui: &Rc<Ui>) {
+    crate::window::show_ai(ui);
+    crate::ai_tab::show_tools(&ui.ai);
+    settle("the tools", || ui.ai.tools.root.is_mapped());
+    spin();
+}
+
+fn tools_apps_dir(ui: &Ui) -> PathBuf {
+    match &ui.apps.source {
+        crate::apps_page::Source::Fake(d) => d.clone(),
+        crate::apps_page::Source::System => unreachable!(),
+    }
+}
+
+fn tools_home(ui: &Ui) -> PathBuf {
+    tools_apps_dir(ui).join("ai-home")
+}
+
+fn tools_button(ui: &Ui, name: &str) -> gtk::Button {
+    find_widget(ui.ai.tools.root.upcast_ref(), name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .downcast::<gtk::Button>()
+        .unwrap_or_else(|_| panic!("{name} isn't a button"))
+}
+
+/// AI8: every row, from the top: the local tools with Install, the online
+/// ones with a key field, the address to copy and each app's way in.
+#[gtk::test]
+fn the_tools_section_has_every_row() {
+    let ui = tools_ui("tools-rows", None);
+    crate::window::show_ai(&ui);
+    crate::ai_tab::show_tools(&ui.ai);
+    spin();
+    assert_eq!(ui.ai.content.visible_child_name().as_deref(), Some("tools"));
+    for name in [
+        "agent-tools",
+        "agent-tools-local-searxng",
+        "agent-tools-local-camofox",
+        "agent-tools-install-searxng",
+        "agent-tools-insert-not-there",
+    ] {
+        let found = find_widget(ui.ai.tools.root.upcast_ref(), name);
+        if name == "agent-tools-insert-not-there" {
+            assert!(found.is_none());
+            continue;
+        }
+        assert!(found.is_some(), "no {name}");
+    }
+    for id in ["tavily", "brave", "exa", "firecrawl"] {
+        assert!(
+            find_widget(
+                ui.ai.tools.root.upcast_ref(),
+                &format!("agent-tools-key-{id}")
+            )
+            .is_some(),
+            "no key field for {id}"
+        );
+    }
+    // The address, and each app's own.
+    let address = named_row(ui.ai.tools.root.upcast_ref(), "agent-tools-address");
+    assert_eq!(
+        address.subtitle().unwrap_or_default().as_str(),
+        "http://127.0.0.1:13300/mcp"
+    );
+    for (app, _) in crate::ai_tools::APPS {
+        assert!(
+            find_widget(
+                ui.ai.tools.root.upcast_ref(),
+                &format!("agent-tools-how-{app}")
+            )
+            .is_some(),
+            "no How to add it for {app}"
+        );
+        assert!(
+            find_widget(
+                ui.ai.tools.root.upcast_ref(),
+                &format!("agent-tools-choose-{app}")
+            )
+            .is_some(),
+            "no Choose tools… for {app}"
+        );
+    }
+    // No default dropdown until two tools can do it.
+    assert!(!ui.ai.tools.search_row.is_visible());
+    assert!(!ui.ai.tools.read_row.is_visible());
+    // Every widget of the section is named for the D16 walk.
+    let mut ws = Vec::new();
+    all_widgets(ui.ai.tools.root.upcast_ref(), &mut ws);
+    for w in ws.iter().filter(|w| w.widget_name().starts_with("agent-")) {
+        assert!(
+            w.widget_name().starts_with("agent-tools"),
+            "{}",
+            w.widget_name()
+        );
+    }
+}
+
+/// AI8 decision 9: Install turns the recipe on for this account, the marker
+/// exists while AI is on, and the row says it runs.
+#[gtk::test]
+fn installing_searxng_writes_the_recipe_the_marker_and_starts_it() {
+    let ui = tools_ui("tools-install", None);
+    open_tools(&ui);
+    tools_button(&ui, "agent-tools-install-searxng").emit_clicked();
+    settle("the install", || {
+        tools_home(&ui)
+            .join(".config/gimbal-ai/tools/searxng.on")
+            .exists()
+    });
+    let text = std::fs::read_to_string(tools_apps_dir(&ui).join("apps.json")).unwrap();
+    let apps = gm_core::apps::Apps::parse(Some(text.as_str())).unwrap();
+    let r = apps.recipe("searxng").expect("searxng joined apps.json");
+    assert_eq!(r.users, [glib::user_name().to_string_lossy().to_string()]);
+    let installs = std::fs::read_to_string(tools_apps_dir(&ui).join("ai-tools-installs")).unwrap();
+    assert!(installs.contains("install-recipe searxng"), "{installs}");
+    let calls = std::fs::read_to_string(tools_apps_dir(&ui).join("ai-systemctl")).unwrap();
+    assert!(calls.contains("start gimbal-searxng.service"), "{calls}");
+    // The row now offers Test and Remove, not Install.
+    assert!(!tools_button(&ui, "agent-tools-install-searxng").is_visible());
+    assert!(tools_button(&ui, "agent-tools-test-searxng").is_visible());
+    assert!(tools_button(&ui, "agent-tools-remove-searxng").is_visible());
+    assert!(
+        named_row(ui.ai.tools.root.upcast_ref(), "agent-tools-local-searxng")
+            .subtitle()
+            .unwrap_or_default()
+            .contains("Installed")
+    );
+}
+
+/// AI8 AI-D17: a key is saved in the keyring, never in `tools.json`, and
+/// Remove key takes it out again.
+#[gtk::test]
+fn a_key_is_saved_and_removed() {
+    let ui = tools_ui("tools-key", None);
+    open_tools(&ui);
+    let key: adw::PasswordEntryRow =
+        find_widget(ui.ai.tools.root.upcast_ref(), "agent-tools-key-tavily")
+            .unwrap()
+            .downcast()
+            .unwrap();
+    key.set_text("tvly-test-123");
+    tools_button(&ui, "agent-tools-save-tavily").emit_clicked();
+    let stored = tools_apps_dir(&ui).join("keyring/tavily-TAVILY_API_KEY");
+    settle("the key", || stored.exists());
+    assert_eq!(std::fs::read_to_string(&stored).unwrap(), "tvly-test-123");
+    let text = std::fs::read_to_string(tools_home(&ui).join(".config/gimbal-ai/tools.json"))
+        .unwrap_or_default();
+    assert!(text.contains("\"key\": true"), "{text}");
+    assert!(!text.contains("tvly-test-123"), "the key is in tools.json");
+    assert!(
+        named_expander(ui.ai.tools.root.upcast_ref(), "agent-tools-online-tavily")
+            .subtitle()
+            .contains("Key saved")
+    );
+    assert!(key.text().is_empty(), "the field is cleared");
+    tools_button(&ui, "agent-tools-remove-key-tavily").emit_clicked();
+    settle("the key to go", || !stored.exists());
+    assert!(
+        named_expander(ui.ai.tools.root.upcast_ref(), "agent-tools-online-tavily")
+            .subtitle()
+            .contains("No key saved")
+    );
+}
+
+/// AI8 decision 5: with two tools that can search, the default search tool
+/// is offered and its answer is kept; the page reader lists local first.
+#[gtk::test]
+fn the_default_search_tool_is_offered_and_kept() {
+    let ui = tools_ui(
+        "tools-defaults",
+        Some(
+            r#"{"schema":1,"ready":{"searxng":{"on":true},"tavily":{"key":true},"brave":{"key":true},"camofox":{"on":true}},"shared":[],"apps":{}}"#,
+        ),
+    );
+    open_tools(&ui);
+    assert!(ui.ai.tools.search_row.is_visible());
+    let labels: Vec<String> = ui.ai.tools.search_ids.borrow().clone();
+    assert_eq!(labels, ["searxng", "tavily", "brave"]);
+    assert_eq!(ui.ai.tools.search_row.selected(), 0);
+    // Picking Brave is kept in tools.json.
+    ui.ai.tools.search_row.set_selected(2);
+    spin();
+    let text = std::fs::read_to_string(tools_home(&ui).join(".config/gimbal-ai/tools.json"))
+        .unwrap_or_default();
+    assert!(text.contains("\"default_search\": \"brave\""), "{text}");
+    // The page reader: Camofox first (it's the only one set up).
+    if ui.ai.tools.read_row.is_visible() {
+        assert_eq!(ui.ai.tools.read_ids.borrow().first().unwrap(), "camofox");
+    }
+}
+
+/// AI8 decision 11: a server another app registered is listed with where it
+/// came from and what it runs, and sharing asks first.
+#[gtk::test]
+fn found_servers_are_listed_and_sharing_asks() {
+    let ui = tools_ui("tools-found", None);
+    let home = tools_home(&ui);
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers":{"art":{"command":"/bin/art","args":["--stdio"],"env":{"ART_TOKEN":"sekret"}}}}"#,
+    )
+    .unwrap();
+    open_tools(&ui);
+    settle("the found servers", || {
+        !ui.ai.tools.found.borrow().is_empty()
+    });
+    let found = ui.ai.tools.found.borrow().clone();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].app, "claude-code");
+    assert_eq!(found[0].env_keys, ["ART_TOKEN"]);
+    let row = named_row(
+        ui.ai.tools.root.upcast_ref(),
+        "agent-tools-found-claude-code-art",
+    );
+    assert!(row.title().contains("Claude Code"), "{}", row.title());
+    let subtitle = row.subtitle().unwrap_or_default();
+    assert!(subtitle.contains("/bin/art --stdio"), "{subtitle}");
+    assert!(subtitle.contains("ART_TOKEN"), "{subtitle}");
+    tools_button(&ui, "agent-tools-share-art").emit_clicked();
+    let d = ui
+        .ai
+        .tools
+        .dialog
+        .borrow()
+        .clone()
+        .expect("the share dialog");
+    let body = d.body();
+    assert!(body.contains("/bin/art --stdio"), "{body}");
+    assert!(body.contains("ART_TOKEN"), "{body}");
+    assert!(body.contains("keyring"), "{body}");
+    // Cancel shares nothing.
+    d.force_close();
+    let text =
+        std::fs::read_to_string(home.join(".config/gimbal-ai/tools.json")).unwrap_or_default();
+    assert!(!text.contains("\"art\""), "{text}");
 }
 
 /// AI2 T2–T4: the fixture's models, one row each, and all six engines.
@@ -14998,6 +15251,13 @@ fn named_row(w: &gtk::Widget, name: &str) -> adw::ActionRow {
         .unwrap_or_else(|| panic!("no {name}"))
         .downcast::<adw::ActionRow>()
         .unwrap_or_else(|_| panic!("{name} isn't a row"))
+}
+
+fn named_expander(w: &gtk::Widget, name: &str) -> adw::ExpanderRow {
+    find_widget(w, name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .downcast::<adw::ExpanderRow>()
+        .unwrap_or_else(|_| panic!("{name} isn't an expander row"))
 }
 
 fn installed_apps(dir: &std::path::Path) -> gm_core::apps::Apps {

@@ -18,6 +18,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 
 use crate::agents_page::{self, AgentsPage};
+use crate::ai_tools::{self, AiTools};
 use crate::apps_page::Source;
 use crate::local_ai_page::{self, LocalAi};
 
@@ -36,11 +37,14 @@ pub struct AiTab {
     pub sidebar: gtk::ListBox,
     pub assistant_row: gtk::ListBoxRow,
     pub local_row: gtk::ListBoxRow,
+    pub tools_row: gtk::ListBoxRow,
     pub content: gtk::Stack,
     /// The Assistant section: the AI & Agents page.
     pub agents: Rc<AgentsPage>,
     /// The Local AI section.
     pub local: Rc<LocalAi>,
+    /// The Tools section (AI8).
+    pub tools: Rc<AiTools>,
 }
 
 fn sidebar_row(icon: &str, title: &str, name: &str) -> gtk::ListBoxRow {
@@ -57,10 +61,13 @@ fn sidebar_row(icon: &str, title: &str, name: &str) -> gtk::ListBoxRow {
 
 pub fn build(source: Source) -> Rc<AiTab> {
     let agents = agents_page::build(source.clone());
-    let local = local_ai_page::build(source);
+    let local = local_ai_page::build(source.clone());
+    let tools = ai_tools::build(source);
+    tools.local.replace(Some(local.clone()));
     let content = gtk::Stack::new();
     content.add_named(&agents.root, Some("assistant"));
     content.add_named(&local.root, Some("local"));
+    content.add_named(&tools.root, Some("tools"));
     let sidebar = gtk::ListBox::new();
     sidebar.add_css_class("navigation-sidebar");
     sidebar.set_widget_name("agent-ai-sidebar");
@@ -70,8 +77,14 @@ pub fn build(source: Source) -> Rc<AiTab> {
         "agent-ai-assistant",
     );
     let local_row = sidebar_row("computer-symbolic", "Local AI", "agent-local-row");
+    let tools_row = sidebar_row(
+        "applications-utilities-symbolic",
+        "Tools",
+        "agent-tools-row",
+    );
     sidebar.append(&assistant_row);
     sidebar.append(&local_row);
+    sidebar.append(&tools_row);
     sidebar.select_row(Some(&assistant_row));
     let side = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -89,9 +102,11 @@ pub fn build(source: Source) -> Rc<AiTab> {
         sidebar,
         assistant_row,
         local_row,
+        tools_row,
         content,
         agents,
         local,
+        tools,
     });
     {
         let t = Rc::downgrade(&tab);
@@ -100,6 +115,9 @@ pub fn build(source: Source) -> Rc<AiTab> {
             if row == Some(&t.local_row) && on(&t) {
                 t.content.set_visible_child_name("local");
                 local_ai_page::shown(&t.local);
+            } else if row == Some(&t.tools_row) && on(&t) {
+                t.content.set_visible_child_name("tools");
+                ai_tools::refresh(&t.tools);
             } else {
                 t.content.set_visible_child_name("assistant");
             }
@@ -112,6 +130,7 @@ pub fn build(source: Source) -> Rc<AiTab> {
                 refresh(&t);
                 // AI4 (D16): the director stops with AI off.
                 local_ai_page::ai_switched(&t.local);
+                ai_tools::ai_switched(&t.tools);
             }
         });
     }
@@ -140,5 +159,13 @@ pub fn refresh(tab: &AiTab) {
 pub fn show_local(tab: &AiTab) {
     if on(tab) {
         tab.sidebar.select_row(Some(&tab.local_row));
+    }
+}
+
+/// The Tools section (AI8), for tests and links into it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn show_tools(tab: &AiTab) {
+    if on(tab) {
+        tab.sidebar.select_row(Some(&tab.tools_row));
     }
 }

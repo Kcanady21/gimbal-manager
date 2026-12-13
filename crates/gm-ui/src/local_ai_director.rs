@@ -1002,6 +1002,10 @@ pub fn set_service(page: &Rc<LocalAi>, on: bool, force: bool) {
 /// After a scan or the AI switch: what the unit should be now.
 pub fn sync(page: &Rc<LocalAi>) {
     let on = ai_on(page);
+    // AI8's local services follow AI and their recipe; the director follows
+    // AI and (at least one model or at least one tool).
+    crate::ai_tools::sync_units(&page.backend, on);
+    let tools = crate::ai_tools::any_tool_set_up(&crate::ai_tools::configured_tools(&page.backend));
     let models = page
         .found
         .borrow()
@@ -1010,6 +1014,11 @@ pub fn sync(page: &Rc<LocalAi>) {
         .map(|f| f.models.iter().any(|m| !m.offline));
     match (on, models) {
         (false, _) => set_service(page, false, false),
+        (true, _) if tools => {
+            set_service(page, true, false);
+            watch(page);
+            refresh(page);
+        }
         (true, Some(any)) => {
             set_service(page, any, false);
             if any {

@@ -36,6 +36,9 @@ use crate::sys::{Fetch, Runner, Sys};
 pub mod calibrate;
 pub mod control;
 pub mod http;
+pub mod mcp;
+pub mod mcp_client;
+pub mod net;
 
 /// What the director reads and runs: the real computer, or a test's.
 pub struct World {
@@ -45,6 +48,11 @@ pub struct World {
     pub apps_json: PathBuf,
     /// Where `/proc` and `/sys` are read (`/`).
     pub root: PathBuf,
+    /// `/etc/gimbal/ai-tools.json`: root-owned, the local-pages switch
+    /// (decision 6). The director only reads it.
+    pub ai_tools: PathBuf,
+    /// Tests' stand-in for `secret-tool`; None: look it up on PATH.
+    pub secret_tool: Option<PathBuf>,
 }
 
 impl World {
@@ -64,6 +72,8 @@ impl World {
             dirs: Dirs::from_env(),
             apps_json: PathBuf::from("/etc/nixos/apps.json"),
             root: PathBuf::from("/"),
+            ai_tools: PathBuf::from("/etc/gimbal/ai-tools.json"),
+            secret_tool: None,
         }
     }
 }
@@ -290,6 +300,12 @@ pub struct Director {
     events: broadcast::Sender<serde_json::Value>,
     stop_tx: watch::Sender<bool>,
     pub version: String,
+    /// Tool keys read from the keyring, kept for at most 60 seconds.
+    tool_keys: Mutex<BTreeMap<(String, String), (Instant, String)>>,
+    /// Shared command tool servers, started on first use (AI8).
+    pub tool_servers: Mutex<BTreeMap<String, mcp_client::Running>>,
+    /// Camofox tabs: (app, tab id) → last use (AI8).
+    pub camofox_tabs: Mutex<BTreeMap<(String, String), Instant>>,
 }
 
 /// A model to send a request to, held while the answer is in progress:
@@ -425,6 +441,9 @@ impl Director {
             stop_tx,
             world,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            tool_keys: Mutex::new(BTreeMap::new()),
+            tool_servers: Mutex::new(BTreeMap::new()),
+            camofox_tabs: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -464,6 +483,50 @@ impl Director {
 
     pub fn log(&self, kind: &str, fields: &[(&str, String)]) {
         crate::log::event(&self.world.dirs.log(), kind, fields);
+    }
+
+    /// AI8's `tools.json`, read when it changes (the next call simply reads
+    /// it again).
+    pub fn tools_config(&self) -> crate::tools::Tools {
+        crate::tools::Tools::load(&self.world.dirs.tools())
+    }
+
+    /// A tool's key from the desktop keyring, held in memory for at most 60
+    /// seconds (decision 7). It is never logged or put in an error.
+    pub fn tool_key(&self, tool: &str, name: &str) -> Option<String> {
+        let id = (tool.to_string(), name.to_string());
+        if let Some((at, key)) = self.tool_keys.lock().unwrap().get(&id)
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return Some(key.clone());
+        }
+        let key = match &self.world.secret_tool {
+            None => crate::tools::key_lookup(tool, name),
+            Some(program) => {
+                let out = std::process::Command::new(program)
+                    .args([
+                        "lookup",
+                        "service",
+                        "gimbal-ai-tool",
+                        "tool",
+                        tool,
+                        "name",
+                        name,
+                    ])
+                    .output()
+                    .ok()?;
+                if !out.status.success() {
+                    return None;
+                }
+                let k = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+                (!k.is_empty()).then_some(k)
+            }
+        }?;
+        self.tool_keys
+            .lock()
+            .unwrap()
+            .insert(id, (Instant::now(), key.clone()));
+        Some(key)
     }
 
     /// Resolves after `stop` (AI off, or a signal's shutdown).
@@ -1570,6 +1633,7 @@ impl Director {
         }
         self.calibration_tick();
         self.ollama_retry();
+        mcp::tick(self);
     }
 
     /// Idle unload: a model nobody used for the set minutes goes.
@@ -1737,6 +1801,8 @@ impl Director {
             }
         })
         .await;
+        let dir = self.clone();
+        let _ = tokio::task::spawn_blocking(move || mcp::stop_all(&dir)).await;
         let _ = self.stop_tx.send(true);
         self.wake.notify_one();
     }

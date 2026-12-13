@@ -518,3 +518,215 @@ Thorough's `prompt_tokens`, `answered`, `found` and speeds),
 `calibrate-failed`, `calibrate-put-back` (Maya's own size). Never message
 text, and never the fill's text: only its length. AI2's removal lines
 (`TIME\tremoved\t…`) share the file.
+
+## Tools (AI8)
+
+The director is also the **one tools address** (AI-D18): an app adds it once
+and gets web search, page reading and a browser, plus every tool server the
+person shares, without ever seeing a key.
+
+### Routes
+
+| | |
+| --- | --- |
+| `POST /mcp` | Every app, with the "Other apps" switches |
+| `POST /mcp/<app>` | `opencode`, `claude-code`, `hermes`, `other`; `gimbal` is reserved for AI8d. An unknown `/mcp/<x>` is 404 |
+| `GET` / `DELETE` | 405: no server-to-client stream, no sessions |
+| Limits | The same Host and Origin check as `/v1` (403), the same 64 MiB body cap (413) |
+
+The body is one JSON-RPC request or notification; one JSON answer comes
+back. The content type is the body's; `application/json` is sent even when
+the app also accepts `text/event-stream`.
+
+### Revisions
+
+Three are spoken, on the same address, for a server and for the client side
+of shared servers:
+
+- **2026-07-28 (stateless):** every request carries
+  `_meta.io.modelcontextprotocol/protocolVersion` (and `clientInfo`,
+  `clientCapabilities`). `server/discover` answers `supportedVersions`,
+  `capabilities`, `serverInfo` and the caching fields (`ttlMs`,
+  `cacheScope`). The modern results also carry `resultType: complete`.
+  `MCP-Protocol-Version` is checked: not one of the three gets 400 with the
+  supported list (`-32022 UnsupportedProtocolVersionError`); `Mcp-Method`
+  (and `Mcp-Name` on `tools/call`) must match the body (`-32020
+  HeaderMismatch`).
+- **2025-11-25 and 2025-06-18 (session):** `initialize` negotiates (either
+  is accepted; anything else gets 2025-11-25), `notifications/initialized`
+  is 2022; no `Mcp-Session-Id` is issued (the spec allows it), so every
+  request without one is answered.
+
+Methods: `server/discover`, `initialize`, `notifications/initialized`,
+`ping`, `tools/list`, `tools/call`. Anything else gets `-32601`; a
+`tools/call` whose arguments aren't an object, or whose tool is unknown or
+switched off for the app, gets `-32602`. A tool that ran and failed is a
+normal result with `isError: true` and one plain sentence.
+
+A client tells the era from its own request; the director answers each
+request by it. A client of shared servers does the opposite: it probes with
+`server/discover` (HTTP: a modern request and inspects a 400 body; stdio:
+the discover request) and falls back to `initialize`.
+
+### Tools
+
+The director's own, each listed only while something set up backs it:
+
+| Tool | Backed by | Annotations |
+| --- | --- | --- |
+| `web_search {query, max_results}` | the default search tool | `readOnlyHint`, `openWorldHint` |
+| `read_page {url, offset}` | the default page reader; 40,000 characters, then a line with the next offset | `readOnlyHint`, `openWorldHint` |
+| `browser_open {url}` | Camofox | `openWorldHint` |
+| `browser_snapshot {tab, offset}` | Camofox | `readOnlyHint`, `openWorldHint` |
+| `browser_click {tab, ref or selector}` | Camofox (a new page's address is checked) | `openWorldHint` |
+| `browser_type {tab, text, ref or selector, press_enter}` | Camofox | `openWorldHint` |
+| `browser_scroll {tab, direction, amount}` | Camofox | `openWorldHint` |
+| `browser_back {tab}` | Camofox | `openWorldHint` |
+| `browser_close {tab}` | Camofox | `openWorldHint` |
+
+Every shared server's tools are `<server>_<tool>`, cut to 64 characters,
+letters, digits and `_` only. Each app's switched-off names are left out.
+The app's list is the same for the life of the request; there is no
+`listChanged` (without a stream there is nothing to push).
+
+`web_search` also returns `structuredContent {results: [{title, url,
+snippet}]}`; `read_page` returns `{title, url, offset, total, next_offset}`;
+`browser_open` returns `{tab_id, url}`.
+
+### What backs which
+
+- **`web_search`:** the default search tool. SearXNG when it's set up (free
+  and private), else the first with a key in Tavily, Brave, Exa, Firecrawl
+  order. The person's pick in the Tools section wins when it can search.
+- **`read_page`:** the default page reader, local first (self-hosted
+  Firecrawl from AI8c, then Camofox), then online Firecrawl, Tavily, Exa.
+  The person's pick wins.
+- A failure is that tool's reason in plain words; the director never tries
+  the next silently.
+- Time limits: 30 s for search, 90 s for reading, 60 s per browser action,
+  120 s for a forwarded call; past that, `isError` with "… didn't answer in
+  N seconds."
+
+### The address guard
+
+`read_page` and `browser_open` open only `http` and `https` pages, and only
+addresses the model asked for. Loopback, link-local, private ranges (10/8,
+172.16/12, 192.168/16, fc00::/7), Tailscale's 100.64/10 and the reserved
+documentation ranges are refused: "Gimbal's tools don't open pages on this
+computer or your home network." Every address a host resolves to is checked.
+Camofox's final address after a redirect is checked too (`browser_open`,
+`browser_click`, `browser_back`), and a refused tab is closed. It is a
+guard, not a promise: DNS can change between the check and the fetch.
+
+The director's own connections to tools set up in Gimbal (SearXNG on
+127.0.0.1:13301, Camofox on 127.0.0.1:13302, a self-hosted Firecrawl) are
+never checked; those addresses come from `tools.json`, not from the model.
+
+**Let tools open pages on this computer and home network** (off by default)
+skips the check. It is `/etc/gimbal/ai-tools.json` (`{"local_pages": true}`),
+owned by root, mode 0644, written by gimbald after polkit's
+`io.github.kcanady21.gimbal.ai-local-pages` (`auth_admin`, the password every
+time). The director only reads it and re-reads it when it changes; a missing
+or unreadable file means off. It is never taken from `tools.json`. With it
+on, `tool` log lines for local addresses carry `local=true`.
+
+### `tools.json` (schema 1)
+
+`~/.config/gimbal-ai/tools.json`, read and written under an `flock` on
+`tools.json.lock` by both Gimbal Manager and the director. No key is ever in
+it, only whether one exists.
+
+```json
+{"schema": 1,
+ "ready": {"searxng": {"on": true}, "camofox": {"on": true},
+           "tavily": {"key": true}, "brave": {"key": false}, "exa": {"key": false},
+           "firecrawl": {"key": true, "url": null}},
+ "default_search": "searxng", "default_read": "camofox",
+ "shared": [{"id": "artcraft", "title": "ArtCraft", "from": "claude-code",
+             "command": "/home/kyle/.config/ArtCraft/mcp/bin/craft-ai-mcp", "args": ["--stdio"],
+             "env": {"PLAIN": "/value"}, "env_keys": ["SOME_TOKEN"],
+             "url": null, "headers": {}, "header_keys": []}],
+ "apps": {"opencode": {"off": ["artcraft_generate_image"]}, "claude-code": {"off": []},
+          "hermes": {"off": []}, "other": {"off": []}}}
+```
+
+- `firecrawl.url` is for AI8c's self-hosted Firecrawl; with `on` and a
+  `url`, `read_page` may use `firecrawl-local`.
+- `env_keys` and `header_keys` name keyring entries for a shared server; its
+  plain values stay in `env` and `headers`.
+
+### Keys
+
+Each tool key is a keyring entry made with `secret-tool` (attributes
+`service gimbal-ai-tool`, `tool <id>`, `name <ENV_NAME>`). The director reads
+it with `secret-tool lookup` through a pipe and keeps it in memory for at
+most 60 seconds. A key is never on a command line, in a file, in the log or in
+an error. Gimbal Manager writes and deletes keys; the director only reads
+them.
+
+### Shared servers
+
+- A command server is a child process of the director, `newline-delimited
+  JSON-RPC` on stdin/stdout, started on first use, in the person's home
+  folder. Its keyring values are given in its environment, never on its
+  command line.
+- An address server (`url`) is called over HTTP, with its headers' values
+  from the keyring.
+- Each `tools/list` answer is kept in
+  `~/.local/state/gimbal-ai/tool-lists.json`, keyed by the command and its
+  file's modification time (and the URL), so listing tools doesn't start every
+  server.
+- A server stops after 10 minutes unused, and when the director stops. Its
+  error output is kept in memory (the last 50 lines) for Test and error
+  messages, never in the log file.
+- A forwarded call passes the arguments byte for byte to the server under its
+  own name. A server that died is started again once, then the call fails with
+  its last error lines.
+
+### Local tools
+
+SearXNG and Camofox are Gimbal recipes (gimbal-nix `recipes/searxng.nix`,
+`recipes/camofox.nix`) with user units gated by a marker:
+
+| | Unit | Marker | Address |
+| --- | --- | --- | --- |
+| SearXNG | `gimbal-searxng.service` | `~/.config/gimbal-ai/tools/searxng.on` | `http://127.0.0.1:13301` |
+| Camofox | `gimbal-camofox.service` | `~/.config/gimbal-ai/tools/camofox.on` | `http://127.0.0.1:13302` |
+
+A marker exists only while AI is on and the recipe is installed. With AI off,
+every marker goes and every unit stops. Each app gets its own Camofox
+`userId` (`gimbal-<app>`), so apps share no cookies or tabs; the director
+closes a tab after 10 minutes unused.
+
+### The socket
+
+Protocol stays version 1; AI8 adds:
+
+- **`tools`** → `{tools: [...], default_search, default_read, address,
+  local_pages}`. Each ready-made tool has `id`, `set_up`, and for local ones
+  `running` and `address`; each shared one has `shared: true`, `title`,
+  `from`, `command`, `args`, `url`, `running`, `error`, `tool_count` and
+  `backs`.
+- **`tools.test {id}`** → `{ok, message, ms}`: one search for "Gimbal OS", a
+  read of `https://example.com`, Camofox's open–read–close, or a shared
+  server's start and list ("ArtCraft offers 12 tools").
+- **`tools.found`** → `{servers: [{app, id, title, command, args, env,
+  env_keys, url, headers, header_keys}], errors}`: what other apps have
+  registered (Claude Code's user-level `mcpServers`, OpenCode's `mcp`,
+  Hermes's `mcp_servers`), entries pointing at the director skipped. It reads
+  those files and never writes them.
+- **`tools.list {app, all}`** → `{app, tools: [{name, title, description,
+  description_chars, enabled}], count, description_chars, about_tokens}`.
+  `all` includes the app's switched-off tools (Choose tools…).
+
+### The `tool` log line
+
+One line per tool call, after it ends:
+
+```text
+2026-12-13T20:10:28Z	event	tool	app=opencode	tool=web_search	answered=searxng	ms=945	ok=ok
+```
+
+`app`, the tool's name, which tool answered, milliseconds, and `ok=ok` or
+`ok=error` (`local=true` when the administrator's switch let it open a local
+address). Never the query, the URL, the page text or the arguments.
