@@ -138,3 +138,22 @@ opened.
 
 - Not done: the install-script test set's `--propose` run in the VM for the
   new `kinds` (C2).
+
+## Released (Dec 13, 2026)
+
+Kyle: "Release M44". **0.55.0**: tag `v0.55.0` at `2d20997` (M44 `6f04224`,
+default ticks `5d4c295`, version `2d20997`); `scripts/check.sh` passed on that
+commit. gimbal-nix main=stable=`126c228` (input bump, CHANGELOG 0.55.0 and
+"Gimbal OS ef092aa." under 0.54.0). Kyle's system built without switching
+(`gimbal-manager-0.55.0`). Cache gimbal-cache `9e0c0a4`, 14 paths, verified.
+
+## What Kyle checks after `gimbal update`
+
+1. Store → install something by its install command (Hermes Agent, Terminal
+   only, is quick): the review's "Lines it adds to your terminal's settings"
+   is one sentence and nothing to tick.
+2. An installer that adds a folder of its own (deno: `curl -fsSL
+   https://deno.land/install.sh | sh`): the rows say what each file is for and
+   start ticked; after Install, a new terminal finds `deno`.
+3. With Gimbal Manager closed, `gimbal install https://…/install.sh` opens the
+   Store's sandbox offer.
