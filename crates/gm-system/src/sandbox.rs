@@ -72,6 +72,13 @@ pub struct Work {
     pub dir: PathBuf,
     pub command: String,
     pub distro: Distro,
+    /// Folders added to this run's PATH after the build tools: packages
+    /// the assistant suggested for a failed run and the person accepted
+    /// (M42 C3), from Gimbal OS's own software.
+    pub extra_path: Vec<PathBuf>,
+    /// When it was prepared, in seconds since 1970: log files written
+    /// since are the run's own (M42 B1).
+    pub started: u64,
 }
 
 impl Work {
@@ -91,6 +98,48 @@ impl Work {
 
 fn err(what: &str, e: impl std::fmt::Display) -> String {
     format!("{what}: {e}")
+}
+
+/// Where gimbal-nix puts the sandbox's build tools (gcc, make,
+/// pkg-config, python3, binutils; its packages/sandbox-tools.nix, M42 A1).
+pub const BUILD_TOOLS: &str = "/etc/gimbal/sandbox-tools/bin";
+
+/// The build tools' folder as the sandbox sees it: `GIMBAL_SANDBOX_TOOLS`
+/// when set (the test set's own copy), else `BUILD_TOOLS`, with links
+/// followed, and only when it's in the Nix store (the sandbox shows `/nix`
+/// and nothing else of the home or `/run`). `None` on a system without
+/// them (before gimbal-nix has them).
+pub fn build_tools() -> Option<PathBuf> {
+    let dir = std::env::var_os("GIMBAL_SANDBOX_TOOLS")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(BUILD_TOOLS));
+    fs::canonicalize(dir)
+        .ok()
+        .filter(|d| d.starts_with("/nix/store/") && d.is_dir())
+}
+
+/// The sandbox's PATH: its own tools, `~/.local/bin`, the computer's
+/// folders (less `/run/wrappers` and `/run/user`), then the build tools
+/// and a run's extra folders, so a program the person installed wins.
+pub fn sandbox_path(own_bin: &str, local_bin: &str, host: &str, after: &[PathBuf]) -> String {
+    let mut path: Vec<String> = vec![own_bin.to_string(), local_bin.to_string()];
+    for d in host.split(':') {
+        if !d.is_empty()
+            && !d.starts_with("/run/wrappers")
+            && !d.starts_with("/run/user")
+            && !path.iter().any(|p| p == d)
+        {
+            path.push(d.to_string());
+        }
+    }
+    for d in after {
+        let d = s(d);
+        if !path.contains(&d) {
+            path.push(d);
+        }
+    }
+    path.join(":")
 }
 
 /// A program on PATH that the sandbox can see too (under `/usr`, `/nix`,
@@ -369,6 +418,11 @@ pub fn prepare(places: &Places, command: &str, distro: Distro) -> Result<Work, S
         dir,
         command: command.to_string(),
         distro,
+        extra_path: Vec::new(),
+        started: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
     };
     // ~/.local/bin exists and is on PATH, as on Gimbal OS
     // (localBinInPath) and Ubuntu: direnv's installer, for one, needs a
@@ -584,21 +638,24 @@ pub fn argv(work: &Work, places: &Places) -> Result<Vec<String>, String> {
     let host_path = env("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
     let own_bin = format!("{INSIDE}/bin");
     let local_bin = s(&places.home.join(".local/bin"));
-    let path: Vec<&str> = [own_bin.as_str(), local_bin.as_str()]
+    // M42 A2: installers that compile (node-gyp, Python sources, make)
+    // find gimbal-nix's build tools after the computer's own programs.
+    let after: Vec<PathBuf> = build_tools()
         .into_iter()
-        .chain(host_path.split(':').filter(|d| {
-            !d.is_empty()
-                && !d.starts_with("/run/wrappers")
-                && !d.starts_with("/run/user")
-                && *d != local_bin
-        }))
+        .chain(
+            work.extra_path
+                .iter()
+                .filter(|d| d.starts_with("/nix/store/"))
+                .cloned(),
+        )
         .collect();
+    let path = sandbox_path(&own_bin, &local_bin, &host_path, &after);
     let mut setenv = |k: &str, v: String| a.extend(["--setenv".into(), k.into(), v]);
     setenv("HOME", s(&places.home));
     setenv("USER", user.clone());
     setenv("LOGNAME", user);
     setenv("SHELL", env("SHELL").unwrap_or_else(|| "/bin/bash".into()));
-    setenv("PATH", path.join(":"));
+    setenv("PATH", path);
     setenv("LANG", env("LANG").unwrap_or_else(|| "C.UTF-8".into()));
     setenv("TERM", "dumb".into());
     setenv("GIMBAL_SANDBOX", "1".into());
@@ -1469,6 +1526,65 @@ pub fn discard(places: &Places, work: &Work) {
     }
 }
 
+/// A run that didn't finish: its installer's own `*.log` files written
+/// during the run (M42 B1, gm-core's `failed_run::pick`), copied into
+/// `dest` with the home folder written as `~`, before the sandbox is
+/// deleted. Returns each saved file's path and text, newest first.
+pub fn keep_logs(work: &Work, places: &Places, dest: &Path) -> Vec<(PathBuf, String)> {
+    use gm_core::failed_run;
+    let home = work.home();
+    let files: Vec<failed_run::LogFile> = walk(&home)
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EntryKind::File { size, .. } if failed_run::is_log(&e.path) => {
+                let modified = fs::metadata(home.join(&e.path))
+                    .and_then(|m| m.modified())
+                    .ok()?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?
+                    .as_secs();
+                Some(failed_run::LogFile {
+                    path: e.path,
+                    size,
+                    modified,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    let mut saved = Vec::new();
+    for keep in failed_run::pick(files, work.started) {
+        let src = home.join(&keep.path);
+        let size = fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+        let raw = read_capped(&src, keep.bytes, true);
+        let text = failed_run::tidy(&raw, &s(&places.home), size > keep.bytes);
+        let mut name = failed_run::saved_name(&keep.path);
+        while saved
+            .iter()
+            .any(|(p, _): &(PathBuf, String)| p.ends_with(&name))
+        {
+            name.insert(0, '_');
+        }
+        let path = dest.join(&name);
+        let header = format!(
+            "From ~/{}{}\n\n",
+            keep.path,
+            if size > keep.bytes {
+                format!(" (its last {})", gm_core::sandbox::human_size(keep.bytes))
+            } else {
+                String::new()
+            }
+        );
+        if fs::create_dir_all(dest)
+            .and_then(|()| fs::write(&path, format!("{header}{text}")))
+            .is_ok()
+        {
+            saved.push((path, text));
+        }
+    }
+    saved
+}
+
 /// The UI tests' stand-in for a run: `fixture/home` becomes the fake home
 /// and `fixture/events` and `fixture/trace` the record.
 pub fn fake_run(work: &Work, fixture: &Path) -> Result<String, String> {
@@ -2001,6 +2117,64 @@ curl -fsS file:///etc/hostname -o ~/.demo/host
         assert!(!places.home.join(".config").exists(), "and these folders");
         assert!(places.home.join("secret.txt").exists());
         assert!(read_record(&places).unwrap().apps.is_empty());
+    }
+
+    #[test]
+    fn build_tools_come_after_the_computers_own_programs() {
+        let path = sandbox_path(
+            "/run/gimbal-sandbox/bin",
+            "/home/k/.local/bin",
+            "/home/k/.local/bin:/run/wrappers/bin:/run/current-system/sw/bin:/run/user/1000/x:/usr/bin",
+            &[
+                PathBuf::from("/nix/store/abc-gimbal-sandbox-tools/bin"),
+                PathBuf::from("/nix/store/def-cmake/bin"),
+            ],
+        );
+        assert_eq!(
+            path,
+            "/run/gimbal-sandbox/bin:/home/k/.local/bin:/run/current-system/sw/bin:/usr/bin:\
+             /nix/store/abc-gimbal-sandbox-tools/bin:/nix/store/def-cmake/bin"
+        );
+    }
+
+    #[test]
+    fn a_failed_runs_own_logs_are_kept_with_the_home_as_a_tilde() {
+        let root = scratch("keep-logs");
+        let places = places(&root);
+        let work = prepare(&places, "true", Distro::ThisSystem).unwrap();
+        let logs = work.home().join(".demo/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let home = s(&places.home);
+        fs::write(
+            logs.join("install.log"),
+            format!("cd {home}/.demo\ngyp ERR! stack Error: not found: make\n"),
+        )
+        .unwrap();
+        fs::write(logs.join("notes.txt"), "not a log").unwrap();
+        // Written before the run: not this run's.
+        let old = logs.join("old.log");
+        fs::write(&old, "from before").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(work.started - 60))
+            .unwrap();
+        let dest = root.join("saved");
+        let kept = keep_logs(&work, &places, &dest);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].0, dest.join("demo-logs-install.log"));
+        assert_eq!(
+            kept[0].1,
+            "cd ~/.demo\ngyp ERR! stack Error: not found: make\n"
+        );
+        let saved = fs::read_to_string(&kept[0].0).unwrap();
+        assert!(
+            saved.starts_with("From ~/.demo/logs/install.log\n\n"),
+            "{saved}"
+        );
+        assert!(!saved.contains(&home));
+        discard(&places, &work);
     }
 
     #[test]

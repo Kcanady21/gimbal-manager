@@ -1186,6 +1186,189 @@ pub fn source_answer(v: &Value) -> Result<SourceAnswer, String> {
     Ok(SourceAnswer { source, why })
 }
 
+// ---- Why an installer didn't finish (M42, Part C) -------------------------
+
+pub const FAILURE_PROMPT: &str = "You help Gimbal OS, a desktop Linux built on NixOS, with an app installer that failed. Gimbal ran the vendor's install command once as the user in a sandbox (a throwaway home folder, no root, the network on); nothing was installed. You are given the command, how it ended, the line Gimbal thinks names the error, the end of the installer's own log around it, the other ways this app can be installed, and the build tools the sandbox already has. Say why it failed in at most two short plain sentences for someone who is not a programmer, then choose exactly one action:\n\
+- try_variant: another way to install this app avoids the failure (variant: its label, exactly as listed). Only when one is listed.\n\
+- add_packages: the installer needs a program the sandbox lacks, and adding Gimbal OS packages to this run's PATH would fix it (packages: nixpkgs attributes, at most six, for example cmake or rustc). Gimbal checks each one and drops any that doesn't exist, isn't free software, or is marked broken; they are added for this run only, after the person agrees.\n\
+- nothing: Gimbal can't fix it (a network problem, a bug in the installer, an unsupported system), or you are not sure.\n\
+Rules: never suggest commands, root, sudo, editing files or changing the system; packages already in the build tools need no adding; prefer nothing over guessing; help_link is the app's own help or issue address only if it appears in the log, else empty. Answer only with the JSON object.";
+
+pub fn failure_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "cause": { "type": "string" },
+            "action": { "type": "string", "enum": ["try_variant", "add_packages", "nothing"] },
+            "variant": { "type": "string" },
+            "packages": { "type": "array", "items": { "type": "string" } },
+            "help_link": { "type": "string" }
+        },
+        "required": ["cause", "action", "variant", "packages", "help_link"],
+        "additionalProperties": false
+    })
+}
+
+pub fn failure_task() -> Task {
+    Task {
+        name: "gimbal_failed_install",
+        system: FAILURE_PROMPT.to_string(),
+        schema: failure_schema(),
+    }
+}
+
+/// What Gimbal sends about a failed run (C2): nothing from the home folder
+/// but the log lines, which already have the home written as `~`.
+#[derive(Debug, Clone, Default)]
+pub struct FailureFacts {
+    pub command: String,
+    /// How it ended, in words ("ended with an error (code 1)").
+    pub ending: String,
+    pub error_line: Option<String>,
+    /// Up to 200 lines of the installer's log around the error.
+    pub log: String,
+    /// The app's other ways to install, as (label, what it installs).
+    pub variants: Vec<(String, String)>,
+    /// The programs the sandbox's build tools give.
+    pub build_tools: Vec<String>,
+}
+
+/// The longest log Gimbal sends.
+const FAILURE_LOG_MAX: usize = 40_000;
+
+/// The request's user message for a failed run.
+pub fn failure_message(f: &FailureFacts) -> String {
+    let mut log = f.log.clone();
+    if log.len() > FAILURE_LOG_MAX {
+        let cut = (log.len() - FAILURE_LOG_MAX..log.len())
+            .find(|i| log.is_char_boundary(*i))
+            .unwrap_or(0);
+        log = format!("… (cut)\n{}", &log[cut..]);
+    }
+    let body = json!({
+        "command": f.command,
+        "how_it_ended": f.ending,
+        "error_line": f.error_line.clone().unwrap_or_default(),
+        "other_ways_to_install": f.variants
+            .iter()
+            .map(|(label, line)| json!({"variant": label, "what_it_installs": line}))
+            .collect::<Vec<_>>(),
+        "build_tools_in_the_sandbox": f.build_tools,
+    });
+    format!(
+        "{}\n\nThe installer's log around the error:\n```\n{}\n```",
+        serde_json::to_string_pretty(&body).expect("plain data"),
+        log
+    )
+}
+
+/// What the assistant suggests for a failed run, after Gimbal's own checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailureAction {
+    /// Another way to install the app (its label from starter_apps).
+    TryVariant(String),
+    /// Gimbal OS packages for this run's PATH (still to be checked
+    /// against nixpkgs by gm-system).
+    AddPackages(Vec<String>),
+    Nothing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureAnswer {
+    pub cause: String,
+    pub action: FailureAction,
+    /// An https address that was in the log Gimbal sent.
+    pub help_link: Option<String>,
+}
+
+/// At most two sentences and 300 characters.
+fn two_sentences(text: &str) -> String {
+    let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut end = t.len();
+    let mut seen = 0;
+    for (i, c) in t.char_indices() {
+        if matches!(c, '.' | '!' | '?') && t[i + c.len_utf8()..].starts_with(' ') {
+            seen += 1;
+            if seen == 2 {
+                end = i + c.len_utf8();
+                break;
+            }
+        }
+    }
+    let t = &t[..end];
+    match t.char_indices().nth(300) {
+        Some((i, _)) => format!("{}…", &t[..i]),
+        None => t.to_string(),
+    }
+}
+
+/// Reads and checks the answer (C3): a variant must be one Gimbal offered,
+/// packages must be plain attribute names (six at most), a help link must
+/// be https and in the log Gimbal sent; anything else becomes "nothing".
+pub fn failure_answer(
+    v: &Value,
+    variants: &[String],
+    sent_log: &str,
+) -> Result<FailureAnswer, String> {
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let action = s("action");
+    if !["try_variant", "add_packages", "nothing"].contains(&action.as_str()) {
+        return Err("The assistant didn't answer in the required form.".into());
+    }
+    let mut cause = two_sentences(&s("cause"));
+    if cause.is_empty() {
+        cause = "The assistant didn't say why.".into();
+    }
+    let action = match action.as_str() {
+        "try_variant" => variants
+            .iter()
+            .find(|l| l.eq_ignore_ascii_case(&s("variant")))
+            .map_or(FailureAction::Nothing, |l| {
+                FailureAction::TryVariant(l.clone())
+            }),
+        "add_packages" => {
+            let mut packages: Vec<String> = Vec::new();
+            for p in v
+                .get("packages")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let p = p
+                    .trim()
+                    .trim_start_matches("pkgs.")
+                    .trim_start_matches("nixpkgs#");
+                if plain_attr(p) && !packages.iter().any(|x| x == p) && packages.len() < 6 {
+                    packages.push(p.to_string());
+                }
+            }
+            if packages.is_empty() {
+                FailureAction::Nothing
+            } else {
+                FailureAction::AddPackages(packages)
+            }
+        }
+        _ => FailureAction::Nothing,
+    };
+    let link = s("help_link");
+    let help_link = (link.starts_with("https://")
+        && !link.chars().any(char::is_whitespace)
+        && sent_log.contains(&link))
+    .then_some(link);
+    Ok(FailureAnswer {
+        cause,
+        action,
+        help_link,
+    })
+}
+
 /// The Nix expression `nix eval --apply` runs on a package: its name, and
 /// whether it's free software and not marked broken. Reading `meta` never
 /// builds anything. gm-system's lookup and gimbald's check both use it.
@@ -1726,5 +1909,87 @@ mod tests {
         assert!(m.contains("Add you to the docker group"));
         assert!(m.contains("… (cut)"));
         assert!(m.len() < 45_000);
+    }
+
+    // ---- M42: a failed run ----
+
+    #[test]
+    fn the_failure_message_has_the_facts_and_no_more() {
+        let m = failure_message(&FailureFacts {
+            command: "curl -fsSL https://x/install.sh | bash".into(),
+            ending: "ended with an error (code 1)".into(),
+            error_line: Some("gyp ERR! stack Error: not found: make".into()),
+            log: "line\n".repeat(30_000),
+            variants: vec![("Terminal only".into(), "Only the command.".into())],
+            build_tools: vec!["gcc".into(), "make".into()],
+        });
+        assert!(m.contains("\"error_line\": \"gyp ERR! stack Error: not found: make\""));
+        assert!(m.contains("\"variant\": \"Terminal only\""));
+        assert!(m.contains("… (cut)"));
+        assert!(m.len() < 41_000);
+        let schema = failure_schema();
+        assert_eq!(
+            schema["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn a_failure_answer_is_held_to_what_gimbal_offered() {
+        let variants = vec!["Desktop app".to_string(), "Terminal only".to_string()];
+        let log = "see https://github.com/x/y/issues for help";
+        let a = failure_answer(
+            &json!({"cause": "It needs a compiler. The sandbox had none. Also this. And that.",
+                    "action": "try_variant", "variant": "terminal only", "packages": [],
+                    "help_link": "https://github.com/x/y/issues"}),
+            &variants,
+            log,
+        )
+        .unwrap();
+        assert_eq!(a.cause, "It needs a compiler. The sandbox had none.");
+        assert_eq!(a.action, FailureAction::TryVariant("Terminal only".into()));
+        assert_eq!(
+            a.help_link.as_deref(),
+            Some("https://github.com/x/y/issues")
+        );
+        // A way Gimbal didn't offer, a link not in the log: nothing.
+        let a = failure_answer(
+            &json!({"cause": "x", "action": "try_variant", "variant": "Flatpak",
+                    "packages": [], "help_link": "https://evil.example"}),
+            &variants,
+            log,
+        )
+        .unwrap();
+        assert_eq!(a.action, FailureAction::Nothing);
+        assert_eq!(a.help_link, None);
+        // Packages: plain names only, six at most, no Nix code.
+        let a = failure_answer(
+            &json!({"cause": "", "action": "add_packages", "variant": "",
+                    "packages": ["cmake", "pkgs.ninja", "cmake", "x; rm -rf ~", "a", "b", "c", "d", "e"],
+                    "help_link": ""}),
+            &variants,
+            log,
+        )
+        .unwrap();
+        assert_eq!(a.cause, "The assistant didn't say why.");
+        assert_eq!(
+            a.action,
+            FailureAction::AddPackages(
+                ["cmake", "ninja", "a", "b", "c", "d"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
+        let a = failure_answer(
+            &json!({"cause": "c", "action": "add_packages", "variant": "", "packages": ["$(x)"], "help_link": ""}),
+            &variants,
+            log,
+        )
+        .unwrap();
+        assert_eq!(a.action, FailureAction::Nothing);
+        assert!(failure_answer(&json!({"action": "run_this"}), &variants, log).is_err());
     }
 }

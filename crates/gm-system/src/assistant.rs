@@ -229,6 +229,36 @@ pub async fn search(nix: &str, term: &str, limit: usize) -> Result<Vec<Candidate
     Ok(found.into_iter().take(limit).map(|(_, c)| c).collect())
 }
 
+/// The `bin` folders of a checked nixpkgs package (M42 C3), for one
+/// sandbox run's PATH: `nix build --no-link` fetches it into the Nix store
+/// as the user (the daemon does the work; nothing is installed on the
+/// system and nothing outside the store changes).
+pub async fn package_bins(nix: &str, attr: &str) -> Result<Vec<PathBuf>, String> {
+    if !assistant::plain_attr(attr) {
+        return Err(format!("{attr} isn't a package name."));
+    }
+    let installable = format!("nixpkgs#{attr}");
+    let mut argv = vec![nix];
+    argv.extend(NIX_FLAGS);
+    argv.extend(["build", "--no-link", "--print-out-paths", &installable]);
+    let (ok, out, err) = run(&argv, None).await?;
+    if !ok {
+        return Err(format!(
+            "Getting {attr} failed: {}",
+            err.lines().last().unwrap_or("no output")
+        ));
+    }
+    let bins: Vec<PathBuf> = out
+        .lines()
+        .map(|l| PathBuf::from(l.trim()).join("bin"))
+        .filter(|b| b.starts_with("/nix/store/") && b.is_dir())
+        .collect();
+    if bins.is_empty() {
+        return Err(format!("{attr} has no programs to add."));
+    }
+    Ok(bins)
+}
+
 /// What Gimbal's nixpkgs says about an attribute.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checked {

@@ -22,7 +22,12 @@ Real scripts never run on Kyle's desktop: `run.sh` only drives the VM.
   `check.py`.
 - `vm-run.py` (in the VM): each script through `gm-sandbox --json` with a
   scratch home under `~/p6c4-runs/` (deleted afterwards); installed
-  commands are run once with `--version`.
+  commands are run once with `--version`. gm-sandbox gets the PATH the
+  Store has, the system's programs and bubblewrap and no compiler, and it
+  stops if a compiler is on it (M42 A4: a build shell's gcc and make once
+  hid that the sandbox had none). The build tools must come from
+  gimbal-nix's `/etc/gimbal/sandbox-tools` (M42 A1); `environment.json`
+  records the PATH and that folder.
 - `vm-libraries.py` (in the VM): every entry in gimbal-nix's
   `lib/deb-depends.nix` must contain the library file its Debian name
   promises (`libfoo3` → `libfoo.so.3`, `libatk1.0-0` → `libatk-1.0.so.0`).

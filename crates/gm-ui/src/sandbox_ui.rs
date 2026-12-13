@@ -248,12 +248,24 @@ impl Source {
 
 /// Starts a sandbox run of `command`, showing it the given Linux.
 pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
+    start_with(page, command, distro, Vec::new());
+}
+
+/// `start`, with Gimbal OS packages' folders on the run's PATH (the
+/// assistant's "Add software for this run", M42 C3).
+pub fn start_with(
+    page: &Rc<AppsPage>,
+    command: &str,
+    distro: Distro,
+    extra_path: Vec<std::path::PathBuf>,
+) {
     set_note(page, "", false);
     let places = page.source.places();
-    let work = match sb::prepare(&places, command, distro) {
+    let mut work = match sb::prepare(&places, command, distro) {
         Ok(w) => w,
         Err(e) => return set_note(page, &e, true),
     };
+    work.extra_path = extra_path;
     let heading = match page.command_app.borrow().as_deref() {
         Some(app) => format!("Trying {app}'s installer in a sandbox"),
         None => "Trying the installer in a sandbox".to_string(),
@@ -423,6 +435,14 @@ pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
         // (Kyle's laptop, Dec 9: Hermes failed and nothing was left to read).
         let saved = save_log(&p, &work, &result);
         p.last_sandbox_log.replace(saved.clone());
+        // M42 B1, B2: before the sandbox goes, a run that didn't finish
+        // keeps its installer's own logs beside the saved one.
+        p.last_failed.replace(match &result {
+            Ok((ending, output)) if *ending != Ending::Finished => {
+                Some(failed_run(&places, &work, saved.as_deref(), output))
+            }
+            _ => None,
+        });
         let saved_line = saved
             .as_ref()
             .map(|path| format!(" Its output is saved in {}.", path.display()))
@@ -486,6 +506,46 @@ fn confirm_stop(page: &Rc<AppsPage>, form: &Rc<RunForm>) {
     });
     form.confirm.replace(Some(confirm.clone()));
     present(page, &confirm);
+}
+
+/// What Gimbal kept of a run that didn't finish (M42 Part B).
+#[derive(Debug, Clone, Default)]
+pub struct FailedRun {
+    /// The installer's own log files, saved beside the run's log.
+    pub kept: Vec<std::path::PathBuf>,
+    /// The line that says what went wrong, when one was found.
+    pub error: Option<String>,
+    /// Up to 200 lines around it, the home folder written as `~` (what
+    /// the assistant is sent, C2).
+    pub log: String,
+}
+
+/// Keeps a failed run's own logs in a folder named like its saved log
+/// (`hermes-agent-20261213-091203/`) and finds the failed line, in them
+/// first, then in what it printed.
+fn failed_run(
+    places: &Places,
+    work: &Work,
+    saved: Option<&std::path::Path>,
+    output: &str,
+) -> FailedRun {
+    let kept = match saved {
+        Some(log) => sb::keep_logs(work, places, &log.with_extension("")),
+        None => Vec::new(),
+    };
+    let output = gm_core::failed_run::tidy(output, &places.home.to_string_lossy(), false);
+    let texts: Vec<&str> = kept
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .chain([output.as_str()])
+        .collect();
+    let error = gm_core::failed_run::error_line(texts.iter().copied());
+    let log = gm_core::failed_run::context(texts.iter().copied(), error.as_deref(), 200);
+    FailedRun {
+        kept: kept.into_iter().map(|(p, _)| p).collect(),
+        error,
+        log,
+    }
 }
 
 /// Save a sandbox run's output: the command, how it ended and everything
@@ -1200,8 +1260,9 @@ pub fn unfinished_words(report: &Report, name: &str) -> (String, String) {
 /// happened, Don't install and Try again, and what it printed (M36).
 fn show_unfinished(page: &Rc<AppsPage>, work: Work, report: Report, name: &str) {
     let (title, mut body) = unfinished_words(&report, name);
+    let failed = page.last_failed.borrow().clone().unwrap_or_default();
     if let Some(path) = page.last_sandbox_log.borrow().as_ref() {
-        body.push_str(&format!(" Its output is saved in {}.", path.display()));
+        body.push_str(&saved_words(path, &failed.kept));
     }
     let dialog = adw::AlertDialog::builder()
         .heading(title)
@@ -1212,6 +1273,49 @@ fn show_unfinished(page: &Rc<AppsPage>, work: Work, report: Report, name: &str) 
         .build();
     dialog.set_widget_name("unfinished-run");
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    // M42 B2: the line that says what went wrong, above everything else.
+    if let Some(line) = &failed.error {
+        let h = heading("The step that failed said:");
+        content.append(&h);
+        let l = mono(line, "error");
+        l.set_widget_name("failed-line");
+        content.append(&l);
+    }
+    // M42 C1: the assistant, only when allowed (D16).
+    let help = page
+        .source
+        .agent_allowed(gm_core::agents::INSTALL_SCRIPTS)
+        .map(|settings| {
+            let ask = gtk::Button::builder()
+                .label("Ask the assistant")
+                .halign(gtk::Align::Start)
+                .build();
+            ask.set_widget_name("agent-ask-failed-run");
+            let privacy = small(&settings.assistant.privacy_line(), "dim-label");
+            privacy.set_widget_name("agent-privacy");
+            let status = gtk::Label::builder()
+                .xalign(0.0)
+                .wrap(true)
+                .selectable(true)
+                .visible(false)
+                .build();
+            status.set_widget_name("agent-status");
+            let action = gtk::Button::builder()
+                .halign(gtk::Align::Start)
+                .visible(false)
+                .build();
+            action.add_css_class("suggested-action");
+            action.set_widget_name("agent-failure-action");
+            for w in [
+                ask.upcast_ref::<gtk::Widget>(),
+                privacy.upcast_ref(),
+                status.upcast_ref(),
+                action.upcast_ref(),
+            ] {
+                content.append(w);
+            }
+            (ask, status, action)
+        });
     if !report.answers.is_empty() {
         content.append(&heading("Your answers to the installer"));
         let list = boxed();
@@ -1241,12 +1345,37 @@ fn show_unfinished(page: &Rc<AppsPage>, work: Work, report: Report, name: &str) 
         .max_content_height(460)
         .build();
     dialog.set_extra_child(Some(&scroller));
+    if let Some((ask, status, action)) = help {
+        let form = Rc::new(FailureForm {
+            dialog: dialog.clone(),
+            ask,
+            status,
+            action,
+            work: work.clone(),
+            ending: report.ending,
+            distro: distro.clone(),
+            failed,
+            chosen: RefCell::default(),
+        });
+        let (p, f) = (page.clone(), form.clone());
+        form.ask.connect_clicked(move |_| {
+            let (p, f) = (p.clone(), f.clone());
+            glib::spawn_future_local(async move { ask_failure(&p, &f).await });
+        });
+        let (p, f) = (page.clone(), form.clone());
+        form.action.connect_clicked(move |_| {
+            let (p, f) = (p.clone(), f.clone());
+            glib::spawn_future_local(async move { take_failure_action(&p, &f).await });
+        });
+        page.failure_form.replace(Some(form));
+    }
     dialog.add_response("cancel", "Don't install");
     dialog.add_response("again", "Try again");
     let places = page.source.places();
     let p = page.clone();
     dialog.connect_response(None, move |_, response| {
         p.unfinished.replace(None);
+        p.failure_form.replace(None);
         if response == "again" {
             sb::discard(&places, &work);
             let d = Distro::ALL
@@ -1260,6 +1389,268 @@ fn show_unfinished(page: &Rc<AppsPage>, work: Work, report: Report, name: &str) 
     });
     page.unfinished.replace(Some(dialog.clone()));
     present(page, &dialog);
+}
+
+/// Where a failed run's output went (M42 B3): Gimbal's log, and the
+/// installer's own logs beside it.
+pub fn saved_words(log: &std::path::Path, kept: &[std::path::PathBuf]) -> String {
+    let mut words = format!(" Its output is saved in {}.", log.display());
+    match kept {
+        [] => {}
+        [one] => words.push_str(&format!(
+            " The installer's own log is saved in {}.",
+            one.display()
+        )),
+        many => words.push_str(&format!(
+            " The installer's own logs are saved in {}.",
+            many.iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+    words
+}
+
+/// The "didn't finish" dialog's assistant part (M42 C), while it's open.
+pub struct FailureForm {
+    pub dialog: adw::AlertDialog,
+    pub ask: gtk::Button,
+    pub status: gtk::Label,
+    pub action: gtk::Button,
+    pub work: Work,
+    pub ending: Ending,
+    pub distro: adw::ComboRow,
+    pub failed: FailedRun,
+    /// What the action button does, once the assistant answered.
+    pub chosen: RefCell<Option<asst::FailureAction>>,
+}
+
+/// The app's other ways to install, as (label, what it installs, command),
+/// when `command` is one of a Store app's ways (Hermes, M36).
+fn other_ways(command: &str) -> Vec<(String, String, String)> {
+    gm_core::starter_apps::LIST
+        .iter()
+        .find(|a| a.runs(command))
+        .map(|a| {
+            a.variants
+                .iter()
+                .filter(|v| v.command != command)
+                .map(|v| {
+                    (
+                        v.label.to_string(),
+                        v.line.to_string(),
+                        v.command.to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How a run ended, for the assistant.
+fn ending_words(ending: Ending) -> String {
+    match ending {
+        Ending::Failed(code) => format!("the installer ended with an error (code {code})"),
+        Ending::TimedOut => format!(
+            "it ran for {} minutes without finishing, so Gimbal stopped it",
+            sb::TIME_LIMIT.as_secs() / 60
+        ),
+        Ending::Stopped => "the person stopped it".into(),
+        Ending::Finished => "it finished".into(),
+    }
+}
+
+/// Asks the assistant why the run failed (C2), checks its answer (C3) and
+/// shows it with one button (C4).
+async fn ask_failure(page: &Rc<AppsPage>, form: &Rc<FailureForm>) {
+    let source = page.source.clone();
+    form.ask.set_sensitive(false);
+    form.action.set_visible(false);
+    form.chosen.replace(None);
+    let status = |text: &str, error: bool| {
+        form.status.set_label(text);
+        form.status.set_visible(true);
+        if error {
+            form.status.add_css_class("error");
+        } else {
+            form.status.remove_css_class("error");
+        }
+    };
+    let settings = source.agents().assistant;
+    status(
+        &format!("Asking the assistant ({})…", settings.who()),
+        false,
+    );
+    let ways = other_ways(&form.work.command);
+    let facts = asst::FailureFacts {
+        command: form.work.command.clone(),
+        ending: ending_words(form.ending),
+        error_line: form.failed.error.clone(),
+        log: form.failed.log.clone(),
+        variants: ways
+            .iter()
+            .map(|(l, w, _)| (l.clone(), w.clone()))
+            .collect(),
+        build_tools: if sb::build_tools().is_some() {
+            ["gcc", "g++", "make", "pkg-config", "python3", "binutils"]
+                .map(String::from)
+                .to_vec()
+        } else {
+            Vec::new()
+        },
+    };
+    let message = asst::failure_message(&facts);
+    let answer = match &source {
+        Source::System => {
+            let key = source.keyring().load(settings.provider).await;
+            gm_system::assistant::ask_value(
+                &settings,
+                key.as_deref(),
+                &asst::failure_task(),
+                &message,
+                &source.places().cache,
+                false,
+            )
+            .await
+        }
+        Source::Fake(dir) => {
+            let _ = std::fs::write(
+                dir.join("assistant-fake/last-failure-request.txt"),
+                &message,
+            );
+            std::fs::read_to_string(dir.join("assistant-fake/failure.json"))
+                .map_err(|e| e.to_string())
+                .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+        }
+    };
+    let labels: Vec<String> = ways.iter().map(|(l, _, _)| l.clone()).collect();
+    let answer = match answer.and_then(|v| asst::failure_answer(&v, &labels, &form.failed.log)) {
+        Ok(a) => a,
+        Err(e) => {
+            status(&e, true);
+            form.ask.set_sensitive(true);
+            return;
+        }
+    };
+    // Every package is checked against Gimbal OS's software (C3).
+    let mut dropped = Vec::new();
+    let action = match answer.action {
+        asst::FailureAction::AddPackages(names) => {
+            status("Checking the software it suggests…", false);
+            let mut ok = Vec::new();
+            for n in names {
+                match lookup_check(&source, &n).await {
+                    Some(c) if c.free && !c.broken => ok.push(n),
+                    _ => dropped.push(n),
+                }
+            }
+            if ok.is_empty() {
+                asst::FailureAction::Nothing
+            } else {
+                asst::FailureAction::AddPackages(ok)
+            }
+        }
+        other => other,
+    };
+    let mut said = format!("The assistant says: {}", answer.cause);
+    if !dropped.is_empty() {
+        said.push_str(&format!(
+            " It also named {}, which Gimbal OS doesn't have, so {} left out.",
+            dropped.join(", "),
+            if dropped.len() == 1 {
+                "it's"
+            } else {
+                "they're"
+            }
+        ));
+    }
+    match &action {
+        asst::FailureAction::TryVariant(label) => {
+            form.action.set_label(&format!("Try “{label}”"));
+            form.action.set_visible(true);
+        }
+        asst::FailureAction::AddPackages(names) => {
+            said.push_str(" Gimbal can add this software to a new run in the sandbox; nothing is installed until you review it.");
+            form.action
+                .set_label(&format!("Try again with {}", names.join(", ")));
+            form.action.set_visible(true);
+        }
+        asst::FailureAction::Nothing => said.push_str(" Gimbal can't fix this for you."),
+    }
+    if let Some(link) = &answer.help_link {
+        said.push_str(&format!(" The app's own help: {link}"));
+    }
+    status(&said, false);
+    form.chosen.replace(Some(action));
+    form.ask.set_sensitive(true);
+}
+
+/// The action button (C4): a new run, the other way or with the checked
+/// software on its PATH, reviewed like any other.
+async fn take_failure_action(page: &Rc<AppsPage>, form: &Rc<FailureForm>) {
+    let Some(action) = form.chosen.borrow().clone() else {
+        return;
+    };
+    let distro = Distro::ALL
+        .get(form.distro.selected() as usize)
+        .copied()
+        .unwrap_or_default();
+    let (command, extra) = match action {
+        asst::FailureAction::TryVariant(label) => {
+            match other_ways(&form.work.command)
+                .into_iter()
+                .find(|(l, _, _)| *l == label)
+            {
+                Some((_, _, command)) => (command, Vec::new()),
+                None => return,
+            }
+        }
+        asst::FailureAction::AddPackages(names) => {
+            form.action.set_sensitive(false);
+            form.ask.set_sensitive(false);
+            form.status.remove_css_class("error");
+            form.status.set_label(&format!(
+                "Getting {} from Gimbal OS's software…",
+                names.join(", ")
+            ));
+            let mut bins = Vec::new();
+            for n in &names {
+                let got = match &page.source {
+                    Source::System => gm_system::assistant::package_bins("nix", n).await,
+                    Source::Fake(dir) => {
+                        std::fs::read_to_string(dir.join("assistant-fake/bins.json"))
+                            .ok()
+                            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                            .and_then(|v| {
+                                v.get(n)
+                                    .and_then(|p| p.as_str())
+                                    .map(std::path::PathBuf::from)
+                            })
+                            .map(|p| vec![p])
+                            .ok_or_else(|| format!("Getting {n} failed."))
+                    }
+                };
+                match got {
+                    Ok(b) => bins.extend(b),
+                    Err(e) => {
+                        form.status.set_label(&e);
+                        form.status.add_css_class("error");
+                        form.action.set_sensitive(true);
+                        form.ask.set_sensitive(true);
+                        return;
+                    }
+                }
+            }
+            (form.work.command.clone(), bins)
+        }
+        asst::FailureAction::Nothing => return,
+    };
+    page.failure_form.replace(None);
+    page.unfinished.replace(None);
+    sb::discard(&page.source.places(), &form.work);
+    form.dialog.force_close();
+    start_with(page, &command, distro, extra);
 }
 
 fn saved_where(to: &str) -> String {

@@ -41,7 +41,7 @@ pub const FUNCTIONS: &[Function] = &[
     Function {
         id: INSTALL_SCRIPTS,
         title: "Help with install scripts",
-        line: "Suggests what to do with install-script lines Gimbal can't translate. Sends those lines. Gimbal checks every suggestion, and you choose.",
+        line: "Suggests what to do with install-script lines Gimbal can't translate, and why an installer failed. Sends those lines or the end of its log. Gimbal checks every suggestion, and you choose.",
         uses_web: false,
     },
     Function {

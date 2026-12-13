@@ -6,7 +6,9 @@ python3 -I vm-run.py SCRIPTS.JSON OUT GM-SANDBOX [ID...]
 Each script runs in Gimbal Manager's real sandbox through `gm-sandbox
 --json`, with a scratch home under ~/p6c4-runs/ that is deleted again.
 Scripts marked "install" are then installed into that scratch home and each
-new command is run once with --version. Never run this on Kyle's desktop:
+new command is run once with --version. gm-sandbox gets the PATH the Store
+has (no compiler; M42 A4), and the build tools must come from gimbal-nix's
+/etc/gimbal/sandbox-tools. Never run this on Kyle's desktop:
 real install scripts run only in the build VM.
 """
 
@@ -18,6 +20,32 @@ import sys
 import time
 
 INDEX = "/run/current-system/sw/share/gimbal/nixpkgs-apps.json"
+# gimbal-nix's build tools for the sandbox (M42 A1).
+BUILD_TOOLS = "/etc/gimbal/sandbox-tools/bin"
+COMPILERS = ("gcc", "g++", "cc", "c++", "make", "pkg-config")
+
+
+def store_path():
+    """The PATH Gimbal Manager has when the Store runs an installer: the
+    system's programs and bubblewrap, and no compiler (M42 A4). Running
+    gm-sandbox from a build shell put gcc and make on its PATH and hid that
+    the sandbox had none (Hermes's desktop app, Dec 13)."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        sys.exit("bwrap isn't on PATH")
+    path = ":".join(["/run/wrappers/bin", "/run/current-system/sw/bin", os.path.dirname(bwrap)])
+    found = [c for c in COMPILERS if shutil.which(c, path=path)]
+    if found:
+        sys.exit(f"the Store's PATH has {', '.join(found)}: the test would hide a missing build tool")
+    return path
+
+
+def store_env(root):
+    keep = ("HOME", "USER", "LOGNAME", "LANG", "SHELL", "NIX_LD", "NIX_LD_LIBRARY_PATH",
+            "SSL_CERT_FILE", "NIX_SSL_CERT_FILE", "CURL_CA_BUNDLE")
+    env = {k: v for k, v in os.environ.items() if k in keep}
+    env.update(PATH=store_path(), GM_SANDBOX_ROOT=root)
+    return env
 
 
 def run_one(script, gm, out):
@@ -34,7 +62,7 @@ def run_one(script, gm, out):
     for a in script.get("answers", []):
         cmd += ["--answer", a]
     cmd.append(script["command"])
-    env = dict(os.environ, GM_SANDBOX_ROOT=root)
+    env = store_env(root)
     record = {"id": script["id"], "result": None, "error": "", "versions": []}
     started = time.time()
     try:
@@ -81,6 +109,13 @@ def run_one(script, gm, out):
 def main():
     scripts_path, out, gm, *only = sys.argv[1:]
     os.makedirs(out, exist_ok=True)
+    # The build tools come from gimbal-nix (A1), not from this PATH.
+    tools = os.path.realpath(BUILD_TOOLS) if os.path.isdir(BUILD_TOOLS) else None
+    if not tools or not all(os.path.exists(os.path.join(tools, c)) for c in ("gcc", "g++", "make")):
+        sys.exit(f"{BUILD_TOOLS} is missing or incomplete: deploy a gimbal-nix with M42 A1")
+    with open(os.path.join(out, "environment.json"), "w") as f:
+        json.dump({"path": store_path(), "buildTools": tools}, f, indent=1)
+    print(f"the Store's PATH: {store_path()}\nbuild tools: {tools}", flush=True)
     with open(scripts_path) as f:
         scripts = json.load(f)["scripts"]
     with open(INDEX) as f:

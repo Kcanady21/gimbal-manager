@@ -1488,6 +1488,242 @@ fn a_failed_or_timed_out_run_says_nothing_changed() {
     d.emit_by_name::<()>("response", &[&"cancel"]);
 }
 
+// ---- A failed run you can read, and the assistant on it (M42) ------------
+
+/// The widget named `name` under `w`.
+fn find_named<T: IsA<gtk::Widget>>(w: &gtk::Widget, name: &str) -> Option<T> {
+    let mut all = Vec::new();
+    all_widgets(w, &mut all);
+    all.into_iter()
+        .find(|c| c.widget_name() == name)
+        .and_then(|c| c.downcast().ok())
+}
+
+/// A stand-in installer that fails like Hermes's did (M42): its own log
+/// in the sandbox's home names the error; what it printed doesn't.
+fn failing_fixture(dir: &std::path::Path) {
+    sandbox_fixture(dir);
+    let fx = dir.join("sandbox-fixture");
+    let logs = fx.join("home/.demo/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("install.log"),
+        format!(
+            "==> Building (in {}/.demo)\n\
+             .../node-pty install: gyp info using node@26.12.1\n\
+             .../node-pty install: gyp ERR! build error\n\
+             .../node-pty install: gyp ERR! stack Error: not found: make\n\
+             ERR_PNPM_EXECUTOR_LIFECYCLE_SCRIPT_FAILED node-pty@1.1.0 install\n\
+             Help: https://demo.example/help\n",
+            dir.join("home").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(fx.join("ending"), "failed 1").unwrap();
+    std::fs::write(
+        fx.join("output"),
+        "→ Preparing pinned cua-driver (Computer Use)...\n✗ app products or command publication failed\n",
+    )
+    .unwrap();
+}
+
+#[gtk::test]
+fn a_failed_run_keeps_its_installers_log_and_names_the_failed_line() {
+    let (ui, _, dir) = window_with_apps("failed-line", "no-device\n");
+    failing_fixture(&dir);
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let d = unfinished(&ui);
+    let line: gtk::Label = find_named(d.upcast_ref(), "failed-line").expect("the failed line");
+    assert_eq!(
+        line.label(),
+        ".../node-pty install: gyp ERR! stack Error: not found: make"
+    );
+    assert!(shown_text(d.upcast_ref()).contains("The step that failed said:"));
+    // B1, B3: the installer's own log, saved beside Gimbal's, the home as ~.
+    let failed = ui.apps.last_failed.borrow().clone().unwrap();
+    assert_eq!(failed.kept.len(), 1);
+    let kept = &failed.kept[0];
+    assert!(kept.ends_with("demo-logs-install.log"), "{kept:?}");
+    assert!(kept.starts_with(dir.join("sandbox-logs")));
+    let text = std::fs::read_to_string(kept).unwrap();
+    assert!(text.starts_with("From ~/.demo/logs/install.log"), "{text}");
+    assert!(text.contains("(in ~/.demo)"), "{text}");
+    assert!(!text.contains(&dir.join("home").display().to_string()));
+    assert!(
+        d.body().contains(&format!(
+            "The installer's own log is saved in {}.",
+            kept.display()
+        )),
+        "{}",
+        d.body()
+    );
+    assert!(d.body().contains("Its output is saved in"), "{}", d.body());
+    // D16: AI is off, so nothing about the assistant.
+    assert!(find_button(d.upcast_ref(), "agent-ask-failed-run").is_none());
+    assert_vanilla(&ui, "the failed run's dialog");
+    d.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(ui.apps.failure_form.borrow().is_none());
+
+    // A run that finishes keeps nothing extra.
+    std::fs::remove_file(dir.join("sandbox-fixture/ending")).unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let review = review(&ui);
+    assert!(ui.apps.last_failed.borrow().is_none());
+    review.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[test]
+fn the_saved_files_are_listed() {
+    use crate::sandbox_ui::saved_words;
+    use std::path::PathBuf;
+    let log = PathBuf::from("/s/hermes-1.log");
+    assert_eq!(
+        saved_words(&log, &[]),
+        " Its output is saved in /s/hermes-1.log."
+    );
+    assert_eq!(
+        saved_words(
+            &log,
+            &[
+                PathBuf::from("/s/hermes-1/a.log"),
+                PathBuf::from("/s/hermes-1/b.log")
+            ]
+        ),
+        " Its output is saved in /s/hermes-1.log. The installer's own logs are saved in /s/hermes-1/a.log, /s/hermes-1/b.log."
+    );
+}
+
+/// The assistant allowed, on the local stand-in (C6).
+fn failure_assistant(dir: &std::path::Path, answer: &str) {
+    std::fs::write(
+        dir.join("agents.json"),
+        r#"{"enabled":true,"provider":"compatible","model":"qwen3","endpoint":"http://127.0.0.1:11434/v1"}"#,
+    )
+    .unwrap();
+    let fake = dir.join("assistant-fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(fake.join("failure.json"), answer).unwrap();
+    std::fs::write(
+        fake.join("known.json"),
+        r#"{"cmake":{"name":"cmake-4.1","free":true,"broken":false},
+            "unfreeapp":{"name":"unfreeapp-1","free":false,"broken":false}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        fake.join("bins.json"),
+        r#"{"cmake":"/nix/store/fake-cmake-4.1/bin"}"#,
+    )
+    .unwrap();
+}
+
+fn failure_form(ui: &Ui) -> Rc<crate::sandbox_ui::FailureForm> {
+    settle("the failed run's assistant part", || {
+        ui.apps.failure_form.borrow().is_some()
+    });
+    ui.apps.failure_form.borrow().clone().unwrap()
+}
+
+#[gtk::test]
+fn the_assistant_on_a_failed_run_offers_another_way() {
+    let (ui, _, dir) = window_with_apps_then("failed-ask-way", "no-device\n", |dir| {
+        failure_assistant(
+            dir,
+            r#"{"cause":"The desktop app needs a C compiler to build a part of it. The sandbox had none.",
+                "action":"try_variant","variant":"Terminal only","packages":[],
+                "help_link":"https://demo.example/help"}"#,
+        );
+    });
+    failing_fixture(&dir);
+    let hermes = gm_core::starter_apps::HERMES_DESKTOP;
+    crate::sandbox_ui::start(&ui.apps, hermes, gm_core::sandbox::Distro::ThisSystem);
+    let d = unfinished(&ui);
+    let form = failure_form(&ui);
+    assert!(find_button(d.upcast_ref(), "agent-ask-failed-run").is_some());
+    assert!(find_named::<gtk::Label>(d.upcast_ref(), "agent-privacy").is_some());
+    assert!(!form.action.is_visible(), "no action before an answer");
+    form.ask.emit_clicked();
+    settle("the answer", || form.action.is_visible());
+    assert_eq!(form.action.label().unwrap(), "Try “Terminal only”");
+    let said = form.status.label();
+    assert!(
+        said.starts_with("The assistant says: The desktop app needs a C compiler"),
+        "{said}"
+    );
+    assert!(said.contains("https://demo.example/help"), "{said}");
+    // C2: the command, the failed line and the log, with the home as ~.
+    let sent =
+        std::fs::read_to_string(dir.join("assistant-fake/last-failure-request.txt")).unwrap();
+    assert!(
+        sent.contains("gyp ERR! stack Error: not found: make"),
+        "{sent}"
+    );
+    assert!(sent.contains("\"variant\": \"Terminal only\""), "{sent}");
+    assert!(sent.contains("--include-desktop"), "{sent}");
+    assert!(
+        !sent.contains(&dir.join("home").display().to_string()),
+        "{sent}"
+    );
+    // C4: the button runs the other way, reviewed like any run.
+    form.action.emit_clicked();
+    settle("the other way's run", || {
+        ui.apps
+            .failure_form
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| f.work.command == gm_core::starter_apps::HERMES_TERMINAL)
+    });
+    let d = unfinished(&ui);
+    d.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn the_assistant_can_add_only_checked_software_to_a_new_run() {
+    let (ui, _, dir) = window_with_apps_then("failed-ask-add", "no-device\n", |dir| {
+        failure_assistant(
+            dir,
+            r#"{"cause":"It needs cmake.","action":"add_packages","variant":"",
+                "packages":["cmake","unfreeapp","made-up"],"help_link":"https://not-in-the-log.example"}"#,
+        );
+    });
+    failing_fixture(&dir);
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    unfinished(&ui);
+    let form = failure_form(&ui);
+    form.ask.emit_clicked();
+    settle("the answer", || form.action.is_visible());
+    assert_eq!(form.action.label().unwrap(), "Try again with cmake");
+    let said = form.status.label();
+    assert!(
+        said.contains("unfreeapp, made-up, which Gimbal OS doesn't have"),
+        "{said}"
+    );
+    assert!(!said.contains("not-in-the-log"), "{said}");
+    form.action.emit_clicked();
+    settle("the run with cmake", || {
+        ui.apps
+            .failure_form
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| !Rc::ptr_eq(f, &form))
+    });
+    let again = ui.apps.failure_form.borrow().clone().unwrap();
+    assert_eq!(again.work.command, DEMO_COMMAND);
+    assert_eq!(
+        again.work.extra_path,
+        [std::path::PathBuf::from("/nix/store/fake-cmake-4.1/bin")]
+    );
+    // "Nothing Gimbal can do": the cause, no button.
+    std::fs::write(
+        dir.join("assistant-fake/failure.json"),
+        r#"{"cause":"The download server was down.","action":"nothing","variant":"","packages":[],"help_link":""}"#,
+    )
+    .unwrap();
+    again.ask.emit_clicked();
+    settle("the answer", || again.status.label().contains("can't fix"));
+    assert!(!again.action.is_visible());
+    unfinished(&ui).emit_by_name::<()>("response", &[&"cancel"]);
+}
+
 #[gtk::test]
 fn the_welcome_offers_hermes_as_a_desktop_app_or_terminal_only() {
     let (ui, _, _dir) = window_with_apps_then("welcome-hermes-ways", "no-device\n", |_| {});

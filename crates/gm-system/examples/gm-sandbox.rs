@@ -19,6 +19,11 @@
 //! The recorded system lines are translated with gimbal-nix's index
 //! (GM_SANDBOX_INDEX, default the system's own) and the saved choices.
 //!
+//! A run that doesn't finish keeps its installer's own log files in
+//! GM_SANDBOX_KEEP (default CACHE/kept-logs) and prints the failed line
+//! (M42). GIMBAL_SANDBOX_TOOLS=DIR uses another copy of gimbal-nix's
+//! build tools than /etc/gimbal/sandbox-tools/bin.
+//!
 //! GM_SANDBOX_ROOT=DIR puts the home folder, the record and the runs under
 //! DIR (DIR/home must exist); without it they're the user's own.
 
@@ -233,6 +238,27 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // A run that didn't finish (M42 B1, B2): its installer's own logs go to
+    // GM_SANDBOX_KEEP (default CACHE/kept-logs), and the failed line is
+    // printed, before the sandbox is deleted.
+    if ending != gm_core::sandbox::Ending::Finished {
+        let dest = std::env::var_os("GM_SANDBOX_KEEP")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| places.cache.join("kept-logs"));
+        let kept = sb::keep_logs(&work, &places, &dest);
+        for (path, _) in &kept {
+            eprintln!("kept: {}", path.display());
+        }
+        let texts: Vec<&str> = kept
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .chain([output.as_str()])
+            .collect();
+        eprintln!(
+            "the step that failed said: {}",
+            gm_core::failed_run::error_line(texts).unwrap_or_else(|| "(nothing found)".into())
+        );
+    }
     let mut r = sb::collect(&work, &places, ending, &output);
     r.answers = control.answers();
     let index_path =

@@ -245,9 +245,14 @@ pub struct AppsPage {
     /// How the last sandbox run ended (`None`: none ran), for the
     /// welcome's words (M36).
     pub last_sandbox_ending: std::cell::Cell<Option<gm_core::sandbox::Ending>>,
+    /// A run that didn't finish: the installer's own logs Gimbal kept, the
+    /// line that failed and the log around it (M42 Part B).
+    pub last_failed: RefCell<Option<crate::sandbox_ui::FailedRun>>,
     pub review: RefCell<Option<Rc<crate::sandbox_ui::ReviewForm>>>,
     /// A run that didn't finish: Don't install or Try again (M36).
     pub unfinished: RefCell<Option<adw::AlertDialog>>,
+    /// Its assistant part, when the assistant is allowed (M42 C).
+    pub failure_form: RefCell<Option<Rc<crate::sandbox_ui::FailureForm>>>,
     /// A sandbox run is between dialogs: its files are being read for the
     /// review after it ended, or Install is copying them (no dialog is open
     /// meanwhile, and Hermes's home is 3–5 GB, M36). The welcome waits.
@@ -563,6 +568,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         command_app: RefCell::default(),
         last_sandbox_log: RefCell::default(),
         last_sandbox_ending: std::cell::Cell::default(),
+        last_failed: RefCell::default(),
+        failure_form: RefCell::default(),
         review: RefCell::default(),
         unfinished: RefCell::default(),
         busy: std::cell::Cell::default(),

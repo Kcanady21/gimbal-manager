@@ -28,6 +28,7 @@ pub mod displays;
 pub mod drives;
 pub mod exit_nodes;
 pub mod export;
+pub mod failed_run;
 pub mod failure;
 pub mod firewall;
 pub mod firmware;
