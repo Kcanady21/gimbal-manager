@@ -175,3 +175,17 @@ Part A in gimbal-manager, Part B in gimbal-nix. Built Dec 13, 2026.
 - The recipes installed through Gimbal Manager, which rebuilds Kyle's system.
 - Screenshots of the Tools section in each state (the live app run was on a
   private display; not taken).
+
+## The checks
+
+- `scripts/check.sh` (gimbal-manager, `nix-shell rust-gtk.nix`, Rust 1.95.0):
+  exit 0, "all checks passed" — fmt, clippy `-D warnings`, the tests on a
+  private headless Mango, the release build and `cargo deny check`. The UI
+  tests ran on a private display (`headless.sh: private headless Mango`) and
+  `gtk4-broadwayd` was gone afterwards.
+- `nix flake check` (gimbal-nix, clean tree): exit 0, "all checks passed!",
+  including the VM checks and `ai-tools-recipes`.
+- `checks/apps.sh` (gimbal-nix): the app index evaluates.
+- Nothing was left listening on 13301–13302 or 13400–13499 and no Camofox,
+  SearXNG or test director stayed behind. The director on 13300 is Kyle's own
+  (the installed 0.55.0, running before this work).
