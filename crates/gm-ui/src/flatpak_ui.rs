@@ -213,6 +213,12 @@ pub fn row(page: &Rc<AppsPage>, a: &Installed) -> adw::ActionRow {
     let app = a.clone();
     remove.connect_clicked(move |_| confirm_remove(&p, &app));
     row.add_suffix(&remove);
+    row.add_suffix(&apps_page::auto_toggle(
+        page,
+        gm_core::auto_update::Switch::Flatpak,
+        &a.id,
+        &name,
+    ));
     row
 }
 

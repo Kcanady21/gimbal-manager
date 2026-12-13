@@ -34,9 +34,6 @@ pub const STAGED_FILE: &str = "staged.json";
 /// Project Maya's id: its recipe's (the Library's id for it).
 pub const MAYA: &str = crate::maya_setup::RECIPE;
 
-/// The Library row's words for an app switched off (D1).
-pub const OFF_TEXT: &str = "Automatic updates off";
-
 /// A `.deb` or AppImage update built into the next Gimbal OS (D3 (a)).
 pub const READY_TEXT: &str = "Ready: installs with the next Gimbal OS update";
 

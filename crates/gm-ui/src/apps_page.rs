@@ -249,6 +249,12 @@ pub struct AppsPage {
     /// "Update all" (F6, then every kind in P5e), shown with two or more
     /// updates.
     pub update_all: gtk::Button,
+    /// "Update apps automatically" over the Library's list (M40): sets
+    /// every app's switch.
+    pub auto_all: gtk::Switch,
+    pub auto_all_list: gtk::ListBox,
+    /// Set while the list draws it, so its handler leaves the apps alone.
+    pub auto_drawing: std::cell::Cell<bool>,
     pub flatpak_preview: RefCell<Option<Rc<crate::flatpak_ui::FlatpakForm>>>,
     pub flatpak_remove: RefCell<Option<Rc<crate::flatpak_ui::RemoveForm>>>,
     /// One search across NixOS and Flathub (P5b part 3): the box, the
@@ -317,6 +323,27 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .visible(false)
         .build();
     update_all.set_widget_name("update-all");
+    // M40: every app's switch at once, over the list, its switch in line
+    // with the rows' switches.
+    let auto_all = gtk::Switch::builder()
+        .valign(gtk::Align::Center)
+        .tooltip_text("Update every app automatically")
+        .build();
+    auto_all.set_widget_name("auto-update-all");
+    let auto_all_row = adw::ActionRow::builder()
+        .title("Update apps automatically")
+        .subtitle("Once a week, from early Saturday, while the computer is plugged in and not in use. Each app's switch is on its row. .deb files and AppImages install with your next Gimbal OS update.")
+        .subtitle_lines(0)
+        .use_markup(false)
+        .activatable_widget(&auto_all)
+        .build();
+    auto_all_row.add_suffix(&auto_all);
+    let auto_all_list = gtk::ListBox::new();
+    auto_all_list.add_css_class("boxed-list");
+    auto_all_list.set_selection_mode(gtk::SelectionMode::None);
+    auto_all_list.set_margin_bottom(12);
+    auto_all_list.set_visible(false);
+    auto_all_list.append(&auto_all_row);
     let from_command = gtk::Button::builder()
         .label("Install from a command…")
         .valign(gtk::Align::Center)
@@ -374,6 +401,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     group.add(&buttons);
     group.add(&note);
     group.add(&empty);
+    group.add(&auto_all_list);
     group.add(&list);
     let root = adw::PreferencesPage::new();
     let search = crate::search_ui::SearchUi::new();
@@ -517,6 +545,9 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         flatpak_pending: std::cell::Cell::new(false),
         flatpak_reads: std::cell::Cell::new(0),
         update_all,
+        auto_all,
+        auto_all_list,
+        auto_drawing: std::cell::Cell::new(false),
         flatpak_preview: RefCell::default(),
         flatpak_remove: RefCell::default(),
         search,
@@ -567,6 +598,9 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     let p = page.clone();
     page.update_all
         .connect_clicked(move |_| self::update_all(&p));
+    let p = page.clone();
+    page.auto_all
+        .connect_active_notify(move |s| set_all_auto(&p, s.is_active()));
     crate::flatpak_ui::start(&page);
     crate::search_ui::connect(&page);
     refresh(&page);
@@ -921,6 +955,7 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
         }
     }
     page.update_all.set_visible(apps_waiting(page) >= 2);
+    draw_auto_all(page);
     draw_badge(page);
     let any = !apps.debs.is_empty()
         || !page.flatpaks.borrow().is_empty()
@@ -993,8 +1028,8 @@ fn deb_available(page: &AppsPage, d: &DebApp) -> Option<gm_core::appimage_update
         .filter(|a| gm_core::debver::is_newer(&a.version, &d.version))
 }
 
-/// What a Library row adds for M40 (D1, D3, D4): "Automatic updates off";
-/// for a waiting `.deb` or AppImage update built into the next Gimbal OS,
+/// What a Library row's subtitle adds for M40 (D3, D4): for a waiting `.deb`
+/// or AppImage update built into the next Gimbal OS,
 /// "Ready: installs with the next Gimbal OS update"; and why this week's
 /// automatic update didn't work, while the update still waits.
 pub(crate) fn auto_suffix(
@@ -1006,10 +1041,6 @@ pub(crate) fn auto_suffix(
     use gm_core::auto_update as au;
     let mut out = String::new();
     let on = page.auto.borrow().is_on(kind, id);
-    if !on {
-        out.push_str(" · ");
-        out.push_str(au::OFF_TEXT);
-    }
     let Some(version) = available else {
         return out;
     };
@@ -1037,6 +1068,93 @@ pub(crate) fn auto_suffix(
         out.push_str(&au::failed_text(&reason));
     }
     out
+}
+
+/// Every installed app with an "Update automatically" switch (M40): the
+/// Flatpaks, the `.deb`s (not the apt bridge's), the AppImages and Project
+/// Maya.
+pub(crate) fn switchable(page: &AppsPage) -> Vec<(gm_core::auto_update::Switch, String)> {
+    use gm_core::auto_update::{MAYA, Switch};
+    let apps = page.apps.borrow();
+    let mut out: Vec<(Switch, String)> = Vec::new();
+    for d in apps.debs.iter().filter(|d| d.updated_by.is_none()) {
+        out.push((Switch::Deb, d.id.clone()));
+    }
+    for a in &apps.appimages {
+        out.push((Switch::AppImage, a.id.clone()));
+    }
+    if apps.recipe(MAYA).is_some() {
+        out.push((Switch::Maya, MAYA.to_string()));
+    }
+    for f in page.flatpaks.borrow().iter() {
+        out.push((Switch::Flatpak, f.id.clone()));
+    }
+    out
+}
+
+/// The switch at the end of an app's Library row (Kyle, Dec 12: visible
+/// straight away, next to each app). Saved at once; the rows follow.
+pub(crate) fn auto_toggle(
+    page: &Rc<AppsPage>,
+    kind: gm_core::auto_update::Switch,
+    id: &str,
+    name: &str,
+) -> gtk::Switch {
+    let words = format!("Update {name} automatically");
+    let switch = gtk::Switch::builder()
+        .active(page.auto.borrow().is_on(kind, id))
+        .valign(gtk::Align::Center)
+        .tooltip_text(&words)
+        .build();
+    switch.update_property(&[gtk::accessible::Property::Label(&words)]);
+    switch.set_widget_name(&format!("auto-update-{id}"));
+    let (p, id) = (page.clone(), id.to_string());
+    switch.connect_active_notify(move |s| {
+        let on = s.is_active();
+        if p.auto.borrow().is_on(kind, &id) == on {
+            return;
+        }
+        let path = p.source.auto_update_path();
+        if let Err(e) = gm_system::auto_update::set(&path, &mut p.auto.borrow_mut(), &id, on) {
+            set_note(&p, &e, true);
+        }
+        let p = p.clone();
+        glib::idle_add_local_once(move || draw(&p));
+    });
+    switch
+}
+
+/// "Update apps automatically": on when every app's switch is on; turning
+/// it on or off sets them all.
+fn draw_auto_all(page: &AppsPage) {
+    let things = switchable(page);
+    let all_on = {
+        let auto = page.auto.borrow();
+        !things.is_empty() && things.iter().all(|(k, id)| auto.is_on(*k, id))
+    };
+    page.auto_drawing.set(true);
+    page.auto_all.set_active(all_on);
+    page.auto_drawing.set(false);
+    page.auto_all_list.set_visible(!things.is_empty());
+}
+
+fn set_all_auto(page: &Rc<AppsPage>, on: bool) {
+    if page.auto_drawing.get() {
+        return;
+    }
+    let things = switchable(page);
+    {
+        let mut auto = page.auto.borrow_mut();
+        for (_, id) in &things {
+            auto.set(id, on);
+        }
+        let path = page.source.auto_update_path();
+        if let Err(e) = gm_system::auto_update::write_whole(&path, &auto.to_json()) {
+            set_note(page, &e, true);
+        }
+    }
+    let p = page.clone();
+    glib::idle_add_local_once(move || draw(&p));
 }
 
 /// Every app update waiting, as jobs: "Update all" runs them in turn (all
@@ -1200,6 +1318,27 @@ fn installed_row(
             .build();
         row.add_prefix(&crate::flatpak_ui::icon(page, item.app.flatpak.as_ref()));
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        // Installed more than one way: the switch when only one of them
+        // updates on its own.
+        let switches: Vec<(gm_core::auto_update::Switch, String)> = item
+            .things
+            .iter()
+            .filter_map(|t| {
+                let (kind, id) = match t {
+                    Thing::Deb(id) if apps.deb(id).is_some_and(|d| d.updated_by.is_none()) => {
+                        (gm_core::page::Kind::Deb, id)
+                    }
+                    Thing::AppImage(id) => (gm_core::page::Kind::AppImage, id),
+                    Thing::Flatpak(id) => (gm_core::page::Kind::Flatpak, id),
+                    Thing::Recipe(id) => (gm_core::page::Kind::Recipe, id),
+                    _ => return None,
+                };
+                gm_core::auto_update::switch_for(kind, id).map(|s| (s, id.clone()))
+            })
+            .collect();
+        if let [(kind, id)] = switches.as_slice() {
+            row.add_suffix(&auto_toggle(page, *kind, id, &item.app.name));
+        }
         row
     });
     row.set_activatable(true);
@@ -1259,7 +1398,8 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         subtitle.push_str(&format!(" · Update available: version {}", a.version));
     }
     // The apt bridge's apps update through their own app: no switch.
-    if d.updated_by.is_none() {
+    let has_switch = d.updated_by.is_none();
+    if has_switch {
         subtitle.push_str(&auto_suffix(
             page,
             gm_core::auto_update::Switch::Deb,
@@ -1291,6 +1431,14 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         row.add_suffix(&button);
     }
     row.add_suffix(&remove_button(page, &d.id, title));
+    if has_switch {
+        row.add_suffix(&auto_toggle(
+            page,
+            gm_core::auto_update::Switch::Deb,
+            &d.id,
+            title,
+        ));
+    }
     row
 }
 
@@ -1359,7 +1507,8 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
         subtitle = line;
     }
     // Maya updates on its own, with the switch (M40).
-    if r.id == gm_core::auto_update::MAYA && page.source.maya_program().is_some() {
+    let is_maya = r.id == gm_core::auto_update::MAYA;
+    if is_maya && page.source.maya_program().is_some() {
         let waiting = maya.as_ref().map(|_| "");
         subtitle.push_str(&auto_suffix(
             page,
@@ -1392,6 +1541,14 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
         row.add_suffix(&button);
     }
     row.add_suffix(&remove_button(page, &r.id, &r.name));
+    if is_maya {
+        row.add_suffix(&auto_toggle(
+            page,
+            gm_core::auto_update::Switch::Maya,
+            &r.id,
+            &r.name,
+        ));
+    }
     row
 }
 
@@ -1461,6 +1618,12 @@ fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
         row.add_suffix(&button);
     }
     row.add_suffix(&remove_button(page, &a.id, &a.name));
+    row.add_suffix(&auto_toggle(
+        page,
+        gm_core::auto_update::Switch::AppImage,
+        &a.id,
+        &a.name,
+    ));
     row
 }
 

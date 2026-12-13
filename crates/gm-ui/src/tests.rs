@@ -12899,7 +12899,7 @@ fn the_library_lists_project_mayas_update_and_installs_it() {
     assert_eq!(row.widget_name(), "maya-update");
     assert_eq!(
         row.subtitle().unwrap(),
-        "1.2.11 → 1.2.14 · Faster starts for local AI models. · The first start after the update rebuilds Maya's engine, which can take a few minutes · Automatic updates off"
+        "1.2.11 → 1.2.14 · Faster starts for local AI models. · The first start after the update rebuilds Maya's engine, which can take a few minutes"
     );
     assert_eq!(badge(&ui), 1);
     assert!(ui.apps.check_updates.is_visible());
@@ -12912,7 +12912,7 @@ fn the_library_lists_project_mayas_update_and_installs_it() {
             .unwrap()
             .subtitle()
             .unwrap()
-            .ends_with("Maya updates after the answer it's writing, then starts again; rebuilding its engine can take a few minutes · Automatic updates off")
+            .ends_with("Maya updates after the answer it's writing, then starts again; rebuilding its engine can take a few minutes")
     );
     assert_eq!(ui.apps.note.label(), "An update is available.");
 
@@ -13075,6 +13075,12 @@ fn auto_switch(ap: &crate::app_page::AppPage, kind: &str) -> Option<adw::SwitchR
         .and_then(|w| w.downcast::<adw::SwitchRow>().ok())
 }
 
+/// The switch on an app's Library row.
+fn row_switch(ui: &Ui, id: &str) -> Option<gtk::Switch> {
+    find_widget(ui.apps.list.upcast_ref(), &format!("auto-update-{id}"))
+        .and_then(|w| w.downcast::<gtk::Switch>().ok())
+}
+
 fn auto_file(dir: &std::path::Path) -> gm_core::auto_update::Choices {
     gm_core::auto_update::Choices::parse(
         std::fs::read_to_string(dir.join("auto-update.json"))
@@ -13123,22 +13129,31 @@ fn a_flatpak_has_update_automatically_and_update_still_works_when_off() {
     settle("the update", || {
         row_subtitle(&ui, "LocalSend").contains("Update available")
     });
-    assert!(!row_subtitle(&ui, "LocalSend").contains("Automatic updates off"));
-    let ap = open_installed(&ui, "LocalSend");
-    let switch = auto_switch(&ap, "flatpak").expect("Update automatically");
+    // The switch is on the Library row itself, on by default.
+    const ID: &str = "org.localsend.localsend_app";
+    let switch = row_switch(&ui, ID).expect("the row's switch");
     assert!(switch.is_active(), "on by default");
-    assert_eq!(switch.title(), "Update automatically");
-    assert!(find_widget(ap.kinds.upcast_ref(), "updates-with-os").is_none());
+    assert_eq!(
+        switch.tooltip_text().as_deref(),
+        Some("Update LocalSend automatically")
+    );
+    assert!(
+        row_switch(&ui, "moonlight-qt").is_none(),
+        "a NixOS app has none"
+    );
     switch.set_active(false);
-    assert_eq!(auto_file(&dir).off, ["org.localsend.localsend_app"]);
-    settle("the Library row", || {
-        row_subtitle(&ui, "LocalSend")
-            .ends_with(" · Update available: version 1.19.0 · Automatic updates off")
+    assert_eq!(auto_file(&dir).off, [ID]);
+    settle("the redraw", || {
+        row_switch(&ui, ID).is_some_and(|s| !s.is_active())
     });
-    // Redrawn: the page's switch stays off.
-    settle("the page", || {
-        auto_switch(&ap, "flatpak").is_some_and(|s| !s.is_active())
-    });
+    assert!(row_subtitle(&ui, "LocalSend").ends_with(" · Update available: version 1.19.0"));
+    // The app's page agrees.
+    let ap = open_installed(&ui, "LocalSend");
+    let page_switch = auto_switch(&ap, "flatpak").expect("Update automatically");
+    assert!(!page_switch.is_active());
+    assert_eq!(page_switch.title(), "Update automatically");
+    assert!(find_widget(ap.kinds.upcast_ref(), "updates-with-os").is_none());
+    ui.apps.library_nav.pop();
     // Update still installs it.
     find_button(
         ui.apps.list.upcast_ref(),
@@ -13152,17 +13167,16 @@ fn a_flatpak_has_update_automatically_and_update_still_works_when_off() {
         "update --system --noninteractive -y app/org.localsend.localsend_app/x86_64/stable"
     ));
     settle("the row", || {
-        row_subtitle(&ui, "LocalSend")
-            == "Flatpak · version 1.19.0 · from Tien Do Nam · Automatic updates off"
+        row_subtitle(&ui, "LocalSend") == "Flatpak · version 1.19.0 · from Tien Do Nam"
     });
-    // Back on.
-    ui.apps.library_nav.pop();
+    assert!(!row_switch(&ui, ID).unwrap().is_active(), "still off");
+    // Back on, from the app's page this time.
     let ap = open_installed(&ui, "LocalSend");
     auto_switch(&ap, "flatpak").unwrap().set_active(true);
-    assert_eq!(auto_file(&dir).on, ["org.localsend.localsend_app"]);
+    assert_eq!(auto_file(&dir).on, [ID]);
     assert!(auto_file(&dir).off.is_empty());
     settle("the row", || {
-        !row_subtitle(&ui, "LocalSend").contains("Automatic updates off")
+        row_switch(&ui, ID).is_some_and(|s| s.is_active())
     });
 
     // The NixOS app: no switch, "Updates with Gimbal OS".
@@ -13181,13 +13195,8 @@ fn mayas_switch_starts_off_for_a_new_setup_and_turns_on() {
     });
     settle("the index", || ui.apps.search.index.borrow().is_some());
     crate::apps_page::refresh(&ui.apps);
-    settle("Maya's row", || {
-        maya_lib_row(&ui).is_some_and(|r| {
-            r.subtitle()
-                .unwrap_or_default()
-                .ends_with("Automatic updates off")
-        })
-    });
+    settle("Maya's row", || row_switch(&ui, "maya").is_some());
+    assert!(!row_switch(&ui, "maya").unwrap().is_active());
     assert!(
         auto_file(&dir).maya_carried,
         "the carry-over ran once, with no clone"
@@ -13198,11 +13207,7 @@ fn mayas_switch_starts_off_for_a_new_setup_and_turns_on() {
     switch.set_active(true);
     assert_eq!(auto_file(&dir).on, ["maya"]);
     settle("the Library row", || {
-        maya_lib_row(&ui).is_some_and(|r| {
-            !r.subtitle()
-                .unwrap_or_default()
-                .contains("Automatic updates off")
-        })
+        row_switch(&ui, "maya").is_some_and(|s| s.is_active())
     });
     // Update still works the same.
     assert!(find_button(ui.apps.list.upcast_ref(), "update-maya").is_some());
@@ -13220,13 +13225,7 @@ fn a_maya_set_up_before_m40_stays_on() {
     settle("Maya's row", || {
         find_button(ui.apps.list.upcast_ref(), "update-maya").is_some()
     });
-    assert!(
-        !maya_lib_row(&ui)
-            .unwrap()
-            .subtitle()
-            .unwrap()
-            .contains("Automatic updates off")
-    );
+    assert!(row_switch(&ui, "maya").unwrap().is_active());
     let ap = open_installed(&ui, "Project Maya");
     assert!(auto_switch(&ap, "recipe").unwrap().is_active());
 }
@@ -13273,7 +13272,8 @@ fn deb_updates_built_into_the_prepare_say_ready_and_update_now_is_offered() {
     // Switched off, it isn't "ready" any more.
     ui.apps.auto.borrow_mut().set("slack-desktop", false);
     crate::apps_page::draw(&ui.apps);
-    assert!(deb_subtitle(&ui, "Slack").ends_with("4.54.1 · Automatic updates off"));
+    assert!(deb_subtitle(&ui, "Slack").ends_with("Update available: version 4.54.1"));
+    assert!(!row_switch(&ui, "slack-desktop").unwrap().is_active());
     let _ = dir;
 }
 
@@ -13284,4 +13284,77 @@ fn searching_automatic_updates_opens_the_library() {
     assert_eq!(result_titles(&ui), ["Library"]);
     ui.results.row_at_index(0).unwrap().emit_activate();
     assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("library"));
+}
+
+#[gtk::test]
+fn update_apps_automatically_sets_every_app() {
+    use gm_system::flatpak::testing::row;
+    let (ui, _, dir) = window_with_apps_then("auto-all", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+        let f = flatpak_fixture(
+            dir,
+            &(row(
+                "org.localsend.localsend_app",
+                "LocalSend",
+                "1.18.2",
+                "system",
+            ) + &row("com.spotify.Client", "Spotify", "1.2.90", "system")),
+        );
+        let _ = f;
+    });
+    settle("the rows", || {
+        row_switch(&ui, "com.spotify.Client").is_some() && row_switch(&ui, "webex").is_some()
+    });
+    assert!(ui.apps.auto_all_list.is_visible());
+    assert!(ui.apps.auto_all.is_active(), "every app is on by default");
+    let ids = [
+        "slack-desktop",
+        "webex",
+        "mystery-app",
+        "org.localsend.localsend_app",
+        "com.spotify.Client",
+    ];
+    // All off.
+    ui.apps.auto_all.set_active(false);
+    settle("the rows", || {
+        ids.iter()
+            .all(|id| row_switch(&ui, id).is_some_and(|s| !s.is_active()))
+    });
+    let mut off = auto_file(&dir).off;
+    off.sort();
+    let mut want: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+    want.sort();
+    assert_eq!(off, want);
+    // One on: not every app, so the switch for all stays off and nothing
+    // else changes.
+    row_switch(&ui, "com.spotify.Client")
+        .unwrap()
+        .set_active(true);
+    settle("the redraw", || {
+        row_switch(&ui, "com.spotify.Client").is_some_and(|s| s.is_active())
+    });
+    assert!(!ui.apps.auto_all.is_active());
+    assert!(!row_switch(&ui, "webex").unwrap().is_active());
+    // All on.
+    ui.apps.auto_all.set_active(true);
+    settle("the rows", || {
+        ids.iter()
+            .all(|id| row_switch(&ui, id).is_some_and(|s| s.is_active()))
+    });
+    assert!(auto_file(&dir).off.is_empty());
+    assert_eq!(auto_file(&dir).on.len(), ids.len());
+    assert!(ui.apps.auto_all.is_active());
+}
+
+#[gtk::test]
+fn without_apps_that_update_themselves_there_is_no_switch_for_all() {
+    let (ui, _, _) = window_with_apps_then("auto-all-none", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0"}]}"#,
+        )
+        .unwrap();
+    });
+    settle("the list", || !rows(&ui.apps.list).is_empty());
+    assert!(!ui.apps.auto_all_list.is_visible());
 }

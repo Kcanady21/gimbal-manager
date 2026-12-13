@@ -74,11 +74,19 @@ With the switch off, an app is still checked and listed, and **Update** /
   Ready to install: Gimbal OS and Slack." Still one notification. After
   it's sent, "updated" is cleared; failures stay for the Library until
   next week's run.
+- **Library rows** (Kyle, after the first build: "visible straight away …
+  next to each of the apps on the library screen along with a toggle all
+  button"): each app that updates on its own has a switch at the right
+  end of its row (`auto-update-ID`, tooltip "Update NAME automatically");
+  an app installed more than one way gets one when only one of its kinds
+  has a switch. Over the list, **Update apps automatically**
+  (`auto-update-all`): on when every app is on; turning it on or off sets
+  them all; hidden when no app has a switch.
 - **App page** (`app_page.rs`): **Update automatically** (a switch row,
   `auto-update-<kind>`) inside the installed kind's row, saved at once;
   "Updates with Gimbal OS" (`updates-with-os`) for NixOS apps, other
   recipes and install commands' packages.
-- **Library rows**: " · Automatic updates off"; " · Ready: installs with
+- **Library rows' subtitles**: " · Ready: installs with
   the next Gimbal OS update" for a waiting .deb/AppImage the prepare built;
   " · The automatic update didn't work: REASON. It's tried again next
   week." The apt bridge's apps (M30) get none of this.
@@ -148,13 +156,37 @@ With the switch off, an app is still checked and listed, and **Update** /
   (`switch-off.jpg`, `switch-on.jpg`), and the file saved `"on":
   ["com.spotify.Client"]`. Everything stopped by PID afterwards;
   `pgrep -x gtk4-broadwayd` empty.
-- The switch sits inside the installed kind's row on the app's page
-  (collapsed until the row is opened), as the brief places it.
+- The first build had the switch only inside the app page's kind row,
+  collapsed until opened; Kyle asked for it on the Library rows (see
+  "Library rows" above).
+
+### Switches on the Library rows (second commit)
+
+- `scripts/check.sh`: fmt, clippy and every test passed except
+  `searching_opens_the_page_at_the_setting` ("scrolled past it: 1121"),
+  the known search-scroll flake (same message as in the 0.46.1 and M39
+  notes). Alone it passed 5 of 7 runs and failed with the same message
+  otherwise; it doesn't touch the Library. 229 of 230 UI tests passed. The
+  release build and `cargo deny check` were run by hand after it (both
+  passed; check.sh stops at the first failing step). Log
+  `../gimbal-nix-prompts/m40-logs/check-run2.log`.
+- New UI tests: every app's switch and **Update apps automatically** (on
+  when all are on; off sets every app off and writes all five ids; one app
+  back on leaves the all-apps switch off and the rest alone; on sets them
+  all); no all-apps switch when nothing has a switch. The first build's
+  tests now read the row's switch instead of the old subtitle words.
+- Live check on Broadway :40: the rows' switches with Spotify off and the
+  all-apps switch off (`library-switches-mixed.jpg`); the all-apps switch
+  turned on saved `slack-desktop`, LocalSend and Spotify as on
+  (`library-switches-all-on.jpg`). Broadway itself aborted once right
+  after the click (`broadway-output.c:458`, its known redraw crash); the
+  file was already saved, and the restarted app showed everything on.
 
 ## What Kyle checks after release
 
-1. Switch one Flatpak off (its Library row: open it, **Update
-   automatically**). The Library row says "Automatic updates off".
+1. Switch one Flatpak off with the switch at the end of its Library row.
+   **Update apps automatically** over the list turns off too (not every
+   app is on).
 2. The next Saturday's window updates the other Flatpaks and not that one
    (`journalctl --user -u gimbal-update-check` shows "automatic updates
    are off; it waits for Update").
