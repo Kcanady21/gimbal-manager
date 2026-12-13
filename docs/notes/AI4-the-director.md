@@ -7,6 +7,15 @@ at release (0.52.0).
 
 The contract is `docs/director.md`.
 
+**Released Dec 13, 2026 as 0.52.0** (Kyle: "Release AI4"): tag `v0.52.0` at
+`7425cbe` ("Release 0.52.0" on `18ab293`, Maya live, and `e990736`, AI4).
+check.sh on the release commit: all checks passed, 934 tests (the
+search-scroll flake didn't show up). gimbal-nix main=stable=`bf35cb6` (input
+bump, CHANGELOG 0.52.0 and "Gimbal OS f921da6." under 0.51.0, on AI4 Part B
+`70b7b36`); Kyle's system built with `gimbal-manager-0.52.0`, the
+`gimbal-ai` user unit in `default.target.wants` and Part B's `gimbal-maya`;
+cache gimbal-cache `7ab4d5f` (14 paths, verified).
+
 ## What was built
 
 **Part A, Gimbal Manager**
