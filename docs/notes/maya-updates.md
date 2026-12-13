@@ -1,5 +1,11 @@
 # Project Maya's updates in the Library (HANDOFF-20, Part B)
 
+**Released Dec 12, 2026 as 0.48.0** (Kyle: "Release HANDOFF-20"): tag
+`v0.48.0` at `9024e1d` ("Release 0.48.0" on `a1448eb`); check.sh passed on
+the release commit (785 tests). gimbal-nix main=stable=`aa62a62` (on
+`fcc855e`, Part A); Kyle's system built; cache gimbal-cache `561928f`
+(14 paths, verified).
+
 Brief: `../gimbal-nix-prompts/HANDOFF-20-maya-follows-latest.md`. Part A
 (gimbal-nix `fcc855e`, local) took the pin out of `gimbal-maya`: it now
 follows Maya's latest published release, and gives `status --json`,
