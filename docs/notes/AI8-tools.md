@@ -189,3 +189,20 @@ Part A in gimbal-manager, Part B in gimbal-nix. Built Dec 13, 2026.
 - Nothing was left listening on 13301–13302 or 13400–13499 and no Camofox,
   SearXNG or test director stayed behind. The director on 13300 is Kyle's own
   (the installed 0.55.0, running before this work).
+
+## What differs from the brief
+
+- **Installing a local tool** runs gimbald's recipe job, but the Tools page
+  shows a one-line note ("Installing SearXNG…", then the job's message) and
+  redraws; it doesn't show the job's progress lines as the Store does.
+- **Found on this computer** is read straight from the apps' files by Gimbal
+  Manager, so Share can move the values that look like secrets into the
+  keyring. The socket's `tools.found` therefore sends no secret *values*,
+  only their names.
+- **Camofox's page text** for `read_page` is `document.body.innerText`
+  through `POST /tabs/:id/evaluate`, then the tab is closed; its snapshot
+  (with refs) is the browser tools' own route.
+- **A legacy stdio server** that ignores `server/discover` (no answer) is
+  still tried with `initialize`, as the spec's stdio probe says.
+- **Claude Code** is not installed on this desktop, so its real run is
+  Kyle's to do; OpenCode's was run.
