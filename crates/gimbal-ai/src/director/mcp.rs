@@ -758,7 +758,7 @@ async fn call_own(
                     let total = page.text.chars().count();
                     let chunk: String = page.text.chars().skip(offset).take(40_000).collect();
                     let end = offset.saturating_add(chunk.chars().count()).min(total);
-                    let mut text = chunk;
+                    let mut text = chunk.clone();
                     if end < total {
                         text.push_str(&format!(
                             "\n\n[Stopped at character {end} of {total}. Call read_page with offset {end} to continue.]"
@@ -767,8 +767,11 @@ async fn call_own(
                         text.push_str(&format!("\n\n[Characters {offset}–{total} of {total}.]"));
                     }
                     let mut out = text_output(&backend, text);
+                    // The structured answer holds everything the text does
+                    // (Claude Code shows it in place of the text).
                     out.structured = Some(json!({"title":page.title,"url":page.url,
-                        "offset":offset,"total":total,"next_offset":(end < total).then_some(end)}));
+                        "text":chunk,"offset":offset,"total":total,
+                        "next_offset":(end < total).then_some(end)}));
                     out.local = local;
                     out
                 }
@@ -1414,9 +1417,9 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let mut out = text_output("camofox", snapshot);
-            out.structured = Some(json!({"url":v.get("url"),"truncated":v.get("truncated"),
-                "next_offset":v.get("nextOffset")}));
+            let mut out = text_output("camofox", snapshot.clone());
+            out.structured = Some(json!({"url":v.get("url"),"snapshot":snapshot,
+                "truncated":v.get("truncated"),"next_offset":v.get("nextOffset")}));
             Ok(out)
         }
         "browser_click" => {
@@ -1443,9 +1446,10 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
             }
             let mut out = text_output(
                 "camofox",
-                url.map_or_else(|| "Clicked.".into(), |u| format!("Clicked: {u}")),
+                url.clone()
+                    .map_or_else(|| "Clicked.".into(), |u| format!("Clicked: {u}")),
             );
-            out.structured = Some(v);
+            out.structured = Some(json!({"clicked":true,"url":url}));
             Ok(out)
         }
         "browser_type" => {
@@ -1474,7 +1478,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
             }
             touch(dir, app, tab);
             let mut out = text_output("camofox", "Typed.".into());
-            out.structured = Some(v);
+            out.structured = Some(json!({"typed":true,"url":v.get("url")}));
             Ok(out)
         }
         "browser_scroll" => {
@@ -2406,9 +2410,10 @@ for line in sys.stdin:
         let root = std::env::temp_dir().join(format!("gimbal-ai8-http-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        // Bound once and kept, so no other test can take the port.
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
         let port = l.local_addr().unwrap().port();
-        drop(l);
         let dirs = Dirs::under(&root);
         std::fs::create_dir_all(dirs.config_home.join("gimbal")).unwrap();
         std::fs::write(dirs.agents(), r#"{"enabled":true}"#).unwrap();
@@ -2431,9 +2436,7 @@ for line in sys.stdin:
             Vec::new(),
             Box::new(|_, _| Found::default()),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .unwrap();
+        let listener = tokio::net::TcpListener::from_std(l).unwrap();
         tokio::spawn(super::super::http::serve(d.clone(), listener));
         let raw = |text: String| {
             use std::io::{Read, Write};
@@ -2663,6 +2666,115 @@ for line in sys.stdin:
             .filter(|c| c.starts_with("DELETE /tabs/t1"))
             .count();
         assert_eq!(deletes, 3, "{:?}", fake.calls());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// G1: a structured answer holds everything the text part says, for each
+    /// of the director's own tools.
+    #[test]
+    fn structured_answers_hold_the_page_text_and_snapshot() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8-g1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = FakeHttp::start(vec![
+            (
+                "GET",
+                "/search",
+                200,
+                r#"{"results":[{"title":"T","url":"https://8.8.8.8/","content":"c"}]}"#,
+            ),
+            (
+                "POST",
+                "/tabs",
+                200,
+                r#"{"tabId":"t1","url":"https://8.8.8.8/"}"#,
+            ),
+            (
+                "POST",
+                "/tabs/t1/evaluate",
+                200,
+                r#"{"ok":true,"result":{"title":"T","text":"UNIQUE PAGE TEXT","url":"https://8.8.8.8/"}}"#,
+            ),
+            (
+                "GET",
+                "/tabs/t1/snapshot",
+                200,
+                r#"{"url":"https://8.8.8.8/","snapshot":"SNAP TEXT"}"#,
+            ),
+            ("POST", "/tabs/t1/click", 200, r#"{"ok":true}"#),
+            ("DELETE", "/tabs/t1", 200, r#"{"ok":true}"#),
+        ]);
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            "camofox".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        cfg.ready.insert(
+            "searxng".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, fake.endpoints(), None);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // web_search: results carry the text's words.
+        let v = rt.block_on(call_tool(&d, "web_search", json!({"query":"x"})));
+        let text = v["result"]["content"][0]["text"].as_str().unwrap();
+        let sc = v["result"]["structuredContent"].to_string();
+        assert!(sc.contains("https://8.8.8.8/"), "{sc}");
+        assert!(text.contains("https://8.8.8.8/"));
+        // read_page: the page text is in both.
+        let v = rt.block_on(call_tool(
+            &d,
+            "read_page",
+            json!({"url":"https://8.8.8.8/"}),
+        ));
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("UNIQUE PAGE TEXT")
+        );
+        assert!(
+            v["result"]["structuredContent"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("UNIQUE PAGE TEXT")
+        );
+        // browser_open, snapshot, click.
+        let v = rt.block_on(call_tool(
+            &d,
+            "browser_open",
+            json!({"url":"https://8.8.8.8/"}),
+        ));
+        assert_eq!(v["result"]["structuredContent"]["url"], "https://8.8.8.8/");
+        let v = rt.block_on(call_tool(&d, "browser_snapshot", json!({"tab":"t1"})));
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("SNAP TEXT")
+        );
+        assert!(
+            v["result"]["structuredContent"]["snapshot"]
+                .as_str()
+                .unwrap()
+                .contains("SNAP TEXT")
+        );
+        let v = rt.block_on(call_tool(
+            &d,
+            "browser_click",
+            json!({"tab":"t1","ref":"e1"}),
+        ));
+        assert_eq!(v["result"]["structuredContent"]["clicked"], true);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

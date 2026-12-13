@@ -811,7 +811,9 @@ pub fn stop_idle(dir: &Director) {
     let idle: Vec<String> = servers
         .iter()
         .filter(|(_, s)| {
-            s.lock()
+            // A server in the middle of a call isn't idle; try_lock keeps the
+            // loop from waiting on its lock (G2).
+            s.try_lock()
                 .is_ok_and(|r| r.last_used.elapsed() >= Duration::from_secs(10 * 60))
         })
         .map(|(id, _)| id.clone())

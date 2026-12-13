@@ -14307,6 +14307,11 @@ fn the_tools_section_has_every_row() {
         address.subtitle().unwrap_or_default().as_str(),
         "http://127.0.0.1:13300/mcp"
     );
+    // Copy takes what the row shows (G3).
+    assert_eq!(
+        ui.ai.tools.address_text.borrow().as_str(),
+        address.subtitle().unwrap_or_default().as_str()
+    );
     for (app, _) in crate::ai_tools::APPS {
         assert!(
             find_widget(

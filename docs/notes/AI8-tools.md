@@ -252,10 +252,9 @@ Review: `AI8-r1-fixes.md` (Dec 13, 2026).
   restart once after dying, idle stop, the cache by the file's mtime; and
   two servers not blocking each other.
 - **F6.** Claude Code **is** installed (`~/.config/Claude/claude-code/
-  2.1.345/6a14abf06806/claude`), but the CLI answers "Not logged in · Please
-  run /login": the desktop app's sign-in isn't shared with it, and its
-  credentials file isn't there. The Haiku run therefore couldn't be done
-  without Kyle signing the CLI in; it is left for him. Screenshots of the
+  2.1.345/6a14abf06806/claude`). That first attempt answered "Not logged
+  in", which r2 found was that run's environment, not the CLI: see **r2**
+  below for the run that went through with Kyle's normal HOME. Screenshots of the
   Tools section are in `docs/notes/ai8-shots/` (nothing set up;
   SearXNG installed with a key and Found on this computer; Choose tools…).
   They were taken on a private headless Mango with a scratch fake source:
@@ -292,3 +291,62 @@ Checks after r1: `scripts/check.sh` and `nix flake check` (below).
 - Nothing was left listening on 13301–13302 or 13400–13499, and no Camofox,
   SearXNG or test director stayed behind; the director on 13300 is Kyle's
   own 0.55.0.
+
+## r2: the last fixes
+
+Review: `AI8-r2-fixes.md` (Dec 13, 2026).
+
+- **G1.** Each of the director's own tools now gives a `structuredContent`
+  that holds everything its text part says, because Claude Code shows the
+  structured answer in place of the text:
+  - `read_page`: `text` (the same chunk as the text content) with `offset`,
+    `total` and `next_offset` for where it stopped;
+  - `browser_snapshot`: `snapshot` (the same text with its refs);
+  - `browser_click` and `browser_type`: a small shape of their own
+    (`clicked`/`typed` and `url`) instead of Camofox's raw answer;
+  - `web_search`: `results`, as before.
+  Test: `structured_answers_hold_the_page_text_and_snapshot` (a fake
+  Camofox, SearXNG and page, checking the page text and snapshot in both
+  places). The test's own HTTP server keeps the port it picked bound, so it
+  can't hand the same port to a director test (two such tests collided
+  under load, and the director's serve failed).
+- **G2.** `stop_idle` uses `try_lock`, so a server in the middle of a call
+  is skipped instead of holding up the loop (AI-off shutdown included). Test:
+  in `one_slow_server_does_not_hold_up_another`, `stop_idle` returns under a
+  second while the 2 s call runs, and the busy server is kept.
+- **G3.** The address row's Copy takes what the row shows
+  (`address_text`). The UI test compares them.
+
+**The Claude Code (Haiku) run**, `ai8-logs/haiku-run.sh` as the review left
+it, with the director's debug build, the Nix-store SearXNG and Camofox:
+exit 0 in 10 s. It connected to `/mcp/claude-code` and listed all nine tools
+(`mcp__gimbal__web_search`, `read_page`, `browser_open`, `browser_snapshot`,
+`browser_click`, `browser_type`, `browser_scroll`, `browser_back`,
+`browser_close`; `gimbal` = connected). Its answer quoted the page:
+
+> **Title:** Flakes - Official NixOS Wiki
+> **URL:** https://wiki.nixos.org/wiki/Flakes
+> **Sentence from the page:** "Nix flakes are an experimental feature first
+> introduced in the 2.4 Nix release … they provide a uniform structure for
+> Nix projects, allow for pinning specific versions of each dependency…"
+
+The director's log:
+
+```text
+2026-12-13T21:51:42Z event tool app=claude-code tool=web_search answered=searxng ms=673 ok=ok
+2026-12-13T21:51:44Z event tool app=claude-code tool=read_page answered=camofox ms=0 ok=error
+2026-12-13T21:51:48Z event tool app=claude-code tool=read_page answered=camofox ms=1299 ok=ok
+```
+
+The first `read_page` was refused: that SearXNG result's URL was the engine's
+redirect wrapper (`http:///go/v1/…`), which `clean_url` rejects as having no
+host. Claude Code read the second result (the same wiki page at its direct
+address). The revision it sent was the handshake (2024-11-05, answered
+2025-11-25), as in r1's recording.
+
+**Correction:** r1's "Not logged in" was an artefact of that run's
+environment. With Kyle's normal HOME the CLI is signed in (`claude auth
+status` says `loggedIn: true`) and the run above went through; the notes'
+r1 section should be read this way.
+
+`scripts/check.sh` after r2: exit 0, "all checks passed".

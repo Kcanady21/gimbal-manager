@@ -121,6 +121,9 @@ pub struct AiTools {
     pub found_list: gtk::ListBox,
     pub found_note: gtk::Label,
     pub address: adw::ActionRow,
+    /// The address the row shows; Copy takes this (G3).
+    pub address_text: RefCell<String>,
+    pub copy_address: gtk::Button,
     pub apps_group: adw::PreferencesGroup,
     pub apps_list: gtk::ListBox,
     pub app_rows: Vec<AppRow>,
@@ -325,9 +328,7 @@ pub fn build(source: Source) -> Rc<AiTools> {
     address.set_subtitle_selectable(true);
     let copy_address = copy_button("agent-tools-copy-address");
     address.add_suffix(&copy_address);
-    copy_address.connect_clicked(move |b| {
-        b.clipboard().set_text("http://127.0.0.1:13300/mcp");
-    });
+
     apps_group.add(&address);
     let apps_list = boxed("agent-tools-app-list");
     let mut app_rows = Vec::new();
@@ -361,6 +362,11 @@ pub fn build(source: Source) -> Rc<AiTools> {
         found_list,
         found_note,
         address,
+        address_text: RefCell::new(format!(
+            "http://127.0.0.1:{}/mcp",
+            gimbal_ai::protocol::PORT
+        )),
+        copy_address: copy_address.clone(),
         apps_group,
         apps_list,
         app_rows,
@@ -694,6 +700,7 @@ fn draw(page: &Rc<AiTools>) {
         .map(str::to_string)
         .unwrap_or_else(|| format!("http://127.0.0.1:{}/mcp", gimbal_ai::protocol::PORT));
     page.address.set_subtitle(&address);
+    page.address_text.replace(address);
     page.local_pages.set_active(read_local_pages(&page.backend));
     // Found servers, directly from their apps' settings (the values that
     // would go to the keyring stay in this process).
@@ -1504,6 +1511,12 @@ fn connect(page: &Rc<AiTools>) {
             row.remove
                 .connect_clicked(move |_| remove_online(&p, id, env));
         }
+    }
+    {
+        let p = page.clone();
+        page.copy_address.connect_clicked(move |b| {
+            b.clipboard().set_text(&p.address_text.borrow());
+        });
     }
     {
         let p = page.clone();
