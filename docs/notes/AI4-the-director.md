@@ -254,13 +254,43 @@ answers measured back to back for its whole length.
 
 ## Project Maya live
 
-**Not run live.** Loading Kyle's Qwen4 uses most of the RAM and VRAM, and
-the brief makes it Kyle's call ("May I start Maya through the director for
-the live check?"); not asked during the build, so Maya is fixture-tested
-only: `engines::maya::tests::director_start_switch_context_and_stop_when_idle`
-(start NAME when stopped, the switch with `{"file"}` when running, the
-context through `/api/context`, idle by `/status`, `stop --when-idle` and
-its exit 4) and gimbal-nix's `maya-recipe` check section 6.
+**Run live Dec 13, on Kyle's yes** ("Yes, run Maya live"), with nothing else
+using Maya: `gimbal-maya.service` inactive, nothing on 8080 or 13300, 116 GB
+RAM free, both cards idle. The director (release build) ran by hand with
+scratch `XDG_CONFIG_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME`, Kyle's real data
+folder (where Maya's clone is) and runtime folder, and **Part B's
+`gimbal-maya`** first on its PATH (`gimbal-maya-2` from the system built
+above; the installed one is v1.2.11's, without `start NAME`). Maya v1.2.11,
+config `maya-qwen4-fitq-4.0bpw` (FITQ 4.0 bpw, 1M context, port 8080).
+
+- `/v1/models` listed it as **`qwen4-35b-a3b-q4`**, `owned_by: maya`,
+  `context_length` 1,048,576, beside the 0.5B GGUF.
+- **Load through `/v1/chat/completions`** (streamed, Maya stopped):
+  `gimbal-maya start maya-qwen4-fitq-4.0bpw` (gimbal-maya's log: "chose
+  maya-qwen4-fitq-4.0bpw to start"), then the service. Load 7.2 s (its files
+  were in the page cache), 5 `: loading` comments, first token 9.0 s after
+  the request, the answer in plain words. The first load's check said "The
+  engine checks its own memory"; the director measured **37,281 MiB** (free
+  memory before less after) into `measured.json`. Status: "Loaded:
+  qwen4-35b-a3b-q4 · maya · 1M context · uses about 36 GB".
+- **A swap to the 0.5B GGUF:** Maya idle by `/status`, then `gimbal-maya stop
+  --when-idle`: 0.7 s, 37.4 GB back; the 0.5B loaded in 1.0 s; answered 2.0 s
+  after the request. `gimbal-maya.service` inactive, 8080 closed.
+- **And back:** the 0.5B unloaded in 0.1 s; the memory check now used
+  Maya's measured 36 GB (`checked=true`); Maya up again in 6.1 s; answered
+  8.7 s after the request.
+- **Unload** through `gimbal-ai unload`: Maya stopped once idle, 0.7 s.
+- **Found:** with Maya loaded, the screens' card had **3.1 GB free**, under
+  the 3.5 GB reserve. Maya places its own layers from its config (the
+  director's check counts the total only, and Maya's `--reserve-gb` is
+  Maya's setting). For Kyle to decide: leave it to Maya's config, or have
+  the director refuse/warn when an engine it can't place leaves the screens'
+  card under the reserve (AI4b's calibration could measure it).
+- The director set `CPUWeight=100 IOWeight=100` on `gimbal-maya.service` at
+  runtime (AI-D15 off); those two runtime drop-ins were removed afterwards
+  and the user manager reloaded: no drop-ins, unit inactive, as before.
+- Also found: `gimbal-ai status | head -1` panicked on the closed pipe;
+  fixed (the command ends quietly).
 
 ## The check
 
@@ -344,15 +374,13 @@ and AI is on with at least one model.
    now, Set as default, Context size, the two switches and the name.
 3. Turning AI off stops the unit (`systemctl --user is-active gimbal-ai` →
    inactive) and Local AI's parts disappear.
-4. **Maya through the director (Kyle's yes needed: it loads his Qwen4):**
-   with nothing else using Maya, one request to `qwen4-35b-a3b-q4` through
-   13300, a swap to a small GGUF (Maya stops only once idle), and back.
+4. Maya through the director with the installed unit (done by hand on Dec
+   13, above): one request to `qwen4-35b-a3b-q4` through 13300.
 5. Pointing a client (Hermes, OpenCode) at `http://127.0.0.1:13300/v1` with
    a model name from step 1.
 
 ## Not done here
 
-- Maya live (above).
 - Ollama, LM Studio, vLLM and Strata through the director for real (Ollama
   only in step 0's scratch server; the others fixture-tested).
 - The director as Kyle's real unit (`gimbal-ai.service`): only built

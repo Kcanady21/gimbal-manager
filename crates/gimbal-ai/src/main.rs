@@ -12,6 +12,17 @@
 //! ```
 
 use std::process::ExitCode;
+
+/// A line on standard output; a reader that went away (`| head`) ends the
+/// command quietly instead of a panic.
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        if writeln!(std::io::stdout(), $($t)*).is_err() {
+            std::process::exit(0);
+        }
+    }};
+}
 use std::time::Duration;
 
 use gimbal_ai::Dirs;
@@ -41,7 +52,7 @@ fn main() -> ExitCode {
         ["status"] => talk(None, |c| {
             let s: Status = c.call("status", serde_json::json!({}))?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
+                out!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
             } else {
                 print_status(&s);
             }
@@ -50,7 +61,7 @@ fn main() -> ExitCode {
         ["models"] => talk(Some(Duration::from_secs(30)), |c| {
             let ms: Vec<ModelInfo> = c.call("models", serde_json::json!({}))?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&ms).unwrap_or_default());
+                out!("{}", serde_json::to_string_pretty(&ms).unwrap_or_default());
             } else {
                 for m in ms {
                     let mut line = format!(
@@ -68,7 +79,7 @@ fn main() -> ExitCode {
                     if m.offline {
                         line.push_str("  on a drive that isn't connected");
                     }
-                    println!("{line}");
+                    out!("{line}");
                 }
             }
             Ok(())
@@ -79,9 +90,9 @@ fn main() -> ExitCode {
                 serde_json::json!({ "name": name, "anyway": anyway }),
             )?;
             if json {
-                println!("{v}");
+                out!("{v}");
             } else {
-                println!(
+                out!(
                     "{} is loaded.",
                     v.get("name").and_then(|n| n.as_str()).unwrap_or(name)
                 );
@@ -94,12 +105,12 @@ fn main() -> ExitCode {
                 None => serde_json::json!({}),
             };
             c.call_value("unload", params)?;
-            println!("Unloaded.");
+            out!("Unloaded.");
             Ok(())
         }),
         ["rescan"] => talk(Some(Duration::from_secs(120)), |c| {
             let v = c.call_value("rescan", serde_json::json!({}))?;
-            println!(
+            out!(
                 "{} models.",
                 v.get("models").and_then(|n| n.as_u64()).unwrap_or(0)
             );
@@ -129,9 +140,9 @@ fn talk(
 }
 
 fn print_status(s: &Status) {
-    println!("Local AI {} at {}", s.version, s.address);
+    out!("Local AI {} at {}", s.version, s.address);
     if s.loaded.is_empty() {
-        println!("No model loaded.");
+        out!("No model loaded.");
     }
     for l in &s.loaded {
         let mut line = format!(
@@ -149,16 +160,16 @@ fn print_status(s: &Status) {
         if l.outside {
             line.push_str(" · loaded outside Gimbal");
         }
-        println!("{line}");
+        out!("{line}");
     }
     if let Some(m) = &s.loading {
-        println!("Loading {m}…");
+        out!("Loading {m}…");
     }
     for w in &s.queue {
-        println!("{} waiting for {}", w.count, w.model);
+        out!("{} waiting for {}", w.count, w.model);
     }
     if let Some(sw) = &s.last_swap {
-        println!("Last swap: {} s", sw.seconds.round());
+        out!("Last swap: {} s", sw.seconds.round());
     }
     let cards: Vec<String> = s
         .memory
@@ -174,9 +185,9 @@ fn print_status(s: &Status) {
             )
         })
         .collect();
-    println!("RAM free: {}", mem_words(s.memory.ram_free_mib));
+    out!("RAM free: {}", mem_words(s.memory.ram_free_mib));
     for c in cards {
-        println!("Card {c}");
+        out!("Card {c}");
     }
 }
 
