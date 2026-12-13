@@ -1,7 +1,11 @@
 # AI1: AI moves to its own tab
 
-**Built Dec 12, 2026** (Kyle: "Build AI1, then AI2"). Committed locally, not
-pushed or tagged; the version is set at release (next free: 0.50.0). Brief:
+**Released Dec 13, 2026 as 0.50.0** (Kyle: "Release AI1 + AI2"): tag `v0.50.0`
+at `06a0891` ("Release 0.50.0" on `0f21fac` AI2 + AI3, on `12263bc` AI1);
+check.sh passed on the release commit (878 tests). gimbal-nix
+main=stable=`1eb0946` (with `b2ddd20`, Part B's `gimbal-maya models|delete-plan|delete`);
+Kyle's system built with `gimbal-manager-0.50.0` and that gimbal-maya; cache
+gimbal-cache `e63c4ae` (14 paths, verified). Built Dec 12 (Kyle: "Build AI1, then AI2"). Brief:
 `../gimbal-manager-prompts/AI1-ai-tab.md`; plan `SCOPE-AI.md` (AI-D1, AI-D2).
 
 ## What changed
