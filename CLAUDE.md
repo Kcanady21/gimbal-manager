@@ -191,7 +191,7 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     tests/ run it on a private dbus-daemon with fake nix-store, nixos-rebuild,
                     nix-env and system profile
 crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed apps' icons from
-                    their .desktop files, 0.39.2); window.rs (tabs Settings, Store, Library;
+                    their .desktop files, 0.39.2); window.rs (tabs Settings, Store, Library, AI;
                     Settings sidebar and its search: results in the sidebar's place,
                     a setting opened, scrolled to and marked; Ctrl+F; a setting this
                     computer hides isn't offered), wifi_page.rs, apps_page.rs (the Store's and the Library's
@@ -246,7 +246,8 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     What's new; About has What's new and Welcome & tour…; `--store`),
                     sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,
                     remote login and your keys, shared folders, remote desktop and pairing),
-                    agents_page.rs (Settings → AI & Agents, D16), app_page.rs (one page per app
+                    ai_tab.rs (the AI tab, AI1: `--ai`, `app.ai`), agents_page.rs (AI & Agents, the
+                    AI tab's Assistant section, D16), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,
                     P5e's Saturday notification; no window; M40: the window updates Flatpaks
@@ -326,13 +327,13 @@ keyboard focus.
   the user answered "Allow this time" or "Always allow" (web search Always, or Ask each time and answered;
   `AgentSettings.web`).
 - **Agent settings (D16):** every agentic function must be switchable from
-  Settings → AI & Agents and leave no button or prompt behind when off. Off
+  the AI tab (AI & Agents) and leave no button or prompt behind when off. Off
   is a first-class choice. A new agentic function adds itself to
   `gm_core::agents::FUNCTIONS`, is built only when
   `Source::agent_allowed(id)` says so, and names its widgets `agent-…`; the
   UI test `with_ai_off_nothing_agentic_exists_anywhere` walks the window
   with AI off and fails on any `agent-` widget or shown text mentioning the
-  assistant or AI. Settings live in `~/.config/gimbal/agents.json`. Tests use stand-in
+  assistant or AI outside the AI tab, the one allowed place (AI1). Settings live in `~/.config/gimbal/agents.json`. Tests use stand-in
   programs; a real Claude Code run uses Kyle's subscription and needs his
   yes. Check any new flag against the installed version before using it.
 - **Certificates go to NetworkManager as data, not paths**: NixOS runs

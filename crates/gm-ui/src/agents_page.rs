@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Settings → AI & Agents (gimbal-manager-prompts/D16-agent-settings.md):
+//! AI & Agents, the AI tab's Assistant section (gimbal-manager-prompts/
+//! D16-agent-settings.md; a Settings page until AI1):
 //! every agentic function of Gimbal in one place. One main switch, "Use AI
 //! and agents" (off on a new system); a switch per function from
 //! `gm_core::agents::FUNCTIONS`; web search Never / Ask each time /

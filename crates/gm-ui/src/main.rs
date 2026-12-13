@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Gimbal Manager: Gimbal OS's settings and app manager (gimbal-manager-
-//! prompts/SCOPE.md): the Settings, Store and Library tabs.
+//! prompts/SCOPE.md): the Settings, Store, Library and AI tabs.
 
 mod about_page;
 mod accessibility_page;
 mod agents_page;
+mod ai_tab;
 mod app_icons;
 mod app_page;
 mod appearance_page;
@@ -162,6 +163,9 @@ fn activate(app: &adw::Application, ui: &std::rc::Rc<window::Ui>, args: &[String
     if has("--store") {
         ui.tabs.set_visible_child_name("store");
     }
+    if has("--ai") {
+        window::show_ai(ui);
+    }
     for (flag, show) in PAGES {
         if has(flag) {
             show(ui);
@@ -172,6 +176,24 @@ fn activate(app: &adw::Application, ui: &std::rc::Rc<window::Ui>, args: &[String
         return;
     }
     ui.window.present();
+}
+
+/// `app.ai`: the AI tab in a Gimbal Manager that's already open (AI1).
+/// `ui` finds the window (the tests give their own).
+fn add_ai_action(
+    app: &adw::Application,
+    ui: impl Fn(&adw::Application) -> std::rc::Rc<window::Ui> + 'static,
+) {
+    let show_ai = gio::SimpleAction::new("ai", None);
+    let weak = app.downgrade();
+    show_ai.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            let ui = ui(&app);
+            window::show_ai(&ui);
+            ui.window.present();
+        }
+    });
+    app.add_action(&show_ai);
 }
 
 fn main() -> glib::ExitCode {
@@ -236,6 +258,8 @@ fn main() -> glib::ExitCode {
     let library = args.iter().any(|a| a == "--library" || a == "--updates");
     // `--store`: the Store tab (the welcome's tour screenshots, M29).
     let store = args.iter().any(|a| a == "--store");
+    // `--ai`: the AI tab (AI1).
+    let ai = args.iter().any(|a| a == "--ai");
     // `--displays`: Settings → Displays (the app menu's Displays entry and
     // the bar's tile, M2).
     let displays = args.iter().any(|a| a == "--displays");
@@ -634,6 +658,7 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&show_store);
+    add_ai_action(&app, ui);
     if library && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
         app.activate_action("library", None);
         return glib::ExitCode::SUCCESS;
@@ -656,6 +681,10 @@ fn main() -> glib::ExitCode {
     }
     if store && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
         app.activate_action("store", None);
+        return glib::ExitCode::SUCCESS;
+    }
+    if ai && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+        app.activate_action("ai", None);
         return glib::ExitCode::SUCCESS;
     }
     if displays && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
@@ -783,6 +812,7 @@ fn main() -> glib::ExitCode {
         .filter(|a| {
             a != "--library"
                 && a != "--store"
+                && a != "--ai"
                 && a != "--updates"
                 && a != "--displays"
                 && a != "--history"

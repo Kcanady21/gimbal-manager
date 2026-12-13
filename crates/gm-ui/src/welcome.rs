@@ -442,7 +442,7 @@ pub fn build(app: &adw::Application, ui: &Rc<Ui>) -> Rc<Welcome> {
     history.set_widget_name("wl-history");
     let ai = plain_switch(
         "AI features",
-        "Gimbal's own AI helpers, such as reading install instructions for you. Off means none of them appear anywhere. Settings → AI & Agents.",
+        "Gimbal's own AI helpers, such as reading install instructions for you. Off means none of them appear anywhere. The AI tab in Gimbal Manager.",
     );
     ai.set_active(ui.agents.enabled.is_active());
     ai.set_widget_name("wl-ai");
@@ -646,7 +646,7 @@ fn finish_walk(w: &Rc<Welcome>) {
         w.ui.agents.enabled.set_active(true);
     }
     if w.ai.is_active() {
-        window::show_agents(&w.ui);
+        window::show_ai(&w.ui);
         w.ui.window.present();
     }
     w.window.close();

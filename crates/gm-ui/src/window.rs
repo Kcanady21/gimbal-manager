@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a tab switcher in the header (Settings, Store and
-//! Library, P5e) and, in Settings, a sidebar of pages (Wi-Fi, Displays, M2,
-//! Sound, M4, Bluetooth, M5, Keyboard, M6, Default apps, M14, Drives, M3, History, H1, AI
-//! & Agents, D16), with a search above it that finds pages and the settings
-//! on them (gm-core's settings_search; Ctrl+F).
+//! Library, P5e, and AI, AI1) and, in Settings, a sidebar of pages (Wi-Fi,
+//! Displays, M2, Sound, M4, Bluetooth, M5, Keyboard, M6, Default apps, M14,
+//! Drives, M3, History, H1), with a search above it that finds pages and the
+//! settings on them (gm-core's settings_search; Ctrl+F). AI & Agents (D16)
+//! is the AI tab's (`ai_tab`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,7 +15,8 @@ use gm_network::Source;
 
 use crate::about_page::{self, AboutPage};
 use crate::accessibility_page::{self, AccessibilityPage};
-use crate::agents_page::{self, AgentsPage};
+use crate::agents_page::AgentsPage;
+use crate::ai_tab::{self, AiTab};
 use crate::appearance_page::{self, AppearancePage};
 use crate::apps_page::{self, AppsPage};
 use crate::bluetooth_page::{self, BluetoothPage};
@@ -57,7 +59,10 @@ pub struct Ui {
     pub tabs: adw::ViewStack,
     pub wifi: Rc<WifiPage>,
     pub apps: Rc<AppsPage>,
+    /// The AI & Agents page, the AI tab's Assistant section.
     pub agents: Rc<AgentsPage>,
+    /// The AI tab (AI1).
+    pub ai: Rc<AiTab>,
     pub displays: Rc<DisplaysPage>,
     pub pages: gtk::ListBox,
     /// The search above the sidebar, and its results in the sidebar's place.
@@ -101,7 +106,6 @@ pub struct Ui {
     pub startup: Rc<StartupPage>,
     pub startup_row: gtk::ListBoxRow,
     pub export: Rc<ExportPage>,
-    pub agents_row: gtk::ListBoxRow,
     pub export_row: gtk::ListBoxRow,
     pub appearance: Rc<AppearancePage>,
     pub appearance_row: gtk::ListBoxRow,
@@ -241,11 +245,10 @@ pub fn scroll_into_view(widget: &impl IsA<gtk::Widget>) {
     }
 }
 
-/// Settings → AI & Agents (D16; the welcome opens it after AI is turned on,
-/// M29).
-pub fn show_agents(ui: &Ui) {
-    ui.tabs.set_visible_child_name("settings");
-    ui.pages.select_row(Some(&ui.agents_row));
+/// The AI tab (AI1; `gimbal-manager --ai`, and the welcome after AI is
+/// turned on, M29).
+pub fn show_ai(ui: &Ui) {
+    ui.tabs.set_visible_child_name(ai_tab::NAME);
 }
 
 /// Settings → Export & restore (`gimbal-manager --export`, M24).
@@ -485,7 +488,13 @@ fn result_row(hit: &Hit, icon: &str) -> gtk::ListBoxRow {
 
 /// Fills the results for `text`. A setting this computer doesn't show (no
 /// battery, Tailscale not set up) isn't offered.
-fn show_hits(results: &gtk::ListBox, hits: &RefCell<Vec<Hit>>, pages: &Pages, text: &str) {
+fn show_hits(
+    results: &gtk::ListBox,
+    hits: &RefCell<Vec<Hit>>,
+    pages: &Pages,
+    tabs: Option<&adw::ViewStack>,
+    text: &str,
+) {
     // Row by row: remove_all() takes the placeholder too.
     while let Some(row) = results.row_at_index(0) {
         results.remove(&row);
@@ -508,7 +517,11 @@ fn show_hits(results: &gtk::ListBox, hits: &RefCell<Vec<Hit>>, pages: &Pages, te
         .collect();
     for hit in &found {
         let icon = if settings_search::is_tab(hit.page.tag) {
-            gtk::glib::GString::from("folder-download-symbolic")
+            // The tab's own icon in the header (the Library's, the AI tab's).
+            tabs.and_then(|t| t.child_by_name(hit.page.tag))
+                .and_then(|child| tabs.map(|t| t.page(&child)))
+                .and_then(|p| p.icon_name())
+                .unwrap_or_default()
         } else {
             page_for(pages, hit.page.tag)
                 .and_then(|(row, _)| row_icon(row))
@@ -592,7 +605,8 @@ fn reveal(widget: &gtk::Widget) {
 pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Source) -> Rc<Ui> {
     add_style();
     let wifi = wifi_page::build(source);
-    let agents = agents_page::build(apps_source.clone());
+    let ai = ai_tab::build(apps_source.clone());
+    let agents = ai.agents.clone();
     // The Apps tab's stand-in brings a stand-in for the screens too.
     let displays = displays_page::build(match &apps_source {
         apps_page::Source::Fake(dir) => displays_page::Source::Fake(
@@ -704,9 +718,6 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     // H1: going back and the history, away from the Library (Kyle).
     let history_row = sidebar_row("document-open-recent-symbolic", "History");
     pages.append(&history_row);
-    // D16: everything agentic, in one place.
-    let agents_row = sidebar_row("dialog-information-symbolic", "AI & Agents");
-    pages.append(&agents_row);
     // M15: what this computer is, and its firmware; last.
     let about_row = sidebar_row("help-about-symbolic", "About");
     pages.append(&about_row);
@@ -766,11 +777,6 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         .content(&content)
         .min_sidebar_width(200.0)
         .max_sidebar_width(260.0)
-        .build();
-    let agents_content = adw::NavigationPage::builder()
-        .title("AI & Agents")
-        .tag("agents")
-        .child(&agents.root)
         .build();
     let displays_content = adw::NavigationPage::builder()
         .title("Displays")
@@ -911,17 +917,13 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         (storage_row.clone(), storage_content),
         (export_row.clone(), export_content),
         (history_row.clone(), history_content),
-        (agents_row.clone(), agents_content),
         (about_row.clone(), about_content),
     ]);
     {
         let (split, by_page) = (split.clone(), by_page.clone());
         pages.connect_row_selected(move |_, row| {
-            let Some((_, page)) = by_page
-                .iter()
-                .find(|(r, _)| Some(r) == row)
-                .or(page_for(&by_page, "agents"))
-            else {
+            // No row (the selection cleared): the page stays.
+            let Some((_, page)) = by_page.iter().find(|(r, _)| Some(r) == row) else {
                 return;
             };
             split.set_content(Some(page));
@@ -945,9 +947,16 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     };
     {
         let (results, hits, by_page) = (results.clone(), hits.clone(), by_page.clone());
+        let tab_stack = tab_stack.clone();
         search.connect_search_changed(move |entry| {
             let text = entry.text();
-            show_hits(&results, &hits, &by_page, &text);
+            show_hits(
+                &results,
+                &hits,
+                &by_page,
+                tab_stack.borrow().as_ref(),
+                &text,
+            );
             side.set_visible_child_name(if text.trim().is_empty() {
                 "pages"
             } else {
@@ -1003,6 +1012,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         "folder-download-symbolic",
     );
     apps.library_tab.replace(Some(library));
+    tabs.add_titled_with_icon(&ai.root, Some(ai_tab::NAME), ai_tab::TITLE, ai_tab::ICON);
     crate::apps_page::draw_badge(&apps);
     // The toasts show over every tab.
     apps.toasts.set_child(Some(&tabs));
@@ -1133,6 +1143,7 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         wifi,
         apps,
         agents,
+        ai,
         displays,
         pages,
         search,
@@ -1175,7 +1186,6 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
         startup_row,
         export,
         export_row,
-        agents_row,
         appearance,
         appearance_row,
         sharing,

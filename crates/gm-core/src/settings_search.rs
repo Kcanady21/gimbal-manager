@@ -211,11 +211,6 @@ pub const PAGES: &[Page] = &[
         "rollback undo go back generations earlier system changes",
     ),
     p(
-        "agents",
-        "AI & Agents",
-        "ai assistant claude chatgpt llm model agents",
-    ),
-    p(
         "about",
         "About",
         "system info version hardware cpu processor memory ram firmware bios kernel",
@@ -653,12 +648,21 @@ pub const SETTINGS: &[Setting] = &[
 
 /// Gimbal Manager's other tabs, found by name, never by what's in them
 /// (M40: "automatic updates" finds the Library, where each app has its
-/// switch, not every app).
-pub const TABS: &[Page] = &[p(
-    "library",
-    "Library",
-    "automatic updates auto-update update all installed apps",
-)];
+/// switch, not every app). The tag is the tab's name in the window. AI &
+/// Agents is the AI tab (AI1): found by its name alone, so with AI off
+/// nothing else about the assistant is offered (D16).
+pub const TABS: &[Page] = &[
+    p(
+        "library",
+        "Library",
+        "automatic updates auto-update update all installed apps",
+    ),
+    p(
+        "ai",
+        "AI & Agents",
+        "ai assistant claude chatgpt llm model agents",
+    ),
+];
 
 /// Whether a hit's tag is a tab, not a Settings page.
 pub fn is_tab(tag: &str) -> bool {
@@ -886,10 +890,21 @@ mod tests {
     }
 
     /// AI & Agents is found by its name alone: with AI off, nothing else
-    /// about the assistant is shown (D16).
+    /// about the assistant is shown (D16). It is the AI tab now (AI1).
     #[test]
     fn ai_and_agents_is_only_its_page() {
-        assert!(SETTINGS.iter().all(|s| s.page != "agents"));
-        assert_eq!(titles("assistant"), ["AI & Agents · AI & Agents"]);
+        assert!(
+            SETTINGS
+                .iter()
+                .all(|s| s.page != "ai" && s.page != "agents")
+        );
+        assert!(page("agents").is_none() && page("ai").is_none());
+        for text in ["assistant", "agents", "claude", "AI & Agents"] {
+            assert_eq!(titles(text), ["AI & Agents · AI & Agents"], "{text}");
+            assert!(is_tab(query(text)[0].page.tag));
+            assert_eq!(query(text)[0].page.tag, "ai");
+        }
+        // "ai" also starts Wi-Fi's "airplane"; the AI tab comes first.
+        assert_eq!(first("ai"), "AI & Agents · AI & Agents");
     }
 }

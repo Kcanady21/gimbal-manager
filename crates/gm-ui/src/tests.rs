@@ -582,13 +582,14 @@ fn removing_an_app_takes_it_off_the_list() {
 }
 
 #[gtk::test]
-fn the_window_has_settings_store_and_library_tabs() {
+fn the_window_has_settings_store_library_and_ai_tabs() {
     let (ui, _, _) = window_with_apps("tabs", "no-device\n");
     let names: Vec<String> = (0..ui.tabs.pages().n_items())
         .filter_map(|i| ui.tabs.pages().item(i).and_downcast::<adw::ViewStackPage>())
         .filter_map(|p| p.name().map(|n| n.to_string()))
         .collect();
-    assert_eq!(names, ["settings", "store", "library"]);
+    // AI1: the AI tab after the Library.
+    assert_eq!(names, ["settings", "store", "library", "ai"]);
 }
 
 // ---- Install commands (P6a) -----------------------------------------------
@@ -2091,13 +2092,19 @@ fn all_widgets(w: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
     }
 }
 
+/// Whether `w` is `of` or inside it.
+fn within(w: &gtk::Widget, of: &gtk::Widget) -> bool {
+    w == of || w.is_ancestor(of)
+}
+
 /// D16 (AG5): with AI off, no agentic widget exists anywhere in the window
-/// (every tab, page and open dialog) outside Settings → AI & Agents, and no
-/// shown text mentions the assistant or AI.
+/// (every tab, page and open dialog) outside the AI tab (AI1), and no shown
+/// text mentions the assistant or AI.
 fn assert_vanilla(ui: &Ui, place: &str) {
     let mut widgets = Vec::new();
     all_widgets(ui.window.upcast_ref(), &mut widgets);
-    let settings_page: &gtk::Widget = ui.agents.root.upcast_ref();
+    let ai_tab: &gtk::Widget = &ui.ai.root;
+    let results: &gtk::Widget = ui.results.upcast_ref();
     let shown = |w: &gtk::Widget| {
         let mut cur = Some(w.clone());
         while let Some(c) = cur {
@@ -2110,7 +2117,7 @@ fn assert_vanilla(ui: &Ui, place: &str) {
     };
     let mut checked = 0;
     for w in widgets {
-        if w == *settings_page || w.is_ancestor(settings_page) {
+        if within(&w, ai_tab) {
             continue;
         }
         // Project Maya's update row (HANDOFF-20) quotes Maya's own release
@@ -2142,9 +2149,14 @@ fn assert_vanilla(ui: &Ui, place: &str) {
             let ai_word = text
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| word == "AI");
-            // The Settings sidebar row to the page itself stays: it's how
-            // AI is turned on.
-            if text == "AI & Agents" || in_maya_row {
+            // The AI tab's own button in the header stays: the tab is how
+            // AI is turned on (AI-D2). So does the search's one result
+            // for it.
+            let in_switcher = w.ancestor(adw::ViewSwitcher::static_type()).is_some();
+            if (text == "AI" && in_switcher)
+                || (text == "AI & Agents" && within(&w, results))
+                || in_maya_row
+            {
                 continue;
             }
             assert!(
@@ -2154,6 +2166,164 @@ fn assert_vanilla(ui: &Ui, place: &str) {
         }
     }
     assert!(checked > 50, "{place}: the walk found the window's widgets");
+}
+
+/// AI-D2: with AI off, the AI tab shows only the page's heading, the "Use
+/// AI and agents" switch and its line. Every other group is hidden and no
+/// `agent-` widget shows there.
+#[gtk::test]
+fn with_ai_off_the_ai_tab_shows_only_the_switch() {
+    let (ui, _, _) = window_with_apps("ai-tab-off", "no-device\n");
+    assert!(!ui.agents.enabled.is_active());
+    crate::window::show_ai(&ui);
+    spin();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("ai"));
+    let page = &ui.agents;
+    assert!(page.enabled.is_mapped());
+    assert!(page.off_line.is_mapped());
+    for (name, g) in [
+        ("what they may do", &page.functions_group),
+        ("web search", &page.web_group),
+        ("the assistant", &page.assistant_group),
+    ] {
+        assert!(!g.is_mapped(), "{name} shows with AI off");
+    }
+    let mut widgets = Vec::new();
+    all_widgets(&ui.ai.root, &mut widgets);
+    let switch: &gtk::Widget = page.enabled.upcast_ref();
+    let line: &gtk::Widget = page.off_line.upcast_ref();
+    let mut shown = Vec::new();
+    for w in &widgets {
+        assert!(
+            !(w.widget_name().starts_with("agent-") && w.is_mapped()),
+            "{} shows",
+            w.widget_name()
+        );
+        if let Some(l) = w.downcast_ref::<gtk::Label>()
+            && l.is_mapped()
+            && !l.label().is_empty()
+            && !within(w, switch)
+            && !within(w, line)
+        {
+            shown.push(l.label().to_string());
+        }
+    }
+    // The heading: the group's title and its line.
+    assert_eq!(
+        shown,
+        [
+            "AI &amp; Agents",
+            "Everything in Gimbal that uses AI is here, and nothing uses it until you turn it on."
+        ]
+    );
+}
+
+/// AI1: four tabs, the AI tab last, and no AI & Agents row in the Settings
+/// sidebar.
+#[gtk::test]
+fn ai_is_a_tab_not_a_settings_page() {
+    let (ui, _) = window("ai-tab", "no-device\n");
+    let names: Vec<String> = (0..ui.tabs.pages().n_items())
+        .filter_map(|i| ui.tabs.pages().item(i).and_downcast::<adw::ViewStackPage>())
+        .map(|p| format!("{}:{}", p.name().unwrap(), p.title().unwrap()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "settings:Settings",
+            "store:Store",
+            "library:Library",
+            "ai:AI"
+        ]
+    );
+    let mut i = 0;
+    while let Some(row) = ui.pages.row_at_index(i) {
+        let mut widgets = Vec::new();
+        all_widgets(row.upcast_ref(), &mut widgets);
+        assert!(
+            !widgets
+                .iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .any(|l| l.label().contains("AI")),
+            "a Settings row says AI"
+        );
+        i += 1;
+    }
+    assert!(
+        ui.settings_pages
+            .iter()
+            .all(|(_, p)| p.tag().as_deref() != Some("agents"))
+    );
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("settings"));
+    assert_eq!(
+        ui.pages.selected_row().as_ref(),
+        Some(&ui.settings_pages[0].0)
+    );
+}
+
+/// AI1: searching for the assistant finds AI & Agents once; picking it
+/// opens the AI tab, with the switch there.
+#[gtk::test]
+fn searching_for_the_assistant_opens_the_ai_tab() {
+    let (ui, _, _) = window_with_apps("search-ai", "no-device\n");
+    for text in ["assistant", "agents", "claude"] {
+        search_for(&ui, text);
+        assert_eq!(result_titles(&ui), ["AI & Agents"], "{text}");
+    }
+    // Its icon is the AI tab's.
+    let row = ui.results.row_at_index(0).unwrap();
+    let mut widgets = Vec::new();
+    all_widgets(row.upcast_ref(), &mut widgets);
+    let icon = widgets
+        .iter()
+        .find_map(|w| w.downcast_ref::<gtk::Image>())
+        .and_then(gtk::Image::icon_name);
+    assert_eq!(icon.as_deref(), Some(crate::ai_tab::ICON));
+    // Enter opens it.
+    ui.search.emit_activate();
+    spin();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("ai"));
+    assert!(ui.agents.enabled.is_mapped());
+    // A click does too.
+    ui.tabs.set_visible_child_name("settings");
+    search_for(&ui, "assistant");
+    ui.results.row_at_index(0).unwrap().emit_activate();
+    spin();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("ai"));
+}
+
+/// AI1: `--ai` opens the AI tab in a fresh start, and `app.ai` in a Gimbal
+/// Manager that's already open.
+#[gtk::test]
+fn the_ai_flag_and_action_open_the_ai_tab() {
+    let (ui, _, _) = window_with_apps("ai-flag", "no-device\n");
+    let app = ui.app.clone();
+    crate::activate(&app, &ui, &["--ai".to_string()]);
+    spin();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("ai"));
+    ui.tabs.set_visible_child_name("store");
+    let u = ui.clone();
+    crate::add_ai_action(&app, move |_| u.clone());
+    app.activate_action("ai", None);
+    spin();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("ai"));
+    assert!(ui.window.is_visible());
+}
+
+/// AI1: turning AI on in the welcome ends on the AI tab with the switch on.
+#[gtk::test]
+fn the_welcome_turning_ai_on_ends_on_the_ai_tab() {
+    let (ui, _, _) = window_with_apps_then("welcome-ai-on", "no-device\n", |_| {});
+    assert!(!ui.agents.enabled.is_active());
+    let w = welcome_for(&ui);
+    w.walking.set(true);
+    w.ai.set_active(true);
+    crate::welcome::open_part(&w, "done");
+    wl_button(&w, "wl-finish").emit_clicked();
+    spin();
+    assert!(ui.agents.enabled.is_active());
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("ai"));
+    assert!(ui.window.is_visible());
 }
 
 #[gtk::test]
