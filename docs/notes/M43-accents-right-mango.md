@@ -118,3 +118,10 @@ builds loaded the machine, then passed 3 of 3 alone and in the full rerun.
   `Mango at mango-<the desktop Mango's pid>.sock`.
 - Mirroring (Settings → Displays) still puts the mirror on the target
   screen.
+
+## Released (Dec 13, 2026)
+
+In **0.54.0** with M42 (Kyle: "Release M42 and M43 together"): tag
+`v0.54.0` at `e59cdfc`; `scripts/check.sh` passed again on that commit.
+gimbal-nix main=stable=`ef092aa`, so `gimbal-mirror`'s `gimbal-client
+mango-socket` is there from this release on (not 0.55.0). Cache `4411387`.

@@ -152,10 +152,27 @@ whose PATH has a compiler.
   installed" from node-gyp's stack trace: an old, harmless parse of
   `which` errors (not M42).
 
-## Not done / for Kyle
+## Released (Dec 13, 2026)
 
-- Release: gimbal-manager tag, then gimbal-nix moves its input; A1 is
-  already committed in gimbal-nix (local). Until both are on `stable`,
-  Hermes's Desktop app still fails from the Store; Terminal only works.
-- Not checked on the laptop; not run through the VM test set.
-- A real model was not asked (needs Kyle's yes).
+Kyle: "Release M42", then "Release M42 and M43 together". **0.54.0**: tag
+`v0.54.0` at `e59cdfc` (M42 `66b2cd4`, version `1394421`, M43 `e59cdfc`).
+`scripts/check.sh` passed on `e59cdfc` (an earlier run on `1394421` had
+failed `searching_opens_the_page_at_the_setting` while the M43 session's
+uncommitted work and tests shared the tree and the machine; that test
+passed 3 of 3 alone). gimbal-nix main=stable=`ef092aa` (input bump and
+CHANGELOG on `c7790f9` and M43's `05a9f3b`). Kyle's system built without
+switching: `gimbal-manager-0.54.0`, `/etc/gimbal/sandbox-tools` →
+`0rkxkjci…-gimbal-sandbox-tools`, no gcc on the system's PATH. Cache
+gimbal-cache `4411387`, 14 paths, verified.
+
+## What Kyle checks after `gimbal update`
+
+1. Store → Hermes Agent → **Desktop app** → Install: the run finishes
+   (about 5 minutes), the review offers it, and Hermes Agent opens from
+   the apps menu.
+2. If any installer fails: the "didn't finish" window shows "The step that
+   failed said:" and names the saved logs; with Help with install scripts
+   on, **Ask the assistant** answers with one button or none.
+
+Not checked on the laptop; not run through the VM test set; no real model
+was asked (needs Kyle's yes).
