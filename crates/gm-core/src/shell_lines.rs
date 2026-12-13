@@ -598,6 +598,12 @@ pub fn used_by(file: &str, login: &str) -> bool {
     }
 }
 
+/// Whether making this file would hide another: a login bash reads only
+/// the first of ~/.bash_profile, ~/.bash_login and ~/.profile.
+pub fn hides_profile(file: &str) -> bool {
+    matches!(file, ".bash_profile" | ".bash_login")
+}
+
 /// What a start-up file is for, as a row's title (B1). On Gimbal OS the
 /// login (greetd) runs through a login shell, so `.profile` is read when
 /// you log in and apps opened from the menu see it too (checked Dec 13).

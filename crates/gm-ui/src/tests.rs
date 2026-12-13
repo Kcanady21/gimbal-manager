@@ -978,9 +978,52 @@ fn each_file_says_what_it_is_for_what_its_lines_do_and_what_leaving_them_out_mea
         "{sub}"
     );
     assert!(!sub.contains("abc123"));
-    assert!(form.shell[0].is_active(), "needed, and you have a .bashrc");
+    assert!(form.shell[0].is_active(), "needed, and your shell reads it");
     assert!(shown_text(d).contains("Lines it adds to your terminal's settings"));
     form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn needed_lines_are_ticked_even_without_the_file_but_not_a_new_bash_profile() {
+    let (ui, _, dir) = window_with_apps("shell-no-file", "no-device\n");
+    sandbox_fixture(&dir);
+    // Like Kyle's home: no shell files at all.
+    std::fs::remove_file(dir.join("home/.bashrc")).unwrap();
+    let home = dir.join("sandbox-fixture/home");
+    std::fs::write(home.join(".profile"), ". \"$HOME/.cargo/env\"\n").unwrap();
+    std::fs::write(home.join(".bash_profile"), ". \"$HOME/.cargo/env\"\n").unwrap();
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let form = review(&ui);
+    let ticked: Vec<(String, bool)> = form
+        .report
+        .shell
+        .iter()
+        .zip(&form.shell)
+        .map(|(e, c)| (e.file.clone(), c.is_active()))
+        .collect();
+    let get = |f: &str| ticked.iter().find(|(n, _)| n == f).map(|(_, t)| *t);
+    if std::env::var("SHELL").is_ok_and(|s| s.ends_with("/bash")) {
+        assert_eq!(get(".bashrc"), Some(true), "{ticked:?}");
+        assert_eq!(get(".profile"), Some(true), "{ticked:?}");
+    }
+    assert_eq!(get(".bash_profile"), Some(false), "{ticked:?}");
+    assert!(
+        shown_text(form.dialog.upcast_ref())
+            .contains("making one would stop bash reading ~/.profile")
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    settle("the install", || {
+        ui.apps.note.label().starts_with("Installed")
+    });
+    let real = dir.join("home");
+    if std::env::var("SHELL").is_ok_and(|s| s.ends_with("/bash")) {
+        assert!(
+            std::fs::read_to_string(real.join(".bashrc"))
+                .unwrap()
+                .contains("# Added by Gimbal Manager for demo")
+        );
+    }
+    assert!(!real.join(".bash_profile").exists());
 }
 
 #[gtk::test]

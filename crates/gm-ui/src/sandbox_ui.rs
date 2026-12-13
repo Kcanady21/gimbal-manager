@@ -1272,12 +1272,22 @@ fn shell_section(
         let check = gtk::CheckButton::new();
         check.set_valign(gtk::Align::Center);
         let needed = !sl::not_needed(parts);
-        // B3: not needed is unticked; otherwise ticked where your shell
-        // reads that file and you have it, as before.
-        check.set_active(
-            needed && sl::used_by(&edit.file, &login) && places.home.join(&edit.file).exists(),
-        );
+        // B3 (Kyle, Dec 13: "tick them"): not needed is unticked; otherwise
+        // ticked wherever your shell reads that file, even if you don't
+        // have it yet (Gimbal makes it with only its marked block, and
+        // Remove deletes it again). A new ~/.bash_profile or ~/.bash_login
+        // would stop bash reading ~/.profile at login, so those only when
+        // you have them.
+        let exists = places.home.join(&edit.file).exists();
+        let hides_profile = sl::hides_profile(&edit.file);
+        check.set_active(needed && sl::used_by(&edit.file, &login) && (exists || !hides_profile));
         let mut words = vec![sl::file_line(&edit.file, &login).to_string()];
+        if !exists && hides_profile {
+            words.push(format!(
+                "You don't have ~/{}; making one would stop bash reading ~/.profile when you log in, so it's left unticked.",
+                edit.file
+            ));
+        }
         words.extend(parts.iter().map(|p| p.words.clone()));
         if let Some(w) = sl::without(parts) {
             words.push(w);

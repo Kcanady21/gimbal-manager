@@ -35,8 +35,13 @@ from Kyle after the 0.54.0 Hermes install). Built Dec 13 by Claude, for
     wanted to add ~/.local/bin to the folders your terminal looks in for
     commands, in ~/.bashrc and ~/.profile. Gimbal OS already does that, so
     nothing is added." with "Show the lines". Install adds no shell lines.
-  - Otherwise ticked by default only where your shell reads that file **and you
-    already have it**, as before (B3). See "For Kyle" below.
+  - Otherwise ticked wherever your shell reads that file, **even if you don't
+    have it yet** (Kyle, Dec 13: "Yes, tick them"; his home has no
+    `~/.bashrc` or `~/.profile`). Install makes the file with only Gimbal's
+    marked block, and Remove deletes it again once that's gone. The exception:
+    a new `~/.bash_profile` or `~/.bash_login` would stop bash reading
+    `~/.profile` at login, so those start unticked unless you have them, and
+    the row says why (`shell_lines::hides_profile`).
 - **`~/.profile` on Gimbal OS** (B1, checked Dec 13): greetd starts the session
   through the user's login shell. `gimbal-session`'s environment has
   `__NIXOS_SET_ENVIRONMENT_DONE=1` (set by `/etc/profile`, which only a login
@@ -87,7 +92,7 @@ opened.
 
 ## Checks
 
-- `scripts/check.sh` passed (fmt, clippy `-D warnings`, the tests on a private
+- `scripts/check.sh` passed, also after the default-tick change (fmt, clippy `-D warnings`, the tests on a private
   headless Mango: gm-core 470, gm-ui 266, gm-system 73 and the rest, the
   release build, `cargo deny`). One earlier run failed gimbald's
   `a_gimbald_that_dies_mid_job_is_reported_not_waited_for` (an empty list, a
@@ -105,7 +110,10 @@ opened.
   says NixOS), `the_hint_says_why_and_runs_again_as_ubuntu`,
   `with_no_sign_the_row_waits_under_details`, `the_store_says_it_chose_ubuntu`,
   `an_installer_that_refuses_nixos_is_quoted_with_the_nixos_version_offered`,
-  `own_flags_and_their_values_are_kept_from_gapplication`.
+  `own_flags_and_their_values_are_kept_from_gapplication`,
+  `needed_lines_are_ticked_even_without_the_file_but_not_a_new_bash_profile`
+  (no shell files at all: `.bashrc` and `.profile` ticked, a new
+  `.bash_profile` not, and Install makes `.bashrc` but no `.bash_profile`).
 - **Live** (`../gimbal-manager-prompts/m44-logs/live.sh`): the release build on
   a private headless Mango, a private D-Bus whose services also had the
   scratch folders, `HOME` and `XDG_*` under `/tmp/gimbal-m44-live`, two real
@@ -128,10 +136,5 @@ opened.
 
 ## For Kyle
 
-- **Default ticks:** your home has no `~/.bashrc` or `~/.profile`. With the old
-  rule kept (B3), an installer's needed lines (deno, rustup…) start
-  **unticked** for you: the row explains what you lose, but you'd have to tick
-  it. Gimbal could tick them whenever your shell reads that file, creating it
-  with only its marked block. Your call.
 - Not done: the install-script test set's `--propose` run in the VM for the
   new `kinds` (C2).
