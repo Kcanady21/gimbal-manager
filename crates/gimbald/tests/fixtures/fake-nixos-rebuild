@@ -5,7 +5,7 @@
 # test apps named "broken" (always), "needs-fhs" (until mode is fhs) and
 # "no-fhs" (in fhs mode).
 apps="$GIMBALD_CONFIG_DIR/apps.json"
-{ echo "--- rebuild"; cat "$apps" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/drives.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/keyboard.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/power.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/users.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/computer.json" 2>/dev/null; } >> "$GIMBALD_STATE_DIR/rebuilds"
+{ echo "--- rebuild"; cat "$apps" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/drives.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/keyboard.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/power.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/users.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/computer.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/apps-held.json" 2>/dev/null; } >> "$GIMBALD_STATE_DIR/rebuilds"
 echo "building '/nix/store/00000000000000000000000000000000-gimbal-system.drv'..."
 if [ -e "$GIMBALD_STATE_DIR/slow" ]; then sleep 2; fi
 if [ -e "$GIMBALD_STATE_DIR/switch-fails" ]; then
@@ -17,6 +17,16 @@ fi
 if grep -q '"id": "refused"' "$apps" 2>/dev/null; then
   echo "error:"
   echo "       error: Refusing to evaluate package 'refused-unwrapped-1.0' in /nix/store/x-source/pkgs/by-name/re/refused/package.nix:9 because it has an unfree license (‘unfree’)"
+  exit 1
+fi
+# M41: OrcaSlicer as most up to date doesn't build, unless gimbald holds
+# it (apps-held.json names it) or $GIMBALD_STATE_DIR/latest-fixed exists.
+held="$GIMBALD_CONFIG_DIR/apps-held.json"
+if grep -A9 '"attr": "orca-slicer"' "$apps" 2>/dev/null | grep -q '"channel": "latest"' \
+   && [ ! -e "$GIMBALD_STATE_DIR/latest-fixed" ] \
+   && ! grep -q '"orca-slicer"' "$held" 2>/dev/null; then
+  echo "error: builder for '/nix/store/oooo-orca-slicer-2.5.3.drv' failed with exit code 1"
+  echo "error: 1 dependencies of derivation '/nix/store/ssss-system-path.drv' failed to build"
   exit 1
 fi
 if grep -q '"id": "broken"' "$apps" 2>/dev/null; then

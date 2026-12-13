@@ -38,6 +38,14 @@ case $args in
       echo "error: builder for '/nix/store/cccc-$bad-2.0-nobuild.drv' failed with exit code 1"
       exit 1
     fi
+    # M41: with prepare-latest, OrcaSlicer as most up to date fails unless
+    # the folder built holds it.
+    if [ -e "$s/prepare-latest" ] \
+       && grep -A9 '"attr": "orca-slicer"' "$flake/apps.json" 2>/dev/null | grep -q '"channel": "latest"' \
+       && ! grep -q '"orca-slicer"' "$flake/apps-held.json" 2>/dev/null; then
+      echo "error: builder for '/nix/store/oooo-orca-slicer-2.5.3.drv' failed with exit code 1"
+      exit 1
+    fi
     echo "building '/nix/store/bbbb-zoom-7.2.5.drv'..."
     [ -e "$s/slow-build" ] && sleep 3
     if [ -e "$s/prepare-fails" ]; then

@@ -24,6 +24,36 @@ pub enum Mode {
     Fhs,
 }
 
+/// Which NixOS build an app comes from (M41, D19): "Most up to date"
+/// (NixOS's rolling builds) or "Stable" (Gimbal OS's own nixpkgs). In
+/// `apps.json` as `"channel": "latest" | "stable"`; an entry without one is
+/// stable (decision 6), so nothing moves under anyone after M41.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Latest,
+    #[default]
+    Stable,
+}
+
+impl Channel {
+    /// The word in `apps.json`, gimbald's calls and the terminal.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Latest => "latest",
+            Channel::Stable => "stable",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Channel> {
+        match text {
+            "latest" => Some(Channel::Latest),
+            "stable" => Some(Channel::Stable),
+            _ => None,
+        }
+    }
+}
+
 /// One app imported from a `.deb`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +116,16 @@ pub struct NixApp {
     pub unfree: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pname: String,
+    /// M41: most up to date or stable; `None` (no field) is stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<Channel>,
+}
+
+impl NixApp {
+    /// The app's version track: stable when the entry has none (M41).
+    pub fn track(&self) -> Channel {
+        self.channel.unwrap_or_default()
+    }
 }
 
 /// A verified recipe (SCOPE-APPS.md, P6c1): system setup that gimbal-nix's
@@ -101,6 +141,15 @@ pub struct RecipeApp {
     /// The install link or command it was chosen for.
     #[serde(default)]
     pub instead_of: String,
+    /// M41: for recipes whose module takes a package; `None` is stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<Channel>,
+}
+
+impl RecipeApp {
+    pub fn track(&self) -> Channel {
+        self.channel.unwrap_or_default()
+    }
 }
 
 /// What an install command's `apt-get install` lines became (P6c2), by
@@ -271,10 +320,32 @@ impl Apps {
                     name: name.to_string(),
                     users: vec![user.to_string()],
                     instead_of: instead_of.to_string(),
+                    channel: None,
                 });
                 self.recipes.sort_by(|a, b| a.id.cmp(&b.id));
             }
         }
+    }
+
+    /// M41: sets a NixOS app's or recipe's version track. False when
+    /// neither list has `id`.
+    pub fn set_channel(&mut self, id: &str, channel: Channel) -> bool {
+        if let Some(n) = self.nixpkgs.iter_mut().find(|n| n.attr == id) {
+            n.channel = Some(channel);
+            true
+        } else if let Some(r) = self.recipes.iter_mut().find(|r| r.id == id) {
+            r.channel = Some(channel);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// M41: the version track of the NixOS app or recipe `id`.
+    pub fn channel_of(&self, id: &str) -> Option<Channel> {
+        self.nix(id)
+            .map(NixApp::track)
+            .or_else(|| self.recipe(id).map(RecipeApp::track))
     }
 
     pub fn translated(&self, id: &str) -> Option<&TranslatedApp> {

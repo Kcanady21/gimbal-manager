@@ -1310,6 +1310,7 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
             id: id.clone(),
             name: name.clone(),
             instead_of: link.clone(),
+            channel: crate::versions_ui::default_channel(page),
         })
         .collect();
     // The assistant's recipes, unless the fixed translator already had them.
@@ -1323,6 +1324,7 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
                 id: id.clone(),
                 name: r.name.clone(),
                 instead_of: link.clone(),
+                channel: crate::versions_ui::default_channel(page),
             });
         }
     }
@@ -1349,6 +1351,7 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
                         id: pick.value.clone(),
                         name: r.name.clone(),
                         instead_of: link.clone(),
+                        channel: crate::versions_ui::default_channel(page),
                     });
                 }
                 continue;

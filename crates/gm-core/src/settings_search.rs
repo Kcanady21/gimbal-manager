@@ -657,6 +657,13 @@ pub const TABS: &[Page] = &[
         "Library",
         "automatic updates auto-update update all installed apps",
     ),
+    // M41: the Library's "When you install an app" row, at the top of its
+    // apps.
+    p(
+        "library-versions",
+        "When you install an app",
+        "stable up to date most latest newest versions releases",
+    ),
     p(
         "ai",
         "AI & Agents",
@@ -676,6 +683,7 @@ pub const TABS: &[Page] = &[
 pub fn tab_of(tag: &str) -> &str {
     match tag {
         "local-ai" => "ai",
+        "library-versions" => "library",
         t => t,
     }
 }
@@ -820,6 +828,19 @@ mod tests {
             assert!(is_tab(hits[0].page.tag));
         }
         assert!(!is_tab("wifi"));
+    }
+
+    #[test]
+    fn stable_and_up_to_date_find_the_librarys_version_row() {
+        for text in ["stable", "up to date", "versions", "most up to date"] {
+            let hits = query(text);
+            assert!(
+                hits.iter().any(|h| h.page.tag == "library-versions"),
+                "{text}: {hits:?}"
+            );
+        }
+        assert_eq!(tab_of("library-versions"), "library");
+        assert!(is_tab("library-versions"));
     }
 
     fn titles(text: &str) -> Vec<String> {

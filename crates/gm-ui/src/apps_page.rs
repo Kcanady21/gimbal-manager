@@ -102,6 +102,19 @@ impl Source {
         }
     }
 
+    /// M41: the person's "When you install an app" (`settings.json`).
+    pub(crate) fn settings_path(&self) -> PathBuf {
+        match self {
+            Source::System => gm_system::versions::path(),
+            Source::Fake(dir) => dir.join(gm_core::versions::FILE_NAME),
+        }
+    }
+
+    /// M41: gimbald's held apps, beside apps.json.
+    pub(crate) fn held_path(&self) -> PathBuf {
+        self.config_dir().join(gm_core::versions::HELD_FILE)
+    }
+
     pub(crate) fn index(&self) -> Index {
         let path = match self {
             Source::System => PathBuf::from(nixindex::PATH),
@@ -193,6 +206,18 @@ pub struct AppsPage {
     pub maya_checked: std::cell::Cell<Option<std::time::Instant>>,
     /// The automatic-update switches (M40), as last read or set.
     pub auto: RefCell<gm_core::auto_update::Choices>,
+    /// M41: the person's default and the card's "Not now", the held apps,
+    /// and the index and package list both versions come from (read with
+    /// search's index).
+    pub versions: RefCell<gm_core::versions::Settings>,
+    pub held: RefCell<gm_core::versions::Held>,
+    pub versions_data: RefCell<Option<Rc<crate::versions_ui::Data>>>,
+    /// The Library's "When you install an app" row, and the card for apps
+    /// installed before M41.
+    pub versions_row: adw::ComboRow,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub versions_list: gtk::ListBox,
+    pub versions_card: gtk::ListBox,
     pub checking: std::cell::Cell<bool>,
     pub from_command: gtk::Button,
     pub command: RefCell<Option<Rc<CommandForm>>>,
@@ -340,6 +365,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .activatable_widget(&auto_all)
         .build();
     auto_all_row.add_suffix(&auto_all);
+    let (versions_row, versions_list, versions_card) = crate::versions_ui::widgets();
     let auto_all_list = gtk::ListBox::new();
     auto_all_list.add_css_class("boxed-list");
     auto_all_list.set_selection_mode(gtk::SelectionMode::None);
@@ -403,6 +429,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     group.add(&buttons);
     group.add(&note);
     group.add(&empty);
+    group.add(&versions_list);
+    group.add(&versions_card);
     group.add(&auto_all_list);
     group.add(&list);
     let root = adw::PreferencesPage::new();
@@ -512,6 +540,12 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         maya: RefCell::default(),
         maya_checked: std::cell::Cell::new(None),
         auto: RefCell::new(source.auto_choices()),
+        versions: RefCell::new(crate::versions_ui::read_settings(&source)),
+        held: RefCell::new(gm_system::versions::held(&source.held_path())),
+        versions_data: RefCell::default(),
+        versions_row,
+        versions_list,
+        versions_card,
         checking: std::cell::Cell::new(false),
         from_command,
         command: RefCell::default(),
@@ -604,6 +638,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     let p = page.clone();
     page.auto_all
         .connect_active_notify(move |s| set_all_auto(&p, s.is_active()));
+    crate::versions_ui::connect(&page);
     crate::flatpak_ui::start(&page);
     crate::search_ui::connect(&page);
     refresh(&page);
@@ -631,6 +666,8 @@ pub fn refresh(page: &Rc<AppsPage>) {
         Ok(apps) => *page.apps.borrow_mut() = apps,
         Err(e) => set_note(page, &e, true),
     }
+    page.held
+        .replace(gm_system::versions::held(&page.source.held_path()));
     draw(page);
     crate::flatpak_ui::refresh_flatpaks(page);
     crate::library_page::refresh(page);
@@ -958,6 +995,7 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
         }
     }
     page.update_all.set_visible(apps_waiting(page) >= 2);
+    crate::versions_ui::draw(page);
     draw_auto_all(page);
     draw_badge(page);
     let any = !apps.debs.is_empty()
@@ -1475,7 +1513,9 @@ pub(crate) fn update_deb_job(
 }
 
 fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
-    let subtitle = String::from("NixOS version · updates with Gimbal OS");
+    let mut subtitle = String::from("NixOS version · updates with Gimbal OS");
+    // M41: its track when it isn't the person's default, or its hold.
+    subtitle.push_str(&crate::versions_ui::row_note(page, &n.attr, n.channel));
     let row = adw::ActionRow::builder()
         .title(&n.name)
         .subtitle(subtitle)
@@ -1488,6 +1528,9 @@ fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
         "system-software-install-symbolic",
     ));
     row.add_suffix(&remove_button(page, &n.attr, &n.name));
+    if let Some(b) = crate::versions_ui::details_button(page, &n.attr, &n.name) {
+        row.add_suffix(&b);
+    }
     row
 }
 
@@ -1520,6 +1563,9 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
             waiting,
         ));
     }
+    if crate::versions_ui::offers(page, &r.id, true) {
+        subtitle.push_str(&crate::versions_ui::row_note(page, &r.id, r.channel));
+    }
     let row = adw::ActionRow::builder()
         .title(&r.name)
         .subtitle(subtitle)
@@ -1544,6 +1590,9 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
         row.add_suffix(&button);
     }
     row.add_suffix(&remove_button(page, &r.id, &r.name));
+    if let Some(b) = crate::versions_ui::details_button(page, &r.id, &r.name) {
+        row.add_suffix(&b);
+    }
     if is_maya {
         row.add_suffix(&auto_toggle(
             page,
@@ -1984,6 +2033,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
                     name: n.name.clone(),
                     version: n.version.clone(),
                     instead_of: f.preview.control.package.clone(),
+                    channel: crate::versions_ui::default_channel(&p),
                 },
             ),
             (_, Some((id, r))) if recipe_chosen => run(
@@ -1992,6 +2042,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
                     id: id.clone(),
                     name: r.name.clone(),
                     instead_of: f.preview.control.package.clone(),
+                    channel: crate::versions_ui::default_channel(&p),
                 },
             ),
             _ => run(&p, Job::Deb(f.path.clone(), f.preview.clone())),
@@ -2164,6 +2215,7 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
                             name: n.name.clone(),
                             version: n.version.clone(),
                             instead_of: f.preview.meta.id.clone(),
+                            channel: crate::versions_ui::default_channel(&p),
                         },
                     ),
                     _ => add_appimage_and_run(&p, &f.path, f.preview.clone()),
@@ -2324,12 +2376,24 @@ pub enum Job {
         name: String,
         version: String,
         instead_of: String,
+        /// M41: most up to date or stable.
+        channel: gm_core::apps::Channel,
     },
     /// A verified recipe (P6c1), for the calling account.
     Recipe {
         id: String,
         name: String,
         instead_of: String,
+        /// M41: for recipes with a package, when first set up.
+        channel: gm_core::apps::Channel,
+    },
+    /// M41: installed apps' versions; `apply` rebuilds now, otherwise the
+    /// next Gimbal OS update installs them (the Library's card). `name`
+    /// says what for the progress.
+    SetChannels {
+        apps: Vec<(String, gm_core::apps::Channel)>,
+        apply: bool,
+        name: String,
     },
     /// An install command's translated packages: Debian names (P6c2) and
     /// the assistant's checked nixpkgs picks (P6c3).
@@ -2482,6 +2546,7 @@ impl Job {
             } => format!("Updating {name} to version {}", available.version),
             Job::Nix { name, .. } => format!("Installing {name}"),
             Job::Recipe { name, .. } => format!("Setting up {name}"),
+            Job::SetChannels { name, .. } => format!("Changing {name}"),
             Job::Translated(t) => format!("Installing the packages {} needs", t.name),
             Job::Remove(id) => format!("Removing {id}"),
             Job::InstallFlatpak { name, .. } => format!("Installing {name}"),
@@ -2617,6 +2682,8 @@ impl Job {
                 Some(format!("{name} is installed."))
             }
             Job::Recipe { name, .. } => Some(format!("{name} is set up.")),
+            // gimbald says which apps and when.
+            Job::SetChannels { .. } => None,
             Job::Translated(t) => Some(format!("The packages {} needs are installed.", t.name)),
             Job::Remove(_) => None,
             Job::InstallFlatpak { name, .. } => Some(format!("{name} is installed.")),
@@ -3057,9 +3124,18 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
             available,
         } => update_appimage(&client, id, name, available, on).await,
         Job::Nix {
-            attr, instead_of, ..
-        } => client.install_nixpkgs(attr, instead_of, on).await,
-        Job::Recipe { id, instead_of, .. } => client.install_recipe(id, instead_of, on).await,
+            attr,
+            instead_of,
+            channel,
+            ..
+        } => client.install_nixpkgs(attr, instead_of, *channel, on).await,
+        Job::Recipe {
+            id,
+            instead_of,
+            channel,
+            ..
+        } => client.install_recipe(id, instead_of, *channel, on).await,
+        Job::SetChannels { apps, apply, .. } => client.set_channels(apps, *apply, on).await,
         Job::Translated(t) => client.install_translated(t, on).await,
         Job::Remove(id) => client.remove(id, on).await,
         Job::InstallFlatpak { .. } | Job::UpdateFlatpak { .. } | Job::RemoveFlatpak { .. } => {
@@ -3808,12 +3884,22 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
             name,
             version,
             instead_of,
+            channel,
         } => {
+            // As gimbald: the chosen track's version; R takes none.
+            let data = crate::versions_ui::fake_data(dir);
+            let versions =
+                gm_core::versions::versions_for(attr, false, &data.index, &data.packages);
+            let version = versions
+                .as_ref()
+                .map(|v| v.of(*channel).to_string())
+                .unwrap_or_else(|| version.clone());
             apps.upsert_nix(NixApp {
                 attr: attr.clone(),
                 name: name.clone(),
                 version: version.clone(),
                 instead_of: instead_of.clone(),
+                channel: versions.map(|_| *channel),
                 ..NixApp::default()
             });
             Outcome {
@@ -3825,11 +3911,39 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
             id,
             name,
             instead_of,
+            channel,
         } => {
+            let new = apps.recipe(id).is_none();
             apps.add_recipe_user(id, name, &fake_user(), instead_of);
+            if new
+                && crate::versions_ui::fake_data(dir)
+                    .index
+                    .recipes
+                    .get(id)
+                    .is_some_and(|r| !r.package.is_empty())
+            {
+                apps.set_channel(id, *channel);
+            }
             Outcome {
                 ok: true,
                 message: format!("Set up {name}."),
+            }
+        }
+        Job::SetChannels {
+            apps: wanted,
+            apply,
+            ..
+        } => {
+            for (id, c) in wanted {
+                apps.set_channel(id, *c);
+            }
+            Outcome {
+                ok: true,
+                message: if *apply {
+                    "Changed.".into()
+                } else {
+                    "They will be most up to date after the next Gimbal OS update.".into()
+                },
             }
         }
         // A package that doesn't build: the tests' way to fail it.
@@ -4243,6 +4357,7 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
                     name: f.app.name.clone(),
                     version: f.app.version.clone(),
                     instead_of: f.key.clone(),
+                    channel: crate::versions_ui::default_channel(&p),
                 },
             );
         } else {
@@ -4312,6 +4427,7 @@ fn show_recipe_choice(
                     id: id.clone(),
                     name: recipe.name.clone(),
                     instead_of: key.clone(),
+                    channel: crate::versions_ui::default_channel(&p),
                 },
             ),
             "vendor" => {

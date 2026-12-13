@@ -37,6 +37,14 @@ pub struct Entry {
     /// its value (or this default) equals the key's (or this default).
     #[serde(default)]
     pub vars: BTreeMap<String, String>,
+    /// M41: the version on NixOS's rolling builds ("Most up to date"); empty
+    /// when the index is older than M41 or the rolling branch lacks it.
+    #[serde(default, rename = "latestVersion")]
+    pub latest_version: String,
+    /// The package's name (`lib.getName`): gimbald matches a failed build
+    /// to an app by it (M41).
+    #[serde(default)]
+    pub pname: String,
     /// Commands only: the Linux the vendor's script expects (`ubuntu`): it
     /// installs with that system's package manager, so the choice screen
     /// says so and the sandbox shows it that Linux.
@@ -104,6 +112,18 @@ pub struct Recipe {
     /// scripts (P6d, C3).
     #[serde(default, rename = "ownCovers")]
     pub own_covers: Vec<String>,
+    /// M41: the nixpkgs attribute the recipe's module installs, for recipes
+    /// whose version the person chooses; empty for the rest.
+    #[serde(default)]
+    pub package: String,
+    /// Its version in Gimbal OS's nixpkgs and on the rolling builds, and its
+    /// `pname`, when `package` is set.
+    #[serde(default)]
+    pub version: String,
+    #[serde(default, rename = "latestVersion")]
+    pub latest_version: String,
+    #[serde(default)]
+    pub pname: String,
 }
 
 /// A Debian package name Gimbal can translate (gimbal-nix
@@ -155,6 +175,9 @@ pub struct Index {
     /// `lib/apt-bridge.nix`), by `.deb` package name.
     #[serde(default, rename = "aptBridge")]
     pub apt_bridge: crate::aptbridge::List,
+    /// NixOS apps that never offer a choice of version (M41): R (D18).
+    #[serde(default, rename = "noChoice")]
+    pub no_choice: Vec<String>,
 }
 
 impl Index {

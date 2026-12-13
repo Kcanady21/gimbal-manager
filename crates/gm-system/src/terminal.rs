@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use gm_core::apps::Apps;
+use gm_core::apps::{Apps, Channel};
 use gm_core::flatpak::{Installed as FlatpakInstalled, Ref};
 use gm_core::page::{Kind, instead_of};
 use gm_core::search::{App, Have, Installed, InstalledApp, SearchIndex, Thing};
@@ -47,6 +47,8 @@ pub struct Env {
     pub unsquashfs: String,
     /// Whether there's a desktop to open Gimbal Manager on.
     pub desktop: bool,
+    /// M41: the person's `settings.json` ("When you install an app").
+    pub settings_path: PathBuf,
 }
 
 impl Env {
@@ -68,6 +70,7 @@ impl Env {
             unsquashfs: "unsquashfs".into(),
             desktop: std::env::var_os("WAYLAND_DISPLAY").is_some()
                 || std::env::var_os("DISPLAY").is_some(),
+            settings_path: crate::versions::path(),
         }
     }
 
@@ -85,6 +88,7 @@ impl Env {
         env.manager = dir.join("gimbal-manager");
         env.nix = dir.join("nix");
         env.desktop = true;
+        env.settings_path = dir.join("settings.json");
         env
     }
 }
@@ -188,12 +192,15 @@ pub async fn run(args: &[String], env: &Env, io: &Io) -> u8 {
             yes,
             prefer,
             verbose,
+            channel,
         } => {
             let job = Job {
                 env,
                 io,
                 yes,
                 verbose,
+                channel: channel.unwrap_or_else(|| crate::versions::default(&env.settings_path)),
+                channel_given: channel.is_some(),
             };
             match target {
                 Target::Name(name) => job.install_name(&name, prefer).await,
@@ -213,6 +220,8 @@ pub async fn run(args: &[String], env: &Env, io: &Io) -> u8 {
                 io,
                 yes,
                 verbose,
+                channel: Channel::Stable,
+                channel_given: false,
             }
             .remove(&name)
             .await
@@ -291,7 +300,12 @@ fn search(env: &Env, io: &Io, words: &str, json: bool) -> u8 {
 fn list(env: &Env, io: &Io, json: bool) -> u8 {
     let index = index(env);
     let have = Have_::read(env);
-    let items = t::list_items(&index.installed_apps(&have.have()), &have.have());
+    let nix = gm_core::nixindex::Index::parse(read(&env.index_path).as_deref());
+    let items = t::list_items_with(
+        &index.installed_apps(&have.have()),
+        &have.have(),
+        Some(&nix),
+    );
     if json {
         io.say(&serde_json::to_string_pretty(&items).unwrap_or_default());
     } else if items.is_empty() {
@@ -365,10 +379,24 @@ impl<'a> Progress<'a> {
 
 /// What gimbald is asked to do.
 enum Call {
-    Nix { attr: String, of: String },
-    Recipe { id: String, of: String },
-    Deb { path: PathBuf, url: String },
-    AppImage { path: PathBuf, url: String },
+    Nix {
+        attr: String,
+        of: String,
+        channel: Channel,
+    },
+    Recipe {
+        id: String,
+        of: String,
+        channel: Channel,
+    },
+    Deb {
+        path: PathBuf,
+        url: String,
+    },
+    AppImage {
+        path: PathBuf,
+        url: String,
+    },
     Remove(String),
 }
 
@@ -377,6 +405,10 @@ struct Job<'a> {
     io: &'a Io,
     yes: bool,
     verbose: bool,
+    /// M41: the version track new NixOS installs get: `--latest`,
+    /// `--stable`, or the person's default.
+    channel: Channel,
+    channel_given: bool,
 }
 
 impl Job<'_> {
@@ -419,8 +451,8 @@ impl Job<'_> {
         }
         let on = |e| progress.on(e);
         let result = match &call {
-            Call::Nix { attr, of } => client.install_nixpkgs(attr, of, on).await,
-            Call::Recipe { id, of } => client.install_recipe(id, of, on).await,
+            Call::Nix { attr, of, channel } => client.install_nixpkgs(attr, of, *channel, on).await,
+            Call::Recipe { id, of, channel } => client.install_recipe(id, of, *channel, on).await,
             Call::Deb { path, url } => client.install_deb(path, url, on).await,
             Call::AppImage { path, url } => client.install_appimage(path, url, on).await,
             Call::Remove(id) => client.remove(id, on).await,
@@ -507,6 +539,13 @@ impl Job<'_> {
             }
             Choice::Install(k) => k,
         };
+        // M41: the question names the version the chosen track installs.
+        let mut row = row;
+        if matches!(row.kind, Kind::Nix | Kind::Recipe)
+            && let Some(v) = self.versions(&row.id, row.kind == Kind::Recipe)
+        {
+            row.version = v.of(self.channel).to_string();
+        }
         if let Some(line) = t::about_line(app) {
             self.io.say(&line);
         }
@@ -517,6 +556,11 @@ impl Job<'_> {
         }
         if t::not_open_source(app, row.kind) {
             self.io.say(&format!("{} isn't open source.", app.name));
+        }
+        if matches!(row.kind, Kind::Nix | Kind::Recipe)
+            && let Some(line) = self.version_line(&row.id, row.kind == Kind::Recipe)
+        {
+            self.io.say(&line);
         }
         if matches!(row.kind, Kind::Nix | Kind::Recipe) {
             self.io.say(t::REBUILD_LINE);
@@ -530,6 +574,7 @@ impl Job<'_> {
                 self.gimbald(Call::Nix {
                     attr: row.id.clone(),
                     of,
+                    channel: self.channel,
                 })
                 .await
             }
@@ -537,6 +582,7 @@ impl Job<'_> {
                 self.gimbald(Call::Recipe {
                     id: row.id.clone(),
                     of,
+                    channel: self.channel,
                 })
                 .await
             }
@@ -573,6 +619,20 @@ impl Job<'_> {
         code
     }
 
+    /// M41: both versions of a NixOS app or a recipe with a package.
+    fn versions(&self, id: &str, recipe: bool) -> Option<gm_core::versions::Versions> {
+        let nix = gm_core::nixindex::Index::parse(read(&self.env.index_path).as_deref());
+        let packages =
+            gm_core::packages::PackageList::parse(read(&self.env.packages_path).as_deref());
+        gm_core::versions::versions_for(id, recipe, &nix, &packages)
+    }
+
+    /// M41: "Version: Most up to date · 2.5.3 (--stable for 2.4.2)".
+    fn version_line(&self, id: &str, recipe: bool) -> Option<String> {
+        let v = self.versions(id, recipe)?;
+        Some(t::version_line(&v, self.channel, self.channel_given))
+    }
+
     /// Offers the NixOS version of an imported file, the Store's first
     /// choice (A10, P5f F2). `Some(code)` when it was taken.
     async fn instead(
@@ -603,6 +663,7 @@ impl Job<'_> {
             self.gimbald(Call::Nix {
                 attr: n.attr,
                 of: of.to_string(),
+                channel: self.channel,
             })
             .await,
         )
@@ -716,6 +777,7 @@ impl Job<'_> {
                     .gimbald(Call::Recipe {
                         id: id.to_string(),
                         of: c.package.clone(),
+                        channel: self.channel,
                     })
                     .await;
             }

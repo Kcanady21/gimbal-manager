@@ -9,15 +9,22 @@
 //!   the Nix store with a GC root, and built by gimbal-nix's
 //!   `lib/appimage-app.nix`. `file_name` is only the last place a version
 //!   is read from, when the AppImage itself states none;
-//! - `InstallNixpkgs(s attr) -> u job`: the NixOS version of an app instead
-//!   of its `.deb` (A10); only attributes in gimbal-nix's index;
-//! - `InstallRecipe(s id, s instead_of) -> u job`: turns a verified recipe
-//!   (gimbal-nix `recipes/`, P6c1) on for the calling user; only ids in the
-//!   index;
-//! - `InstallMany(a(ss) packages, a(hsss) files, s updated_by) -> u job`
+//! - `InstallNixpkgs(s attr, s instead_of, s channel) -> u job`: the NixOS
+//!   version of an app instead of its `.deb` (A10); only attributes in
+//!   gimbal-nix's index or package list. `channel` (M41) is `latest`
+//!   ("Most up to date", NixOS's rolling builds) or `stable`;
+//! - `InstallRecipe(s id, s instead_of, s channel) -> u job`: turns a
+//!   verified recipe (gimbal-nix `recipes/`, P6c1) on for the calling user;
+//!   only ids in the index. `channel` is kept for recipes whose module
+//!   takes a package (M41) when the recipe is first set up;
+//! - `SetChannels(a(ss) apps, b apply) -> u job` (M41): each installed
+//!   NixOS app or recipe with a package (by id) to `latest` or `stable`, in
+//!   `apps.json`; with `apply` a rebuild, undone when it fails; without, the
+//!   next Gimbal OS update installs them (the Library's card);
+//! - `InstallMany(a(sss) packages, a(hsss) files, s updated_by) -> u job`
 //!   (M29; `updated_by` is the apt bridge's app, M30, or empty): the
 //!   welcome's starter apps in one rebuild: packages as (`nix` | `recipe`,
-//!   id) with each one's usual checks, files as (fd, `deb` | `appimage`,
+//!   id, channel) with each one's usual checks, files as (fd, `deb` | `appimage`,
 //!   url, file name); a failed rebuild is retried one item at a time, so
 //!   the rest still go in (many.rs);
 //! - `StageUpdates(a(hsss) files) -> u job` (M40 Part C): the weekly run's
@@ -113,7 +120,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gio::prelude::*;
-use gm_core::apps::{self, AppImageApp, Apps, DebApp, Mode, NixApp, TranslatedApp};
+use gm_core::apps::{self, AppImageApp, Apps, Channel, DebApp, Mode, NixApp, TranslatedApp};
 use gm_core::deb;
 use gm_core::nixindex::Index;
 
@@ -150,11 +157,18 @@ const XML: &str = r#"
     <method name="InstallNixpkgs">
       <arg type="s" name="attr" direction="in"/>
       <arg type="s" name="instead_of" direction="in"/>
+      <arg type="s" name="channel" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="InstallRecipe">
       <arg type="s" name="id" direction="in"/>
       <arg type="s" name="instead_of" direction="in"/>
+      <arg type="s" name="channel" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetChannels">
+      <arg type="a(ss)" name="apps" direction="in"/>
+      <arg type="b" name="apply" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="StageUpdates">
@@ -162,7 +176,7 @@ const XML: &str = r#"
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="InstallMany">
-      <arg type="a(ss)" name="packages" direction="in"/>
+      <arg type="a(sss)" name="packages" direction="in"/>
       <arg type="a(hsss)" name="files" direction="in"/>
       <arg type="s" name="updated_by" direction="in"/>
       <arg type="u" name="job" direction="out"/>
@@ -429,7 +443,7 @@ pub(crate) struct Job {
     pub(crate) rough_switch: bool,
     /// The last rebuild's error lines and the file locations under them,
     /// for what stopped it (`gm_core::switch::blocker`).
-    build_errors: Vec<String>,
+    pub(crate) build_errors: Vec<String>,
 }
 
 impl Job {
@@ -690,10 +704,33 @@ impl Daemon {
                 let name = params.child_value(2).str().unwrap_or_default().to_string();
                 Work::InstallAppImage(fd, url, name)
             }
-            "InstallNixpkgs" => Work::InstallNix(
-                params.child_value(0).str().unwrap_or_default().to_string(),
-                params.child_value(1).str().unwrap_or_default().to_string(),
-            ),
+            "InstallNixpkgs" => {
+                let Some(channel) = channel_arg(&params.child_value(2)) else {
+                    invocation.return_dbus_error(ERROR_FAILED, "Unknown version choice.");
+                    return;
+                };
+                Work::InstallNix(
+                    params.child_value(0).str().unwrap_or_default().to_string(),
+                    params.child_value(1).str().unwrap_or_default().to_string(),
+                    channel,
+                )
+            }
+            "SetChannels" => {
+                let mut apps = Vec::new();
+                for (id, c) in params
+                    .child_value(0)
+                    .get::<Vec<(String, String)>>()
+                    .unwrap_or_default()
+                {
+                    let Some(channel) = Channel::parse(&c) else {
+                        invocation.return_dbus_error(ERROR_FAILED, "Unknown version choice.");
+                        return;
+                    };
+                    apps.push((id, channel));
+                }
+                let apply = params.child_value(1).get::<bool>().unwrap_or(true);
+                Work::SetChannels(apps, apply)
+            }
             // Recipes are per account: who is asking comes from the bus,
             // never from the caller's arguments. Removing a .deb or a
             // nixpkgs app doesn't need an account.
@@ -705,10 +742,15 @@ impl Daemon {
                         return;
                     }
                 };
+                let Some(channel) = channel_arg(&params.child_value(2)) else {
+                    invocation.return_dbus_error(ERROR_FAILED, "Unknown version choice.");
+                    return;
+                };
                 Work::InstallRecipe(
                     params.child_value(0).str().unwrap_or_default().to_string(),
                     params.child_value(1).str().unwrap_or_default().to_string(),
                     user,
+                    channel,
                 )
             }
             // The welcome's starter apps (M29): NixOS packages and recipes
@@ -724,7 +766,7 @@ impl Daemon {
                 };
                 let packages = params
                     .child_value(0)
-                    .get::<Vec<(String, String)>>()
+                    .get::<Vec<(String, String, String)>>()
                     .unwrap_or_default();
                 let list = invocation.message().unix_fd_list();
                 let mut files = Vec::new();
@@ -984,7 +1026,8 @@ impl Daemon {
             | Work::RemoveSystems(_)
             | Work::CollectGarbage
             | Work::FreeSnapshots(_)
-            | Work::SetSharingPassword(..) => (false, false),
+            | Work::SetSharingPassword(..)
+            | Work::SetChannels(_, false) => (false, false),
             Work::Apply | Work::Update(_) => (true, false),
             _ => (true, true),
         };
@@ -1001,9 +1044,14 @@ impl Daemon {
             Work::InstallAppImage(fd, url, name) => {
                 install_appimage(&mut job, fd, &url, &name).await
             }
-            Work::InstallNix(attr, instead_of) => install_nix(&mut job, &attr, &instead_of).await,
-            Work::InstallRecipe(id, instead_of, user) => {
-                install_recipe(&mut job, &id, &instead_of, &user).await
+            Work::InstallNix(attr, instead_of, channel) => {
+                install_nix(&mut job, &attr, &instead_of, channel).await
+            }
+            Work::InstallRecipe(id, instead_of, user, channel) => {
+                install_recipe(&mut job, &id, &instead_of, &user, channel).await
+            }
+            Work::SetChannels(apps, apply) => {
+                crate::held::set_channels(&mut job, apps, apply).await
             }
             Work::InstallTranslated(app) => install_translated(&mut job, app).await,
             Work::InstallMany(packages, files, user, updated_by) => {
@@ -1108,12 +1156,14 @@ enum Work {
     Prepare,
     Install(OwnedFd, String),
     InstallAppImage(OwnedFd, String, String),
-    InstallNix(String, String),
-    InstallRecipe(String, String, String),
-    /// Packages, files, the calling user (M29) and the bridged app that
-    /// asked (M30, or empty).
+    InstallNix(String, String, Channel),
+    InstallRecipe(String, String, String, Channel),
+    /// M41: (id, track) pairs, and whether to rebuild now.
+    SetChannels(Vec<(String, Channel)>, bool),
+    /// Packages (kind, id, track), files, the calling user (M29) and the
+    /// bridged app that asked (M30, or empty).
     InstallMany(
-        Vec<(String, String)>,
+        Vec<(String, String, String)>,
         Vec<crate::many::ManyFile>,
         String,
         String,
@@ -1703,19 +1753,38 @@ async fn install_appimage(
 
 /// The NixOS app for `attr`, if gimbald may install it (shared by
 /// `InstallNixpkgs` and `InstallMany`).
-pub(crate) fn nix_app(config: &Config, attr: &str, instead_of: &str) -> Result<NixApp, String> {
+pub(crate) fn nix_app(
+    config: &Config,
+    attr: &str,
+    instead_of: &str,
+    channel: Channel,
+) -> Result<NixApp, String> {
     // Only what gimbal-nix lists: the hand lists' apps (the index), or since
     // P5b's F14 a top-level package from the system's own package list.
     // Never an attribute the caller made up, and never one that needs
     // system setup through its NixOS module.
     let index =
         gm_core::nixindex::Index::parse(std::fs::read_to_string(&config.nix_index).ok().as_deref());
+    let list = gm_core::packages::PackageList::parse(
+        std::fs::read_to_string(&config.nix_packages)
+            .ok()
+            .as_deref(),
+    );
+    // M41: R never takes a track (D18); the version recorded is the one
+    // the chosen track installs.
+    let versions = gm_core::versions::versions_for(attr, false, &index, &list);
+    let channel = versions.as_ref().map(|_| channel);
+    let version_for = |stable: &str| match (&versions, channel) {
+        (Some(v), Some(c)) => v.of(c).to_string(),
+        _ => stable.to_string(),
+    };
     let app = match index.by_attr(attr) {
         Some(entry) => NixApp {
             attr: entry.attr.clone(),
             name: entry.name.clone(),
-            version: entry.version.clone(),
+            version: version_for(&entry.version),
             instead_of: instead_of.to_string(),
+            channel,
             ..NixApp::default()
         },
         None if index.needs_setup.iter().any(|a| a == attr) => {
@@ -1724,11 +1793,6 @@ pub(crate) fn nix_app(config: &Config, attr: &str, instead_of: &str) -> Result<N
             ));
         }
         None => {
-            let list = gm_core::packages::PackageList::parse(
-                std::fs::read_to_string(&config.nix_packages)
-                    .ok()
-                    .as_deref(),
-            );
             let Some(p) = gm_core::packages::top_level(attr)
                 .then(|| list.get(attr))
                 .flatten()
@@ -1740,24 +1804,31 @@ pub(crate) fn nix_app(config: &Config, attr: &str, instead_of: &str) -> Result<N
             NixApp {
                 attr: p.attr.clone(),
                 name: p.pname.clone(),
-                version: p.version.clone(),
+                version: version_for(&p.version),
                 instead_of: instead_of.to_string(),
                 unfree: p.unfree,
                 pname: p.pname.clone(),
+                channel,
             }
         }
     };
     Ok(app)
 }
 
-async fn install_nix(job: &mut Job, attr: &str, instead_of: &str) -> Result<String, String> {
+async fn install_nix(
+    job: &mut Job,
+    attr: &str,
+    instead_of: &str,
+    channel: Channel,
+) -> Result<String, String> {
     let config = job.d.config.clone();
-    let app = nix_app(&config, attr, instead_of)?;
+    let app = nix_app(&config, attr, instead_of, channel)?;
     job.log(&format!(
-        "{} {} from nixpkgs ({}){}{}",
+        "{} {} from nixpkgs ({}, {}){}{}",
         app.name,
         app.version,
         app.attr,
+        gm_core::versions::word(app.track()),
         if app.unfree { ", not open source" } else { "" },
         if instead_of.is_empty() {
             String::new()
@@ -1784,6 +1855,7 @@ async fn install_recipe(
     id: &str,
     instead_of: &str,
     user: &str,
+    channel: Channel,
 ) -> Result<String, String> {
     let config = job.d.config.clone();
     // Only recipes gimbal-nix ships: never an id the caller made up.
@@ -1804,7 +1876,7 @@ async fn install_recipe(
     {
         return Ok(format!("{} is already set up for you.", recipe.name));
     }
-    list.add_recipe_user(id, &recipe.name, user, instead_of);
+    add_recipe(&mut list, &index, id, user, instead_of, channel);
     write_apps(&config, Some(&list.to_json()))?;
     if rebuild(job).await? {
         return Ok(format!("Set up {}.", recipe.name));
@@ -1814,6 +1886,37 @@ async fn install_recipe(
         "Couldn't set up {}. Nothing was changed. The build log is under Details.",
         recipe.name
     ))
+}
+
+/// Turns a recipe on for `user` (shared by `InstallRecipe` and
+/// `InstallMany`). A recipe whose module takes a package (M41) gets
+/// `channel` when it's first set up; one already set up keeps its track,
+/// which is the computer's, not each person's.
+pub(crate) fn add_recipe(
+    list: &mut Apps,
+    index: &Index,
+    id: &str,
+    user: &str,
+    instead_of: &str,
+    channel: Channel,
+) {
+    let Some(recipe) = index.recipes.get(id) else {
+        return;
+    };
+    let new = list.recipe(id).is_none();
+    list.add_recipe_user(id, &recipe.name, user, instead_of);
+    if new && !recipe.package.is_empty() {
+        list.set_channel(id, channel);
+    }
+}
+
+/// A `channel` argument: `latest` or `stable`; empty (an older client) is
+/// stable.
+fn channel_arg(v: &glib::Variant) -> Option<Channel> {
+    match v.str().unwrap_or_default() {
+        "" => Some(Channel::Stable),
+        s => Channel::parse(s),
+    }
 }
 
 async fn install_translated(job: &mut Job, app: TranslatedApp) -> Result<String, String> {

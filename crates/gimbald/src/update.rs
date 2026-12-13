@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use gm_core::apps::Apps;
 use gm_core::auto_update::{self as au, LeftOut, ReadyApp};
 use gm_core::sysupdate::{self as su, Prepared};
+use gm_core::versions as v;
 
 use crate::Config;
 use crate::run;
@@ -158,12 +159,16 @@ struct Undo {
     apps_text: Option<String>,
     apps_changed: bool,
     roots: Vec<(String, Option<String>)>,
+    /// M41: `apps-held.json` as it was.
+    held: PathBuf,
+    held_text: Option<String>,
 }
 
 impl Undo {
     async fn put_back(&self, c: &Config, msg: String) -> Result<String, String> {
         restore(&self.lock, &Some(self.lock_text.clone()));
         restore(&self.skip, &self.skip_text);
+        restore(&self.held, &self.held_text);
         if self.apps_changed {
             let _ = write_apps(c, self.apps_text.as_deref());
             for (id, old) in &self.roots {
@@ -234,6 +239,7 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
             date(after.last_modified)
         ));
     }
+    let held_path = crate::held::path(&c);
     let mut undo = Undo {
         lock: lock.clone(),
         lock_text: before_text.clone(),
@@ -242,7 +248,24 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
         apps_text: apps_text.clone(),
         apps_changed: false,
         roots: Vec::new(),
+        held: held_path.clone(),
+        held_text: read_optional(&held_path),
     };
+    // M41 (decision 5): which most-up-to-date apps start held. The
+    // prepare already tried this revision; otherwise each held app is tried
+    // once without its hold when the rolling revision moved.
+    let after_text = read_optional(&lock).unwrap_or_default();
+    let installed_rolling = v::rolling_rev(&before_text);
+    let rolling_moved = installed_rolling != v::rolling_rev(&after_text);
+    let held_before = crate::held::read(&c);
+    let mut holds = if prepared.ok && prepared.rev == after.rev {
+        v::still_held(&prepared.held, &merged)
+    } else {
+        crate::held::starting_holds(&held_before, &merged, rolling_moved)
+    };
+    if let Err(e) = crate::held::write(&c, &holds) {
+        return undo.put_back(&c, e).await;
+    }
     if after.rev != before.rev {
         job.log(&format!(
             "Updating Gimbal OS from {} to {}",
@@ -313,12 +336,61 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
     if let Err(space) = space_check(job, &dry).await {
         return undo.put_back(&c, su::space_update_message(space)).await;
     }
-    if rebuild(job).await? {
+    loop {
+        if rebuild(job).await? {
+            break;
+        }
+        // M41: a most-up-to-date app that didn't build stays at the
+        // version it had, and the rest of the update goes on.
+        let log = job.build_errors.join("\n");
+        match crate::held::hold_culprits(
+            &c,
+            &log,
+            &merged,
+            &holds,
+            &held_before,
+            installed_rolling.as_ref(),
+        ) {
+            Some(more) => {
+                for (id, h) in more.iter().filter(|(id, _)| !holds.contains_key(*id)) {
+                    job.log(&format!(
+                        "Holding back {id}: its newer version didn't build ({})",
+                        h.why
+                    ));
+                }
+                holds = more;
+                if let Err(e) = crate::held::write(&c, &holds) {
+                    return undo.put_back(&c, e).await;
+                }
+            }
+            None => {
+                return undo
+                    .put_back(
+                        &c,
+                        "The update failed. The running system wasn't changed. The build log is under Details."
+                            .into(),
+                    )
+                    .await;
+            }
+        }
+    }
+    {
         clear_prepared(&c, &after.rev);
         let ids: Vec<String> = ready.iter().map(|r| r.id.clone()).collect();
         crate::staged::drop_ids(&c, &ids).await;
+        let held_words = crate::held::notices(&holds, &merged);
         if after.rev == before.rev {
-            return Ok(format!("Your apps are updated: {}.", ready_words(&ready)));
+            if ready.is_empty() {
+                return Ok(format!("Your apps are up to date. {held_words}")
+                    .trim()
+                    .to_string());
+            }
+            return Ok(format!(
+                "Your apps are updated: {}. {held_words}",
+                ready_words(&ready)
+            )
+            .trim()
+            .to_string());
         }
         let mut msg = format!(
             "Gimbal OS is updated from {} to {} ({}).",
@@ -329,14 +401,11 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
         if !ready.is_empty() {
             msg.push_str(&format!(" Also updated: {}.", ready_words(&ready)));
         }
+        if !held_words.is_empty() {
+            msg.push(' ');
+            msg.push_str(&held_words);
+        }
         Ok(msg)
-    } else {
-        undo.put_back(
-            &c,
-            "The update failed. The running system wasn't changed. The build log is under Details."
-                .into(),
-        )
-        .await
     }
 }
 
@@ -449,6 +518,12 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
     }
     let mut merged = installed.clone();
     let mut ready = au::merge(&mut merged, &staged);
+    // M41: held apps are tried without their hold when Gimbal OS moved
+    // (its rolling revision may have moved with it), in a copy.
+    let installed_rolling = read_optional(&lock_path(&c)).and_then(|t| v::rolling_rev(&t));
+    let held_before = crate::held::read(&c);
+    let live_holds = v::still_held(&held_before, &installed);
+    let mut holds = crate::held::starting_holds(&held_before, &installed, newer);
     let state = read_prepared(&c);
     if state.rev == rev && state.apps == ready && (state.ok || state.kernel.is_some()) {
         return Ok(if newer {
@@ -493,6 +568,7 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
         message,
         apps,
         left_out,
+        held: Default::default(),
     };
     if let Some(kernel) = dry.kernel.clone() {
         let msg = kernel_message(&kernel, &running_kernel(&c));
@@ -533,6 +609,14 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
     let mut left_out: Vec<LeftOut> = Vec::new();
     job.progress(0.2, "Preparing the next Gimbal OS in the background");
     loop {
+        // The holds go into a copy of the configuration, never the
+        // installed one.
+        if dir == c.config_dir && holds != live_holds {
+            dir = copy_config(&c, &merged).await?;
+        }
+        if dir != c.config_dir {
+            crate::held::write_in(&dir, &holds)?;
+        }
         let target = toplevel(&dir);
         let mut argv: Vec<&str> = vec!["nice", "-n", "19", "ionice", "-c", "3", c.nix.as_str()];
         argv.extend(FEATURES);
@@ -566,19 +650,23 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
             }
             Err(e) => return Err(e),
             Ok(true) => {
-                let msg = prepared_message(newer, &rev, &ready, &left_out);
-                write_state(
-                    &c,
-                    &record(
-                        true,
-                        None,
-                        Vec::new(),
-                        None,
-                        ready,
-                        left_out,
-                        "Ready to install".into(),
-                    ),
+                let mut msg = prepared_message(newer, &rev, &ready, &left_out);
+                let held_words = crate::held::notices(&holds, &merged);
+                if !held_words.is_empty() {
+                    msg.push(' ');
+                    msg.push_str(&held_words);
+                }
+                let mut state = record(
+                    true,
+                    None,
+                    Vec::new(),
+                    None,
+                    ready,
+                    left_out,
+                    "Ready to install".into(),
                 );
+                state.held = holds;
+                write_state(&c, &state);
                 return Ok(msg);
             }
             Ok(false) => {
@@ -639,6 +727,25 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
                     } else {
                         dir = copy_config(&c, &merged).await?;
                     }
+                    continue;
+                }
+                // M41: a most-up-to-date app that didn't build is held at
+                // the version it has, and the prepare goes on.
+                if let Some(more) = crate::held::hold_culprits(
+                    &c,
+                    &log,
+                    &merged,
+                    &holds,
+                    &held_before,
+                    installed_rolling.as_ref(),
+                ) {
+                    for (id, h) in more.iter().filter(|(id, _)| !holds.contains_key(*id)) {
+                        job.log(&format!(
+                            "Holding back {id}: its newer version didn't build ({})",
+                            h.why
+                        ));
+                    }
+                    holds = more;
                     continue;
                 }
                 let msg = if failed.is_empty() {

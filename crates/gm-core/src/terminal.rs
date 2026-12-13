@@ -20,7 +20,7 @@ pub const EXIT_OK: u8 = 0;
 pub const EXIT_REFUSED: u8 = 1;
 pub const EXIT_FAILED: u8 = 2;
 
-pub const USAGE: &str = "Use: gimbal install NAME | FILE | LINK, gimbal remove NAME, gimbal search WORDS, gimbal list, gimbal try NAME [-- ARGS]";
+pub const USAGE: &str = "Use: gimbal install NAME | FILE | LINK [--latest | --stable], gimbal remove NAME, gimbal search WORDS, gimbal list, gimbal try NAME [-- ARGS]";
 
 /// The kind asked for with `--nixos` or `--flatpak`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +79,8 @@ pub enum Command {
         yes: bool,
         prefer: Option<Prefer>,
         verbose: bool,
+        /// M41: `--latest` or `--stable` over the person's default.
+        channel: Option<crate::apps::Channel>,
     },
     Remove {
         name: String,
@@ -113,8 +115,21 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     match verb.as_str() {
         "install" | "remove" => {
             let (mut yes, mut verbose, mut prefer) = (false, false, None);
+            let mut channel: Option<crate::apps::Channel> = None;
             let mut names = Vec::new();
             for a in rest {
+                let wanted = match a.as_str() {
+                    "--latest" if verb == "install" => Some(crate::apps::Channel::Latest),
+                    "--stable" if verb == "install" => Some(crate::apps::Channel::Stable),
+                    _ => None,
+                };
+                if let Some(c) = wanted {
+                    if channel.is_some_and(|had| had != c) {
+                        return Err("Choose one: --latest or --stable.".into());
+                    }
+                    channel = Some(c);
+                    continue;
+                }
                 match a.as_str() {
                     "-y" | "--yes" => yes = true,
                     "-v" | "--verbose" => verbose = true,
@@ -137,6 +152,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                     yes,
                     prefer,
                     verbose,
+                    channel,
                 })
             } else {
                 Ok(Command::Remove {
@@ -669,6 +685,28 @@ pub struct ListItem {
     /// "deb", "nixos", "recipe", "command", "appimage", "flatpak".
     pub kinds: Vec<&'static str>,
     pub version: String,
+    /// M41: a NixOS app's or recipe's version track: `latest` or `stable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track: Option<&'static str>,
+}
+
+/// The track of a NixOS app or a recipe with a choice of version (M41).
+fn track_of(
+    thing: &Thing,
+    have: &Have<'_>,
+    index: Option<&crate::nixindex::Index>,
+) -> Option<crate::apps::Channel> {
+    match thing {
+        Thing::Nix(attr) if attr != "R" => have.apps.nix(attr).map(|n| n.track()),
+        Thing::Recipe(id) => {
+            let r = have.apps.recipe(id)?;
+            let offers = index
+                .and_then(|i| i.recipes.get(id))
+                .is_some_and(|x| !x.package.is_empty());
+            offers.then(|| r.track())
+        }
+        _ => None,
+    }
 }
 
 pub fn thing_id(thing: &Thing) -> &str {
@@ -717,10 +755,24 @@ fn version_of(thing: &Thing, have: &Have<'_>) -> String {
 }
 
 pub fn list_items(apps: &[InstalledApp], have: &Have<'_>) -> Vec<ListItem> {
+    list_items_with(apps, have, None)
+}
+
+/// With the index, recipes' tracks too (M41).
+pub fn list_items_with(
+    apps: &[InstalledApp],
+    have: &Have<'_>,
+    index: Option<&crate::nixindex::Index>,
+) -> Vec<ListItem> {
     apps.iter()
         .filter_map(|i| {
             let first = i.things.first()?;
             Some(ListItem {
+                track: i
+                    .things
+                    .iter()
+                    .find_map(|t| track_of(t, have, index))
+                    .map(crate::apps::Channel::as_str),
                 id: thing_id(first).to_string(),
                 name: i.app.name.clone(),
                 kinds: i.things.iter().map(thing_key).collect(),
@@ -741,12 +793,40 @@ pub fn list_line(item: &ListItem, width: usize) -> String {
     if !item.version.is_empty() {
         what = format!("{what} {}", item.version);
     }
+    match item.track {
+        Some("latest") => what.push_str(", most up to date"),
+        Some("stable") => what.push_str(", stable"),
+        _ => {}
+    }
     let line = if item.name == item.id || item.name.is_empty() {
         format!("{} ({what})", item.id)
     } else {
         format!("{} — {} ({what})", item.id, item.name)
     };
     fit(&line, width)
+}
+
+/// M41: which version a NixOS install gets, and how to get the other.
+pub fn version_line(
+    v: &crate::versions::Versions,
+    channel: crate::apps::Channel,
+    given: bool,
+) -> String {
+    use crate::apps::Channel;
+    let mut line = format!(
+        "Version: {}",
+        crate::versions::track_label(channel, v.of(channel))
+    );
+    if v.differ() {
+        let (flag, other) = match channel {
+            Channel::Latest => ("--stable", Channel::Stable),
+            Channel::Stable => ("--latest", Channel::Latest),
+        };
+        line.push_str(&format!(" ({flag} for {})", v.of(other)));
+    } else if !given {
+        line.push_str(" (your default)");
+    }
+    line
 }
 
 /// The numbered list when several apps match (I3).
@@ -992,7 +1072,8 @@ mod tests {
                 target: Target::File("./x.deb".into()),
                 yes: true,
                 prefer: None,
-                verbose: false
+                verbose: false,
+                channel: None,
             })
         );
         assert_eq!(
@@ -1001,9 +1082,34 @@ mod tests {
                 target: Target::Name("gimp".into()),
                 yes: false,
                 prefer: Some(Prefer::Flatpak),
-                verbose: false
+                verbose: false,
+                channel: None,
             })
         );
+        // M41: the version over the person's default.
+        assert_eq!(
+            parse(&args("install orca-slicer --stable")),
+            Ok(Command::Install {
+                target: Target::Name("orca-slicer".into()),
+                yes: false,
+                prefer: None,
+                verbose: false,
+                channel: Some(crate::apps::Channel::Stable),
+            })
+        );
+        assert!(matches!(
+            parse(&args("install uv --latest -y")),
+            Ok(Command::Install {
+                channel: Some(crate::apps::Channel::Latest),
+                yes: true,
+                ..
+            })
+        ));
+        assert_eq!(
+            parse(&args("install uv --latest --stable")),
+            Err("Choose one: --latest or --stable.".into())
+        );
+        assert!(parse(&args("remove uv --stable")).is_err());
         assert!(matches!(
             parse(&args("install https://example.org/app.AppImage")),
             Ok(Command::Install {
@@ -1328,12 +1434,26 @@ mod tests {
             lines,
             [
                 "org.example.Viewer — Fancy Viewer (Flatpak 2.0)",
-                "moonlight-qt — Moonlight (NixOS 1.0)"
+                "moonlight-qt — Moonlight (NixOS 1.0, stable)"
             ]
         );
         let json = serde_json::to_value(&items[0]).unwrap();
         let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["id", "kinds", "name", "version"]);
+        // M41: each NixOS app's track, in words and in the JSON.
+        assert_eq!(items[1].track, Some("stable"));
+        let mut latest = apps.clone();
+        latest.set_channel("moonlight-qt", crate::apps::Channel::Latest);
+        let have2 = Have {
+            apps: &latest,
+            flatpaks: &flatpaks,
+        };
+        let items2 = list_items(&s.installed_apps(&have2), &have2);
+        assert_eq!(
+            list_line(&items2[1], 200),
+            "moonlight-qt — Moonlight (NixOS 1.0, most up to date)"
+        );
+        assert_eq!(serde_json::to_value(&items2[1]).unwrap()["track"], "latest");
 
         // Removing finds them by id, name or program.
         assert!(matches!(

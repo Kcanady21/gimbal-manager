@@ -6,7 +6,9 @@
       "name": "Visual Studio Code",
       "version": "1.95.3",
       "description": "Code editor redefined",
-      "unfree": true
+      "unfree": true,
+      "latestVersion": "1.96.0",
+      "pname": "vscode"
     }
   },
   "recipes": {
@@ -25,6 +27,23 @@
       ],
       "covers": [],
       "distro": "ubuntu"
+    },
+    "ollama": {
+      "name": "Ollama",
+      "summary": "Runs AI models.",
+      "changes": [
+        "Install Ollama"
+      ],
+      "links": [
+        "ollama.com/install.sh"
+      ],
+      "packages": [],
+      "covers": [],
+      "distro": "ubuntu",
+      "package": "ollama-vulkan",
+      "version": "0.40.17",
+      "latestVersion": "0.40.19",
+      "pname": "ollama"
     }
   },
   "debPackages": {
@@ -67,5 +86,8 @@
         "artcraft-launcher": "craft-launcher"
       }
     }
-  }
+  },
+  "noChoice": [
+    "R"
+  ]
 }

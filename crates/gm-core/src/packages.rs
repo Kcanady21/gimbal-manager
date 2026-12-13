@@ -31,6 +31,10 @@ struct Raw {
     rev: String,
     #[serde(default)]
     packages: BTreeMap<String, (String, String, String, String, String, u8)>,
+    #[serde(default, rename = "latestRev")]
+    latest_rev: String,
+    #[serde(default)]
+    latest: BTreeMap<String, String>,
 }
 
 /// The whole list, sorted by attribute.
@@ -38,6 +42,11 @@ struct Raw {
 pub struct PackageList {
     pub rev: String,
     pub packages: Vec<Package>,
+    /// M41: the rolling builds' revision, and their version of each package
+    /// whose version there differs (a package missing here has the same
+    /// version on both).
+    pub latest_rev: String,
+    pub latest: BTreeMap<String, String>,
 }
 
 impl PackageList {
@@ -48,6 +57,8 @@ impl PackageList {
         };
         PackageList {
             rev: raw.rev,
+            latest_rev: raw.latest_rev,
+            latest: raw.latest,
             packages: raw
                 .packages
                 .into_iter()
@@ -68,6 +79,18 @@ impl PackageList {
                 )
                 .collect(),
         }
+    }
+
+    /// M41: the package's version on NixOS's rolling builds: its own
+    /// version when the list names no other (or predates M41).
+    pub fn latest_version(&self, attr: &str) -> Option<String> {
+        let p = self.get(attr)?;
+        Some(
+            self.latest
+                .get(attr)
+                .cloned()
+                .unwrap_or_else(|| p.version.clone()),
+        )
     }
 
     /// The package with this attribute.

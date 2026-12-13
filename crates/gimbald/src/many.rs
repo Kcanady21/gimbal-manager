@@ -30,7 +30,11 @@ enum What {
     Deb(Box<PreparedDeb>, String),
     AppImage(Box<PreparedAppImage>, String),
     Nix(NixApp),
-    Recipe { id: String, name: String },
+    Recipe {
+        id: String,
+        name: String,
+        channel: gm_core::apps::Channel,
+    },
 }
 
 struct Item {
@@ -58,6 +62,7 @@ impl Item {
 /// apt bridge, M30) or by whoever updated it before.
 fn add(
     list: &mut Apps,
+    index: &Index,
     item: &Item,
     mode: Mode,
     user: &str,
@@ -105,7 +110,13 @@ fn add(
         What::Nix(app) => {
             let _ = list.upsert_nix(app.clone());
         }
-        What::Recipe { id, name } => list.add_recipe_user(id, name, user, ""),
+        What::Recipe { id, name, channel } => {
+            if index.recipes.contains_key(id) {
+                crate::service::add_recipe(list, index, id, user, "", *channel);
+            } else {
+                list.add_recipe_user(id, name, user, "");
+            }
+        }
     }
     Ok(())
 }
@@ -152,7 +163,7 @@ fn message(done: &[String], failed: &[String]) -> String {
 
 pub(crate) async fn install_many(
     job: &mut Job,
-    packages: Vec<(String, String)>,
+    packages: Vec<(String, String, String)>,
     files: Vec<ManyFile>,
     user: &str,
     updated_by: &str,
@@ -175,9 +186,19 @@ pub(crate) async fn install_many(
     let mut done: Vec<String> = Vec::new();
     let current = Apps::parse(read_apps(&config)?.as_deref())?;
 
-    for (kind, id) in packages {
+    for (kind, id, channel) in packages {
+        let channel = match channel.as_str() {
+            "" => gm_core::apps::Channel::Stable,
+            c => match gm_core::apps::Channel::parse(c) {
+                Some(c) => c,
+                None => {
+                    failed.push(format!("“{c}” isn't a version Gimbal knows."));
+                    continue;
+                }
+            },
+        };
         match kind.as_str() {
-            "nix" => match nix_app(&config, &id, "") {
+            "nix" => match nix_app(&config, &id, "", channel) {
                 Ok(app) => items.push(Item {
                     label: app.name.clone(),
                     what: What::Nix(app),
@@ -197,6 +218,7 @@ pub(crate) async fn install_many(
                     what: What::Recipe {
                         id: id.clone(),
                         name: r.name.clone(),
+                        channel,
                     },
                 }),
                 None => failed.push(format!("“{id}” isn't one of Gimbal's recipes.")),
@@ -287,7 +309,7 @@ pub(crate) async fn install_many(
     let mut list = Apps::parse(old_text.as_deref())?;
     let mut together = Vec::new();
     for item in items {
-        match add(&mut list, &item, Mode::Patch, user, updated_by) {
+        match add(&mut list, &index, &item, Mode::Patch, user, updated_by) {
             Ok(()) => together.push(item),
             Err(e) => failed.push(e),
         }
@@ -329,7 +351,7 @@ pub(crate) async fn install_many(
         };
         for mode in modes {
             let mut list = Apps::parse(kept.as_deref())?;
-            if let Err(e) = add(&mut list, &item, *mode, user, updated_by) {
+            if let Err(e) = add(&mut list, &index, &item, *mode, user, updated_by) {
                 failed.push(e);
                 break;
             }

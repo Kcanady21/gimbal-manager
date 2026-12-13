@@ -598,6 +598,7 @@ mod tests {
                 name: "Steam".into(),
                 users: vec!["kyle".into()],
                 instead_of: String::new(),
+                channel: None,
             }],
             ..Apps::default()
         };

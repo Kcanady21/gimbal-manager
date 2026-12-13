@@ -402,6 +402,10 @@ pub struct Prepared {
     /// App updates left out because they didn't build (M40, D4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<crate::auto_update::LeftOut>,
+    /// Most-up-to-date apps it holds back because their newer version
+    /// didn't build (M41, decision 5): "Update now" starts from these.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub held: crate::versions::Held,
 }
 
 /// The derivations a build log says failed (`error: builder for

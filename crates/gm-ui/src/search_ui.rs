@@ -113,10 +113,13 @@ pub fn rebuild(page: &Rc<AppsPage>) {
             let packages = gm_core::packages::PackageList::parse(
                 std::fs::read_to_string(&list_path).ok().as_deref(),
             );
-            SearchIndex::build(&catalog, &index, &packages)
+            let built = SearchIndex::build(&catalog, &index, &packages);
+            // M41: both versions of each app come from these.
+            (built, crate::versions_ui::Data { index, packages })
         })
         .await;
-        if let Ok(built) = built {
+        if let Ok((built, data)) = built {
+            p.versions_data.replace(Some(Rc::new(data)));
             p.search.index.replace(Some(Rc::new(built)));
             show(&p);
             apps_page::draw(&p);

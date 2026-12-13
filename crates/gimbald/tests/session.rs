@@ -654,7 +654,11 @@ fn one_job_at_a_time() {
 #[test]
 fn any_listed_package_installs_from_search() {
     let s = Setup::new("search");
-    let outcome = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    let outcome = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(
         outcome.message,
@@ -664,7 +668,11 @@ fn any_listed_package_installs_from_search() {
     assert!(!app.unfree);
     assert_eq!(app.pname, "localsend");
 
-    let outcome = s.with(async |c| c.install_nixpkgs("unrar", "", |_| {}).await.unwrap());
+    let outcome = s.with(async |c| {
+        c.install_nixpkgs("unrar", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(outcome.ok, "{}", outcome.message);
     let app = s.apps().nix("unrar").cloned().unwrap();
     assert!(app.unfree);
@@ -672,9 +680,14 @@ fn any_listed_package_installs_from_search() {
 
     // A hand-listed nested attribute (the Flathub list) still installs.
     let outcome = s.with(async |c| {
-        c.install_nixpkgs("kdePackages.okular", "org.kde.okular", |_| {})
-            .await
-            .unwrap()
+        c.install_nixpkgs(
+            "kdePackages.okular",
+            "org.kde.okular",
+            gm_core::apps::Channel::Stable,
+            |_| {},
+        )
+        .await
+        .unwrap()
     });
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(s.apps().nix("kdePackages.okular").unwrap().name, "Okular");
@@ -690,7 +703,11 @@ fn any_listed_package_installs_from_search() {
             "isn't one of the NixOS apps Gimbal offers",
         ),
     ] {
-        let refused = s.with(async |c| c.install_nixpkgs(attr, "", |_| {}).await.unwrap());
+        let refused = s.with(async |c| {
+            c.install_nixpkgs(attr, "", gm_core::apps::Channel::Stable, |_| {})
+                .await
+                .unwrap()
+        });
         assert!(!refused.ok, "{attr}");
         assert!(refused.message.contains(why), "{attr}: {}", refused.message);
     }
@@ -700,7 +717,11 @@ fn any_listed_package_installs_from_search() {
 #[test]
 fn the_nixos_version_installs_only_from_the_index_and_removes() {
     let s = Setup::new("nixpkgs");
-    let outcome = s.with(async |c| c.install_nixpkgs("vscode", "code", |_| {}).await.unwrap());
+    let outcome = s.with(async |c| {
+        c.install_nixpkgs("vscode", "code", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(
         outcome.message,
@@ -712,9 +733,14 @@ fn the_nixos_version_installs_only_from_the_index_and_removes() {
     assert_eq!(app.version, "1.95.3");
 
     let refused = s.with(async |c| {
-        c.install_nixpkgs("hello; rm -rf /", "", |_| {})
-            .await
-            .unwrap()
+        c.install_nixpkgs(
+            "hello; rm -rf /",
+            "",
+            gm_core::apps::Channel::Stable,
+            |_| {},
+        )
+        .await
+        .unwrap()
     });
     assert!(!refused.ok);
     assert!(
@@ -759,9 +785,14 @@ fn a_recipe_is_set_up_for_the_caller_and_taken_off_again() {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap();
     let outcome = s.with(async |c| {
-        c.install_recipe("docker", "get.docker.com", |_| {})
-            .await
-            .unwrap()
+        c.install_recipe(
+            "docker",
+            "get.docker.com",
+            gm_core::apps::Channel::Stable,
+            |_| {},
+        )
+        .await
+        .unwrap()
     });
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(outcome.message, "Set up Docker.");
@@ -770,11 +801,19 @@ fn a_recipe_is_set_up_for_the_caller_and_taken_off_again() {
     assert_eq!(r.users, [me], "the caller, from the bus");
     assert_eq!(r.instead_of, "get.docker.com");
 
-    let again = s.with(async |c| c.install_recipe("docker", "", |_| {}).await.unwrap());
+    let again = s.with(async |c| {
+        c.install_recipe("docker", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(again.ok);
     assert_eq!(again.message, "Docker is already set up for you.");
 
-    let refused = s.with(async |c| c.install_recipe("rootkit", "", |_| {}).await.unwrap());
+    let refused = s.with(async |c| {
+        c.install_recipe("rootkit", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(!refused.ok);
     assert!(refused.message.contains("isn't one of Gimbal's recipes"));
 
@@ -1772,7 +1811,11 @@ fn jobs_record_their_generation_and_going_back_puts_the_files_back() {
     std::fs::write(s.dir.join("config/flake.lock"), lock(OLD, "nixold")).unwrap();
     assert_eq!(s.generation(), 1);
     // An install makes generation 2, recorded with its files and line.
-    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(o.ok, "{}", o.message);
     assert_eq!(s.generation(), 2);
     let r2 = s.record(2);
@@ -1783,7 +1826,11 @@ fn jobs_record_their_generation_and_going_back_puts_the_files_back() {
     assert!(!r2.user.is_empty());
     let apps2 = s.config_file("apps.json").unwrap();
     // A second app: generation 3.
-    let o = s.with(async |c| c.install_nixpkgs("unrar", "", |_| {}).await.unwrap());
+    let o = s.with(async |c| {
+        c.install_nixpkgs("unrar", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(o.ok, "{}", o.message);
     assert_eq!(s.generation(), 3);
     // Apply with nothing changed: no new generation, nothing added.
@@ -1836,7 +1883,11 @@ fn jobs_record_their_generation_and_going_back_puts_the_files_back() {
 #[test]
 fn a_failed_go_back_leaves_everything_as_it_was() {
     let s = Setup::with_profile("go-back-fails");
-    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(o.ok, "{}", o.message);
     let apps = s.config_file("apps.json");
     std::fs::write(s.dir.join("state/go-back-fails"), "").unwrap();
@@ -1864,7 +1915,11 @@ fn a_failed_go_back_leaves_everything_as_it_was() {
 #[test]
 fn going_back_to_an_unrecorded_system_leaves_the_folder() {
     let s = Setup::with_profile("go-back-unrecorded");
-    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(o.ok, "{}", o.message);
     let apps = s.config_file("apps.json");
     // Generation 1 predates gimbald's records.
@@ -1947,7 +2002,11 @@ fn the_history_saves_hand_edits_then_each_change() {
         "{ networking.hostName = \"x\"; }\n",
     )
     .unwrap();
-    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(o.ok, "{}", o.message);
     let log = s.history(&["log", "--format=%s"]);
     let subjects: Vec<&str> = log.lines().collect();
@@ -1973,7 +2032,11 @@ fn the_history_saves_hand_edits_then_each_change() {
     let o = s.with(async |c| c.set_history(false, |_| {}).await.unwrap());
     assert!(o.ok);
     assert_eq!(o.message, "History is off. What was saved is kept.");
-    let o = s.with(async |c| c.install_nixpkgs("unrar", "", |_| {}).await.unwrap());
+    let o = s.with(async |c| {
+        c.install_nixpkgs("unrar", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(o.ok);
     assert_eq!(s.history(&["rev-list", "--count", "HEAD"]).trim(), "3");
     // On again continues it.
@@ -1990,7 +2053,11 @@ fn the_history_saves_hand_edits_then_each_change() {
 #[test]
 fn without_a_profile_nothing_is_recorded() {
     let s = Setup::new("no-profile");
-    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(o.ok);
     assert!(!s.dir.join("state/generations").exists());
     let o = s.with(async |c| c.go_back(1, |_| {}).await.unwrap());
@@ -2260,7 +2327,11 @@ fn going_back_puts_drives_json_back() {
 fn a_switch_with_failed_units_keeps_the_change_and_says_so() {
     let s = Setup::with_profile("units-fail");
     std::fs::write(s.dir.join("state/units-fail"), "foo.service").unwrap();
-    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(o.ok, "{}", o.message);
     assert!(
         o.message.ends_with("Some services didn't start: foo.service. Restarting the computer may fix this; the details are under Details."),
@@ -2293,7 +2364,11 @@ fn going_back_to_a_system_with_a_locked_drive_isnt_undone() {
     let o = s.with(async |c| c.apply(|_| {}).await.unwrap());
     assert!(o.ok);
     let with_vault = s.generation();
-    let o = s.with(async |c| c.install_nixpkgs("localsend", "", |_| {}).await.unwrap());
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
     assert!(o.ok, "{}", o.message);
     let newer = s.generation();
     // The earlier system's switch can't unlock the Vault (nobody answers
@@ -3274,7 +3349,7 @@ fn a_failed_restore_puts_everything_back() {
 fn many_apps_install_in_one_rebuild() {
     let s = Setup::new("many");
     let deb = s.deb("hello-app", "1.0-1", "amd64");
-    let p = |k: &str, id: &str| (k.to_string(), id.to_string());
+    let p = |k: &str, id: &str| (k.to_string(), id.to_string(), "stable".to_string());
     let outcome = s.with(async |c| {
         c.install_many(
             &[
@@ -3366,7 +3441,7 @@ fn a_refused_build_says_why_and_skips_compatibility_mode() {
 fn a_failed_build_after_an_earlier_switch_in_the_job_is_not_kept() {
     let s = Setup::with_profile("many-broken-after-switch");
     let broken = s.deb("broken", "1", "amd64");
-    let p = |k: &str, id: &str| (k.to_string(), id.to_string());
+    let p = |k: &str, id: &str| (k.to_string(), id.to_string(), "stable".to_string());
     let outcome = s.with(async |c| {
         c.install_many(
             &[p("nix", "vscode")],
@@ -3404,7 +3479,7 @@ fn a_failed_build_after_an_earlier_switch_in_the_job_is_not_kept() {
 fn many_apps_find_the_one_that_broke_the_rebuild() {
     let s = Setup::new("many-broken");
     let broken = s.deb("broken", "1", "amd64");
-    let p = |k: &str, id: &str| (k.to_string(), id.to_string());
+    let p = |k: &str, id: &str| (k.to_string(), id.to_string(), "stable".to_string());
     let outcome = s.with(async |c| {
         c.install_many(
             &[p("nix", "vscode")],
@@ -3599,19 +3674,59 @@ fn the_terminal_installs_lists_and_removes_through_gimbald() {
     )
     .unwrap();
 
-    // A NixOS package, asked once with --yes.
+    // A NixOS package, asked once with --yes: the person's default, most
+    // up to date out of the box (M41).
     let (code, out) = s.gimbal(&["install", "localsend", "--yes"]);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("Install localsend 1.18.0 (NixOS package)"),
+        out.contains("Version: Most up to date · 1.19.0 (--stable for 1.18.0)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Install localsend 1.19.0 (NixOS package)"),
         "{out}"
     );
     assert!(out.contains("builds the system again"), "{out}");
     assert!(
-        out.contains("Installed localsend, version 1.18.0, from NixOS."),
+        out.contains("Installed localsend, version 1.19.0, from NixOS."),
         "{out}"
     );
-    assert!(s.apps().nix("localsend").is_some());
+    assert_eq!(
+        s.apps().nix("localsend").unwrap().channel,
+        Some(gm_core::apps::Channel::Latest)
+    );
+    // --stable over the default.
+    let (code, out) = s.gimbal(&["install", "orca-slicer", "--stable", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Version: Stable · 2.4.2 (--latest for 2.5.3)"),
+        "{out}"
+    );
+    assert_eq!(
+        s.apps().nix("orca-slicer").unwrap().channel,
+        Some(gm_core::apps::Channel::Stable)
+    );
+    // A person who prefers stable releases gets stable, and --latest over it.
+    std::fs::write(
+        s.dir.join("config/settings.json"),
+        r#"{"version": 1, "installVersions": "stable"}"#,
+    )
+    .unwrap();
+    let (code, out) = s.gimbal(&["install", "vscode", "--latest", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Most up to date · 1.96.0"), "{out}");
+    assert_eq!(
+        s.apps().nix("vscode").unwrap().channel,
+        Some(gm_core::apps::Channel::Latest)
+    );
+    let (code, out) = s.gimbal(&["remove", "vscode", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.gimbal(&["install", "vscode", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Version: Stable · 1.95.3"), "{out}");
+    let (code, out) = s.gimbal(&["remove", "vscode", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    std::fs::remove_file(s.dir.join("config/settings.json")).unwrap();
     // Again: nothing to do.
     let (code, out) = s.gimbal(&["install", "localsend"]);
     assert_eq!(
@@ -3686,7 +3801,24 @@ fn the_terminal_installs_lists_and_removes_through_gimbald() {
         out.contains("org.example.Notes — Notes (Flatpak 2.0)"),
         "{out}"
     );
-    assert!(out.contains("localsend (NixOS 1.18.0)"), "{out}");
+    assert!(
+        out.contains("localsend (NixOS 1.19.0, most up to date)"),
+        "{out}"
+    );
+    assert!(out.contains("orca-slicer (NixOS 2.4.2, stable)"), "{out}");
+    let (_, json) = s.gimbal(&["list", "--json"]);
+    let items: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let track = |id: &str| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .map(|i| i["track"].clone())
+    };
+    assert_eq!(track("localsend"), Some(serde_json::json!("latest")));
+    assert_eq!(track("orca-slicer"), Some(serde_json::json!("stable")));
+    assert_eq!(track("org.example.Notes"), Some(serde_json::Value::Null));
     assert!(out.contains("demo-tool"), "{out}");
     let (_, json) = s.gimbal(&["search", "localsend", "--json"]);
     let items: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -3736,4 +3868,267 @@ fn the_terminal_installs_lists_and_removes_through_gimbald() {
         calls.contains("uninstall --system --noninteractive -y app/org.example.Notes"),
         "{calls}"
     );
+}
+
+// ---- M41: most up to date or stable -----------------------------------------
+
+use gm_core::apps::Channel;
+
+fn rebuild_count(s: &Setup) -> usize {
+    std::fs::read_to_string(s.dir.join("state/rebuilds"))
+        .unwrap_or_default()
+        .matches("--- rebuild")
+        .count()
+}
+
+#[test]
+fn installs_record_the_chosen_version_and_switches_change_it() {
+    let s = Setup::new("m41-install");
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", Channel::Latest, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    let n = s.apps().nix("localsend").cloned().unwrap();
+    assert_eq!(n.channel, Some(Channel::Latest));
+    assert_eq!(n.version, "1.19.0", "the version the track installs");
+    let o = s.with(async |c| {
+        c.install_nixpkgs("vscode", "code", Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    let n = s.apps().nix("vscode").cloned().unwrap();
+    assert_eq!(
+        (n.channel, n.version.as_str()),
+        (Some(Channel::Stable), "1.95.3")
+    );
+    // R never takes one (D18).
+    let o = s.with(async |c| {
+        c.install_nixpkgs("R", "", Channel::Latest, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.apps().nix("R").unwrap().channel, None);
+    assert_eq!(s.apps().nix("R").unwrap().version, "4.6.1");
+    // A recipe with a package takes it; one without (Docker) doesn't.
+    let o = s.with(async |c| {
+        c.install_recipe("ollama", "", Channel::Latest, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        s.apps().recipe("ollama").unwrap().channel,
+        Some(Channel::Latest)
+    );
+    let o = s.with(async |c| {
+        c.install_recipe("docker", "", Channel::Latest, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.apps().recipe("docker").unwrap().channel, None);
+
+    // The app page's switch: apps.json, then a rebuild.
+    let before = rebuild_count(&s);
+    let o = s.with(async |c| {
+        c.set_channels(&[("localsend".into(), Channel::Stable)], true, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(o.message, "localsend now is stable.");
+    let n = s.apps().nix("localsend").cloned().unwrap();
+    assert_eq!(
+        (n.channel, n.version.as_str()),
+        (Some(Channel::Stable), "1.18.0")
+    );
+    assert_eq!(rebuild_count(&s), before + 1);
+    // The card's "Switch them": apps.json only; the next update installs.
+    let o = s.with(async |c| {
+        c.set_channels(
+            &[
+                ("localsend".into(), Channel::Latest),
+                ("vscode".into(), Channel::Latest),
+            ],
+            false,
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message
+            .ends_with("will be most up to date after the next Gimbal OS update."),
+        "{}",
+        o.message
+    );
+    assert_eq!(rebuild_count(&s), before + 1, "no rebuild");
+    assert_eq!(
+        s.apps().nix("vscode").unwrap().channel,
+        Some(Channel::Latest)
+    );
+    // What has no choice, or isn't installed, is refused.
+    for id in ["docker", "R", "nothing"] {
+        let o = s.with(async |c| {
+            c.set_channels(&[(id.into(), Channel::Latest)], true, |_| {})
+                .await
+                .unwrap()
+        });
+        assert!(!o.ok, "{id}: {}", o.message);
+    }
+    // A switch whose rebuild fails is put back.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let o = s.with(async |c| {
+        c.set_channels(&[("vscode".into(), Channel::Stable)], true, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert_eq!(
+        s.apps().nix("vscode").unwrap().channel,
+        Some(Channel::Latest)
+    );
+}
+
+fn rolling_lock(rev: &str, unstable: &str) -> String {
+    format!(
+        r#"{{"nodes":{{"gimbal":{{"inputs":{{"nixpkgs":"nixpkgs","nixpkgs-unstable":"nixpkgs-unstable"}},"locked":{{"lastModified":1796417288,"narHash":"sha256-g","owner":"Kcanady21","repo":"gimbal-nix","rev":"{rev}","type":"github"}},"original":{{"owner":"Kcanady21","ref":"stable","repo":"gimbal-nix","type":"github"}}}},"nixpkgs":{{"locked":{{"narHash":"sha256-n","rev":"nixpkgs","type":"github"}}}},"nixpkgs-unstable":{{"locked":{{"narHash":"sha256-{unstable}","rev":"{unstable}","type":"github"}}}},"root":{{"inputs":{{"gimbal":"gimbal"}}}}}},"root":"root","version":7}}"#
+    )
+}
+
+#[test]
+fn a_latest_app_that_doesnt_build_is_held_the_rest_update_and_the_next_update_clears_it() {
+    let s = Setup::new("m41-held");
+    std::fs::write(s.dir.join("config/flake.lock"), rolling_lock(OLD, "uold")).unwrap();
+    std::fs::write(s.dir.join("state/next-lock"), rolling_lock(NEW, "unew")).unwrap();
+    // Installed while it still built.
+    std::fs::write(s.dir.join("state/latest-fixed"), "").unwrap();
+    for (attr, c) in [
+        ("orca-slicer", Channel::Latest),
+        ("localsend", Channel::Stable),
+    ] {
+        let o = s.with(async |cl| cl.install_nixpkgs(attr, "", c, |_| {}).await.unwrap());
+        assert!(o.ok, "{}", o.message);
+    }
+    std::fs::remove_file(s.dir.join("state/latest-fixed")).unwrap();
+    let before = rebuild_count(&s);
+    let o = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(o.ok, "the update doesn't fail: {}", o.message);
+    assert!(
+        o.message
+            .contains("orca-slicer stays at 2.5.3 this week: the newer version didn't build"),
+        "{}",
+        o.message
+    );
+    assert_eq!(locked_rev(&s), NEW, "everything else updated");
+    assert_eq!(rebuild_count(&s), before + 2, "tried, then held and built");
+    let held = gm_core::versions::parse_held(
+        std::fs::read_to_string(s.dir.join("config/apps-held.json"))
+            .ok()
+            .as_deref(),
+    );
+    let h = &held["orca-slicer"];
+    assert_eq!(
+        (h.rev.as_str(), h.nar_hash.as_str()),
+        ("uold", "sha256-uold"),
+        "the revision this computer built it from"
+    );
+    assert!(h.why.contains("orca-slicer-2.5.3"), "{}", h.why);
+    assert_eq!(held.len(), 1, "only that app");
+
+    // Next week: the rolling revision moved and the app builds again.
+    const NEWER: &str = "ccccccc3333333333333333333333333333333333";
+    std::fs::write(s.dir.join("state/next-lock"), rolling_lock(NEWER, "unewer")).unwrap();
+    std::fs::write(s.dir.join("state/latest-fixed"), "").unwrap();
+    let o = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(!o.message.contains("stays at"), "{}", o.message);
+    assert!(
+        !s.dir.join("config/apps-held.json").exists(),
+        "taken out once it builds"
+    );
+
+    // Held again: an update whose rolling revision didn't move keeps the
+    // hold without trying again.
+    std::fs::remove_file(s.dir.join("state/latest-fixed")).unwrap();
+    const NEXT: &str = "ddddddd4444444444444444444444444444444444";
+    std::fs::write(s.dir.join("state/next-lock"), rolling_lock(NEXT, "unewest")).unwrap();
+    let o = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.dir.join("config/apps-held.json").exists());
+    let n = rebuild_count(&s);
+    const LAST: &str = "eeeeeee5555555555555555555555555555555555";
+    std::fs::write(s.dir.join("state/next-lock"), rolling_lock(LAST, "unewest")).unwrap();
+    let o = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(rebuild_count(&s), n + 1, "one build, already held");
+
+    // Switched to stable, it needs no hold.
+    let o = s.with(async |c| {
+        c.set_channels(&[("orca-slicer".into(), Channel::Stable)], true, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert!(!s.dir.join("config/apps-held.json").exists());
+}
+
+#[test]
+fn a_failure_that_isnt_a_latest_apps_stays_a_failure() {
+    let s = Setup::new("m41-not-held");
+    std::fs::write(s.dir.join("config/flake.lock"), rolling_lock(OLD, "uold")).unwrap();
+    std::fs::write(s.dir.join("state/next-lock"), rolling_lock(NEW, "unew")).unwrap();
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", Channel::Latest, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let o = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(!o.ok, "{}", o.message);
+    assert_eq!(locked_rev(&s), OLD, "put back");
+    assert!(!s.dir.join("config/apps-held.json").exists());
+}
+
+#[test]
+fn the_prepare_holds_a_latest_app_and_update_now_starts_from_it() {
+    let s = Setup::new("m41-prepare");
+    std::fs::write(s.dir.join("config/flake.lock"), rolling_lock(OLD, "uold")).unwrap();
+    std::fs::write(s.dir.join("state/next-lock"), rolling_lock(NEW, "unew")).unwrap();
+    std::fs::write(s.dir.join("state/latest-fixed"), "").unwrap();
+    let o = s.with(async |c| {
+        c.install_nixpkgs("orca-slicer", "", Channel::Latest, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    std::fs::remove_file(s.dir.join("state/latest-fixed")).unwrap();
+    // The test fake for the prepare's build fails orca-slicer the same way.
+    std::fs::write(s.dir.join("state/prepare-latest"), "").unwrap();
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    let o = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(o.message.contains("orca-slicer stays at"), "{}", o.message);
+    let p = prepared(&s);
+    assert!(p.ok);
+    assert!(p.held.contains_key("orca-slicer"));
+    assert!(
+        !s.dir.join("config/apps-held.json").exists(),
+        "the prepare never writes the installed configuration"
+    );
+    let before = rebuild_count(&s);
+    let o = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        rebuild_count(&s),
+        before + 1,
+        "the prepare's hold, no failed try"
+    );
+    assert!(s.dir.join("config/apps-held.json").exists());
 }

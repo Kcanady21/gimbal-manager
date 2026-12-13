@@ -111,8 +111,16 @@ async fn run(args: Vec<String>) -> Result<bool, String> {
         ["install-appimage", file, url] => {
             client.install_appimage(Path::new(file), url, show).await?
         }
-        ["install-nixpkgs", attr] => client.install_nixpkgs(attr, "", show).await?,
-        ["install-nixpkgs", attr, deb] => client.install_nixpkgs(attr, deb, show).await?,
+        ["install-nixpkgs", attr] => {
+            client
+                .install_nixpkgs(attr, "", gm_core::apps::Channel::Stable, show)
+                .await?
+        }
+        ["install-nixpkgs", attr, deb] => {
+            client
+                .install_nixpkgs(attr, deb, gm_core::apps::Channel::Stable, show)
+                .await?
+        }
         ["install-attrs", id, name, attrs @ ..] => {
             let attrs: Vec<String> = attrs.iter().map(|d| d.to_string()).collect();
             client
@@ -130,8 +138,16 @@ async fn run(args: Vec<String>) -> Result<bool, String> {
                 .install_translated(&app(id, name, debs, vec![]), show)
                 .await?
         }
-        ["install-recipe", id] => client.install_recipe(id, "", show).await?,
-        ["install-recipe", id, of] => client.install_recipe(id, of, show).await?,
+        ["install-recipe", id] => {
+            client
+                .install_recipe(id, "", gm_core::apps::Channel::Stable, show)
+                .await?
+        }
+        ["install-recipe", id, of] => {
+            client
+                .install_recipe(id, of, gm_core::apps::Channel::Stable, show)
+                .await?
+        }
         ["remove", id] => client.remove(id, show).await?,
         ["set-deb-mode", id, mode] => client.set_deb_mode(id, mode, show).await?,
         ["apply"] => client.apply(show).await?,

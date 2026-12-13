@@ -42,6 +42,7 @@ pub mod theming;
 pub mod timedate;
 pub mod udisks;
 pub mod users;
+pub mod versions;
 
 pub use appimage::{AppImagePreview, inspect_appimage, is_appimage};
 
@@ -152,13 +153,13 @@ impl Client {
     }
 
     /// The welcome's starter apps in one rebuild (M29): `packages` as
-    /// (`nix` | `recipe`, id), `files` as (path, `deb` | `appimage`, the
+    /// (`nix` | `recipe`, id, `latest` | `stable`, M41), `files` as (path, `deb` | `appimage`, the
     /// https link it came from). gimbald checks each one as it would on its
     /// own and names any that couldn't go in. `updated_by` is the apt
     /// bridge's app (M30) or empty.
     pub async fn install_many(
         &self,
-        packages: &[(String, String)],
+        packages: &[(String, String, String)],
         files: &[(PathBuf, String, String)],
         updated_by: &str,
         on: impl FnMut(Event),
@@ -217,36 +218,56 @@ impl Client {
     }
 
     /// Installs the NixOS version of an app (an attribute from the index)
-    /// instead of the `.deb` named `instead_of` (A10).
+    /// instead of the `.deb` named `instead_of` (A10), most up to date or
+    /// stable (M41).
     pub async fn install_nixpkgs(
         &self,
         attr: &str,
         instead_of: &str,
+        channel: gm_core::apps::Channel,
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
         self.job(
             "InstallNixpkgs",
-            Some((attr, instead_of).to_variant()),
+            Some((attr, instead_of, channel.as_str()).to_variant()),
             &[],
             on,
         )
         .await
     }
 
-    /// Turns a verified recipe (P6c1) on for the calling account.
+    /// Turns a verified recipe (P6c1) on for the calling account; a recipe
+    /// with a package takes `channel` when it's first set up (M41).
     pub async fn install_recipe(
         &self,
         id: &str,
         instead_of: &str,
+        channel: gm_core::apps::Channel,
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
         self.job(
             "InstallRecipe",
-            Some((id, instead_of).to_variant()),
+            Some((id, instead_of, channel.as_str()).to_variant()),
             &[],
             on,
         )
         .await
+    }
+
+    /// M41: installed apps' version tracks, by id; `apply` rebuilds now,
+    /// otherwise the next Gimbal OS update installs them.
+    pub async fn set_channels(
+        &self,
+        apps: &[(String, gm_core::apps::Channel)],
+        apply: bool,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let list: Vec<(String, String)> = apps
+            .iter()
+            .map(|(id, c)| (id.clone(), c.as_str().to_string()))
+            .collect();
+        self.job("SetChannels", Some((list, apply).to_variant()), &[], on)
+            .await
     }
 
     /// Installs an install command's translated packages: Debian names

@@ -68,6 +68,7 @@ pub mod terminal;
 pub mod theming;
 pub mod translate;
 pub mod users;
+pub mod versions;
 pub mod vpn;
 pub mod welcome;
 pub mod wifi;

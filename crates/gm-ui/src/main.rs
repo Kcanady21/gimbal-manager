@@ -41,6 +41,7 @@ mod startup_page;
 mod storage_page;
 mod time_page;
 mod users_page;
+mod versions_ui;
 mod weekly;
 mod welcome;
 mod wifi_page;

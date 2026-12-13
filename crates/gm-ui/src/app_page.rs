@@ -54,6 +54,12 @@ pub struct AppPage {
     pub expanded: RefCell<HashSet<Kind>>,
     /// The open large screenshot.
     pub large: RefCell<Option<adw::Dialog>>,
+    /// M41: the version picked on this page before installing; `None`
+    /// is the person's default.
+    pub channel: std::cell::Cell<Option<gm_core::apps::Channel>>,
+    /// The NixOS row was opened once to show both versions; after that
+    /// it stays as the person leaves it.
+    pub versions_opened: std::cell::Cell<bool>,
 }
 
 /// A category page, for the tests.
@@ -205,6 +211,8 @@ pub fn open_in(page: &Rc<AppsPage>, app: App, in_nav: &adw::NavigationView) {
         remote: RefCell::new(remote),
         expanded: RefCell::default(),
         large: RefCell::default(),
+        channel: std::cell::Cell::new(None),
+        versions_opened: std::cell::Cell::new(false),
     });
     page.app_page.replace(Some(ap.clone()));
     draw(page, &ap);
@@ -462,6 +470,10 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
     for line in &k.details {
         row.add_row(&line_row(line));
     }
+    // M41: which version, before and after installing.
+    if matches!(k.kind, Kind::Nix | Kind::Recipe) {
+        version_rows(page, ap, m, k, &row);
+    }
     // M40, D1: the installed kind's "Update automatically", or "Updates
     // with Gimbal OS" for a kind with no updater of its own.
     if k.state.installed() {
@@ -548,7 +560,140 @@ fn auto_switch(
 
 // ---- Installing, switching, updating, removing (G6-G8) ------------------
 
-fn install_job(app: &App, m: &Page, kind: Kind) -> Option<Job> {
+/// M41 (B2, B3): the NixOS row's version. Not installed: both versions
+/// to pick from when they differ, the default preselected, or a small
+/// "Version" picker when they're the same (it decides future updates).
+/// Installed: its track and "Switch to …", or the held notice.
+fn version_rows(
+    page: &Rc<AppsPage>,
+    ap: &Rc<AppPage>,
+    m: &Page,
+    k: &KindRow,
+    row: &adw::ExpanderRow,
+) {
+    use gm_core::apps::Channel;
+    use gm_core::versions as v;
+    let recipe = k.kind == Kind::Recipe;
+    let Some(versions) = crate::versions_ui::versions_of(page, &k.id, recipe) else {
+        return;
+    };
+    let default = crate::versions_ui::default_channel(page);
+    if !k.state.installed() {
+        let offer = v::offer(&versions, default);
+        let chosen = ap.channel.get().unwrap_or(offer.preselected);
+        // The row says the version it will install (the model's is the
+        // stable one).
+        let s = row.subtitle().replacen(
+            &format!("Version {} ", versions.stable),
+            &format!("Version {} ", versions.of(chosen)),
+            1,
+        );
+        row.set_subtitle(&s);
+        if offer.same {
+            let model = gtk::StringList::new(&[v::LATEST, v::STABLE]);
+            let picker = adw::ComboRow::builder()
+                .title("Version")
+                .subtitle("Decides which version future updates bring.")
+                .use_markup(false)
+                .model(&model)
+                .selected(if chosen == Channel::Latest { 0 } else { 1 })
+                .build();
+            picker.set_widget_name("version-picker");
+            let a = ap.clone();
+            picker.connect_selected_notify(move |p| {
+                a.channel.set(Some(if p.selected() == 0 {
+                    Channel::Latest
+                } else {
+                    Channel::Stable
+                }));
+            });
+            row.add_row(&picker);
+        } else {
+            let mut first: Option<gtk::CheckButton> = None;
+            for (c, label) in &offer.choices {
+                let check = gtk::CheckButton::new();
+                check.set_valign(gtk::Align::Center);
+                if let Some(f) = &first {
+                    check.set_group(Some(f));
+                } else {
+                    first = Some(check.clone());
+                }
+                check.set_active(*c == chosen);
+                let choice = adw::ActionRow::builder()
+                    .title(label)
+                    .subtitle(match c {
+                        Channel::Latest => "New versions within a week or so",
+                        Channel::Stable => "Only fixes until Gimbal OS's next big update",
+                    })
+                    .use_markup(false)
+                    .activatable_widget(&check)
+                    .build();
+                choice.add_prefix(&check);
+                choice.set_widget_name(match c {
+                    Channel::Latest => "version-latest",
+                    Channel::Stable => "version-stable",
+                });
+                let (a, r, c, ver) = (ap.clone(), row.clone(), *c, versions.of(*c).to_string());
+                let old = versions.clone();
+                check.connect_toggled(move |b| {
+                    if !b.is_active() {
+                        return;
+                    }
+                    a.channel.set(Some(c));
+                    let other = old.of(match c {
+                        Channel::Latest => Channel::Stable,
+                        Channel::Stable => Channel::Latest,
+                    });
+                    let s = r.subtitle().replacen(
+                        &format!("Version {other} "),
+                        &format!("Version {ver} "),
+                        1,
+                    );
+                    r.set_subtitle(&s);
+                });
+                row.add_row(&choice);
+            }
+            // Both versions are the point of the row: shown open, the first
+            // time.
+            if !ap.versions_opened.replace(true) {
+                ap.expanded.borrow_mut().insert(k.kind);
+            }
+        }
+        return;
+    }
+    let apps = page.apps.borrow().clone();
+    let track = apps.channel_of(&k.id).unwrap_or_default();
+    if let Some(h) = page.held.borrow().get(&k.id).cloned() {
+        let line = line_row(&v::held_notice(&m.name, &h));
+        line.set_widget_name("version-held");
+        if let Some(b) = crate::versions_ui::details_button(page, &k.id, &m.name) {
+            line.add_suffix(&b);
+        }
+        row.add_row(&line);
+    }
+    let line = line_row(&v::track_label(track, versions.of(track)));
+    line.set_widget_name("version-track");
+    let other = match track {
+        Channel::Latest => Channel::Stable,
+        Channel::Stable => Channel::Latest,
+    };
+    let b = button(v::switch_label(other), "version-switch".into(), false);
+    let (p, id, name) = (page.clone(), k.id.clone(), m.name.clone());
+    b.connect_clicked(move |_| {
+        apps_page::run(
+            &p,
+            Job::SetChannels {
+                apps: vec![(id.clone(), other)],
+                apply: true,
+                name: format!("{name}'s version"),
+            },
+        );
+    });
+    line.add_suffix(&b);
+    row.add_row(&line);
+}
+
+fn install_job(app: &App, m: &Page, kind: Kind, channel: gm_core::apps::Channel) -> Option<Job> {
     let k = m.row(kind)?;
     match kind {
         Kind::Nix => Some(Job::Nix {
@@ -556,11 +701,13 @@ fn install_job(app: &App, m: &Page, kind: Kind) -> Option<Job> {
             name: app.name.clone(),
             version: k.version.clone(),
             instead_of: instead_of(app),
+            channel,
         }),
         Kind::Recipe => Some(Job::Recipe {
             id: k.id.clone(),
             name: app.name.clone(),
             instead_of: instead_of(app),
+            channel,
         }),
         Kind::Flatpak => Some(Job::InstallFlatpak {
             id: k.id.clone(),
@@ -602,7 +749,14 @@ fn install(page: &Rc<AppsPage>, ap: &Rc<AppPage>, kind: Kind) {
     let Some(m) = ap.model.borrow().clone() else {
         return;
     };
-    if let Some(job) = install_job(&app, &m, kind) {
+    if let Some(job) = install_job(
+        &app,
+        &m,
+        kind,
+        ap.channel
+            .get()
+            .unwrap_or_else(|| crate::versions_ui::default_channel(page)),
+    ) {
         apps_page::run(page, job);
     }
 }
@@ -649,9 +803,13 @@ fn confirm_switch(page: &Rc<AppsPage>, ap: &Rc<AppPage>, kind: Kind) {
     dialog.add_response("switch", "Switch");
     dialog.set_response_appearance("switch", adw::ResponseAppearance::Suggested);
     let p = page.clone();
+    let channel = ap
+        .channel
+        .get()
+        .unwrap_or_else(|| crate::versions_ui::default_channel(page));
     dialog.connect_response(None, move |_, response| {
         p.switch_dialog.replace(None);
-        let Some(job) = install_job(&app, &m, kind) else {
+        let Some(job) = install_job(&app, &m, kind, channel) else {
             return;
         };
         match response {

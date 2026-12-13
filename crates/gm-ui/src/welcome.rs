@@ -1600,11 +1600,22 @@ async fn run_plan(w: &Rc<Welcome>, plan: &sa::Plan) {
         for id in &system {
             set_state(w, id, AppState::Installing);
         }
+        // M41: the starter apps get the person's default without asking.
+        let settings = match &w.fake {
+            Some(dir) => dir.join(gm_core::versions::FILE_NAME),
+            None => gm_system::versions::path(),
+        };
+        let channel = gm_system::versions::default(&settings);
+        let packages: Vec<(String, String, String)> = plan
+            .packages
+            .iter()
+            .map(|(k, i)| (k.clone(), i.clone(), channel.as_str().to_string()))
+            .collect();
         let outcome = match &w.fake {
-            Some(dir) => fake_install_many(dir, &plan.packages, &files, &system),
+            Some(dir) => fake_install_many(dir, &packages, &files, &system),
             None => match gm_system::Client::system().await {
                 Ok(c) => c
-                    .install_many(&plan.packages, &files, "", |_| {})
+                    .install_many(&packages, &files, "", |_| {})
                     .await
                     .unwrap_or_else(|message| gm_system::Outcome { ok: false, message }),
                 Err(message) => gm_system::Outcome { ok: false, message },
@@ -1884,10 +1895,14 @@ async fn download(w: &Rc<Welcome>, id: &str) -> Result<(PathBuf, String, String)
 /// `welcome-fail-<id>` files making an app fail.
 fn fake_install_many(
     dir: &Path,
-    packages: &[(String, String)],
+    packages: &[(String, String, String)],
     files: &[(PathBuf, String, String)],
     ids: &[&str],
 ) -> gm_system::Outcome {
+    let channel = packages
+        .first()
+        .and_then(|(_, _, c)| gm_core::apps::Channel::parse(c));
+    let data = crate::versions_ui::fake_data(dir);
     let path = dir.join(gm_core::apps::FILE_NAME);
     let mut apps = gm_core::apps::Apps::parse(std::fs::read_to_string(&path).ok().as_deref())
         .unwrap_or_default();
@@ -1897,7 +1912,7 @@ fn fake_install_many(
             "install-many {} files {}",
             packages
                 .iter()
-                .map(|(k, i)| format!("{k}:{i}"))
+                .map(|(k, i, c)| format!("{k}:{i}:{c}"))
                 .collect::<Vec<_>>()
                 .join(","),
             files.len()
@@ -1916,10 +1931,24 @@ fn fake_install_many(
                     attr: attr.into(),
                     name: app.name.into(),
                     version: "1".into(),
+                    channel: channel.filter(|_| attr != "R"),
                     ..Default::default()
                 });
             }
-            From::Recipe(r) => apps.add_recipe_user(r, app.name, "kyle", ""),
+            From::Recipe(r) => {
+                let new = apps.recipe(r).is_none();
+                apps.add_recipe_user(r, app.name, "kyle", "");
+                if new
+                    && let Some(c) = channel
+                    && data
+                        .index
+                        .recipes
+                        .get(r)
+                        .is_some_and(|x| !x.package.is_empty())
+                {
+                    apps.set_channel(r, c);
+                }
+            }
             From::DebApt(..) | From::DebGitHub(..) | From::DebLatest(_) => {
                 let _ = apps.upsert(gm_core::apps::DebApp {
                     id: app.deb_package.into(),

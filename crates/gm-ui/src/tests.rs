@@ -11471,7 +11471,7 @@ fn the_welcome_walks_through_its_pages_and_installs_the_ticked_apps() {
     let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
     // One gimbald call for the system's apps, the .deb as a file.
     assert!(
-        calls.contains("install-many recipe:steam,nix:firefox files 1"),
+        calls.contains("install-many recipe:steam:latest,nix:firefox:latest files 1"),
         "{calls}"
     );
     assert!(calls.contains("flatpak org.kde.kdenlive"), "{calls}");
@@ -12559,7 +12559,10 @@ fn r_asks_for_its_projects_folder_then_installs_with_rstudio_and_sets_up() {
     settle("the installs end", || !w.installing.get());
     let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
     // One rebuild: R's recipe and RStudio's .deb together, R first.
-    assert!(calls.contains("install-many recipe:r files 1"), "{calls}");
+    assert!(
+        calls.contains("install-many recipe:r:latest files 1"),
+        "{calls}"
+    );
     let order: Vec<&str> = w.states.borrow().iter().map(|(id, _, _)| *id).collect();
     assert_eq!(order, ["r", "rstudio"]);
     let setup = std::fs::read_to_string(dir.join("r-setup")).unwrap();
@@ -12585,7 +12588,7 @@ fn leaving_r_out_leaves_rstudio_out_and_installs_the_rest() {
     settle("the installs end", || !w.installing.get());
     let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
     assert!(
-        calls.contains("install-many nix:firefox files 0"),
+        calls.contains("install-many nix:firefox:latest files 0"),
         "{calls}"
     );
     assert!(!dir.join("r-setup").exists());
@@ -12654,6 +12657,7 @@ fn the_store_s_r_recipe_asks_for_the_folder_after_it_installs() {
             id: "r".into(),
             name: "R".into(),
             instead_of: String::new(),
+            channel: gm_core::apps::Channel::Stable,
         },
     );
     assert!(finish(&ui).ok);
@@ -12682,6 +12686,7 @@ fn the_store_s_r_recipe_asks_for_the_folder_after_it_installs() {
             id: "r".into(),
             name: "R".into(),
             instead_of: String::new(),
+            channel: gm_core::apps::Channel::Stable,
         },
     );
     assert!(finish(&ui).ok);
@@ -12791,7 +12796,7 @@ fn maya_asks_which_drive_then_installs_and_opens_its_setup() {
     settle("the installs end", || !w.installing.get());
     let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
     assert!(
-        calls.contains("install-many recipe:maya files 0"),
+        calls.contains("install-many recipe:maya:latest files 0"),
         "{calls}"
     );
     let want = glib::home_dir().join("Models");
@@ -12832,7 +12837,7 @@ fn leaving_maya_out_installs_the_rest() {
     settle("the installs end", || !w.installing.get());
     let calls = std::fs::read_to_string(dir.join("welcome-calls")).unwrap();
     assert!(
-        calls.contains("install-many nix:firefox files 0"),
+        calls.contains("install-many nix:firefox:latest files 0"),
         "{calls}"
     );
     assert!(maya_call_lines(&dir).is_empty());
@@ -12889,6 +12894,7 @@ fn the_store_s_maya_recipe_asks_for_the_drive_after_it_installs() {
             id: "maya".into(),
             name: "Project Maya".into(),
             instead_of: String::new(),
+            channel: gm_core::apps::Channel::Stable,
         },
     );
     assert!(finish(&ui).ok);
@@ -12923,6 +12929,7 @@ fn the_store_s_maya_recipe_asks_for_the_drive_after_it_installs() {
             id: "maya".into(),
             name: "Project Maya".into(),
             instead_of: String::new(),
+            channel: gm_core::apps::Channel::Stable,
         },
     );
     assert!(finish(&ui).ok);
@@ -13978,4 +13985,269 @@ fn with_ai_off_there_is_no_sidebar_and_no_scan() {
         ui.ai.content.visible_child_name().as_deref(),
         Some("assistant")
     );
+}
+
+// ---- M41: most up to date or stable ----------------------------------------
+
+/// The search fixture with both versions: Moonlight and Spotify newer on
+/// the rolling builds, Ollama's recipe with a package.
+fn versions_fixture(dir: &std::path::Path) {
+    search_fixture(dir);
+    std::fs::write(
+        dir.join("nixpkgs-apps.json"),
+        r#"{"version":1, "noChoice": ["R"],
+            "flathub":{
+              "com.moonlight_stream.Moonlight":{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0","latestVersion":"6.3.0","pname":"moonlight-qt","description":"Play your PC games on almost any device"},
+              "com.spotify.Client":{"attr":"spotify","name":"Spotify","version":"1.2.95","latestVersion":"1.2.96","pname":"spotify","description":"Play music","unfree":true}},
+            "needsSetup":["steam","docker"],
+            "recipes":{
+              "steam":{"name":"Steam","summary":"Valve's game store and launcher.","changes":["Install Steam"],"flathub":"com.valvesoftware.Steam","package":"steam","version":"1.0","latestVersion":"1.0","pname":"steam"},
+              "docker":{"name":"Docker","summary":"Runs containers.","changes":["Turn on the Docker service"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("nixpkgs-packages.json"),
+        r#"{"version":1,"rev":"x","latestRev":"y","packages":{
+            "moonlight-qt":["moonlight-qt","6.2.0","Play your PC games on almost any device","https://moonlight-stream.org","moonlight",0],
+            "moonlight-embedded":["moonlight-embedded","2.7.1","Open source implementation of NVIDIA's GameStream","https://github.com/moonlight-stream/moonlight-embedded","moonlight",0],
+            "spotify":["spotify","1.2.95","Play music","https://www.spotify.com/","spotify",1],
+            "steam":["steam","1.0","Digital distribution platform","","steam",1]},
+            "latest":{"moonlight-qt":"6.3.0","spotify":"1.2.96","moonlight-embedded":"2.7.2"}}"#,
+    )
+    .unwrap();
+}
+
+fn named_row(w: &gtk::Widget, name: &str) -> adw::ActionRow {
+    find_widget(w, name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .downcast::<adw::ActionRow>()
+        .unwrap_or_else(|_| panic!("{name} isn't a row"))
+}
+
+fn installed_apps(dir: &std::path::Path) -> gm_core::apps::Apps {
+    gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap()
+}
+
+#[gtk::test]
+fn installing_offers_both_versions_and_an_installed_app_switches() {
+    use gm_core::apps::Channel;
+    let (ui, _, dir) = window_with_apps_then("versions-install", "no-device\n", versions_fixture);
+    settle("the catalog", || !ui.apps.catalog.borrow().is_empty());
+    search(&ui, "moon");
+    let ap = open_first(&ui);
+    settle("both versions", || {
+        find_widget(ap.kinds.upcast_ref(), "version-latest").is_some()
+    });
+    // B2: both, the default (most up to date) preselected, and the row
+    // names the version it will install.
+    let latest = named_row(ap.kinds.upcast_ref(), "version-latest");
+    let stable = named_row(ap.kinds.upcast_ref(), "version-stable");
+    assert_eq!(latest.title(), "Most up to date · 6.3.0");
+    assert_eq!(stable.title(), "Stable · 6.2.0");
+    assert_eq!(ap.channel.get(), None, "nothing picked: the default");
+    let nix = find_widget(ap.kinds.upcast_ref(), "kind-nix")
+        .unwrap()
+        .downcast::<adw::ExpanderRow>()
+        .unwrap();
+    assert!(
+        nix.subtitle().contains("Version 6.3.0"),
+        "{}",
+        nix.subtitle()
+    );
+    stable.emit_activate();
+    assert_eq!(ap.channel.get(), Some(Channel::Stable));
+    assert!(
+        nix.subtitle().contains("Version 6.2.0"),
+        "{}",
+        nix.subtitle()
+    );
+    latest.emit_activate();
+    assert_eq!(ap.channel.get(), Some(Channel::Latest));
+    click(&ap, "install-nix");
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    let n = installed_apps(&dir).nix("moonlight-qt").cloned().unwrap();
+    assert_eq!(
+        (n.channel, n.version.as_str()),
+        (Some(Channel::Latest), "6.3.0")
+    );
+    // B3: installed, its track and the switch.
+    settle("the track", || {
+        find_widget(ap.kinds.upcast_ref(), "version-track").is_some()
+    });
+    assert_eq!(
+        named_row(ap.kinds.upcast_ref(), "version-track").title(),
+        "Most up to date · 6.3.0"
+    );
+    let switch = find_button(ap.kinds.upcast_ref(), "version-switch").unwrap();
+    assert_eq!(switch.label().as_deref(), Some("Switch to stable"));
+    switch.emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(
+        installed_apps(&dir).nix("moonlight-qt").unwrap().channel,
+        Some(Channel::Stable)
+    );
+    settle("the switch back", || {
+        find_button(ap.kinds.upcast_ref(), "version-switch")
+            .is_some_and(|b| b.label().as_deref() == Some("Switch to most up to date"))
+    });
+    back(&ui);
+
+    // Stable picked on another app's page.
+    search(&ui, "spotify");
+    let ap = open_first(&ui);
+    settle("both versions", || {
+        find_widget(ap.kinds.upcast_ref(), "version-stable").is_some()
+    });
+    named_row(ap.kinds.upcast_ref(), "version-stable").emit_activate();
+    click(&ap, "install-nix");
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    let n = installed_apps(&dir).nix("spotify").cloned().unwrap();
+    assert_eq!(
+        (n.channel, n.version.as_str()),
+        (Some(Channel::Stable), "1.2.95")
+    );
+    back(&ui);
+}
+
+#[gtk::test]
+fn the_library_has_the_default_row_the_card_and_the_held_notice() {
+    use gm_core::apps::Channel;
+    let (ui, _, dir) = window_with_apps_then("versions-library", "no-device\n", |dir| {
+        versions_fixture(dir);
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version": 1, "nixpkgs": [
+                {"attr": "moonlight-qt", "name": "Moonlight", "version": "6.2.0"},
+                {"attr": "spotify", "name": "Spotify", "version": "1.2.95"}],
+               "recipes": [{"id": "docker", "name": "Docker", "users": ["kyle"]}]}"#,
+        )
+        .unwrap();
+    });
+    // B1: the row, "I want the most up to date" out of the box.
+    assert!(ui.apps.versions_list.is_visible());
+    assert_eq!(ui.apps.versions_row.title(), "When you install an app");
+    assert_eq!(ui.apps.versions_row.selected(), 0);
+    // Decision 6: the card, once the index is read.
+    settle("the card", || ui.apps.versions_card.is_visible());
+    let card = rows(&ui.apps.versions_card)[0].clone();
+    assert_eq!(
+        card.title(),
+        "2 apps have newer versions. Use the most up to date versions?"
+    );
+    assert_eq!(
+        card.subtitle().unwrap(),
+        "Moonlight 6.2.0 → 6.3.0\nSpotify 1.2.95 → 1.2.96"
+    );
+    // Rows following the default say nothing; these are stable.
+    let subtitle = |name: &str| {
+        rows(&ui.apps.list)
+            .into_iter()
+            .find(|r| r.title() == name)
+            .and_then(|r| r.subtitle())
+            .unwrap_or_default()
+            .to_string()
+    };
+    settle("the rows", || subtitle("Moonlight").contains("Stable"));
+    assert!(!subtitle("Docker").contains("Stable"), "no choice, no word");
+    // Not now: hidden, and remembered.
+    find_button(ui.apps.versions_card.upcast_ref(), "versions-not-now")
+        .unwrap()
+        .emit_clicked();
+    settle("the card to go", || !ui.apps.versions_card.is_visible());
+    let s = gm_core::versions::Settings::parse(Some(&read(dir.join("settings.json")))).0;
+    assert_eq!(s.not_now, ["moonlight-qt", "spotify"]);
+    // It comes back for a new app with a newer version only; here, by hand.
+    ui.apps.versions.borrow_mut().not_now.clear();
+    crate::apps_page::draw(&ui.apps);
+    assert!(ui.apps.versions_card.is_visible());
+    // Switch them: apps.json only, for the next update.
+    find_button(ui.apps.versions_card.upcast_ref(), "versions-switch")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    let apps = installed_apps(&dir);
+    assert_eq!(
+        apps.nix("moonlight-qt").unwrap().channel,
+        Some(Channel::Latest)
+    );
+    assert_eq!(apps.nix("spotify").unwrap().channel, Some(Channel::Latest));
+    settle("the card to go", || !ui.apps.versions_card.is_visible());
+    settle("the words to go", || {
+        !subtitle("Moonlight").contains("Stable")
+    });
+
+    // The default, changed: saved, and the rows say what differs from it.
+    ui.apps.versions_row.set_selected(1);
+    let s = gm_core::versions::Settings::parse(Some(&read(dir.join("settings.json")))).0;
+    assert_eq!(s.install_versions, Channel::Stable);
+    settle("the rows", || {
+        subtitle("Moonlight").contains("Most up to date")
+    });
+
+    // Decision 5: a held app says so, with Details.
+    std::fs::write(
+        dir.join("apps-held.json"),
+        r#"{"moonlight-qt": {"rev": "abc", "narHash": "sha256-x", "why": "error: builder for '/nix/store/x-moonlight-qt-6.3.0.drv' failed with exit code 1", "name": "Moonlight", "version": "6.2.0"}}"#,
+    )
+    .unwrap();
+    crate::apps_page::refresh(&ui.apps);
+    settle("the notice", || {
+        subtitle("Moonlight")
+            .contains("Moonlight stays at 6.2.0 this week: the newer version didn't build")
+    });
+    let details = find_button(ui.apps.list.upcast_ref(), "held-details-moonlight-qt").unwrap();
+    details.emit_clicked();
+    settle("the details", || {
+        ui.window
+            .visible_dialog()
+            .is_some_and(|d| d.widget_name() == "held-dialog-moonlight-qt")
+    });
+    let d = ui
+        .window
+        .visible_dialog()
+        .unwrap()
+        .downcast::<adw::AlertDialog>()
+        .unwrap();
+    assert!(d.body().contains("moonlight-qt-6.3.0"), "{}", d.body());
+    d.close();
+    // Nowhere does the UI say "unstable" or "rolling".
+    for text in [
+        card.title().to_string(),
+        subtitle("Moonlight"),
+        ui.apps
+            .versions_row
+            .subtitle()
+            .unwrap_or_default()
+            .to_string(),
+    ] {
+        let t = text.to_lowercase();
+        assert!(!t.contains("unstable") && !t.contains("rolling"), "{text}");
+    }
+}
+
+#[gtk::test]
+fn searching_stable_finds_the_version_row_in_the_library() {
+    let (ui, _) = window("search-stable", "no-device\n");
+    for text in ["stable", "up to date", "versions"] {
+        search_for(&ui, text);
+        assert!(
+            result_titles(&ui).contains(&"When you install an app".to_string()),
+            "{text}: {:?}",
+            result_titles(&ui)
+        );
+    }
+    search_for(&ui, "stable");
+    let i = result_titles(&ui)
+        .iter()
+        .position(|t| t == "When you install an app")
+        .unwrap();
+    ui.results
+        .row_at_index(i32::try_from(i).unwrap())
+        .unwrap()
+        .emit_activate();
+    assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("library"));
 }
