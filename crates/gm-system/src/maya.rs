@@ -4,12 +4,17 @@
 //! person can write there), what a typed folder is on, and the folder
 //! `gimbal-maya` has saved. The rules are gm-core's maya_setup. Everything
 //! here blocks briefly: run it off the main thread.
+//!
+//! Maya's updates (HANDOFF-20): `gimbal-maya status --json` and `update`,
+//! the clone that says Maya is set up, and the weekly run's record. The
+//! rules are gm-core's maya_update.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use gm_core::maya_setup::{self as ms, Drive};
+use gm_core::maya_update as mu;
 
 /// The columns `parse_lsblk` reads.
 const LSBLK_COLUMNS: &str = "NAME,PATH,MOUNTPOINTS,FSAVAIL,ROTA,RM,HOTPLUG,TRAN,MODEL,LABEL,RO";
@@ -118,6 +123,142 @@ pub fn saved_folder(config_dir: &Path) -> Option<PathBuf> {
     v.get("models")?.as_str().map(PathBuf::from)
 }
 
+/// Maya's clone, where `gimbal-maya setup` put it.
+pub fn clone_dir(data_home: &Path) -> PathBuf {
+    data_home.join("gimbal-maya/project-maya")
+}
+
+/// The person's data folder (XDG_DATA_HOME, else ~/.local/share).
+pub fn data_home() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/share"))
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Whether Maya is set up here: the command exists and the clone does.
+pub fn set_up(program: &Path, data_home: &Path) -> bool {
+    program.exists() && clone_dir(data_home).join(".git").exists()
+}
+
+/// The weekly run's record of Maya's updates (gm-core's
+/// maya_update::Record), next to the other update caches.
+pub fn record_path() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".cache"))
+        .join("gimbal-manager/maya-update.json")
+}
+
+pub fn read_record(path: &Path) -> mu::Record {
+    std::fs::read_to_string(path)
+        .map(|t| mu::Record::parse(&t))
+        .unwrap_or_default()
+}
+
+pub fn write_record(path: &Path, record: &mu::Record) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, record.to_json()).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+/// `gimbal-maya status --json`: what's installed and the latest release.
+/// Blocks for up to about ten seconds (it asks GitHub).
+pub fn status(program: &Path) -> Result<mu::Status, String> {
+    let out = Command::new(program)
+        .args(["status", "--json"])
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("gimbal-maya couldn't run: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("gimbal-maya status failed")
+            .trim()
+            .to_string());
+    }
+    mu::Status::parse(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn update_args(if_idle: bool) -> Vec<&'static str> {
+    if if_idle {
+        vec!["update", "--if-idle"]
+    } else {
+        vec!["update"]
+    }
+}
+
+/// `gimbal-maya update [--if-idle]`, blocking (the weekly run): its exit
+/// code and its lines.
+pub fn update_blocking(program: &Path, if_idle: bool) -> (i32, String) {
+    let out = Command::new(program)
+        .args(update_args(if_idle))
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null())
+        .output();
+    match out {
+        Ok(o) => {
+            let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&o.stderr));
+            (o.status.code().unwrap_or(1), text)
+        }
+        Err(e) => (1, format!("gimbal-maya couldn't run: {e}")),
+    }
+}
+
+/// `gimbal-maya update`, each line it prints to `on_line`, as the Library's
+/// Update runs it. Returns its exit code and its last line (the reason
+/// when it failed).
+pub async fn update(
+    program: &Path,
+    mut on_line: impl FnMut(&str),
+) -> Result<(i32, String), String> {
+    let launcher = gio::SubprocessLauncher::new(
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
+    );
+    launcher.setenv("LC_ALL", "C.UTF-8", true);
+    let mut argv: Vec<&std::ffi::OsStr> = vec![program.as_os_str()];
+    argv.extend(update_args(false).into_iter().map(std::ffi::OsStr::new));
+    let child = launcher
+        .spawn(&argv)
+        .map_err(|e| format!("gimbal-maya couldn't run: {e}"))?;
+    let mut last = String::new();
+    if let Some(stdout) = child.stdout_pipe() {
+        use gio::prelude::*;
+        let lines = gio::DataInputStream::new(&stdout);
+        while let Ok(Some(bytes)) = lines.read_line_future(glib::Priority::DEFAULT).await {
+            let text = String::from_utf8_lossy(&bytes);
+            let text = text.trim_end();
+            on_line(text);
+            if !text.trim().is_empty() {
+                last = text.trim().to_string();
+            }
+        }
+    }
+    let _ = child.wait_future().await;
+    let code = if child.has_exited() {
+        child.exit_status()
+    } else {
+        1
+    };
+    Ok((code, last))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +292,45 @@ mod tests {
             Some(PathBuf::from("/home/kyle/Maya-models"))
         );
         assert!(writable(&t.join("not/yet")));
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn status_and_update_run_the_command() {
+        let t = std::env::temp_dir().join(format!("gimbal-maya-update-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let program = t.join("gimbal-maya");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {calls}\ncase \"$1\" in\n  status) echo '{{\"installed\": \"v1.2.11\", \"latest\": \"v1.2.14\", \"newer\": true}}' ;;\n  update) echo 'Maya is answering; not updated now.' >&2; exit 4 ;;\nesac\n",
+                calls = t.join("calls").display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let s = status(&program).unwrap();
+        assert_eq!(s.waiting(), Some(("v1.2.11", "v1.2.14")));
+        let (code, text) = update_blocking(&program, true);
+        assert_eq!(code, 4);
+        assert_eq!(text.trim(), "Maya is answering; not updated now.");
+        assert_eq!(
+            std::fs::read_to_string(t.join("calls")).unwrap(),
+            "status --json\nupdate --if-idle\n"
+        );
+        let data = t.join("data");
+        assert!(!set_up(&program, &data));
+        std::fs::create_dir_all(clone_dir(&data).join(".git")).unwrap();
+        assert!(set_up(&program, &data));
+        let rec = t.join("cache/maya-update.json");
+        assert_eq!(read_record(&rec), mu::Record::default());
+        let r = mu::Record {
+            waiting_week: Some(7),
+            ..Default::default()
+        };
+        write_record(&rec, &r);
+        assert_eq!(read_record(&rec), r);
         std::fs::remove_dir_all(&t).unwrap();
     }
 }

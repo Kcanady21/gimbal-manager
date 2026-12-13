@@ -44,6 +44,26 @@ impl Source {
         }
     }
 
+    /// `gimbal-maya`, when Maya's recipe is installed and Maya is set up
+    /// (HANDOFF-20). The tests' stand-in is `gimbal-maya` in their folder.
+    pub(crate) fn maya_program(&self) -> Option<PathBuf> {
+        match self {
+            Source::System => {
+                let program = PathBuf::from(gm_core::maya_setup::GIMBAL_MAYA);
+                gm_system::maya::set_up(&program, &gm_system::maya::data_home()).then_some(program)
+            }
+            Source::Fake(dir) => Some(dir.join("gimbal-maya")).filter(|p| p.exists()),
+        }
+    }
+
+    /// The weekly run's record of Maya's updates.
+    pub(crate) fn maya_record(&self) -> PathBuf {
+        match self {
+            Source::System => gm_system::maya::record_path(),
+            Source::Fake(dir) => dir.join("maya-update.json"),
+        }
+    }
+
     /// The `.deb` checks' cache.
     pub(crate) fn deb_cache(&self) -> PathBuf {
         match self {
@@ -137,6 +157,10 @@ pub struct AppsPage {
         RefCell<std::collections::BTreeMap<String, gm_system::appimage_update::UpdateCheck>>,
     /// The imported `.deb`s' last update checks, by id (P5d).
     pub deb_checks: RefCell<std::collections::BTreeMap<String, gm_system::deb_update::DebCheck>>,
+    /// Project Maya's last `gimbal-maya status --json` (HANDOFF-20), when
+    /// its recipe is installed and set up, and when it was asked.
+    pub maya: RefCell<Option<gm_core::maya_update::Status>>,
+    pub maya_checked: std::cell::Cell<Option<std::time::Instant>>,
     pub checking: std::cell::Cell<bool>,
     pub from_command: gtk::Button,
     pub command: RefCell<Option<Rc<CommandForm>>>,
@@ -423,6 +447,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         check_updates,
         updates: RefCell::default(),
         deb_checks: RefCell::default(),
+        maya: RefCell::default(),
+        maya_checked: std::cell::Cell::new(None),
         checking: std::cell::Cell::new(false),
         from_command,
         command: RefCell::default(),
@@ -599,12 +625,33 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
     let apps = page.apps.borrow().appimages.clone();
     let debs = page.apps.borrow().debs.clone();
     let any_flatpak = !page.flatpaks.borrow().is_empty();
+    // Project Maya (HANDOFF-20): its recipe is installed and Maya is set up.
+    let maya_program = page
+        .apps
+        .borrow()
+        .recipe(gm_core::maya_setup::RECIPE)
+        .and_then(|_| page.source.maya_program());
+    let has_maya = maya_program.is_some();
+    if !has_maya {
+        page.maya.replace(None);
+    }
+    // It asks GitHub: once an hour unless asked to check.
+    let ask_maya = maya_program.filter(|_| {
+        force
+            || page
+                .maya_checked
+                .get()
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3600))
+    });
+    let maya_record = page.source.maya_record();
     page.check_updates
-        .set_visible(!apps.is_empty() || any_flatpak || !debs.is_empty());
+        .set_visible(!apps.is_empty() || any_flatpak || !debs.is_empty() || has_maya);
     if force {
         crate::library_page::refresh(page);
     }
-    if (apps.is_empty() && !any_flatpak && debs.is_empty()) || page.checking.get() {
+    if (apps.is_empty() && !any_flatpak && debs.is_empty() && ask_maya.is_none())
+        || page.checking.get()
+    {
         return;
     }
     page.checking.set(true);
@@ -636,15 +683,37 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
             } else {
                 Some(Vec::new())
             };
-            (checks, deb_checks, flatpaks)
+            let maya = ask_maya.map(|program| match gm_system::maya::status(&program) {
+                Ok(s) => {
+                    // The weekly notification counts from the same record.
+                    let mut record = gm_system::maya::read_record(&maya_record);
+                    record.status = Some(s.clone());
+                    gm_system::maya::write_record(&maya_record, &record);
+                    Some(s)
+                }
+                Err(e) => {
+                    eprintln!("gimbal-manager: Project Maya's update check: {e}");
+                    None
+                }
+            });
+            (checks, deb_checks, flatpaks, maya)
         })
         .await
         .unwrap_or_default();
-        let (checks, deb_checks, flatpaks) = result;
+        let (checks, deb_checks, flatpaks, maya) = result;
         p.checking.set(false);
         p.check_updates.set_sensitive(true);
         if let Some(f) = flatpaks {
             p.flatpak_updates.replace(f);
+        }
+        if let Some(m) = maya {
+            if let Some(s) = &m
+                && let Some(e) = &s.error
+            {
+                eprintln!("gimbal-manager: Project Maya's latest release: {e}");
+            }
+            p.maya.replace(m);
+            p.maya_checked.set(Some(std::time::Instant::now()));
         }
         if force {
             let n = checks.values().filter(|c| c.available.is_some()).count()
@@ -652,7 +721,8 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
                     .values()
                     .filter(|c| c.available.is_some())
                     .count()
-                + crate::flatpak_ui::pending_updates(&p).len();
+                + crate::flatpak_ui::pending_updates(&p).len()
+                + usize::from(maya_waiting(&p).is_some());
             let text = match n {
                 0 => "Your apps are up to date.".to_string(),
                 1 => "An update is available.".to_string(),
@@ -861,7 +931,24 @@ fn waiting_things(page: &AppsPage) -> Vec<gm_core::search::Thing> {
     for u in crate::flatpak_ui::pending_updates(page) {
         out.push(Thing::Flatpak(u.id));
     }
+    if maya_waiting(page).is_some() {
+        out.push(Thing::Recipe(gm_core::maya_setup::RECIPE.into()));
+    }
     out
+}
+
+/// Project Maya's update, when one waits (HANDOFF-20): the job its Update
+/// button and "Update all" run.
+fn maya_waiting(page: &AppsPage) -> Option<Job> {
+    page.apps.borrow().recipe(gm_core::maya_setup::RECIPE)?;
+    let maya = page.maya.borrow();
+    let s = maya.as_ref()?;
+    let (from, to) = s.waiting()?;
+    Some(Job::UpdateMaya {
+        from: from.to_string(),
+        to: to.to_string(),
+        running: s.running,
+    })
 }
 
 /// An imported `.deb`'s newer version, when the last check found one.
@@ -901,6 +988,9 @@ fn update_jobs(page: &AppsPage) -> Vec<Job> {
             };
             jobs.push(update_deb_job(page, &d.id, name, a));
         }
+    }
+    if let Some(job) = maya_waiting(page) {
+        jobs.push(job);
     }
     let flatpaks = crate::flatpak_ui::pending_updates(page);
     match flatpaks.as_slice() {
@@ -1163,10 +1253,23 @@ fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
 }
 
 fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
-    let subtitle = format!(
+    let mut subtitle = format!(
         "Gimbal recipe · set up for {} · updates with Gimbal OS",
         r.users.join(", ")
     );
+    // Project Maya follows its own releases (HANDOFF-20): its update shows
+    // here, "1.2.11 → 1.2.14", with Update.
+    let maya = (r.id == gm_core::maya_setup::RECIPE)
+        .then(|| maya_waiting(page))
+        .flatten();
+    if let Some(line) = maya.as_ref().and_then(|_| {
+        page.maya
+            .borrow()
+            .as_ref()
+            .and_then(gm_core::maya_update::row_subtitle)
+    }) {
+        subtitle = line;
+    }
     let row = adw::ActionRow::builder()
         .title(&r.name)
         .subtitle(subtitle)
@@ -1178,6 +1281,18 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
         &r.name,
         "emblem-system-symbolic",
     ));
+    if let Some(job) = maya {
+        row.set_widget_name("maya-update");
+        let button = gtk::Button::builder()
+            .label("Update")
+            .valign(gtk::Align::Center)
+            .build();
+        button.add_css_class("suggested-action");
+        button.set_widget_name("update-maya");
+        let p = page.clone();
+        button.connect_clicked(move |_| run(&p, job.clone()));
+        row.add_suffix(&button);
+    }
     row.add_suffix(&remove_button(page, &r.id, &r.name));
     row
 }
@@ -1978,6 +2093,14 @@ pub enum Job {
         available: gm_core::appimage_update::Available,
         downloaded: Option<PathBuf>,
     },
+    /// Project Maya to its latest release (HANDOFF-20): `gimbal-maya
+    /// update` as the person. A running Maya updates itself after the
+    /// answer it's writing; it's never stopped for it.
+    UpdateMaya {
+        from: String,
+        to: String,
+        running: bool,
+    },
     /// An imported `.deb` to compatibility mode, or back to normal mode
     /// (P5f, F4).
     SetDebMode {
@@ -2099,6 +2222,12 @@ impl Job {
                 name, available, ..
             } => format!("Updating {name} to version {}", available.version),
             Job::CheckDebNow { name, .. } => format!("Getting the latest {name}"),
+            Job::UpdateMaya { from, to, .. } => format!(
+                "Updating {} from {} to version {}",
+                gm_core::maya_update::NAME,
+                gm_core::maya_update::plain(from),
+                gm_core::maya_update::plain(to)
+            ),
             Job::SetDebMode {
                 name, fhs: true, ..
             } => {
@@ -2133,6 +2262,12 @@ impl Job {
         match self {
             _ if self.is_flatpak() => {
                 "Flatpak downloads and sets up the change. Your password may be asked for first."
+            }
+            Job::UpdateMaya { running: true, .. } => {
+                "Maya updates after the answer it's writing, then starts again on the new release. Rebuilding its engine can take a few minutes."
+            }
+            Job::UpdateMaya { .. } => {
+                "Maya's files move to the new release. Its engine is rebuilt the next time it starts, which can take a few minutes."
             }
             Job::SystemUpdate { .. } => {
                 "Gimbal downloads and builds the new version, then switches to it. You can keep working meanwhile. Your password is asked for first."
@@ -2231,6 +2366,9 @@ impl Job {
             )),
             // Updated, or already the latest: the outcome says which.
             Job::CheckDebNow { .. } => None,
+            Job::UpdateMaya { to, running, .. } => {
+                Some(gm_core::maya_update::done_text(to, *running))
+            }
             // gimbald says which versions, or that it was already the latest.
             Job::SystemUpdate { .. } => None,
             Job::Apply => Some("Your changes are applied.".into()),
@@ -2547,6 +2685,7 @@ fn start_progress(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
 pub(crate) async fn run_quiet(p: &Rc<AppsPage>, job: &Job, on: impl FnMut(Event)) -> Outcome {
     let result = match &p.source {
         _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, job, on).await,
+        _ if matches!(job, Job::UpdateMaya { .. }) => run_maya_update(p, job, on).await,
         Source::System => run_system(job, on).await,
         Source::Fake(dir) => run_fake(dir, job, on).await,
     };
@@ -2558,6 +2697,7 @@ async fn perform(p: &Rc<AppsPage>, job: &Job, form: &Rc<ProgressForm>) -> Outcom
     let on = move |e: Event| show_event(&f, e);
     let result = match &p.source {
         _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, job, on).await,
+        _ if matches!(job, Job::UpdateMaya { .. }) => run_maya_update(p, job, on).await,
         Source::System => run_system(job, on).await,
         Source::Fake(dir) => run_fake(dir, job, on).await,
     };
@@ -2584,6 +2724,45 @@ fn finish_progress(p: &Rc<AppsPage>, form: &Rc<ProgressForm>, outcome: &Outcome,
     p.install.set_sensitive(true);
 }
 
+/// Project Maya's update (HANDOFF-20): `gimbal-maya update` as the person,
+/// its lines in the dialog. The same for the tests, with their stand-in.
+async fn run_maya_update(
+    p: &Rc<AppsPage>,
+    job: &Job,
+    mut on: impl FnMut(Event),
+) -> Result<Outcome, String> {
+    let program = p
+        .source
+        .maya_program()
+        .ok_or("Project Maya isn't set up on this computer.")?;
+    on(Event::Progress(-1.0, "Updating Project Maya…".into()));
+    let (code, last) = gm_system::maya::update(&program, |l| {
+        if !l.is_empty() {
+            on(Event::Log(l.to_string()));
+        }
+    })
+    .await?;
+    // Asked again when the list is redrawn.
+    p.maya.replace(None);
+    p.maya_checked.set(None);
+    Ok(if code == 0 {
+        Outcome {
+            ok: true,
+            message: job.done(None).unwrap_or_default(),
+        }
+    } else {
+        let why = last.strip_prefix("gimbal-maya: ").unwrap_or(&last);
+        Outcome {
+            ok: false,
+            message: if why.is_empty() {
+                "Maya wasn't updated. Its lines are under Details.".into()
+            } else {
+                why.to_string()
+            },
+        }
+    })
+}
+
 async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String> {
     let client = gm_system::Client::system().await?;
     match job {
@@ -2607,6 +2786,7 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         Job::InstallFlatpak { .. } | Job::UpdateFlatpak { .. } | Job::RemoveFlatpak { .. } => {
             Err("Flatpak changes don't go through gimbald.".into())
         }
+        Job::UpdateMaya { .. } => Err("Maya's updates don't go through gimbald.".into()),
         Job::UpdateDeb {
             id,
             name,
@@ -3412,6 +3592,10 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: "Flatpak changes don't go through gimbald.".into(),
             }
         }
+        Job::UpdateMaya { .. } => Outcome {
+            ok: false,
+            message: "Maya's updates don't go through gimbald.".into(),
+        },
         // The stand-in "downloads": a file name with "wrong" in it is
         // another package; `latest/<id>` holds what "Check now" finds.
         Job::UpdateDeb {

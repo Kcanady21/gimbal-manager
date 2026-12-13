@@ -18,6 +18,12 @@
 //! whose link never names their version, keeping a download only when it's
 //! newer. The Apps tab shows the results. Everything else it downloads is
 //! deleted at once, never trashed.
+//!
+//! Project Maya (HANDOFF-20) is the one app this window installs by itself:
+//! `gimbal-maya status --json`, then `gimbal-maya update --if-idle`. A Maya
+//! that's answering is left alone (exit 4) and marked; the hourly runs then
+//! retry Maya alone while the window's conditions hold, until it's done or
+//! the week is over. Gimbal never stops Maya for it.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -148,8 +154,16 @@ fn moment() -> Moment {
 /// The run. Returns the process's exit status: 0 also when it isn't time.
 pub fn run(args: &[String]) -> glib::ExitCode {
     let now_flag = args.iter().any(|a| a == "--now");
-    if !now_flag && let Err(why) = weekly_go(&moment()) {
+    let m = moment();
+    if !now_flag && let Err(why) = weekly_go(&m) {
         println!("gimbal-manager: weekly check {why}");
+        // Maya was answering during this week's run: try it again alone.
+        let record = gm_system::maya::read_record(&gm_system::maya::record_path());
+        if gm_core::maya_update::retry_go(&record, &m)
+            && let Ok(apps) = gm_system::installed(Path::new("/etc/nixos"))
+        {
+            maya_auto(&apps, m.week_start);
+        }
         return glib::ExitCode::SUCCESS;
     }
     let apps = match gm_system::installed(Path::new("/etc/nixos")) {
@@ -233,9 +247,74 @@ pub fn run(args: &[String]) -> glib::ExitCode {
             }
         })
     });
+    maya_auto(&apps, m.week_start);
     let _ = std::fs::create_dir_all(cache_dir());
     let _ = std::fs::write(last_run_file(), now().to_string());
     glib::ExitCode::SUCCESS
+}
+
+/// Project Maya in the weekly window (HANDOFF-20): asks for its latest
+/// release and, when it's newer, installs it while Maya isn't answering
+/// (`gimbal-maya update --if-idle`). The record keeps the status for the
+/// notification's count, the week Maya was busy (retried hourly), and the
+/// release installed (the notification says so).
+fn maya_auto(apps: &gm_core::apps::Apps, week_start: u64) {
+    use gm_core::maya_update::{self as mu, Ran};
+    use gm_system::maya;
+    let program = PathBuf::from(gm_core::maya_setup::GIMBAL_MAYA);
+    if apps.recipe(gm_core::maya_setup::RECIPE).is_none()
+        || !maya::set_up(&program, &maya::data_home())
+    {
+        return;
+    }
+    let path = maya::record_path();
+    let mut record = maya::read_record(&path);
+    let status = match maya::status(&program) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("maya: {e}");
+            return;
+        }
+    };
+    record.status = Some(status.clone());
+    let Some((from, to)) = status
+        .waiting()
+        .map(|(f, t)| (f.to_string(), t.to_string()))
+    else {
+        match &status.error {
+            Some(e) => println!("maya: couldn't check for a newer release: {e}"),
+            None => println!(
+                "maya: up to date ({})",
+                status.installed.as_deref().unwrap_or("?")
+            ),
+        }
+        record.waiting_week = None;
+        maya::write_record(&path, &record);
+        return;
+    };
+    println!("maya: {from} -> {to} is available; installing it while Maya isn't answering");
+    // M40's per-app "Update automatically" switch is read here once it's
+    // built: off means Maya is checked and listed, never installed here.
+    let (code, text) = maya::update_blocking(&program, true);
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        println!("maya: {line}");
+    }
+    match mu::ran(code) {
+        Ran::Done => {
+            record.waiting_week = None;
+            record.updated_to = Some(to.clone());
+            record.status = Some(mu::Status {
+                installed: Some(to),
+                newer: false,
+                summary: None,
+                ..status
+            });
+        }
+        Ran::Skipped => record.waiting_week = Some(week_start),
+        // Not retried hourly: next week's run, or Update in the Library.
+        Ran::Failed => record.waiting_week = None,
+    }
+    maya::write_record(&path, &record);
 }
 
 fn notified_file() -> PathBuf {
@@ -260,6 +339,12 @@ fn apps_waiting() -> usize {
                 .is_some_and(|a| gm_core::debver::is_newer(&a.version, &d.version))
         })
         .count();
+    // Project Maya's update, from the weekly run's and the Library's record.
+    if apps.recipe(gm_core::maya_setup::RECIPE).is_some()
+        && gm_system::maya::read_record(&gm_system::maya::record_path()).newer()
+    {
+        n += 1;
+    }
     let images = gm_system::appimage_update::read_cache(&gm_system::appimage_update::cache_path());
     n += apps
         .appimages
@@ -299,17 +384,6 @@ async fn system_waiting() -> Option<String> {
 /// The session is in use (logind's idle hint isn't set, or isn't known).
 fn active() -> bool {
     idle_seconds().is_none_or(|s| s < gm_core::deb_update::IDLE_ENOUGH)
-}
-
-/// The notification (S6). Returns its id. `needs_space`: the newer Gimbal
-/// OS is waiting for room (M37).
-fn send(bus: &gio::DBusConnection, summary: &str, needs_space: bool) -> Result<u32, String> {
-    send_with(
-        bus,
-        summary,
-        gm_core::sysupdate::ready_body(needs_space),
-        "Open Library",
-    )
 }
 
 /// A notification that stays until it's answered, with one action.
@@ -467,7 +541,15 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
         .with_thread_default(|| ctx.block_on(gm_system::firmware::waiting()))
         .map(|w| w.len())
         .unwrap_or(0);
-    let Some(text) = gm_core::sysupdate::ready_text(system, apps, firmware) else {
+    // An automatic Maya update the window made says so in the same
+    // notification (HANDOFF-20).
+    let maya_path = gm_system::maya::record_path();
+    let mut maya_record = gm_system::maya::read_record(&maya_path);
+    let ready = gm_core::sysupdate::ready_text(system, apps, firmware);
+    let anything_ready = ready.is_some();
+    let Some((text, maya_line)) =
+        gm_core::maya_update::notification(ready, maya_record.updated_to.as_deref())
+    else {
         println!("gimbal-manager: nothing is waiting; no notification");
         return glib::ExitCode::SUCCESS;
     };
@@ -478,7 +560,17 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         }
     };
-    let id = match send(&bus, &text, needs_space) {
+    let body = if anything_ready {
+        let base = gm_core::sysupdate::ready_body(needs_space);
+        if maya_line.is_empty() {
+            base.to_string()
+        } else {
+            format!("{maya_line}\n{base}")
+        }
+    } else {
+        "Open Library to see your apps.".to_string()
+    };
+    let id = match send_with(&bus, &text, &body, "Open Library") {
         Ok(id) => id,
         Err(e) => {
             eprintln!("gimbal-manager: the notification failed: {e}");
@@ -486,6 +578,9 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
         }
     };
     println!("gimbal-manager: sent \"{text}\" (notification {id})");
+    if maya_record.updated_to.take().is_some() {
+        gm_system::maya::write_record(&maya_path, &maya_record);
+    }
     let _ = std::fs::create_dir_all(cache_dir());
     let _ = std::fs::write(notified_file(), now.to_unix().to_string());
     wait_for_answer(&bus, id);

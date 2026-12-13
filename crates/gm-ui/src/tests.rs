@@ -2113,6 +2113,21 @@ fn assert_vanilla(ui: &Ui, place: &str) {
         if w == *settings_page || w.is_ancestor(settings_page) {
             continue;
         }
+        // Project Maya's update row (HANDOFF-20) quotes Maya's own release
+        // notes: an app the person installed, not an agentic function.
+        // Its widgets are still walked for `agent-` names.
+        let in_maya_row = {
+            let mut cur = Some(w.clone());
+            let mut found = false;
+            while let Some(c) = cur {
+                if c.widget_name() == "maya-update" {
+                    found = true;
+                    break;
+                }
+                cur = c.parent();
+            }
+            found
+        };
         checked += 1;
         assert!(
             !w.widget_name().starts_with("agent-"),
@@ -2129,7 +2144,7 @@ fn assert_vanilla(ui: &Ui, place: &str) {
                 .any(|word| word == "AI");
             // The Settings sidebar row to the page itself stays: it's how
             // AI is turned on.
-            if text == "AI & Agents" {
+            if text == "AI & Agents" || in_maya_row {
                 continue;
             }
             assert!(
@@ -12802,4 +12817,243 @@ fn mayas_app_page_moves_its_models_to_another_drive() {
         maya_call_lines(&dir),
         ["move --models /mnt/fast/Maya-models"]
     );
+}
+
+// ---- HANDOFF-20: Project Maya's updates in the Library ----
+
+const MAYA_NEWER: &str = r#"{"installed": "v1.2.11", "latest": "v1.2.14", "newer": true, "running": false, "error": null, "summary": "Faster starts for local AI models."}"#;
+const MAYA_RUNNING: &str = r#"{"installed": "v1.2.11", "latest": "v1.2.14", "newer": true, "running": true, "error": null, "summary": null}"#;
+const MAYA_UP_TO_DATE: &str = r#"{"installed": "v1.2.14", "latest": "v1.2.14", "newer": false, "running": false, "error": null, "summary": null}"#;
+const MAYA_ERROR: &str = r#"{"installed": "v1.2.11", "latest": null, "newer": false, "running": false, "error": "GitHub couldn't be reached (timeout)", "summary": null}"#;
+
+/// The Maya recipe installed, and a stand-in `gimbal-maya`: `status --json`
+/// answers `maya-status.json` (or fails when `maya-status-fails` exists);
+/// `update` prints its lines, fails when `maya-update-fails` exists, else
+/// leaves `maya-status-after.json` as the status. Every call goes to
+/// `maya-update-calls`.
+fn maya_fixture(dir: &std::path::Path, status: &str, recipe: bool) {
+    if recipe {
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"recipes":[{"id":"maya","name":"Project Maya","users":["kyle"]}]}"#,
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.join("maya-status.json"), status).unwrap();
+    std::fs::write(dir.join("maya-status-after.json"), MAYA_UP_TO_DATE).unwrap();
+    let d = dir.display();
+    let script = format!(
+        r#"#!/bin/sh
+d='{d}'
+echo "$*" >> "$d/maya-update-calls"
+case "$1" in
+  status)
+    if [ -f "$d/maya-status-fails" ]; then echo "gimbal-maya: something broke" >&2; exit 1; fi
+    cat "$d/maya-status.json" ;;
+  update)
+    echo "Updating Maya from v1.2.11 to v1.2.14…" >&2
+    if [ -f "$d/maya-update-fails" ]; then
+      echo "gimbal-maya: files in Maya's folder were changed by hand, so Maya wasn't updated. Nothing was changed." >&2
+      exit 1
+    fi
+    echo "Maya is v1.2.14. Its engine is rebuilt the next time it starts, which can take a few minutes." >&2
+    cp "$d/maya-status-after.json" "$d/maya-status.json" ;;
+esac
+"#
+    );
+    let program = dir.join("gimbal-maya");
+    std::fs::write(&program, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn maya_calls(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("maya-update-calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn maya_lib_row(ui: &Ui) -> Option<adw::ActionRow> {
+    rows(&ui.apps.list)
+        .into_iter()
+        .find(|r| r.title() == "Project Maya")
+}
+
+fn check_now(ui: &Ui) {
+    ui.apps.check_updates.emit_clicked();
+    settle("the check", || !ui.apps.checking.get());
+}
+
+#[gtk::test]
+fn the_library_lists_project_mayas_update_and_installs_it() {
+    let (ui, _, dir) = window_with_apps_then("library-maya", "no-device\n", |dir| {
+        maya_fixture(dir, MAYA_NEWER, true);
+    });
+    settle("Maya's check", || ui.apps.maya.borrow().is_some());
+    settle("the row", || {
+        find_button(ui.apps.list.upcast_ref(), "update-maya").is_some()
+    });
+    let row = maya_lib_row(&ui).unwrap();
+    assert_eq!(row.widget_name(), "maya-update");
+    assert_eq!(
+        row.subtitle().unwrap(),
+        "1.2.11 → 1.2.14 · Faster starts for local AI models. · The first start after the update rebuilds Maya's engine, which can take a few minutes"
+    );
+    assert_eq!(badge(&ui), 1);
+    assert!(ui.apps.check_updates.is_visible());
+
+    // Running: the row says when it happens.
+    std::fs::write(dir.join("maya-status.json"), MAYA_RUNNING).unwrap();
+    check_now(&ui);
+    assert!(
+        maya_lib_row(&ui)
+            .unwrap()
+            .subtitle()
+            .unwrap()
+            .ends_with("Maya updates after the answer it's writing, then starts again; rebuilding its engine can take a few minutes")
+    );
+    assert_eq!(ui.apps.note.label(), "An update is available.");
+
+    // Update runs `gimbal-maya update` and shows its lines.
+    std::fs::write(dir.join("maya-status.json"), MAYA_NEWER).unwrap();
+    check_now(&ui);
+    let before = maya_calls(&dir).len();
+    find_button(ui.apps.list.upcast_ref(), "update-maya")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{outcome:?}");
+    // Update, then the status asked again.
+    assert_eq!(maya_calls(&dir)[before], "update");
+    settle("the toast", || {
+        ui.apps
+            .last_toast
+            .borrow()
+            .starts_with("Project Maya is updated")
+    });
+    assert_eq!(
+        *ui.apps.last_toast.borrow(),
+        "Project Maya is updated to version 1.2.14. Its engine is rebuilt the next time it starts, which can take a few minutes."
+    );
+    // Asked again: up to date, so no update and no badge.
+    settle("the new status", || {
+        ui.apps.maya.borrow().as_ref().is_some_and(|s| !s.newer)
+    });
+    settle("the redraw", || {
+        find_button(ui.apps.list.upcast_ref(), "update-maya").is_none()
+    });
+    assert!(
+        maya_lib_row(&ui)
+            .unwrap()
+            .subtitle()
+            .unwrap()
+            .starts_with("Gimbal recipe")
+    );
+    assert_eq!(badge(&ui), 0);
+    // The record the weekly notification counts from agrees.
+    let record = gm_system::maya::read_record(&dir.join("maya-update.json"));
+    assert!(!record.newer());
+}
+
+#[gtk::test]
+fn a_failed_maya_update_keeps_its_reason() {
+    let (ui, _, _) = window_with_apps_then("library-maya-fails", "no-device\n", |dir| {
+        maya_fixture(dir, MAYA_NEWER, true);
+        std::fs::write(dir.join("maya-update-fails"), "").unwrap();
+    });
+    settle("the row", || {
+        find_button(ui.apps.list.upcast_ref(), "update-maya").is_some()
+    });
+    find_button(ui.apps.list.upcast_ref(), "update-maya")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(!outcome.ok);
+    assert_eq!(
+        outcome.message,
+        "files in Maya's folder were changed by hand, so Maya wasn't updated. Nothing was changed."
+    );
+    let form = ui.apps.progress.borrow().clone();
+    if let Some(form) = form {
+        form.dialog.force_close();
+    }
+}
+
+#[gtk::test]
+fn update_all_includes_project_maya() {
+    let (ui, _, dir) = window_with_apps_then("library-maya-all", "no-device\n", |dir| {
+        maya_fixture(dir, MAYA_NEWER, true);
+    });
+    let file = appimage(&dir, "org.example.Zed", "Zed Tool", "1.0", 2);
+    appimage_preview(&ui, &file)
+        .dialog
+        .emit_by_name::<()>("response", &[&"add"]);
+    assert!(finish(&ui).ok);
+    std::fs::write(
+        dir.join("updates.json"),
+        r#"{"org.example.Zed":{"version":"2.0","url":"https://example.com/Zed-2.0-x86_64.AppImage","file_name":"Zed-2.0-x86_64.AppImage"}}"#,
+    )
+    .unwrap();
+    check_now(&ui);
+    settle("both waiting", || badge(&ui) == 2);
+    assert_eq!(ui.apps.note.label(), "2 updates are available.");
+    // Updates first: Maya's row is one of the two at the top.
+    assert!(app_titles(&ui)[..2].contains(&"Project Maya".to_string()));
+    assert!(ui.apps.update_all.is_visible());
+    ui.apps.update_all.emit_clicked();
+    settle("both updates", || {
+        *ui.apps.last_toast.borrow() == "Your apps are updated."
+    });
+    assert!(maya_calls(&dir).iter().any(|c| c == "update"));
+    let apps = gm_system::installed(&dir).unwrap();
+    assert_eq!(apps.appimage("org.example.Zed").unwrap().version, "2.0");
+}
+
+#[gtk::test]
+fn no_maya_row_when_up_to_date_failing_or_not_installed() {
+    // Up to date, or the latest unknown: no update.
+    for (name, status) in [
+        ("maya-current", MAYA_UP_TO_DATE),
+        ("maya-unknown", MAYA_ERROR),
+    ] {
+        let (ui, _, dir) = window_with_apps_then(name, "no-device\n", |dir| {
+            maya_fixture(dir, status, true);
+        });
+        settle("Maya's check", || ui.apps.maya.borrow().is_some());
+        assert!(find_button(ui.apps.list.upcast_ref(), "update-maya").is_none());
+        assert_eq!(badge(&ui), 0);
+        assert!(maya_calls(&dir).iter().all(|c| c == "status --json"));
+    }
+    // status --json fails: a log line, no row.
+    let (ui, _, dir) = window_with_apps_then("maya-broken", "no-device\n", |dir| {
+        maya_fixture(dir, MAYA_NEWER, true);
+        std::fs::write(dir.join("maya-status-fails"), "").unwrap();
+    });
+    settle("Maya's check", || !maya_calls(&dir).is_empty());
+    settle("the check", || !ui.apps.checking.get());
+    assert!(ui.apps.maya.borrow().is_none());
+    assert!(find_button(ui.apps.list.upcast_ref(), "update-maya").is_none());
+    // No recipe: gimbal-maya isn't asked at all.
+    let (ui, _, dir) = window_with_apps_then("maya-no-recipe", "no-device\n", |dir| {
+        maya_fixture(dir, MAYA_NEWER, false);
+    });
+    settle("the first read", || !ui.apps.checking.get());
+    assert!(maya_calls(&dir).is_empty());
+    assert!(maya_lib_row(&ui).is_none());
+}
+
+#[gtk::test]
+fn with_ai_off_mayas_update_still_shows() {
+    // D16 is about Gimbal's agentic functions; Project Maya is an app the
+    // person installed. Its row and its release's own words stay.
+    let (ui, _, _) = window_with_apps_then("vanilla-maya", "no-device\n", |dir| {
+        maya_fixture(dir, MAYA_NEWER, true);
+    });
+    settle("the row", || {
+        find_button(ui.apps.list.upcast_ref(), "update-maya").is_some()
+    });
+    ui.tabs.set_visible_child_name("library");
+    assert_vanilla(&ui, "the Library with Maya's update");
 }
