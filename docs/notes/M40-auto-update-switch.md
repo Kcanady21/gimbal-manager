@@ -1,7 +1,13 @@
 # M40: apps update automatically in the weekly window, with a switch per app
 
-**Built Dec 12, 2026, LOCAL** (not pushed, not tagged; the next free
-version at release, 0.49.0). Brief:
+**Released Dec 12, 2026 as 0.49.0** (Kyle: "Release M40"): tag `v0.49.0`
+at `f4088ee` ("Release 0.49.0" on `0e6b281`, the Library row switches, on
+`229ffc0`, M40); check.sh passed on the release commit, all of it (810
+tests, the search-scroll flake didn't show; log
+`../gimbal-nix-prompts/m40-logs/check-release.log`). gimbal-nix
+main=stable=`a77c9a4`; Kyle's system built with `gimbal-manager-0.49.0` and
+the `stage-updates` rule in polkit's `10-nixos.rules`; cache gimbal-cache
+`dd2869e` (14 paths). Brief:
 `../gimbal-manager-prompts/M40-auto-update-switch.md`. Builds on HANDOFF-20
 (0.48.0).
 
