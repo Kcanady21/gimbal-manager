@@ -90,33 +90,13 @@ fn env_u64(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
-/// Mango's IPC socket: `MANGO_INSTANCE_SIGNATURE`, else the newest
-/// `mango-*.sock` (a D-Bus-started service doesn't get the variable; as
-/// gm-system's `keyboard::mango_socket`).
-fn mango_socket() -> Option<String> {
-    if let Ok(s) = std::env::var("MANGO_INSTANCE_SIGNATURE") {
-        return Some(s);
-    }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let mut socks: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(&dir)
-        .ok()?
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().to_string();
-            n.starts_with("mango-") && n.ends_with(".sock")
-        })
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    socks.sort();
-    socks.pop().map(|(_, p)| p.display().to_string())
-}
-
 /// The apps with windows now.
 fn app_states() -> Vec<(String, u32)> {
     let mmsg = std::env::var("GIMBAL_PORTAL_MMSG").unwrap_or_else(|_| "mmsg".into());
     let mut cmd = std::process::Command::new(mmsg);
-    if let Some(sock) = mango_socket() {
-        cmd.env("MANGO_INSTANCE_SIGNATURE", sock);
+    // A D-Bus-started service doesn't get the variable (M43).
+    if let Some(sock) = gm_core::mango::socket() {
+        cmd.env(gm_core::mango::SIGNATURE_VAR, sock);
     }
     let Ok(out) = cmd
         .args(["get", "all-clients"])

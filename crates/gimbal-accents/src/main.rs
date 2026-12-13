@@ -98,6 +98,8 @@ struct App {
     timer: Option<Instant>,
     settings: AccentsSettings,
     app_id: Option<String>,
+    /// Mango's socket: the compositor of our own Wayland connection (M43).
+    mango: Option<String>,
     surface: Option<wl_surface::WlSurface>,
     popup: Option<popup_v2::ZwpInputPopupSurfaceV2>,
     scale: i32,
@@ -132,27 +134,6 @@ fn read_settings() -> (AccentsSettings, Option<SystemTime>) {
     )
 }
 
-/// Mango's IPC socket: the session's variable, or else the newest one in
-/// the runtime folder (systemd's user services don't get the variable; seen
-/// in the build VM).
-fn mango_socket() -> Option<String> {
-    if let Ok(s) = std::env::var("MANGO_INSTANCE_SIGNATURE") {
-        return Some(s);
-    }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let mut socks: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(&dir)
-        .ok()?
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().to_string();
-            n.starts_with("mango-") && n.ends_with(".sock")
-        })
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    socks.sort();
-    socks.pop().map(|(_, p)| p.display().to_string())
-}
-
 /// What it's doing, in the journal: never the keys typed.
 fn log(text: &str) {
     eprintln!("gimbal-accents: {text}");
@@ -160,10 +141,13 @@ fn log(text: &str) {
 
 /// The focused app's ID, from Mango (HA4). Elsewhere: unknown, and only
 /// the field's purpose counts.
-fn focused_app() -> Option<String> {
+///
+/// `mango` is the Mango we're connected to (M43), found once at start:
+/// the compositor can't change while our Wayland connection lives.
+fn focused_app(mango: Option<&str>) -> Option<String> {
     let mut cmd = std::process::Command::new("mmsg");
-    if let Some(sock) = mango_socket() {
-        cmd.env("MANGO_INSTANCE_SIGNATURE", sock);
+    if let Some(sock) = mango {
+        cmd.env(gm_core::mango::SIGNATURE_VAR, sock);
     }
     let out = cmd
         .args(["get", "focusing-client"])
@@ -473,7 +457,7 @@ impl Dispatch<im_v2::ZwpInputMethodV2, ()> for App {
                 app.field = app.pending;
                 app.surrounding = app.pending_surrounding.clone();
                 if app.field.active && !was.active {
-                    app.app_id = focused_app();
+                    app.app_id = focused_app(app.mango.as_deref());
                 }
                 app.update_grab(qh);
             }
@@ -621,6 +605,7 @@ fn main() -> std::process::ExitCode {
         timer: None,
         settings,
         app_id: None,
+        mango: gm_core::mango::socket_for_connection(conn.backend().poll_fd()),
         surface: None,
         popup: None,
         scale: 1,
@@ -635,6 +620,13 @@ fn main() -> std::process::ExitCode {
     };
     app.im = Some(manager.get_input_method(seat, &qh, ()));
     log("started");
+    match &app.mango {
+        Some(sock) => log(&format!(
+            "Mango at {}",
+            sock.rsplit('/').next().unwrap_or(sock)
+        )),
+        None => log("no Mango found: apps unknown, only each field's kind counts"),
+    }
     if queue.roundtrip(&mut app).is_err() {
         return std::process::ExitCode::FAILURE;
     }

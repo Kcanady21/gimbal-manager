@@ -93,7 +93,11 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     up to date" or "Stable": settings.json's default, apps.json's
                     `channel`, both versions from the index and package list, Nix's
                     version order, the app page's offer, the Library's card and
-                    notes, apps-held.json and blaming a failed build on a latest app.
+                    notes, apps-held.json and blaming a failed build on a latest app;
+                    mango = which Mango socket `mmsg` should use: the variable, else the
+                    compositor at the other end of the Wayland socket (SO_PEERCRED), never
+                    a newer test copy (M43; gimbal-accents, gm-system, gimbal-portal and
+                    `gimbal-client mango-socket` use it).
                     No GTK, no D-Bus.
 crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md AI-D11): no
                     GTK, no glib. Finding models (scan.rs: GGUF headers through gguf.rs,

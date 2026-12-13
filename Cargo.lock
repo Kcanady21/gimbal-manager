@@ -400,6 +400,7 @@ name = "gm-core"
 version = "0.54.0"
 dependencies = [
  "quick-xml 0.42.0",
+ "rustix",
  "serde",
  "serde_json",
 ]

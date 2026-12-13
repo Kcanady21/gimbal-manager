@@ -19,25 +19,12 @@ pub fn layout_from_line(line: &str) -> Option<String> {
     v.get("layout")?.as_str().map(str::to_string)
 }
 
-/// Mango's IPC socket for `mmsg`: `MANGO_INSTANCE_SIGNATURE`, else the
-/// newest `mango-*.sock` in the runtime folder. Apps started by a systemd
-/// user service (and some launchers) don't get the variable (M7, M8).
+/// Mango's IPC socket for `mmsg`: the variable, else the Mango we're
+/// connected to over Wayland, never a test copy (gm-core's `mango`, M43).
+/// Apps started by a systemd user service (and some launchers) don't get
+/// the variable (M7, M8).
 pub fn mango_socket() -> Option<String> {
-    if let Ok(s) = std::env::var("MANGO_INSTANCE_SIGNATURE") {
-        return Some(s);
-    }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let mut socks: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(&dir)
-        .ok()?
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().to_string();
-            n.starts_with("mango-") && n.ends_with(".sock")
-        })
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    socks.sort();
-    socks.pop().map(|(_, p)| p.display().to_string())
+    gm_core::mango::socket()
 }
 
 /// Starts `mmsg` with Mango's socket set.

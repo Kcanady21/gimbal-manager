@@ -11,6 +11,7 @@
 //! gimbal-client back [--list | GENERATION]
 //! gimbal-client finish-restore
 //! gimbal-client boot-names
+//! gimbal-client mango-socket
 //!
 //! `back` goes back to the previous system (H1, H9): from a text console
 //! too, for a system whose desktop doesn't start. `--list` prints the
@@ -26,6 +27,13 @@
 //! Limine hook runs it as root right after every bootloader install. It
 //! changes only the earlier systems' titles, comments and heading in
 //! `/boot/limine/limine.conf`.
+//!
+//! `mango-socket` (M43) prints the IPC socket of the Mango this program's
+//! Wayland connection goes to (never a test copy), for scripts such as
+//! gimbal-nix's `gimbal-mirror` that run as user services without
+//! `MANGO_INSTANCE_SIGNATURE`. A shell can't find it itself: the desktop's
+//! Mango hides its process from `ss` (H19's capability). Exit 1, nothing
+//! printed, when there's no Mango to ask.
 //!
 //! Exit status: 0 done, 1 failed, 3 the kernel guard stopped the update.
 //! With GM_APPS_SESSION=1 it talks to a test gimbald on the session bus.
@@ -159,6 +167,15 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
     if let ["boot-names"] = a.as_slice() {
         return Ok(boot_names());
     }
+    if let ["mango-socket"] = a.as_slice() {
+        return Ok(match gm_core::mango::socket() {
+            Some(sock) => {
+                println!("{sock}");
+                ExitCode::SUCCESS
+            }
+            None => ExitCode::FAILURE,
+        });
+    }
     if let ["back", "--list"] = a.as_slice() {
         list_systems(&systems()?);
         return Ok(ExitCode::SUCCESS);
@@ -203,7 +220,7 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         _ => {
             eprintln!(
-                "usage: gimbal-client update [--keep-kernel] | apply | prepare | back [--list | GENERATION] | finish-restore | boot-names"
+                "usage: gimbal-client update [--keep-kernel] | apply | prepare | back [--list | GENERATION] | finish-restore | boot-names | mango-socket"
             );
             return Ok(ExitCode::from(2));
         }
