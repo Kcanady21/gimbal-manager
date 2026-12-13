@@ -8,7 +8,8 @@ binary `gimbal-ai`); Gimbal Manager is one of its clients. This document is
 its contract: keep it current with the code.
 
 Plan: `gimbal-manager-prompts/SCOPE-AI.md` (AI-D3, AI-D4, AI-D11, AI-D13,
-AI-D14, AI-D15). Built in AI4 (`AI4-the-director.md`).
+AI-D14, AI-D15). Built in AI4 (`AI4-the-director.md`); calibration and
+Ollama's context size in AI4b (`AI4b-calibration.md`).
 
 ## Running it
 
@@ -21,6 +22,7 @@ AI-D14, AI-D15). Built in AI4 (`AI4-the-director.md`).
 | Settings | `~/.config/gimbal-ai/settings.json` (schema 2) |
 | Stable names | `~/.local/state/gimbal-ai/names.json` |
 | What loads used | `~/.local/state/gimbal-ai/measured.json` |
+| Calibration's results | `~/.local/state/gimbal-ai/calibration.json` (AI4b) |
 | Log | `~/.local/state/gimbal-ai/log` (5 MB, one old file `log.1`) |
 | The AI switch | `~/.config/gimbal/agents.json` (`enabled`) |
 
@@ -71,11 +73,32 @@ store, llama.cpp for a GGUF, vLLM for a safetensors folder).
 ### Context size
 
 A model loads at: the size the person set (`settings.json`), else the
-engine's set size (Maya's config, Ollama's `num_ctx`), else its trained
-maximum capped at what the memory estimate says fits (AI-D14), else 8K.
-Ollama's and Strata's sizes are their own ("Context set in Ollama"):
-Ollama's `/v1` reloads a model at Ollama's own size, whatever it was loaded
-with (checked Dec 13, Ollama 0.40.17).
+engine's set size (Maya's config), else its trained maximum capped at what
+the memory estimate says fits (AI-D14), else 8K. Strata's size is its own.
+
+**Ollama's size is the model's own `num_ctx`** (AI4b T6): Ollama's `/v1`
+reloads a model at its own size whatever it was loaded with (AI4's step 0),
+but a model's own `num_ctx` applies to every request, `/v1` included
+(checked Dec 13, Ollama 0.40.17). So setting an Ollama model's size (Context
+size, or **Use this size**) changes the model itself, keeping its name:
+`POST /api/create {"model": NAME, "from": NAME, "parameters": {"num_ctx":
+N}, "stream": false}`, which leaves everything else as it was (`/api/show`
+differs only in `num_ctx`), checked with `/api/show` afterwards. Apps that
+talk to Ollama directly get the same size. The size shown is always what
+`/api/show` says now (a size changed with `ollama create` outside Gimbal
+shows as it is); 0 means the model has none and Ollama uses its default.
+
+- The first time Gimbal changes a model's size it records the value it
+  replaced in the model's settings, `ollama_own_ctx` (a number, or `null`
+  for "it had none"; missing = not recorded).
+- **Use Ollama's own size** is `settings.set` with `"context": null` for
+  an Ollama model: the recorded value goes back (`"num_ctx": null` clears
+  it: Ollama then shows `num_ctx <nil>` and loads at its default), and the
+  record is cleared.
+- The change waits for the model's answers in progress, like a swap; the
+  next request loads it at the new size.
+- Ollama not running: an `error` event with "Ollama isn't running; the size
+  is set when it is.", and it's set once Ollama answers (tried every 10 s).
 
 ## The chat endpoint
 
@@ -262,8 +285,12 @@ loaded, and before every swap, and counts them.
   "title": "Qwen2.5 0.5B Instruct", "engine": "llama-cpp", "context": 32768,
   "trained_context": 32768, "fits_context": 32768, "need_mib": 1112,
   "context_fixed": null, "loaded": false, "offline": false, "default": false,
-  "settings": {"always_load": false, "beside_others": false}, "aliases": []}]
+  "settings": {"always_load": false, "beside_others": false}, "aliases": [],
+  "calibration_off": null}]
 ```
+
+`calibration_off`: why calibration isn't offered for it ("Strata manages
+its own memory", "vLLM sizes its own memory").
 
 **`engines`** → the `engines` list of `status`.
 
@@ -304,16 +331,130 @@ event until it closes:
 | `error` | `model`, `code`, `message` |
 | `scan` | `models` |
 | `settings` | |
+| `context` | `model`, `context` (Ollama's own size was set; `null`: cleared) |
+| `calibrating` | `name`, `mode`, `phase`, `step`, `of`, `size`, `paused`, `why`, `on_cards`, `at_all` |
+| `calibrated` | `name`, `result` (finished, or stopped with `finished: false`) |
+| `calibration_failed` | `name`, `reason` |
 | `lagged` | `missed` (the reader fell behind) |
 
-**`calibrate`** → fails: "Calibration comes in a later version." (reserved
-for AI4b).
+`status` also has `calibration` (the `calibrating` event's fields, or null)
+and `calibration_waiting` (models waiting to be calibrated, in order).
+
+**`calibrate {"name": NAME, "mode": "quick" | "thorough", "at_all": false,
+"apply": false}`** → `{"id": N, "name", "mode"}` at once; the work happens
+in the gaps (below). A second request for the same model replaces the
+first. `at_all`: Thorough fills the "at all" size instead of the "on the
+cards" one. `apply`: set the context size from the result when it's done
+(for AI7's installs; nothing passes it yet). Fails with `not_offered` for
+Strata's and vLLM's models.
+
+**`calibrate.cancel {"name"}`** → `{"stopped": true}` once nothing of it
+runs; what was measured is kept, `finished: false`.
+
+**`calibration {"name"}`** →
+
+```json
+{"name": "qwen2.5-7b-instruct-1m-q4", "result": {...} | null,
+ "old": "Measured before llama.cpp was updated; run it again." | null,
+ "not_offered": null, "estimated": false, "quick_s": 130.0, "thorough_s": 1266.6,
+ "running": {...} | null, "waiting": false, "on_battery": false}
+```
+
+`quick_s`/`thorough_s`: about how long each takes (the model's last load
+time × the steps; Thorough adds the prompt tokens at the slowest reading
+speed seen, else 1,000 a second, and Quick when there's no Quick result to
+build on).
 
 ### The command
 
-`gimbal-ai status | models | load NAME [--anyway] | unload [NAME] | rescan`
-talk to the running director through the socket and print plain words, or
-JSON with `--json`. Exit 3: Local AI isn't running.
+`gimbal-ai status | models | load NAME [--anyway] | unload [NAME] | rescan |
+calibrate NAME [--thorough] [--at-all] [--stop] | calibration NAME` talk to
+the running director through the socket and print plain words, or JSON
+with `--json`. `calibrate` follows the run's progress until it's done
+(Ctrl+C leaves it running). Exit 3: Local AI isn't running.
+
+## Calibration (AI4b)
+
+The largest context size that fits **on this computer**, measured: AI-D14's
+estimate errs high on purpose, and hybrid and sliding-window models need far
+less than its formula says. Nothing changes until the person presses **Use
+this size** (Gimbal Manager), which is a plain `settings.set` of the
+context.
+
+**In the gaps (AI-D4).** Calibration is the lowest-priority entry in the
+queue, never a program of its own. A step starts only while the queue is
+empty, nothing is answering, no request came in or ended for a minute, and
+the computer isn't on its battery ("waiting for mains power"). Whatever is
+loaded is unloaded first, as a swap. A real request stops the step at once
+(`why`: "a request came in"): a test load's unit is stopped, a fill's
+connection closed (the engine stops), the test model unloads, and the
+request is served; the step is redone after the next quiet minute. One
+model at a time; others wait in order. AI off, or the director stopping:
+it stops and nothing stays loaded. After every unload the director waits
+(up to 20 s) for the cards' memory to come back before the next load.
+
+**The reserve (AI-D13)** is read every second while a test load or a fill
+runs: the screens' card under the reserve, or `MemAvailable` under 2 GiB,
+ends the step at once and that size doesn't fit. A load that leaves the
+screens' card under the reserve doesn't fit either.
+
+**Quick** tries the presets (8K, 16K, 32K, 64K, 128K, 256K, 512K, 1M) up to
+the trained maximum (and the maximum itself), upwards until one doesn't
+load, downwards while nothing has fitted, then one halfway step between the
+largest on the cards and the smallest that wasn't, and one between the
+largest that loaded and the smallest that didn't (rounded down to 1,024).
+At most 12 loads. Sizes within 1,024 tokens of each other count as the
+same (llama.cpp rounds 1,010,000 up to 1,010,176).
+
+| Engine | Quick | Thorough's request |
+| --- | --- | --- |
+| llama.cpp | A probe first: `llama-server` with **no `-c`**, `--fit on --fit-target LIST -lv 4`: `--fit` lowers the context to what fits with every layer on the cards and says so ("context size reduced from 1010000 to 475392"); that's the first answer on the cards, and the first guess. Then loads at `-c SIZE --fit on --fit-target LIST -lv 4`: with `-c` given, `--fit` moves layers to RAM instead of lowering it, so `offloaded N/M layers to GPU` says on the cards (N = M) or part in RAM; a load that stops ("failed to allocate buffer for kv cache") is too big. The per-device model, KV and compute buffers come from the unit's journal. | `POST /v1/chat/completions` (its answer has `timings`) |
+| Ollama | `POST /api/generate {"model", "keep_alive": -1, "options": {"num_ctx": SIZE}}`, a temporary load that never changes the model's own size; `/api/ps`: `size_vram == size` is on the cards; Ollama's 500 is too big. Unloaded with `keep_alive: 0`. | `POST /api/generate` with `options.num_ctx` (speeds from `prompt_eval_count/duration`, `eval_count/duration`) |
+| LM Studio | `lms load KEY --context-length SIZE` (from its docs): it doesn't say where the layers went, so only the size that loads at all. | chat |
+| Project Maya | No reloads: one load at its set size, then `GET /api/context` (`kv_gb` at `kv_ctx`, `kv_ram_gb`): its cache grows linearly, so the largest size is where the VRAM above the reserve (1 GiB on other cards) and, for a streamed cache, the RAM above 2 GiB run out, capped by `tested` and `trained`. **Estimated**, one answer. | chat (it has `timings`); at a size other than its own, through `POST /api/context` (Maya saves a size that loads into its config), so its own size is loaded back afterwards, before unloading |
+| Strata, vLLM | Not offered: "Strata manages its own memory", "vLLM sizes its own memory". | |
+
+**Thorough** needs a Quick result that isn't old (or runs Quick first and
+says so). At the size on the cards (or at all, when asked) it loads the
+model and fills a quarter, half and the whole context less 1,024 tokens
+with generated text: plain sentences from a small generator in the crate,
+a number stated once near the start and a question about it at the end,
+sized with the engine's `/tokenize` (llama.cpp, Maya) or a short request's
+count (Ollama, LM Studio). It records the prompt and writing speeds and
+whether the answer had the number ("answered, but didn't find the detail at
+the start" isn't a failure). A crash or out-of-memory error at a length
+means it doesn't fit there: one try halfway between the last length that
+worked and it. Each length is a step.
+
+**The result** (`calibration.json`, schema 1, written whole after every
+step; one per model key and engine):
+
+```json
+{"schema": 1, "results": {"path:/models/m.gguf|llama-cpp": {
+  "name": "qwen2.5-7b-instruct-1m-q4", "key": "path:/models/m.gguf", "engine": "llama-cpp",
+  "mode": "quick", "finished": true, "date": 1797172000,
+  "on_cards": {"context": 479232, "estimated": false,
+               "cards": [{"pci": "0000:03:00.0", "used_mib": 12288, "free_mib": 6250, "display": true}],
+               "ram_used_mib": 0, "engine": [{"device": "ROCm0", "pci": "0000:03:00.0", "model_mib": 642, "kv_mib": 9865, "compute_mib": 3002}],
+               "screens_free_mib": 6250, "under_reserve": false, "notes": []},
+  "at_all": {...},
+  "tries": [{"context": 479232, "outcome": "on-cards", "seconds": 4.0, "cards": [...], "ram_used_mib": 0,
+             "engine": [...], "screens_free_mib": 6250, "note": null}],
+  "thorough_context": null, "rows": [{"length": 117504, "prompt_tokens": 117358, "prefill_tps": 1162.1,
+             "generate_tps": 32.3, "answered": true, "found": true, "seconds": 102.0, "error": null}],
+  "measured_against": {"engine_version": "1.0.0", "cards": [["0000:03:00.0", 20464], ["0000:11:00.0", 20464]],
+                       "ram_total_mib": 126189, "reserve_mib": 3584, "model_bytes": 4683074144, "model_mtime": 1797160000},
+  "notes": [], "quick_s": 25.2, "thorough_s": 0.0}}}
+```
+
+Outcomes: `on-cards`, `part-in-ram`, `fits` (placement unknown), `too-big`.
+A result whose engine version, cards, total RAM (±512 MiB), reserve, or
+model file (size, modification time) changed is **old** ("Measured before
+… ; run it again.") and Gimbal Manager won't use it. Each answer keeps the
+screens' card's free memory at that size, and says when it was under the
+reserve (`under_reserve`). The engine's own count (llama.cpp's buffers) and
+the cards' (sysfs) are both kept; when they differ by more than 10% a note
+says so, and the cards' count is the one used.
 
 ## Settings (`settings.json`, schema 2)
 
@@ -327,7 +468,8 @@ with the defaults.
  "last_drive": "uuid", "per_drive": {"uuid": "/run/media/kyle/990/Models"},
  "maya_folder_added": true,
  "default_model": "qwen4-35b-a3b-q4",
- "models": {"qwen2.5-0.5b-instruct-q4": {"context": 16384, "always_load": true, "beside_others": true}},
+ "models": {"qwen2.5-0.5b-instruct-q4": {"context": 16384, "always_load": true, "beside_others": true},
+            "qwen3-8b-q4": {"context": 32768, "ollama_own_ctx": null}},
  "idle_unload_min": 15,
  "reserve_mib": 3584,
  "slow_when_busy": false}
@@ -347,7 +489,7 @@ with the defaults.
 | --- | --- | --- | --- | --- |
 | llama.cpp | `systemd-run --user --collect --unit gimbal-ai-llama-cpp-NAME [-p BindsTo=gimbal-ai.service -p After=gimbal-ai.service] [--slice background.slice] llama-server -m MAIN [--mmproj P] -c CTX --host 127.0.0.1 --port PORT --alias NAME --no-webui --fit on --fit-target LIST`; ready on `GET /health` 200 | stop its unit | `GET /slots`: no slot processing | `-c` |
 | Project Maya | not running: `gimbal-maya start NAME`; running another config: `POST /api/models/switch {"file": "NAME.json"}` (Maya starts again on it after the request in flight); ready when `/api/models` runs it and `/health` is ok | `gimbal-maya stop --when-idle` (exit 4: still answering) | `GET /status`: `busy` false, `queued` 0 | `POST /api/context {"max_context": N}` when it differs |
-| Ollama | `POST /api/generate {"model", "keep_alive": -1}` | `keep_alive: 0` | the director's own count | Ollama's own |
+| Ollama | `POST /api/generate {"model", "keep_alive": -1}` | `keep_alive: 0` | the director's own count | the model's own `num_ctx`, set with `/api/create` (above) |
 | LM Studio | `lms server start` when its server doesn't answer, then `lms load KEY --context-length CTX --identifier NAME -y` | `lms unload NAME` | the director's own count | `--context-length` |
 | vLLM | like llama.cpp: `vllm serve PATH --host 127.0.0.1 --port PORT --max-model-len CTX --served-model-name NAME` | stop its unit | the director's own count | `--max-model-len` |
 | Strata | none: forwarded only when its `/v1/models` lists the model | none | — | Strata's own |
@@ -368,5 +510,11 @@ One line per event, tab-separated, `TIME\tevent\tKIND\tkey=value…`:
 ```
 
 Kinds: `start`, `stop`, `request`, `load`, `load-failed`, `unload`,
-`idle-unload`, `leftover-stopped`. Never message text. AI2's removal lines
+`idle-unload`, `leftover-stopped`, `context` (Ollama's size); calibration's
+`calibrate-queued`, `calibrate-start`, `calibrate` (each step: `phase`,
+`size` or `length`, `outcome`, `seconds`, each card's free MiB, RAM free;
+Thorough's `prompt_tokens`, `answered`, `found` and speeds),
+`calibrate-pause` (`why`), `calibrate-done`, `calibrate-stopped`,
+`calibrate-failed`, `calibrate-put-back` (Maya's own size). Never message
+text, and never the fill's text: only its length. AI2's removal lines
 (`TIME\tremoved\t…`) share the file.

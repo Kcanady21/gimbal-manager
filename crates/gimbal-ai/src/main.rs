@@ -9,6 +9,10 @@
 //! gimbal-ai load NAME [--anyway]  load a model (--anyway skips the memory check)
 //! gimbal-ai unload [NAME]         unload a model, or every model
 //! gimbal-ai rescan                look for models again
+//! gimbal-ai calibrate NAME [--thorough] [--at-all] [--stop]
+//!                                 find the largest context that fits (AI4b),
+//!                                 following its progress; --stop stops it
+//! gimbal-ai calibration NAME      the stored result
 //! ```
 
 use std::process::ExitCode;
@@ -33,7 +37,7 @@ use gimbal_ai::quant::context_words;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "gimbal-ai serve | status [--json] | models [--json] | load NAME [--anyway] [--json] | unload [NAME] | rescan"
+        "gimbal-ai serve | status [--json] | models [--json] | load NAME [--anyway] [--json] | unload [NAME] | rescan | calibrate NAME [--thorough] [--at-all] [--stop] | calibration NAME [--json]"
     );
     ExitCode::from(2)
 }
@@ -116,7 +120,222 @@ fn main() -> ExitCode {
             );
             Ok(())
         }),
+        ["calibrate", name] if args.iter().any(|a| a == "--stop") => {
+            talk(Some(Duration::from_secs(600)), |c| {
+                let v = c.call_value("calibrate.cancel", serde_json::json!({ "name": name }))?;
+                out!(
+                    "{}",
+                    if v["stopped"] == true {
+                        "Stopped; what was measured is kept."
+                    } else {
+                        "It wasn't calibrating."
+                    }
+                );
+                Ok(())
+            })
+        }
+        ["calibrate", name] => {
+            let mode = if args.iter().any(|a| a == "--thorough") {
+                "thorough"
+            } else {
+                "quick"
+            };
+            let at_all = args.iter().any(|a| a == "--at-all");
+            talk(Some(Duration::from_secs(30)), |c| {
+                let v = c.call_value(
+                    "calibrate",
+                    serde_json::json!({ "name": name, "mode": mode, "at_all": at_all }),
+                )?;
+                let name = v["name"].as_str().unwrap_or(name).to_string();
+                out!("Calibrating {name} ({mode}). Ctrl+C leaves it running.");
+                let socket = Dirs::from_env().socket();
+                let events = Client::connect(&socket, None)?;
+                let mut last = String::new();
+                events.events(|e| {
+                    if e["name"].as_str() != Some(name.as_str()) {
+                        return true;
+                    }
+                    match e["event"].as_str() {
+                        Some("calibrating") => {
+                            let line = progress_line(&e);
+                            if line != last {
+                                out!("{line}");
+                                last = line;
+                            }
+                            true
+                        }
+                        Some("calibrated") => {
+                            if let Ok(r) = serde_json::from_value::<
+                                gimbal_ai::calibration::Calibration,
+                            >(e["result"].clone())
+                            {
+                                print_result(&r);
+                            }
+                            false
+                        }
+                        Some("calibration_failed") => {
+                            out!("It couldn't finish: {}", e["reason"].as_str().unwrap_or(""));
+                            false
+                        }
+                        _ => true,
+                    }
+                })
+            })
+        }
+        ["calibration", name] => talk(Some(Duration::from_secs(30)), |c| {
+            let info: gimbal_ai::protocol::CalibInfo =
+                c.call("calibration", serde_json::json!({ "name": name }))?;
+            if json {
+                out!(
+                    "{}",
+                    serde_json::to_string_pretty(&info).unwrap_or_default()
+                );
+                return Ok(());
+            }
+            if let Some(w) = &info.not_offered {
+                out!("{w}.");
+                return Ok(());
+            }
+            match &info.result {
+                Some(r) => {
+                    print_result(r);
+                    if let Some(o) = &info.old {
+                        out!("{o}");
+                    }
+                }
+                None => out!(
+                    "Not calibrated yet. Quick takes {}; Thorough {} or more.",
+                    gimbal_ai::calibration::minutes_words(info.quick_s),
+                    gimbal_ai::calibration::minutes_words(info.thorough_s)
+                ),
+            }
+            Ok(())
+        }),
         _ => usage(),
+    }
+}
+
+/// "64K fits, trying 128K", "paused while you use it".
+fn progress_line(e: &serde_json::Value) -> String {
+    if e["paused"] == true {
+        return format!(
+            "Paused: {}.",
+            e["why"].as_str().unwrap_or("waiting for a quiet minute")
+        );
+    }
+    let size = e["size"].as_u64().unwrap_or(0);
+    let mut line = format!(
+        "{} step {} of {}: ",
+        if e["phase"] == "thorough" {
+            "Thorough"
+        } else {
+            "Quick"
+        },
+        e["step"].as_u64().unwrap_or(0),
+        e["of"].as_u64().unwrap_or(0)
+    );
+    if e["phase"] == "thorough" {
+        line.push_str(&format!("filling {} tokens", context_words(size)));
+    } else {
+        if let Some(f) = e["at_all"].as_u64() {
+            line.push_str(&format!("{} fits, ", context_words(f)));
+        }
+        if size == 0 {
+            line.push_str("letting the engine pick a first size");
+        } else {
+            line.push_str(&format!("trying {}", context_words(size)));
+        }
+    }
+    if let Some(left) = e["left_s"].as_f64() {
+        line.push_str(&format!(
+            " ({} left)",
+            gimbal_ai::calibration::minutes_words(left)
+        ));
+    }
+    line
+}
+
+fn print_result(r: &gimbal_ai::calibration::Calibration) {
+    use gimbal_ai::calibration::Fit;
+    let fit = |f: &Fit| {
+        let mut s = context_words(f.context);
+        if f.estimated {
+            s.push_str(" (estimated)");
+        }
+        if let Some(free) = f.screens_free_mib {
+            s.push_str(&format!(", {} left on the screens' card", mem_words(free)));
+        }
+        s
+    };
+    if !r.finished {
+        out!("Unfinished (stopped).");
+    }
+    match (&r.on_cards, &r.at_all) {
+        (Some(c), Some(a)) if c.context != a.context => {
+            out!("Fits on the graphics cards: {} (full speed).", fit(c));
+            out!("Fits at all: {} (part of the model in RAM).", fit(a));
+        }
+        (Some(c), _) => out!("Fits on the graphics cards: {} (full speed).", fit(c)),
+        (None, Some(a)) => out!("Largest size that fits: {}.", fit(a)),
+        (None, None) => out!("No size fitted."),
+    }
+    for t in &r.tries {
+        let cards: Vec<String> = t
+            .cards
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} +{} ({} free)",
+                    c.pci,
+                    mem_words(c.used_mib),
+                    mem_words(c.free_mib)
+                )
+            })
+            .collect();
+        out!(
+            "  {} {:?} in {:.1} s{}{}",
+            context_words(t.context),
+            t.outcome,
+            t.seconds,
+            if cards.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", cards.join(", "))
+            },
+            t.note
+                .as_deref()
+                .map(|n| format!(" — {n}"))
+                .unwrap_or_default()
+        );
+    }
+    if !r.rows.is_empty() {
+        out!("Length  Prompt t/s  Writing t/s  Answered");
+        for row in &r.rows {
+            out!(
+                "{:>6}  {:>10}  {:>11}  {}",
+                context_words(row.length),
+                row.prefill_tps.map_or("-".into(), |x| format!("{x:.0}")),
+                row.generate_tps.map_or("-".into(), |x| format!("{x:.1}")),
+                match (&row.error, row.answered, row.found) {
+                    (Some(e), _, _) => format!("no: {e}"),
+                    (None, true, true) => "yes".into(),
+                    (None, true, false) => "yes, but missed the detail at the start".into(),
+                    _ => "no".into(),
+                }
+            );
+        }
+    }
+    let mut said: Vec<&String> = Vec::new();
+    for n in r.notes.iter().chain(
+        r.on_cards
+            .iter()
+            .chain(r.at_all.iter())
+            .flat_map(|f| f.notes.iter()),
+    ) {
+        if !said.contains(&n) {
+            out!("{n}");
+            said.push(n);
+        }
     }
 }
 
@@ -185,6 +404,16 @@ fn print_status(s: &Status) {
             )
         })
         .collect();
+    if let Some(c) = &s.calibration {
+        out!(
+            "Calibrating {}: {}",
+            c.name,
+            progress_line(&serde_json::to_value(c).unwrap_or_default())
+        );
+    }
+    for w in &s.calibration_waiting {
+        out!("Waiting to calibrate: {w}");
+    }
     out!("RAM free: {}", mem_words(s.memory.ram_free_mib));
     for c in cards {
         out!("Card {c}");

@@ -125,6 +125,71 @@ pub struct Status {
     pub engines: Vec<EngineLine>,
     pub memory: Memory,
     pub settings: crate::settings::Settings,
+    /// The calibration in progress, paused or running (AI4b).
+    #[serde(default)]
+    pub calibration: Option<CalibProgress>,
+    /// Models waiting to be calibrated, in order.
+    #[serde(default)]
+    pub calibration_waiting: Vec<String>,
+}
+
+/// A calibration in progress (AI4b): the `calibrating` event's fields.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalibProgress {
+    pub name: String,
+    /// What was asked: `quick` or `thorough`.
+    pub mode: String,
+    /// What runs now: `quick` (a Thorough with no Quick result runs Quick
+    /// first) or `thorough`.
+    pub phase: String,
+    pub step: usize,
+    pub of: usize,
+    /// The size this step tries or fills.
+    pub size: u64,
+    pub paused: bool,
+    /// "a request came in", "waiting for a quiet minute", "waiting for
+    /// mains power".
+    #[serde(default)]
+    pub why: Option<String>,
+    /// The largest on the cards and at all so far.
+    #[serde(default)]
+    pub on_cards: Option<u64>,
+    #[serde(default)]
+    pub at_all: Option<u64>,
+    /// About how many seconds are left, once a step has been measured.
+    #[serde(default)]
+    pub left_s: Option<f64>,
+}
+
+/// `calibration {name}`: the stored result and what Gimbal Manager's dialog
+/// needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalibInfo {
+    pub name: String,
+    #[serde(default)]
+    pub result: Option<crate::calibration::Calibration>,
+    /// Why the result is old ("Measured before llama.cpp was updated; run
+    /// it again."), when it is.
+    #[serde(default)]
+    pub old: Option<String>,
+    /// Why this model's engine isn't calibrated ("vLLM sizes its own
+    /// memory").
+    #[serde(default)]
+    pub not_offered: Option<String>,
+    /// Estimated from the engine's own numbers (Maya).
+    #[serde(default)]
+    pub estimated: bool,
+    /// About how long each takes, in seconds.
+    pub quick_s: f64,
+    pub thorough_s: f64,
+    #[serde(default)]
+    pub running: Option<CalibProgress>,
+    /// Waiting for another model's calibration.
+    #[serde(default)]
+    pub waiting: bool,
+    /// A laptop on its battery: calibration waits for mains power.
+    #[serde(default)]
+    pub on_battery: bool,
 }
 
 /// One row of `models`.
@@ -156,6 +221,10 @@ pub struct ModelInfo {
     pub settings: ModelSettings,
     #[serde(default)]
     pub aliases: Vec<String>,
+    /// Why calibration isn't offered for it (AI4b decision 5): "Strata
+    /// manages its own memory", "vLLM sizes its own memory".
+    #[serde(default)]
+    pub calibration_off: Option<String>,
 }
 
 /// The `memory` failure's numbers (a load through `load` that doesn't

@@ -115,6 +115,11 @@ fn names(v: &serde_json::Value, folder: &Path) -> bool {
 }
 
 impl Adapter for Strata {
+    /// AI4b decision 5: Gimbal can't set its size, so it isn't calibrated.
+    fn calibration(&self) -> super::Calib {
+        super::Calib::NotOffered("Strata manages its own memory")
+    }
+
     fn id(&self) -> EngineId {
         EngineId::Strata
     }

@@ -240,6 +240,66 @@ pub fn own_units(sys: &Sys, engine: EngineId) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// How calibration (AI4b) treats an engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Calib {
+    /// Test loads at each size. `placement`: the engine says whether the
+    /// whole model is on the cards; `probe`: it can say first what fits
+    /// (llama.cpp's `--fit` with no `-c`).
+    Loads { placement: bool, probe: bool },
+    /// One load and the engine's own numbers (Project Maya).
+    Estimate,
+    /// Gimbal can't set its size: the row says this instead.
+    NotOffered(&'static str),
+}
+
+/// What a calibration test load showed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestLoad {
+    pub loaded: Loaded,
+    pub outcome: crate::calibration::Outcome,
+    /// The size it loaded at.
+    pub context: u64,
+    /// The size the engine itself chose to fit (llama.cpp's probe).
+    pub guess: Option<u64>,
+    /// The engine's own count per device.
+    pub engine: Vec<crate::calibration::DeviceUse>,
+}
+
+/// A test load that didn't happen: `too_big` when the engine ran out of
+/// memory (or stopped while loading), else something else went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestFail {
+    pub too_big: bool,
+    pub why: String,
+}
+
+/// How Thorough asks an engine for an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillShape {
+    /// OpenAI's chat route; llama.cpp's and Maya's answers carry `timings`.
+    Chat,
+    /// Ollama's `/api/generate` with `options.num_ctx` (the model's own
+    /// size never changes).
+    Ollama,
+}
+
+/// The journal's last `n` lines for a unit.
+pub fn journal_lines(sys: &Sys, unit: &str, n: usize) -> String {
+    let Some(j) = sys.run.find("journalctl") else {
+        return String::new();
+    };
+    let n = n.to_string();
+    sys.run
+        .run(
+            &j,
+            &["--user", "-u", unit, "-n", &n, "--no-pager", "-o", "cat"],
+            QUICK * 2,
+        )
+        .map(|o| o.stdout)
+        .unwrap_or_default()
+}
+
 /// What removing went.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Removed {
@@ -342,6 +402,68 @@ pub trait Adapter: Send + Sync {
     fn context_fixed(&self) -> Option<&'static str> {
         None
     }
+
+    // ---- Calibration's (AI4b) ----
+
+    /// How calibration treats this engine.
+    fn calibration(&self) -> Calib {
+        Calib::Loads {
+            placement: false,
+            probe: false,
+        }
+    }
+    /// A test load at `context` (None: the engine's own choice, for a
+    /// probe). The default is an ordinary load, placement unknown.
+    fn test_load(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        model: &Model,
+        context: Option<u64>,
+        place: &Place,
+    ) -> Result<TestLoad, TestFail> {
+        let c = context.unwrap_or_else(|| model.trained_context.unwrap_or(8192));
+        self.load(sys, state, model, c, place)
+            .map(|loaded| TestLoad {
+                loaded,
+                outcome: crate::calibration::Outcome::Fits,
+                context: c,
+                guess: None,
+                engine: Vec::new(),
+            })
+            .map_err(|why| TestFail { too_big: true, why })
+    }
+    /// Stops a load in progress (the reserve ran out, or a real request
+    /// came): engines the director starts stop their unit.
+    fn abort_load(&self, _sys: &Sys, _place: &Place) {}
+    /// Where to count a text's tokens (`POST {"content"}` → `{"tokens"}`),
+    /// when the engine has a route for it.
+    fn tokenize_url(&self, _loaded: &Loaded) -> Option<String> {
+        None
+    }
+    fn fill_shape(&self) -> FillShape {
+        FillShape::Chat
+    }
+    /// The engine's own numbers about a loaded model's memory (Maya's
+    /// `/api/context`).
+    fn numbers(&self, _sys: &Sys, _loaded: &Loaded) -> Option<serde_json::Value> {
+        None
+    }
+    /// Sets the model's own context size in the engine (None: back to
+    /// having none). Only Ollama keeps a size on the model itself; the
+    /// others take it at load.
+    fn set_context(
+        &self,
+        _sys: &Sys,
+        _state: &EngineState,
+        _model: &Model,
+        _context: Option<u64>,
+    ) -> Result<(), String> {
+        Err(format!(
+            "{} takes the context size when it loads a model.",
+            self.id().name()
+        ))
+    }
 }
 
 /// Every built-in adapter, in the Engines group's order.
@@ -403,5 +525,41 @@ mod tests {
         );
         assert_eq!(version_in("0.34.0\n").as_deref(), Some("0.34.0"));
         assert_eq!(version_in("no numbers"), None);
+    }
+    /// AI4b decision 5: not offered where Gimbal can't set the size.
+    #[test]
+    fn calibration_isnt_offered_where_gimbal_cant_set_the_size() {
+        assert_eq!(
+            adapter(EngineId::Strata).calibration(),
+            Calib::NotOffered("Strata manages its own memory")
+        );
+        assert_eq!(
+            adapter(EngineId::Vllm).calibration(),
+            Calib::NotOffered("vLLM sizes its own memory")
+        );
+        assert_eq!(adapter(EngineId::Maya).calibration(), Calib::Estimate);
+        assert_eq!(
+            adapter(EngineId::LmStudio).calibration(),
+            Calib::Loads {
+                placement: false,
+                probe: false
+            }
+        );
+        assert!(
+            adapter(EngineId::LlamaCpp)
+                .set_context(
+                    &Sys {
+                        run: &crate::sys::System,
+                        http: &crate::sys::System,
+                        dirs: &crate::dirs::Dirs::under(std::path::Path::new("/tmp/none")),
+                        apps_json: "/none".into()
+                    },
+                    &EngineState::missing(EngineId::LlamaCpp),
+                    &Model::stub("x"),
+                    Some(8192),
+                )
+                .is_err(),
+            "only Ollama keeps a size on the model"
+        );
     }
 }

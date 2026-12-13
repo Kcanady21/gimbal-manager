@@ -14070,7 +14070,7 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                         v["method"].as_str().unwrap_or("").to_string(),
                     );
                     let params = v["params"].clone();
-                    if method != "status" && method != "models" {
+                    if method != "status" && method != "models" && method != "calibration" {
                         calls.lock().unwrap().push(format!("{method} {params}"));
                     }
                     let st = state.lock().unwrap().clone();
@@ -14080,6 +14080,15 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                         }
                         "models" => {
                             serde_json::json!({ "id": id, "ok": true, "result": st["models"] })
+                        }
+                        // AI4b: each model's stored calibration.
+                        "calibration" => {
+                            match st["calibs"].get(params["name"].as_str().unwrap_or("")) {
+                                Some(v) => serde_json::json!({ "id": id, "ok": true, "result": v }),
+                                None => {
+                                    serde_json::json!({ "id": id, "ok": false, "code": "unknown", "error": "No such model." })
+                                }
+                            }
                         }
                         "load"
                             if !params["anyway"].as_bool().unwrap_or(false)
@@ -14404,11 +14413,18 @@ fn with_ai_off_the_director_is_stopped_and_never_asked() {
     fake.stop();
 }
 
-/// AI4: "context size", "default model" and "unload" find Local AI.
+/// AI4: "context size", "default model" and "unload" find Local AI;
+/// AI4b: "calibrate" and "largest context".
 #[gtk::test]
 fn searching_for_the_directors_settings_opens_local_ai() {
     let ui = local_ui();
-    for text in ["context size", "default model", "unload"] {
+    for text in [
+        "context size",
+        "default model",
+        "unload",
+        "calibrate",
+        "largest context",
+    ] {
         search_for(&ui, text);
         assert_eq!(
             result_titles(&ui).first().map(String::as_str),
@@ -14681,4 +14697,370 @@ fn searching_stable_finds_the_version_row_in_the_library() {
         .unwrap()
         .emit_activate();
     assert_eq!(ui.tabs.visible_child_name().as_deref(), Some("library"));
+}
+
+// ------------------------------------------------------- AI4b: calibration
+
+/// `calibration`'s answer for a model.
+fn calib_info(name: &str, result: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "name": name, "result": result, "old": null, "not_offered": null, "estimated": false,
+        "quick_s": 240.0, "thorough_s": 2400.0, "running": null, "waiting": false,
+        "on_battery": false,
+    })
+}
+
+/// A finished result: 96K on the cards, 384K at all, and Thorough's rows.
+fn calib_result(name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": name, "key": "k", "engine": "llama-cpp", "mode": "thorough", "finished": true,
+        "date": 1797170000,
+        "on_cards": { "context": 98304, "screens_free_mib": 6144 },
+        "at_all": { "context": 393216, "screens_free_mib": 4800 },
+        "thorough_context": 98304,
+        "rows": [
+            { "length": 24576, "prompt_tokens": 24500, "prefill_tps": 2400.0, "generate_tps": 61.5, "answered": true, "found": true },
+            { "length": 49152, "prompt_tokens": 49000, "prefill_tps": 1900.0, "generate_tps": 55.2, "answered": true, "found": false },
+            { "length": 97280, "prompt_tokens": 97200, "prefill_tps": 1200.0, "generate_tps": 44.0, "answered": true, "found": true }
+        ],
+        "measured_against": { "ram_total_mib": 126189, "reserve_mib": 3584, "model_bytes": 1 }
+    })
+}
+
+/// Opens Gemma's row with the director up and these calibrations.
+fn calib_row(ui: &Ui, fake: &FakeDirector, calibs: serde_json::Value) -> adw::ExpanderRow {
+    fake.set("models", infos_for(ui));
+    fake.set("calibs", calibs);
+    director_up(ui);
+    settle("the infos", || {
+        !ui.ai.local.director.infos.borrow().is_empty()
+            && !ui.ai.local.director.calibs.borrow().is_empty()
+    });
+    spin();
+    let row = model_row(ui, "Gemma 4 E4B");
+    row.set_expanded(true);
+    row
+}
+
+/// AI4b T4: Find the largest size that fits… opens the dialog with both
+/// times; Start asks the director; on battery, Start is off.
+#[gtk::test]
+fn the_calibration_dialog_and_its_times() {
+    let (ui, _, dir) = window_with_apps_then("ai4b-dialog", "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    let row = calib_row(
+        &ui,
+        &fake,
+        serde_json::json!({ "gemma-4-e4b-q4": calib_info("gemma-4-e4b-q4", serde_json::Value::Null) }),
+    );
+    let r: &gtk::Widget = row.upcast_ref();
+    assert_eq!(
+        named_row(r, "agent-local-calib").subtitle().unwrap(),
+        "Gimbal can measure it on this computer."
+    );
+    let find = find_widget(r, "agent-local-calib-find")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(find.label().unwrap(), "Find the largest size that fits…");
+    find.emit_clicked();
+    let d = ui.ai.local.director.calib_dialog.borrow().clone().unwrap();
+    assert!(
+        d.body()
+            .starts_with("Gimbal loads this model at bigger and bigger sizes")
+    );
+    assert!(d.body().contains("Your work comes first"));
+    let extra = d.extra_child().unwrap();
+    let quick = find_widget(&extra, "agent-local-calib-quick")
+        .unwrap()
+        .downcast::<gtk::CheckButton>()
+        .unwrap();
+    let thorough = find_widget(&extra, "agent-local-calib-thorough")
+        .unwrap()
+        .downcast::<gtk::CheckButton>()
+        .unwrap();
+    assert_eq!(quick.label().unwrap(), "Quick: about 4 minutes");
+    assert_eq!(
+        thorough.label().unwrap(),
+        "Thorough: about 40 minutes or more"
+    );
+    assert!(quick.is_active());
+    assert!(d.is_response_enabled("start"));
+    assert!(find_widget(&extra, "agent-local-calib-battery").is_none());
+    thorough.set_active(true);
+    d.emit_by_name::<()>("response", &[&"start"]);
+    settle("calibrate", || {
+        fake.calls().contains(
+            &r#"calibrate {"at_all":false,"mode":"thorough","name":"gemma-4-e4b-q4"}"#.to_string(),
+        )
+    });
+    // A laptop on battery: Start is off, and says why.
+    let mut info = calib_info("gemma-4-e4b-q4", serde_json::Value::Null);
+    info["on_battery"] = true.into();
+    let row = calib_row(&ui, &fake, serde_json::json!({ "gemma-4-e4b-q4": info }));
+    find_widget(row.upcast_ref(), "agent-local-calib-find")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    let d = ui.ai.local.director.calib_dialog.borrow().clone().unwrap();
+    assert!(!d.is_response_enabled("start"));
+    let l = find_widget(&d.extra_child().unwrap(), "agent-local-calib-battery")
+        .unwrap()
+        .downcast::<gtk::Label>()
+        .unwrap();
+    assert_eq!(l.label(), "Plug in to calibrate.");
+    d.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+/// AI4b T4: while it runs, the row's subtitle and the status group say so
+/// ("64K fits, trying 128K", "paused while you use it", "Waiting to
+/// calibrate"), and Stop stops it.
+#[gtk::test]
+fn calibration_progress_in_the_row_and_the_status_group() {
+    let (ui, _, dir) = window_with_apps_then("ai4b-progress", "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    fake.status(
+        "calibration",
+        serde_json::json!({ "name": "gemma-4-e4b-q4", "mode": "quick", "phase": "quick",
+            "step": 4, "of": 7, "size": 131072, "paused": false, "why": null,
+            "on_cards": 65536, "at_all": 65536 }),
+    );
+    let row = calib_row(
+        &ui,
+        &fake,
+        serde_json::json!({ "gemma-4-e4b-q4": calib_info("gemma-4-e4b-q4", serde_json::Value::Null) }),
+    );
+    assert_eq!(row.subtitle(), "Calibrating… 64K fits, trying 128K");
+    let d = &ui.ai.local.director;
+    assert!(d.calib_row.is_visible());
+    assert_eq!(d.calib_row.title(), "Calibrating gemma-4-e4b-q4");
+    assert_eq!(
+        d.calib_row.subtitle().unwrap(),
+        "Calibrating… 64K fits, trying 128K"
+    );
+    let stop = find_widget(row.upcast_ref(), "agent-local-calib-stop")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    stop.emit_clicked();
+    settle("Stop", || {
+        fake.calls()
+            .contains(&r#"calibrate.cancel {"name":"gemma-4-e4b-q4"}"#.to_string())
+    });
+    // As it goes, the time left.
+    fake.status(
+        "calibration",
+        serde_json::json!({ "name": "gemma-4-e4b-q4", "mode": "thorough", "phase": "thorough",
+            "step": 2, "of": 3, "size": 16384, "paused": false, "left_s": 400.0 }),
+    );
+    drop(calib_row(
+        &ui,
+        &fake,
+        serde_json::json!({ "gemma-4-e4b-q4": calib_info("gemma-4-e4b-q4", serde_json::Value::Null) }),
+    ));
+    settle("time left", || {
+        model_row(&ui, "Gemma 4 E4B").subtitle()
+            == "Calibrating… filling 16K tokens (2 of 3) · about 7 minutes left"
+    });
+    // Paused for a request.
+    fake.status(
+        "calibration",
+        serde_json::json!({ "name": "gemma-4-e4b-q4", "mode": "quick", "phase": "quick",
+            "step": 4, "of": 7, "size": 131072, "paused": true, "why": "a request came in" }),
+    );
+    let row = calib_row(
+        &ui,
+        &fake,
+        serde_json::json!({ "gemma-4-e4b-q4": calib_info("gemma-4-e4b-q4", serde_json::Value::Null) }),
+    );
+    drop(row);
+    settle("paused", || {
+        model_row(&ui, "Gemma 4 E4B").subtitle() == "Calibrating… paused while you use it"
+    });
+    // Waiting behind another model.
+    fake.status("calibration", serde_json::Value::Null);
+    fake.status("calibration_waiting", serde_json::json!(["gemma-4-e4b-q4"]));
+    let row = calib_row(
+        &ui,
+        &fake,
+        serde_json::json!({ "gemma-4-e4b-q4": calib_info("gemma-4-e4b-q4", serde_json::Value::Null) }),
+    );
+    drop(row);
+    settle("waiting", || {
+        model_row(&ui, "Gemma 4 E4B").subtitle() == "Waiting to calibrate"
+    });
+    assert_eq!(d.calib_row.title(), "Waiting to calibrate");
+}
+
+/// AI4b T4: the result's two sizes, Thorough's table, and Use this size
+/// (the first preselected) setting the context; an old result is greyed
+/// with why and Use this size is off.
+#[gtk::test]
+fn the_result_and_use_this_size() {
+    let (ui, _, dir) = window_with_apps_then("ai4b-result", "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    let row = calib_row(
+        &ui,
+        &fake,
+        serde_json::json!({ "gemma-4-e4b-q4": calib_info("gemma-4-e4b-q4", calib_result("gemma-4-e4b-q4")) }),
+    );
+    let r: &gtk::Widget = row.upcast_ref();
+    let main = named_row(r, "agent-local-calib");
+    let sub = main.subtitle().unwrap().to_string();
+    assert!(
+        sub.starts_with("Fits on the graphics cards: <b>96K</b> (full speed). Fits at all: <b>384K</b> (part of the model in RAM)."),
+        "{sub}"
+    );
+    assert!(sub.contains("Measured "), "{sub}");
+    assert!(find_widget(r, "agent-local-calib-again").is_some());
+    // The table: three lengths.
+    let cell = |i: usize, c: usize| {
+        find_widget(r, &format!("agent-local-calib-cell-{i}-{c}"))
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .label()
+            .to_string()
+    };
+    assert_eq!(cell(1, 0), "24K");
+    assert_eq!(cell(1, 1), "2400 tokens/s");
+    assert_eq!(cell(1, 2), "61.5 tokens/s");
+    assert_eq!(cell(1, 3), "Yes");
+    assert_eq!(cell(2, 3), "Yes, but didn't find the detail at the start");
+    assert_eq!(cell(3, 0), "95K");
+    // Use this size: the first (on the cards) is preselected.
+    let choice = find_widget(r, "agent-local-calib-choice")
+        .unwrap()
+        .downcast::<gtk::DropDown>()
+        .unwrap();
+    assert_eq!(choice.selected(), 0);
+    let use_b = find_widget(r, "agent-local-calib-use-button")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert!(use_b.is_sensitive());
+    use_b.emit_clicked();
+    settle("Use this size", || {
+        fake.calls().contains(
+            &r#"settings.set {"models":{"gemma-4-e4b-q4":{"context":98304}}}"#.to_string(),
+        )
+    });
+    choice.set_selected(1);
+    use_b.emit_clicked();
+    settle("at all", || {
+        fake.calls().contains(
+            &r#"settings.set {"models":{"gemma-4-e4b-q4":{"context":393216}}}"#.to_string(),
+        )
+    });
+    // Old: greyed, why, and Use this size off.
+    let mut info = calib_info("gemma-4-e4b-q4", calib_result("gemma-4-e4b-q4"));
+    info["old"] = "Measured before llama.cpp was updated; run it again.".into();
+    drop(calib_row(
+        &ui,
+        &fake,
+        serde_json::json!({ "gemma-4-e4b-q4": info }),
+    ));
+    settle("old", || {
+        let row = model_row(&ui, "Gemma 4 E4B");
+        row.set_expanded(true);
+        find_widget(row.upcast_ref(), "agent-local-calib-old").is_some()
+    });
+    let row = model_row(&ui, "Gemma 4 E4B");
+    let r: &gtk::Widget = row.upcast_ref();
+    let old = named_row(r, "agent-local-calib-old");
+    assert!(old.subtitle().unwrap().starts_with(
+        "Measured before llama.cpp was updated; run it again. Fits on the graphics cards: 96K"
+    ));
+    assert!(
+        !find_widget(r, "agent-local-calib-use")
+            .unwrap()
+            .is_sensitive()
+    );
+    assert!(find_widget(r, "agent-local-calib-again").is_some());
+}
+
+/// AI4b decision 5: Strata's and vLLM's rows say why instead of offering
+/// it; T6: an Ollama model's Context size says what it sets, and Use
+/// Ollama's own size appears once Gimbal has changed it.
+#[gtk::test]
+fn not_offered_rows_and_ollamas_context_size() {
+    let (ui, _, dir) = window_with_apps_then("ai4b-off", "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    let mut infos = infos_for(&ui);
+    for i in infos.as_array_mut().unwrap() {
+        if i["name"] == "gemma-4-e4b-q4" {
+            i["calibration_off"] = "vLLM sizes its own memory".into();
+        }
+    }
+    fake.set("models", infos.clone());
+    fake.set("calibs", serde_json::json!({}));
+    director_up(&ui);
+    settle("the infos", || {
+        ui.ai
+            .local
+            .director
+            .infos
+            .borrow()
+            .iter()
+            .any(|i| i.calibration_off.is_some())
+    });
+    spin();
+    let row = model_row(&ui, "Gemma 4 E4B");
+    row.set_expanded(true);
+    let r: &gtk::Widget = row.upcast_ref();
+    assert_eq!(
+        named_row(r, "agent-local-calib-off").subtitle().unwrap(),
+        "vLLM sizes its own memory."
+    );
+    assert!(find_widget(r, "agent-local-calib-find").is_none());
+    // Ollama: the size is the model's own, set in Ollama.
+    for i in infos.as_array_mut().unwrap() {
+        if i["name"] == "gemma-4-e4b-q4" {
+            i["calibration_off"] = serde_json::Value::Null;
+            i["engine"] = "ollama".into();
+            i["context"] = 16384.into();
+            i["settings"] = serde_json::json!({ "ollama_own_ctx": 8192 });
+        }
+    }
+    fake.set("models", infos);
+    director_up(&ui);
+    settle("ollama", || {
+        ui.ai
+            .local
+            .director
+            .infos
+            .borrow()
+            .iter()
+            .any(|i| i.engine.as_deref() == Some("ollama"))
+    });
+    spin();
+    let row = model_row(&ui, "Gemma 4 E4B");
+    row.set_expanded(true);
+    let r: &gtk::Widget = row.upcast_ref();
+    let ctx = find_widget(r, "agent-local-context")
+        .unwrap()
+        .downcast::<adw::SpinRow>()
+        .unwrap();
+    assert!(ctx.is_sensitive());
+    assert_eq!(ctx.value(), 16384.0);
+    assert!(
+        ctx.subtitle()
+            .unwrap()
+            .ends_with("Sets this model's size in Ollama, for every app that uses it.")
+    );
+    let own = find_widget(r, "agent-local-ollama-own")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(own.label().unwrap(), "Use Ollama's own size");
+    own.emit_clicked();
+    settle("own size", || {
+        fake.calls()
+            .contains(&r#"settings.set {"models":{"gemma-4-e4b-q4":{"context":null}}}"#.to_string())
+    });
 }

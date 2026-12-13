@@ -113,7 +113,13 @@ crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md A
                     rewrite.rs (only the model's bytes change), log.rs, settings schema 2
                     under an flock; the adapters load/unload/loaded/idle. Its contract is
                     docs/director.md; Gimbal Manager uses it without the `director`
-                    feature.
+                    feature. AI4b: calibration.rs (Quick's sizes and halfway steps,
+                    llama.cpp's log lines, Ollama's /api/ps, Maya's estimate, the filler
+                    text, the fill's stoppable request, calibration.json and "old");
+                    director/calibrate.rs (calibration as the queue's lowest entry: the
+                    quiet minute, giving way to requests, the reserve read every second,
+                    Quick, Thorough, Maya's size put back); the adapters' test_load,
+                    abort_load, tokenize_url, set_context (Ollama's own num_ctx, T6).
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
                     import through nmcli, a watch (M10); zones.rs: saved networks'
@@ -284,7 +290,9 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     section, D16), local_ai_page.rs (Local AI: Models, Engines, Remove,
                     AI2 + AI3), local_ai_director.rs (AI4: the status group, Load now, Set as
                     default, Context size, the switches, Advanced, the memory dialog, the
-                    unit and its marker, events on a thread), place_ui.rs (AI-D12's drive-then-folder question; Maya's
+                    unit and its marker, events on a thread), local_ai_calib.rs (AI4b:
+                    Find the largest size that fits…, its dialog, progress, Stop, the
+                    result and Use this size), place_ui.rs (AI-D12's drive-then-folder question; Maya's
                     and Strata's), app_page.rs (one page per app
                     and browsing, P5c; its rules are gm-core's page.rs), weekly.rs
                     (`gimbal-manager --check-updates`, P5d's weekly run, and `--notify-updates`,

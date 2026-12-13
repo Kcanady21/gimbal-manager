@@ -33,6 +33,11 @@ pub fn args(m: &Model, context: u64, place: &Place) -> Vec<String> {
 }
 
 impl Adapter for Vllm {
+    /// AI4b decision 5: Gimbal can't set its size, so it isn't calibrated.
+    fn calibration(&self) -> super::Calib {
+        super::Calib::NotOffered("vLLM sizes its own memory")
+    }
+
     fn id(&self) -> EngineId {
         EngineId::Vllm
     }

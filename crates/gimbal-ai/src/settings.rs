@@ -33,6 +33,21 @@ pub struct ModelSettings {
     /// **May stay loaded beside others** (AI-D4).
     #[serde(default)]
     pub beside_others: bool,
+    /// Ollama's own `num_ctx` for this model before Gimbal first changed it
+    /// (AI4b T6): missing = not recorded, `null` = it had none, a number =
+    /// that size. **Use Ollama's own size** puts it back.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ollama_own_ctx: Option<Option<u64>>,
+}
+
+/// `null` → `Some(None)`, a number → `Some(Some(n))`; a missing key stays
+/// `None` through `#[serde(default)]`.
+fn double_option<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<u64>>, D::Error> {
+    Option::<u64>::deserialize(d).map(Some)
 }
 
 impl ModelSettings {

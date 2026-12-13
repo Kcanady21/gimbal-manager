@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod calibration;
 pub mod catalog;
 pub mod client;
 #[cfg(feature = "director")]

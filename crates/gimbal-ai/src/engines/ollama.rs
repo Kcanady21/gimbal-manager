@@ -20,6 +20,10 @@ pub struct Ollama;
 
 pub const ADDRESS: &str = "http://127.0.0.1:11434";
 
+/// What `set_context` says when Ollama doesn't answer: the director sets
+/// the size when it does.
+pub const NOT_RUNNING: &str = "Ollama isn't running; the size is set when it is.";
+
 /// Where Ollama keeps models: `$OLLAMA_MODELS`, the NixOS service's
 /// folder, then a person's own.
 pub fn stores(home: &Path) -> Vec<PathBuf> {
@@ -68,23 +72,34 @@ struct Layer {
     size: u64,
 }
 
+/// Ollama's own registry, by its old and new names: models from it have
+/// no host in their name.
+const REGISTRIES: [&str; 2] = ["registry.ollama.ai", "ollama.com"];
+
 /// A model's manifest path for `name:tag` (library models have no
-/// namespace in their name).
+/// namespace in their name). Ollama 0.40 keeps them in `manifests-v2/
+/// ollama.com/…` (a link to a blob holding the same JSON; found live in
+/// AI4b, Dec 13); older ones in `manifests/registry.ollama.ai/…`.
 fn manifest_path(store: &Path, name: &str) -> PathBuf {
     let (repo, tag) = name.rsplit_once(':').unwrap_or((name, "latest"));
     let parts: Vec<&str> = repo.split('/').collect();
     let (host, ns, model) = match parts.as_slice() {
-        [m] => ("registry.ollama.ai", "library", *m),
-        [ns, m] => ("registry.ollama.ai", *ns, *m),
-        [host, ns, m, ..] => (*host, *ns, *m),
-        [] => ("registry.ollama.ai", "library", repo),
+        [m] => (None, "library", *m),
+        [ns, m] => (None, *ns, *m),
+        [host, ns, m, ..] => (Some(*host), *ns, *m),
+        [] => (None, "library", repo),
     };
-    store
-        .join("manifests")
-        .join(host)
-        .join(ns)
-        .join(model)
-        .join(tag)
+    let at = |dir: &str, host: &str| store.join(dir).join(host).join(ns).join(model).join(tag);
+    if let Some(h) = host {
+        let v2 = at("manifests-v2", h);
+        return if v2.exists() { v2 } else { at("manifests", h) };
+    }
+    let v2 = at("manifests-v2", REGISTRIES[1]);
+    if v2.exists() {
+        v2
+    } else {
+        at("manifests", REGISTRIES[0])
+    }
 }
 
 fn blob_path(store: &Path, digest: &str) -> PathBuf {
@@ -95,11 +110,23 @@ fn read_manifest(p: &Path) -> Option<Manifest> {
     serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
 }
 
-/// Every manifest in a store: (name:tag, manifest).
+/// Every manifest in a store, in both layouts: (name:tag, manifest).
 fn manifests(store: &Path) -> Vec<(String, Manifest)> {
+    let mut out: Vec<(String, Manifest)> = Vec::new();
+    for dir in ["manifests-v2", "manifests"] {
+        for (n, m) in manifests_in(&store.join(dir)) {
+            if !out.iter().any(|(x, _)| *x == n) {
+                out.push((n, m));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn manifests_in(root: &Path) -> Vec<(String, Manifest)> {
     let mut out = Vec::new();
-    let root = store.join("manifests");
-    let Ok(hosts) = std::fs::read_dir(&root) else {
+    let Ok(hosts) = std::fs::read_dir(root) else {
         return out;
     };
     for h in hosts.flatten() {
@@ -111,9 +138,10 @@ fn manifests(store: &Path) -> Vec<(String, Manifest)> {
                 for t in std::fs::read_dir(m.path()).into_iter().flatten().flatten() {
                     let tn = t.file_name().to_string_lossy().into_owned();
                     if let Some(man) = read_manifest(&t.path()) {
-                        let name = if host == "registry.ollama.ai" && nsn == "library" {
+                        let ours = REGISTRIES.contains(&host.as_str());
+                        let name = if ours && nsn == "library" {
                             format!("{mn}:{tn}")
-                        } else if host == "registry.ollama.ai" {
+                        } else if ours {
                             format!("{nsn}/{mn}:{tn}")
                         } else {
                             format!("{host}/{nsn}/{mn}:{tn}")
@@ -130,9 +158,10 @@ fn manifests(store: &Path) -> Vec<(String, Manifest)> {
 
 /// The store whose manifests the person can read, if any.
 fn readable_store(home: &Path) -> Option<PathBuf> {
-    stores(home)
-        .into_iter()
-        .find(|s| std::fs::read_dir(s.join("manifests")).is_ok())
+    stores(home).into_iter().find(|s| {
+        std::fs::read_dir(s.join("manifests-v2")).is_ok()
+            || std::fs::read_dir(s.join("manifests")).is_ok()
+    })
 }
 
 fn layers(m: &Manifest) -> Vec<Layer> {
@@ -323,7 +352,8 @@ impl Adapter for Ollama {
 
     /// `POST /api/generate {"model", "keep_alive": -1}` with no prompt.
     /// No `num_ctx`: Ollama's `/v1` reloads a model at its own context size
-    /// (step 0, Dec 13), so the context is Ollama's.
+    /// (AI4's step 0), so the size is set on the model itself
+    /// (`set_context`, AI4b T6) and every request gets it.
     fn load(
         &self,
         sys: &Sys,
@@ -399,8 +429,156 @@ impl Adapter for Ollama {
             .map(|b| b >> 20)
     }
 
-    fn context_fixed(&self) -> Option<&'static str> {
-        Some("Context set in Ollama")
+    /// Quick's loads are temporary: `options.num_ctx` in a load request,
+    /// which never changes the model's own size (AI4b step 0, Dec 13).
+    fn calibration(&self) -> super::Calib {
+        super::Calib::Loads {
+            placement: true,
+            probe: false,
+        }
+    }
+
+    /// `POST /api/generate {"model", "keep_alive": -1, "options": {"num_ctx"}}`,
+    /// then `/api/ps`: `size_vram == size` is the whole model on the cards.
+    fn test_load(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        model: &Model,
+        context: Option<u64>,
+        place: &super::Place,
+    ) -> Result<super::TestLoad, super::TestFail> {
+        let other = |why: String| super::TestFail {
+            too_big: false,
+            why,
+        };
+        if !state.running {
+            return Err(other("Ollama isn't running.".into()));
+        }
+        let name = model
+            .registered_with(EngineId::Ollama)
+            .unwrap_or(&model.name)
+            .to_string();
+        let c = context.unwrap_or_else(|| model.trained_context.unwrap_or(8192));
+        let body =
+            serde_json::json!({ "model": name, "keep_alive": -1, "options": { "num_ctx": c } })
+                .to_string();
+        match sys.http.request(
+            "POST",
+            &format!("{ADDRESS}/api/generate"),
+            Some(&body),
+            place.timeout,
+        ) {
+            Some((200, _)) => {}
+            Some((s, b)) => {
+                let why = serde_json::from_str::<serde_json::Value>(&b)
+                    .ok()
+                    .and_then(|v| v.get("error")?.as_str().map(str::to_string))
+                    .unwrap_or_else(|| b.trim().to_string());
+                return Err(super::TestFail {
+                    // Ollama answers 500 when a model doesn't fit ("model
+                    // requires more system memory", "out of memory").
+                    too_big: s >= 500,
+                    why: format!("Ollama couldn't load it at this size (HTTP {s}: {why})"),
+                });
+            }
+            None => return Err(other("Ollama didn't answer.".into())),
+        }
+        let entry = sys
+            .get_json(&format!("{ADDRESS}/api/ps"), ASK)
+            .and_then(|v| {
+                v.get("models")?
+                    .as_array()?
+                    .iter()
+                    .find(|m| {
+                        let n = m.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                        n == name || n == format!("{name}:latest")
+                    })
+                    .cloned()
+            })
+            .ok_or_else(|| other("Ollama didn't list it as loaded.".into()))?;
+        let num = |k: &str| entry.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+        Ok(super::TestLoad {
+            loaded: super::Loaded {
+                address: ADDRESS.into(),
+                engine_name: name,
+                unit: None,
+                key: None,
+            },
+            outcome: crate::calibration::ollama_outcome(num("size"), num("size_vram")),
+            context: entry
+                .get("context_length")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(c),
+            guess: None,
+            engine: Vec::new(),
+        })
+    }
+
+    fn fill_shape(&self) -> super::FillShape {
+        super::FillShape::Ollama
+    }
+
+    /// AI4b T6 (decision 8): the model's own `num_ctx`, set in place with
+    /// `POST /api/create {"model": NAME, "from": NAME, "parameters":
+    /// {"num_ctx": N}}`, which keeps its name and everything else (step 0:
+    /// `/api/show` differs only in `num_ctx`); `null` clears it (Ollama
+    /// then shows `num_ctx <nil>` and loads at its own default). Checked
+    /// with `/api/show` afterwards.
+    fn set_context(
+        &self,
+        sys: &Sys,
+        state: &EngineState,
+        model: &Model,
+        context: Option<u64>,
+    ) -> Result<(), String> {
+        let running = state.running
+            || sys
+                .http
+                .request("GET", &format!("{ADDRESS}/api/version"), None, ASK)
+                .is_some_and(|(s, _)| s == 200);
+        if !running {
+            return Err(NOT_RUNNING.into());
+        }
+        let name = model
+            .registered_with(EngineId::Ollama)
+            .unwrap_or(&model.name)
+            .to_string();
+        let body = serde_json::json!({
+            "model": name, "from": name, "stream": false,
+            "parameters": { "num_ctx": context },
+        })
+        .to_string();
+        match sys.http.request(
+            "POST",
+            &format!("{ADDRESS}/api/create"),
+            Some(&body),
+            QUICK * 12,
+        ) {
+            Some((200, _)) => {}
+            Some((s, b)) => {
+                return Err(format!(
+                    "Ollama didn't take the size (HTTP {s}: {})",
+                    b.trim()
+                ));
+            }
+            None => return Err(NOT_RUNNING.into()),
+        }
+        let show = serde_json::json!({ "model": name }).to_string();
+        let now = sys
+            .http
+            .request("POST", &format!("{ADDRESS}/api/show"), Some(&show), ASK)
+            .and_then(|(s, t)| (s == 200).then_some(t))
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .map(|v| context_from_show(&v).0);
+        match now {
+            Some(n) if n == context => Ok(()),
+            Some(n) => Err(format!(
+                "Ollama says {} instead.",
+                n.map_or("no size of its own".to_string(), |n| n.to_string())
+            )),
+            None => Err("Ollama didn't say what it has now.".into()),
+        }
     }
 
     fn plan(&self, sys: &Sys, state: &EngineState, model: &Model) -> Option<Result<Plan, String>> {
@@ -627,7 +805,11 @@ mod tests {
             .collect();
         assert_eq!(live, ["qwen3:8b"]);
         assert_eq!(Ollama.footprint(&sys, &st, &l), Some(6_000_000_000 >> 20));
-        assert_eq!(Ollama.context_fixed(), Some("Context set in Ollama"));
+        assert_eq!(
+            Ollama.context_fixed(),
+            None,
+            "AI4b: set on the model itself"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -687,6 +869,180 @@ mod tests {
             Ollama.plan(&sys, &st, &ms[0].model).unwrap().is_err(),
             "needs the service"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// AI4b: Quick's loads are temporary (`options.num_ctx`, never
+    /// `/api/create`); `/api/ps` says whether it's all on the cards.
+    #[test]
+    fn calibration_loads_never_change_the_models_size() {
+        let root = scratch("calib");
+        let r = Recorded::new(&root.join("rec"));
+        std::fs::create_dir_all(&r.root).unwrap();
+        r.install("ollama");
+        r.answer("ollama --version", "ollama version is 0.40.17\n");
+        r.http_answer("GET /api/version", r#"{"version":"0.40.17"}"#);
+        r.http_answer(
+            "POST /api/generate",
+            r#"{"done":true,"done_reason":"load"}"#,
+        );
+        r.http_answer(
+            "GET /api/ps",
+            r#"{"models":[{"name":"qwen3:8b","size":6000,"size_vram":4000,"context_length":65536}]}"#,
+        );
+        let dirs = Dirs::under(&root);
+        let sys = Sys {
+            run: &r,
+            http: &r,
+            dirs: &dirs,
+            apps_json: root.join("none"),
+        };
+        let st = Ollama.find(&sys);
+        let mut m = Model::stub("ollama:qwen3:8b");
+        m.registered.push(crate::model::Registration {
+            engine: EngineId::Ollama,
+            name: "qwen3:8b".into(),
+        });
+        let place = crate::engines::Place {
+            name: "qwen3-8b-q4".into(),
+            port: 0,
+            unit: String::new(),
+            bind_to: None,
+            slow: false,
+            fit_target: String::new(),
+            timeout: std::time::Duration::from_secs(5),
+            poll: std::time::Duration::from_millis(1),
+        };
+        let t = Ollama
+            .test_load(&sys, &st, &m, Some(65_536), &place)
+            .unwrap();
+        assert_eq!(t.outcome, crate::calibration::Outcome::PartInRam);
+        assert_eq!(t.context, 65_536);
+        assert!(r.calls().iter().any(|c| c
+            == r#"http POST http://127.0.0.1:11434/api/generate {"keep_alive":-1,"model":"qwen3:8b","options":{"num_ctx":65536}}"#));
+        assert!(
+            !r.calls().iter().any(|c| c.contains("/api/create")),
+            "the model's own size untouched"
+        );
+        r.http_answer(
+            "GET /api/ps",
+            r#"{"models":[{"name":"qwen3:8b","size":6000,"size_vram":6000,"context_length":8192}]}"#,
+        );
+        let t = Ollama.test_load(&sys, &st, &m, Some(8192), &place).unwrap();
+        assert_eq!(t.outcome, crate::calibration::Outcome::OnCards);
+        // Too big: Ollama's 500.
+        r.http_answer(
+            "POST /api/generate",
+            r#"{"error":"model requires more system memory (70 GiB) than is available (60 GiB)"}"#,
+        );
+        std::fs::write(r.root.join("http/POST |api|generate.status"), "500").unwrap();
+        let e = Ollama
+            .test_load(&sys, &st, &m, Some(1_048_576), &place)
+            .unwrap_err();
+        assert!(e.too_big && e.why.contains("more system memory"), "{e:?}");
+        assert_eq!(Ollama.fill_shape(), crate::engines::FillShape::Ollama);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// AI4b T6: the size is set on the model in place (`/api/create` from
+    /// itself with only `num_ctx`), checked with `/api/show`; `null`
+    /// clears it; not running says so.
+    #[test]
+    fn set_context_in_place_and_checked() {
+        let root = scratch("setctx");
+        let r = Recorded::new(&root.join("rec"));
+        std::fs::create_dir_all(&r.root).unwrap();
+        r.install("ollama");
+        r.answer("ollama --version", "ollama version is 0.40.17\n");
+        r.http_answer("GET /api/version", r#"{"version":"0.40.17"}"#);
+        r.http_answer("POST /api/create", r#"{"status":"success"}"#);
+        r.http_answer("POST /api/show", r#"{"parameters":"num_ctx                        16384","model_info":{"qwen3.context_length":40960}}"#);
+        let dirs = Dirs::under(&root);
+        let sys = Sys {
+            run: &r,
+            http: &r,
+            dirs: &dirs,
+            apps_json: root.join("none"),
+        };
+        let st = Ollama.find(&sys);
+        let mut m = Model::stub("ollama:qwen3:8b");
+        m.registered.push(crate::model::Registration {
+            engine: EngineId::Ollama,
+            name: "qwen3:8b".into(),
+        });
+        Ollama.set_context(&sys, &st, &m, Some(16_384)).unwrap();
+        assert!(r.calls().iter().any(|c| c
+            == r#"http POST http://127.0.0.1:11434/api/create {"from":"qwen3:8b","model":"qwen3:8b","parameters":{"num_ctx":16384},"stream":false}"#),
+            "{:?}", r.calls());
+        // Ollama says something else afterwards: said.
+        let e = Ollama.set_context(&sys, &st, &m, Some(32_768)).unwrap_err();
+        assert_eq!(e, "Ollama says 16384 instead.");
+        // Cleared: num_ctx null, and Ollama shows <nil>.
+        r.http_answer(
+            "POST /api/show",
+            r#"{"parameters":"num_ctx                        <nil>"}"#,
+        );
+        Ollama.set_context(&sys, &st, &m, None).unwrap();
+        assert!(
+            r.calls()
+                .iter()
+                .any(|c| c.contains(r#""parameters":{"num_ctx":null}"#))
+        );
+        // Not running.
+        let mut down = st.clone();
+        down.running = false;
+        std::fs::remove_file(r.root.join("http/GET |api|version")).unwrap();
+        assert_eq!(
+            Ollama.set_context(&sys, &down, &m, Some(8192)).unwrap_err(),
+            NOT_RUNNING
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// Ollama 0.40's layout (AI4b, seen live): `manifests-v2/ollama.com/
+    /// library/NAME/TAG`, a link to a blob holding the manifest. Its files
+    /// are found, so the estimate can read the GGUF.
+    #[test]
+    fn ollama_040s_manifests_v2() {
+        let root = scratch("v2");
+        let store = root.join(".ollama/models");
+        let blob = blob_path(&store, "sha256:bb22");
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(
+            &blob,
+            crate::gguf::test_file::model("q", "qwen2", 24, 32768, 10),
+        )
+        .unwrap();
+        let man = blob_path(&store, "sha256:ma01");
+        std::fs::write(
+            &man,
+            r#"{"schemaVersion":2,"layers":[{"mediaType":"application/vnd.ollama.image.model","digest":"sha256:bb22","size":491400032}]}"#,
+        )
+        .unwrap();
+        let link = store.join("manifests-v2/ollama.com/library/tiny/latest");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&man, &link).unwrap();
+        std::fs::create_dir_all(store.join("manifests")).unwrap();
+        assert_eq!(manifest_path(&store, "tiny:latest"), link);
+        assert_eq!(
+            manifest_path(&store, "other:latest"),
+            store.join("manifests/registry.ollama.ai/library/other/latest")
+        );
+        let all = manifests(&store);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].0, "tiny:latest");
+        let r = Recorded::new(&root);
+        r.install("ollama");
+        let dirs = Dirs::under(&root);
+        let sys = Sys {
+            run: &r,
+            http: &r,
+            dirs: &dirs,
+            apps_json: PathBuf::new(),
+        };
+        let st = Ollama.find(&sys);
+        let ms = Ollama.models(&sys, &st);
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].claims, vec![blob.clone()]);
+        assert_eq!(ms[0].model.main, blob, "the estimate reads this GGUF");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

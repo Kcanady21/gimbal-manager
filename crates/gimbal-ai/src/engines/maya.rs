@@ -477,6 +477,21 @@ impl Maya {
 }
 
 impl Adapter for Maya {
+    /// Maya isn't reloaded a dozen times (a load takes minutes): one load
+    /// and its own `/api/context` give an estimate (AI4b).
+    fn calibration(&self) -> super::Calib {
+        super::Calib::Estimate
+    }
+
+    fn numbers(&self, sys: &Sys, loaded: &super::Loaded) -> Option<serde_json::Value> {
+        sys.get_json(&format!("{}/api/context", loaded.address), super::ASK)
+    }
+
+    /// Maya answers llama.cpp's `POST /tokenize`.
+    fn tokenize_url(&self, loaded: &super::Loaded) -> Option<String> {
+        Some(format!("{}/tokenize", loaded.address))
+    }
+
     fn id(&self) -> EngineId {
         EngineId::Maya
     }

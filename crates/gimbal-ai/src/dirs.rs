@@ -97,6 +97,12 @@ impl Dirs {
         self.state_home.join("gimbal-ai/measured.json")
     }
 
+    /// `~/.local/state/gimbal-ai/calibration.json`: calibration's results
+    /// (AI4b).
+    pub fn calibration(&self) -> PathBuf {
+        self.state_home.join("gimbal-ai/calibration.json")
+    }
+
     /// `~/.config/gimbal-ai/run`: the user unit runs only while it exists.
     pub fn marker(&self) -> PathBuf {
         self.config_home.join("gimbal-ai/run")

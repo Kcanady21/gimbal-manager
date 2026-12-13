@@ -64,6 +64,15 @@ pub struct Parts {
     drawing: Cell<bool>,
     /// Whether this computer has a battery (Unload after idle's default).
     laptop: bool,
+    /// AI4b: the status group's calibration line, each model's stored
+    /// calibration, and the dialog while it's open (tests).
+    pub calib_row: adw::ActionRow,
+    pub calibs: RefCell<std::collections::BTreeMap<String, protocol::CalibInfo>>,
+    pub calib_dialog: RefCell<Option<adw::AlertDialog>>,
+    /// Each refresh's number, and the newest one drawn: an older answer
+    /// that comes back last is dropped (AI4b: progress redraws often).
+    refreshes: Cell<u64>,
+    drawn: Cell<u64>,
 }
 
 fn row(name: &str, title: &str) -> adw::ActionRow {
@@ -115,6 +124,7 @@ pub fn build(backend: &Backend) -> Parts {
     memory_row.add_css_class("property");
     let queue_row = row("agent-local-status-queue", "");
     let swap_row = row("agent-local-status-swap", "");
+    let calib_row = row("agent-local-status-calib", "");
     let down_row = row("agent-local-status-down", "Local AI isn't running");
     down_row.set_subtitle("Apps can't use the local models until it starts.");
     let start = gtk::Button::with_label("Start");
@@ -141,7 +151,14 @@ pub fn build(backend: &Backend) -> Parts {
         .build();
     list.add_css_class("boxed-list");
     list.set_widget_name("agent-local-status-list");
-    for r in [&loaded_row, &memory_row, &queue_row, &swap_row, &down_row] {
+    for r in [
+        &loaded_row,
+        &memory_row,
+        &queue_row,
+        &swap_row,
+        &calib_row,
+        &down_row,
+    ] {
         list.append(r);
     }
     list.append(&details);
@@ -206,6 +223,11 @@ pub fn build(backend: &Backend) -> Parts {
         events: RefCell::default(),
         drawing: Cell::new(false),
         laptop,
+        calib_row,
+        calibs: RefCell::default(),
+        calib_dialog: RefCell::default(),
+        refreshes: Cell::new(0),
+        drawn: Cell::new(0),
     }
 }
 
@@ -337,12 +359,15 @@ pub fn refresh(page: &Rc<LocalAi>) {
     let backend = page.backend.clone();
     let connects = page.director.connects.clone();
     let p = page.clone();
+    let n = page.director.refreshes.get() + 1;
+    page.director.refreshes.set(n);
     glib::spawn_future_local(async move {
         let got = gio::spawn_blocking(move || {
             let mut c = client(&backend, &connects, Some(Duration::from_secs(10)))?;
             let s: Status = c.call("status", serde_json::json!({}))?;
             let m: Vec<ModelInfo> = c.call("models", serde_json::json!({}))?;
-            Ok::<_, Failed>((s, m))
+            let cal = crate::local_ai_calib::read_all(&mut c, &m);
+            Ok::<_, Failed>((s, m, cal))
         })
         .await
         .unwrap_or_else(|_| {
@@ -352,6 +377,11 @@ pub fn refresh(page: &Rc<LocalAi>) {
                 data: None,
             })
         });
+        if n < p.director.drawn.get() {
+            // A newer refresh has been drawn already.
+            return;
+        }
+        p.director.drawn.set(n);
         let journal = if got.is_err() {
             let b = p.backend.clone();
             gio::spawn_blocking(move || b.journal())
@@ -361,12 +391,19 @@ pub fn refresh(page: &Rc<LocalAi>) {
             String::new()
         };
         match got {
-            Ok((s, m)) => {
+            Ok((s, m, cal)) => {
                 p.director.up.set(true);
                 draw_advanced(&p, &s.settings);
+                let calib_changed = p.director.status.borrow().as_ref().is_none_or(|old| {
+                    old.calibration != s.calibration
+                        || old.calibration_waiting != s.calibration_waiting
+                });
                 p.director.status.replace(Some(s));
-                let changed = *p.director.infos.borrow() != m;
+                let changed = *p.director.infos.borrow() != m
+                    || *p.director.calibs.borrow() != cal
+                    || calib_changed;
                 p.director.infos.replace(m);
+                p.director.calibs.replace(cal);
                 if changed {
                     crate::local_ai_page::draw(&p);
                 }
@@ -412,8 +449,17 @@ pub fn draw_status(page: &Rc<LocalAi>) {
     let Some(s) = st.filter(|_| up) else {
         d.queue_row.set_visible(false);
         d.swap_row.set_visible(false);
+        d.calib_row.set_visible(false);
         return;
     };
+    match crate::local_ai_calib::status_line(&s) {
+        Some((title, sub)) => {
+            d.calib_row.set_title(&title);
+            d.calib_row.set_subtitle(&sub);
+            d.calib_row.set_visible(true);
+        }
+        None => d.calib_row.set_visible(false),
+    }
     match (&s.loading, s.loaded.first()) {
         (Some(m), _) => {
             d.loaded_row.set_title(&format!("Loading {m}…"));
@@ -773,8 +819,9 @@ pub fn rows(page: &Rc<LocalAi>, expander: &adw::ExpanderRow, actions: &adw::Acti
         });
     }
     expander.add_row(&def);
-    // Context size.
+    // Context size, and calibration under it (AI4b).
     expander.add_row(&context_row(page, m, &info));
+    crate::local_ai_calib::rows(page, expander, &info);
     // The two switches.
     let always = adw::SwitchRow::builder()
         .title("Always load this model")
@@ -841,8 +888,26 @@ fn context_row(page: &Rc<LocalAi>, m: &Model, info: &ModelInfo) -> adw::SpinRow 
     let spin = adw::SpinRow::with_range(2048.0, top, 1024.0);
     spin.set_widget_name("agent-local-context");
     spin.set_title("Context size");
-    spin.set_value(info.context.max(2048) as f64);
-    spin.set_subtitle(&context_line(m, info, info.context));
+    // AI4b T6: Ollama's size is the model's own; with none, Ollama's own
+    // default (4,096 in 0.40).
+    let ollama = info.engine.as_deref() == Some("ollama");
+    let shown = if ollama && info.context == 0 {
+        4096
+    } else {
+        info.context
+    };
+    spin.set_value(shown.max(2048) as f64);
+    let line = move |m: &Model, info: &ModelInfo, c: u64| {
+        let mut l = context_line(m, info, c);
+        if ollama {
+            if info.context == 0 && c == shown {
+                l = format!("Ollama's own default. {l}");
+            }
+            l.push_str(" Sets this model's size in Ollama, for every app that uses it.");
+        }
+        l
+    };
+    spin.set_subtitle(&line(m, info, shown));
     if let Some(why) = &info.context_fixed {
         spin.set_sensitive(false);
         spin.set_subtitle(why);
@@ -871,11 +936,26 @@ fn context_row(page: &Rc<LocalAi>, m: &Model, info: &ModelInfo) -> adw::SpinRow 
     let pop = gtk::Popover::builder().child(&pop_box).build();
     menu.set_popover(Some(&pop));
     spin.add_suffix(&menu);
+    // Use Ollama's own size: only once Gimbal has changed it.
+    if ollama && info.settings.ollama_own_ctx.is_some() {
+        let own = gtk::Button::with_label("Use Ollama's own size");
+        own.set_widget_name("agent-local-ollama-own");
+        own.set_valign(gtk::Align::Center);
+        own.add_css_class("flat");
+        let (p, n) = (page.clone(), info.name.clone());
+        own.connect_clicked(move |_| {
+            set(
+                &p,
+                serde_json::json!({ "models": { n.clone(): { "context": null } } }),
+            );
+        });
+        spin.add_suffix(&own);
+    }
     let pending: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
     let (p, n, model, inf) = (page.clone(), info.name.clone(), m.clone(), info.clone());
     spin.connect_notify_local(Some("value"), move |s, _| {
         let v = s.value() as u64;
-        s.set_subtitle(&context_line(&model, &inf, v));
+        s.set_subtitle(&line(&model, &inf, v));
         if let Some(id) = pending.take() {
             id.remove();
         }

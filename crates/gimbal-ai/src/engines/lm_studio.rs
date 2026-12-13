@@ -57,6 +57,16 @@ fn loaded_ids(sys: &Sys, state: &EngineState) -> Vec<String> {
 }
 
 impl Adapter for LmStudio {
+    /// LM Studio's docs don't say whether `lms ps --json` tells where a
+    /// model's layers went, so Quick gives only the size that loads at all
+    /// (AI4b step 0, from its documentation).
+    fn calibration(&self) -> super::Calib {
+        super::Calib::Loads {
+            placement: false,
+            probe: false,
+        }
+    }
+
     fn id(&self) -> EngineId {
         EngineId::LmStudio
     }
@@ -270,6 +280,17 @@ mod tests {
             &"run lms load qwen/Qwen3-8B-GGUF --context-length 32768 --identifier qwen3-8b-q4 -y"
                 .to_string()
         ));
+        // AI4b: a calibration load is a load at that size; LM Studio doesn't
+        // say where the layers went, so it only "fits"; one that fails is
+        // too big.
+        let t = LmStudio
+            .test_load(&sys, &st, &m, Some(32_768), &place)
+            .unwrap();
+        assert_eq!(t.outcome, crate::calibration::Outcome::Fits);
+        let e = LmStudio
+            .test_load(&sys, &st, &m, Some(1_048_576), &place)
+            .unwrap_err();
+        assert!(e.too_big, "{e:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

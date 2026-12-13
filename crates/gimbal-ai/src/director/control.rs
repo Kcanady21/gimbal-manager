@@ -200,11 +200,47 @@ async fn call(dir: &Arc<Director>, req: &Request) -> Result<serde_json::Value, F
         }
         "settings.get" => Ok(to_value(dir.inner.lock().unwrap().settings.clone())),
         "settings.set" => dir.set_settings(p).map(to_value),
-        "calibrate" => Err(Fail::new(
-            501,
-            "later",
-            "Calibration comes in a later version.",
-        )),
+        "calibrate" => {
+            let wanted =
+                name_param().ok_or_else(|| Fail::new(400, "bad", "calibrate needs a name."))?;
+            let name = dir.resolve(Some(&wanted))?;
+            let mode = match p.get("mode").and_then(|m| m.as_str()).unwrap_or("quick") {
+                "quick" => crate::calibration::Mode::Quick,
+                "thorough" => crate::calibration::Mode::Thorough,
+                m => {
+                    return Err(Fail::new(
+                        400,
+                        "bad",
+                        format!("mode is quick or thorough, not {m}."),
+                    ));
+                }
+            };
+            let flag = |k: &str| p.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+            let id = dir.calibrate(super::calibrate::Job {
+                name: name.clone(),
+                mode,
+                apply: flag("apply"),
+                at_all: flag("at_all"),
+            })?;
+            Ok(serde_json::json!({ "id": id, "name": name, "mode": mode.id() }))
+        }
+        "calibrate.cancel" => {
+            let wanted = name_param()
+                .ok_or_else(|| Fail::new(400, "bad", "calibrate.cancel needs a name."))?;
+            let name = dir.resolve(Some(&wanted))?;
+            let stopped = dir.calibrate_cancel(&name).await?;
+            Ok(serde_json::json!({ "stopped": stopped }))
+        }
+        "calibration" => {
+            let wanted =
+                name_param().ok_or_else(|| Fail::new(400, "bad", "calibration needs a name."))?;
+            let name = dir.resolve(Some(&wanted))?;
+            let d = dir.clone();
+            let info = tokio::task::spawn_blocking(move || d.calibration_info(&name))
+                .await
+                .map_err(|_| Fail::new(500, "bad", "The result couldn't be read."))??;
+            Ok(to_value(info))
+        }
         m => Err(Fail::new(
             400,
             "bad",

@@ -674,7 +674,7 @@ pub const TABS: &[Page] = &[
     p(
         "local-ai",
         "Local AI",
-        "local ai models engines gguf ollama llama maya lm studio vllm strata default model context size unload",
+        "local ai models engines gguf ollama llama maya lm studio vllm strata default model context size unload calibrate calibration largest context",
     ),
 ];
 
@@ -966,6 +966,10 @@ mod tests {
         }
         // AI4: its settings' words.
         for text in ["default model", "context size", "unload"] {
+            assert_eq!(first(text), "Local AI · Local AI", "{text}");
+        }
+        // AI4b: calibration's.
+        for text in ["calibrate", "largest context"] {
             assert_eq!(first(text), "Local AI · Local AI", "{text}");
         }
         assert_eq!(tab_of("local-ai"), "ai");

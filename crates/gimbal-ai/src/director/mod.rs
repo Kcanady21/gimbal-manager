@@ -33,6 +33,7 @@ use crate::protocol::{self, LoadedModel, ModelInfo, Status, Swap, Waiting};
 use crate::settings::{self, Settings};
 use crate::sys::{Fetch, Runner, Sys};
 
+pub mod calibrate;
 pub mod control;
 pub mod http;
 
@@ -92,6 +93,12 @@ pub struct Config {
     pub bind_to: Option<String>,
     /// A request body's limit (pictures): 64 MiB.
     pub body_limit: usize,
+    /// Calibration starts (or carries on) after this long with no request
+    /// (AI4b: a quiet minute).
+    pub quiet: Duration,
+    /// How often the cards and RAM are read while calibration loads or
+    /// fills (AI4b: every second).
+    pub calib_poll: Duration,
 }
 
 impl Default for Config {
@@ -109,6 +116,8 @@ impl Default for Config {
             tick: Duration::from_secs(1),
             bind_to: running_as_unit().then(|| "gimbal-ai.service".to_string()),
             body_limit: 64 << 20,
+            quiet: Duration::from_secs(60),
+            calib_poll: Duration::from_secs(1),
         }
     }
 }
@@ -203,8 +212,26 @@ struct Slot {
 }
 
 enum Kind {
-    Load { model: String, anyway: bool },
-    Unload { name: Option<String> },
+    Load {
+        model: String,
+        anyway: bool,
+    },
+    Unload {
+        name: Option<String>,
+    },
+    /// Ollama's own size for a model (AI4b T6): waits like a swap when the
+    /// model is answering.
+    Context {
+        model: String,
+        context: Option<u64>,
+    },
+}
+
+/// The queue's head, as `step` works on it.
+enum Head {
+    Load(String, bool),
+    Unload(u64),
+    Context(u64),
 }
 
 struct Job {
@@ -220,7 +247,7 @@ impl Job {
     fn model(&self) -> Option<&str> {
         match &self.kind {
             Kind::Load { model, .. } => Some(model),
-            Kind::Unload { .. } => None,
+            Kind::Unload { .. } | Kind::Context { .. } => None,
         }
     }
 }
@@ -243,6 +270,13 @@ struct Inner {
     last_scan: Instant,
     last_check: Instant,
     closing: bool,
+    /// Calibration (AI4b).
+    cal: calibrate::CalState,
+    /// When a request last came in or ended (calibration's quiet minute).
+    last_request: Option<Instant>,
+    /// Ollama sizes to set when Ollama answers again (AI4b T6).
+    ollama_pending: BTreeMap<String, Option<u64>>,
+    last_pending: Instant,
 }
 
 pub struct Director {
@@ -272,11 +306,12 @@ pub struct Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         let now = self.dir.clock.now();
-        if let Ok(mut i) = self.dir.inner.lock()
-            && let Some(s) = i.slots.iter_mut().find(|s| s.name == self.name)
-        {
-            s.in_flight = s.in_flight.saturating_sub(1);
-            s.last_used = now;
+        if let Ok(mut i) = self.dir.inner.lock() {
+            i.last_request = Some(now);
+            if let Some(s) = i.slots.iter_mut().find(|s| s.name == self.name) {
+                s.in_flight = s.in_flight.saturating_sub(1);
+                s.last_used = now;
+            }
         }
         self.dir.wake.notify_one();
     }
@@ -380,6 +415,10 @@ impl Director {
                 last_scan: now,
                 last_check: now,
                 closing: false,
+                cal: calibrate::CalState::default(),
+                last_request: None,
+                ollama_pending: BTreeMap::new(),
+                last_pending: now,
             }),
             wake: Notify::new(),
             events,
@@ -539,6 +578,12 @@ impl Director {
 
     /// The context `name` loads at.
     fn context_for(&self, i: &Inner, m: &Model, name: &str, usable: u64) -> u64 {
+        // Ollama's size is the model's own `num_ctx` (AI4b T6): what
+        // `/api/show` says now, even when it was changed outside Gimbal; 0
+        // is Ollama's own default.
+        if engine_for(m) == Some(EngineId::Ollama) {
+            return m.context.unwrap_or(0);
+        }
         let fixed = engine_for(m)
             .and_then(|e| self.adapter(e))
             .is_some_and(|a| a.context_fixed().is_some());
@@ -597,12 +642,19 @@ impl Director {
                 trained_context: m.trained_context,
                 fits_context: memory::fits_context(m, i.usable_mib),
                 need_mib: self.need(&i, m, name, context).map(|n| n.mib),
-                context_fixed: adapter.and_then(|a| a.context_fixed()).map(str::to_string),
+                context_fixed: adapter
+                    .as_ref()
+                    .and_then(|a| a.context_fixed())
+                    .map(str::to_string),
                 loaded: slot.is_some() || m.loaded,
                 offline: m.offline,
                 default: i.settings.default_model.as_deref() == Some(name),
                 settings: i.settings.model(name),
                 aliases,
+                calibration_off: adapter.and_then(|a| match a.calibration() {
+                    engines::Calib::NotOffered(w) => Some(w.to_string()),
+                    _ => None,
+                }),
             });
         }
         out
@@ -612,6 +664,7 @@ impl Director {
     pub fn status_blocking(&self) -> Status {
         let free = memory::free(&self.world.root, Some(&self.world.sys()));
         let queue = self.queue_counts();
+        let (calibration, calibration_waiting) = self.calibration_status();
         let i = self.inner.lock().unwrap();
         Status {
             version: self.version.clone(),
@@ -650,6 +703,8 @@ impl Director {
                 reserve_mib: i.settings.reserve_mib,
             },
             settings: i.settings.clone(),
+            calibration,
+            calibration_waiting,
         }
     }
 
@@ -662,6 +717,8 @@ impl Director {
         if i.closing {
             return None;
         }
+        // A real request comes first (AI4b): calibration gives way.
+        self.calibration_yield(&mut i);
         let s = i
             .slots
             .iter_mut()
@@ -704,6 +761,7 @@ impl Director {
             if i.closing {
                 return Err(Fail::new(503, "stopping", "Local AI is stopping."));
             }
+            self.calibration_yield(&mut i);
             let id = i.next_id;
             i.next_id += 1;
             i.queue.push_back(Job {
@@ -792,7 +850,9 @@ impl Director {
             let head = {
                 let mut i = self.inner.lock().unwrap();
                 i.queue.retain(|j| !j.gone());
-                if i.busy {
+                // Calibration is stopping for this request: it wakes the
+                // queue once its test model is gone.
+                if i.busy || i.cal.active {
                     return;
                 }
                 // Doors close only for the swap at the head: when that
@@ -800,6 +860,7 @@ impl Director {
                 let head_key = i.queue.front().map(|j| match &j.kind {
                     Kind::Load { model, .. } => model.clone(),
                     Kind::Unload { .. } => format!("unload#{}", j.id),
+                    Kind::Context { .. } => format!("context#{}", j.id),
                 });
                 if i.swap_wait
                     .as_ref()
@@ -812,18 +873,17 @@ impl Director {
                 }
                 match i.queue.front() {
                     None => return,
-                    Some(j) => (
-                        j.id,
-                        match &j.kind {
-                            Kind::Load { model, anyway } => Some((model.clone(), *anyway)),
-                            Kind::Unload { .. } => None,
-                        },
-                    ),
+                    Some(j) => match &j.kind {
+                        Kind::Load { model, anyway } => Head::Load(model.clone(), *anyway),
+                        Kind::Unload { .. } => Head::Unload(j.id),
+                        Kind::Context { .. } => Head::Context(j.id),
+                    },
                 }
             };
             let done = match head {
-                (_, Some((model, anyway))) => self.do_load(&model, anyway).await,
-                (id, None) => self.do_unload(id).await,
+                Head::Load(model, anyway) => self.do_load(&model, anyway).await,
+                Head::Unload(id) => self.do_unload(id).await,
+                Head::Context(id) => self.do_context(id).await,
             };
             if !done {
                 return;
@@ -1309,6 +1369,163 @@ impl Director {
         true
     }
 
+    /// Queues Ollama's own size for a model (AI4b T6).
+    fn queue_context(&self, model: &str, context: Option<u64>) {
+        {
+            let mut i = self.inner.lock().unwrap();
+            i.ollama_pending.remove(model);
+            // The person's own change: calibration gives way, as for a
+            // request.
+            self.calibration_yield(&mut i);
+            let id = i.next_id;
+            i.next_id += 1;
+            i.queue.push_back(Job {
+                id,
+                kind: Kind::Context {
+                    model: model.to_string(),
+                    context,
+                },
+                reply: None,
+            });
+        }
+        self.wake.notify_one();
+    }
+
+    /// Works on a context job at the queue's head: once the model's answers
+    /// in progress are done (it waits like a swap), the size is set on the
+    /// model in Ollama; the next request loads it at that size.
+    async fn do_context(self: &Arc<Self>, id: u64) -> bool {
+        let (model, context) = {
+            let i = self.inner.lock().unwrap();
+            match i.queue.iter().find(|j| j.id == id) {
+                Some(Job {
+                    kind: Kind::Context { model, context },
+                    ..
+                }) => (model.clone(), *context),
+                _ => return true,
+            }
+        };
+        let victims: Vec<String> = {
+            let i = self.inner.lock().unwrap();
+            i.slots
+                .iter()
+                .filter(|s| s.name == model)
+                .map(|s| s.name.clone())
+                .collect()
+        };
+        let key = format!("context#{id}");
+        let remove = |dir: &Arc<Self>| {
+            let mut i = dir.inner.lock().unwrap();
+            i.queue.retain(|j| j.id != id);
+        };
+        match self.victims_idle(&key, &victims).await {
+            None => {
+                // The model stayed busy past the wait: tried again later.
+                remove(self);
+                let mut i = self.inner.lock().unwrap();
+                i.ollama_pending.insert(model, context);
+                return true;
+            }
+            Some(false) => return false,
+            Some(true) => {}
+        }
+        {
+            let mut i = self.inner.lock().unwrap();
+            i.swap_wait = None;
+            i.busy = true;
+        }
+        let dir = self.clone();
+        let m2 = model.clone();
+        let r = tokio::task::spawn_blocking(move || dir.set_context_blocking(&m2, context))
+            .await
+            .unwrap_or_else(|_| Err("It stopped unexpectedly.".into()));
+        {
+            let mut i = self.inner.lock().unwrap();
+            i.busy = false;
+            for s in i.slots.iter_mut().filter(|s| victims.contains(&s.name)) {
+                s.doors_closed = false;
+            }
+            i.queue.retain(|j| j.id != id);
+            if r.as_ref()
+                .is_err_and(|e| e == crate::engines::ollama::NOT_RUNNING)
+            {
+                i.ollama_pending.insert(model.clone(), context);
+            }
+        }
+        match r {
+            Ok(()) => self.emit(serde_json::json!({
+                "event": "context", "model": model, "context": context,
+            })),
+            Err(e) => self.emit(serde_json::json!({
+                "event": "error", "model": model, "code": "context", "message": e,
+            })),
+        }
+        true
+    }
+
+    /// `set_context` through the model's adapter, then the director's own
+    /// copy of the size.
+    fn set_context_blocking(&self, name: &str, context: Option<u64>) -> Result<(), String> {
+        let sys = self.world.sys();
+        let (m, st) = {
+            let i = self.inner.lock().unwrap();
+            let m = Self::model_named(&i, name)
+                .cloned()
+                .ok_or_else(|| format!("No model named {name}."))?;
+            let e = engine_for(&m).ok_or("No engine runs it.")?;
+            let st = i
+                .engines
+                .iter()
+                .find(|x| x.id == e)
+                .cloned()
+                .unwrap_or_else(|| EngineState::missing(e));
+            (m, st)
+        };
+        let a = self.adapter(st.id).ok_or("No adapter for this engine.")?;
+        let r = a.set_context(&sys, &st, &m, context);
+        self.log(
+            "context",
+            &[
+                ("engine", st.id.id().to_string()),
+                ("model", name.to_string()),
+                ("context", context.map_or("own".into(), |c| c.to_string())),
+                (
+                    "result",
+                    match &r {
+                        Ok(()) => "set".to_string(),
+                        Err(e) => e.clone(),
+                    },
+                ),
+            ],
+        );
+        r?;
+        let mut i = self.inner.lock().unwrap();
+        let idx = i.models.iter().position(|x| x.key == m.key);
+        if let Some(k) = idx {
+            i.models[k].context = context;
+        }
+        for s in i.slots.iter_mut().filter(|s| s.name == name) {
+            s.context = context.unwrap_or(0);
+        }
+        Ok(())
+    }
+
+    /// Ollama sizes set while Ollama wasn't running are tried again every
+    /// 10 s (two of `loaded_poll`).
+    fn ollama_retry(&self) {
+        let pending: Vec<(String, Option<u64>)> = {
+            let mut i = self.inner.lock().unwrap();
+            if i.ollama_pending.is_empty() || i.last_pending.elapsed() < self.cfg.loaded_poll * 2 {
+                return;
+            }
+            i.last_pending = Instant::now();
+            std::mem::take(&mut i.ollama_pending).into_iter().collect()
+        };
+        for (m, c) in pending {
+            self.queue_context(&m, c);
+        }
+    }
+
     // ------------------------------------------------------- housekeeping
 
     async fn housekeeping(self: &Arc<Self>) {
@@ -1351,6 +1568,8 @@ impl Director {
         if idle {
             self.idle_unload();
         }
+        self.calibration_tick();
+        self.ollama_retry();
     }
 
     /// Idle unload: a model nobody used for the set minutes goes.
@@ -1491,11 +1710,16 @@ impl Director {
                 }
             }
         }
+        {
+            // Calibration stops too, and lets go of its test model.
+            let i = self.inner.lock().unwrap();
+            i.cal.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         let start = Instant::now();
         loop {
             let busy = {
                 let i = self.inner.lock().unwrap();
-                i.busy || i.slots.iter().any(|s| s.in_flight > 0)
+                i.busy || i.cal.active || i.slots.iter().any(|s| s.in_flight > 0)
             };
             if !busy || start.elapsed() > self.cfg.stop_wait {
                 break;
@@ -1614,13 +1838,42 @@ impl Director {
                     .ok_or_else(|| bad("slow_when_busy is true or false."))?,
             ),
         };
-        let (saved, ()) = settings::update(&self.world.dirs.settings(), |s| {
+        // Ollama's models keep their size on the model itself (AI4b T6):
+        // their own size now, to record the first time Gimbal changes it.
+        let ollama_own: BTreeMap<String, Option<u64>> = {
+            let i = self.inner.lock().unwrap();
+            per.iter()
+                .filter(|(_, v)| v.contains_key("context"))
+                .filter_map(|(n, _)| {
+                    let m = Self::model_named(&i, n)?;
+                    (engine_for(m) == Some(EngineId::Ollama)).then(|| (n.clone(), m.context))
+                })
+                .collect()
+        };
+        let (saved, to_ollama) = settings::update(&self.world.dirs.settings(), |s| {
+            let mut to_ollama: Vec<(String, Option<u64>)> = Vec::new();
             if let Some(d) = default {
                 s.default_model = d;
             }
             for (n, v) in &per {
                 let e = s.models.entry(n.clone()).or_default();
                 if let Some(c) = v.get("context") {
+                    if let Some(own) = ollama_own.get(n) {
+                        match c.as_u64() {
+                            Some(size) => {
+                                if e.ollama_own_ctx.is_none() {
+                                    e.ollama_own_ctx = Some(*own);
+                                }
+                                to_ollama.push((n.clone(), Some(size)));
+                            }
+                            // Use Ollama's own size: what Gimbal recorded.
+                            None => {
+                                if let Some(back) = e.ollama_own_ctx.take() {
+                                    to_ollama.push((n.clone(), back));
+                                }
+                            }
+                        }
+                    }
                     e.context = c.as_u64();
                 }
                 if let Some(b) = v.get("always_load").and_then(|b| b.as_bool()) {
@@ -1639,8 +1892,12 @@ impl Director {
             if let Some(b) = slow {
                 s.slow_when_busy = b;
             }
+            to_ollama
         })
         .map_err(|e| Fail::new(500, "bad", format!("The settings couldn't be saved ({e}).")))?;
+        for (n, c) in to_ollama {
+            self.queue_context(&n, c);
+        }
         {
             let mut i = self.inner.lock().unwrap();
             i.settings = saved.clone();
