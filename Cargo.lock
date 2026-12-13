@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "gimbal-accents"
-version = "0.50.0"
+version = "0.51.0"
 dependencies = [
  "cairo-rs",
  "gm-core",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "gimbal-ai"
-version = "0.50.0"
+version = "0.51.0"
 dependencies = [
  "rustix",
  "serde",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "gimbal-portal"
-version = "0.50.0"
+version = "0.51.0"
 dependencies = [
  "gio",
  "glib",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "gimbald"
-version = "0.50.0"
+version = "0.51.0"
 dependencies = [
  "gio",
  "glib",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "gm-core"
-version = "0.50.0"
+version = "0.51.0"
 dependencies = [
  "quick-xml 0.42.0",
  "serde",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "gm-network"
-version = "0.50.0"
+version = "0.51.0"
 dependencies = [
  "gio",
  "glib",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "gm-system"
-version = "0.50.0"
+version = "0.51.0"
 dependencies = [
  "async-channel",
  "gio",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "gm-ui"
-version = "0.50.0"
+version = "0.51.0"
 dependencies = [
  "async-channel",
  "gimbal-ai",
