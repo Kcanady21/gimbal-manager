@@ -1,7 +1,14 @@
 # M41: apps from the Store are "most up to date" or "stable"
 
-**Built Dec 13, 2026, not released.** gimbal-manager: the commit that adds this file (local),
-gimbal-nix `6597c05` (local). Next free version at release: 0.51.0. Brief:
+**Released Dec 13, 2026 as 0.51.0** (Kyle: "Release M41"): tag `v0.51.0`
+at `1b38ab6` ("Release 0.51.0" on `a850b2c`, M41). check.sh on the release
+commit: everything passed except the known search-scroll flake
+(`searching_opens_the_page_at_the_setting`), which passed alone; the release
+build and `cargo deny` then passed on the same commit. gimbal-nix
+main=stable=`f921da6` (input bump, CHANGELOG 0.51.0 and "Gimbal OS
+1eb0946." under 0.50.0, on M41 Part A `6597c05`); Kyle's system built with
+`gimbal-manager-0.51.0` and the new search list (1,566 rolling versions);
+cache gimbal-cache `2667b94` (14 paths, verified, with the new list). Brief:
 `../gimbal-manager-prompts/M41-most-up-to-date-or-stable.md`. D19 in
 `../gimbal-nix-prompts/GIMBAL-OS-ARCHITECTURE.md`: apps roll, the system
 doesn't. gimbal-nix's side: `../gimbal-nix-prompts/M41-report.md`.
