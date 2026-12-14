@@ -425,3 +425,25 @@ Three more found by the repeated `check.sh` runs, fixed the same way:
   found the three tests above; each round's failures are fixed here.)
 - gimbal-ai's run is ~5.1 s now (was ~3 s): the keepalive test's 1 s load
   and the slow shared server's 5 s.
+
+## Released (Dec 13, 2026)
+
+Kyle: "Release AI8". **0.56.0**: tag `v0.56.0` at `f704e97` (AI8 `bccb508`,
+r1 `83c7dc8`, r2 `fbf5b32`, r3 `bc30be3`, version `f704e97`);
+`scripts/check.sh` passed on that commit (1,045 tests). gimbal-nix
+main=stable=`5df734d` (on AI8's `cac406f` and `f18db0e`; input bump,
+CHANGELOG 0.56.0 and "Gimbal OS 126c228." under 0.55.0). Kyle's system
+built without switching (`gimbal-manager-0.56.0`). Cache gimbal-cache
+`48268bf`, 14 paths, verified.
+
+## What Kyle checks after `gimbal update`
+
+0. `systemctl --user restart gimbal-ai` (or log out and in): the unit has
+   no restart trigger, so the running director may still be 0.55.0, which
+   has no `/mcp`.
+1. AI → Tools: Install SearXNG, then Test (one search).
+2. Install Camofox, then Test (opens, reads and closes example.com).
+3. Copy the tools address into OpenCode or Claude Code (How to add it),
+   and ask it to search for something: the answer cites what it found.
+4. Optional: the local-pages switch asks for the administrator's password
+   every time.
