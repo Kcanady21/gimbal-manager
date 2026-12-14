@@ -12862,7 +12862,19 @@ fn searching_opens_the_page_at_the_setting() {
         scrolled.vadjustment().upper() > 0.0 && (0.0..=40.0).contains(&top())
     });
     search_for(&ui, "corner roundness");
-    assert!((0.0..=40.0).contains(&top()), "scrolled past it: {}", top());
+    // The results list takes the sidebar's place and the page may be laid
+    // out again; the scroll back to the row can come on a later pass (slow
+    // under load). Wait for it, then make sure it stays there: an earlier
+    // search's scroll (Wallpaper, above) must not pull the page back.
+    settle("the row to be back at the top", || {
+        (0.0..=40.0).contains(&top())
+    });
+    let held = Instant::now();
+    while held.elapsed() < Duration::from_millis(300) {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!((0.0..=40.0).contains(&top()), "scrolled past it: {}", top());
+    }
 
     // Clearing the search brings the sidebar back.
     search_for(&ui, "");
@@ -15524,11 +15536,15 @@ fn calib_result(name: &str) -> serde_json::Value {
 /// Opens Gemma's row with the director up and these calibrations.
 fn calib_row(ui: &Ui, fake: &FakeDirector, calibs: serde_json::Value) -> adw::ExpanderRow {
     fake.set("models", infos_for(ui));
-    fake.set("calibs", calibs);
+    fake.set("calibs", calibs.clone());
     director_up(ui);
+    // The page's copy must be the one just set, not one from before (a
+    // second call in a test would otherwise go on with the old one).
+    let want: std::collections::BTreeMap<String, gimbal_ai::protocol::CalibInfo> =
+        serde_json::from_value(calibs).unwrap();
     settle("the infos", || {
         !ui.ai.local.director.infos.borrow().is_empty()
-            && !ui.ai.local.director.calibs.borrow().is_empty()
+            && *ui.ai.local.director.calibs.borrow() == want
     });
     spin();
     let row = model_row(ui, "Gemma 4 E4B");

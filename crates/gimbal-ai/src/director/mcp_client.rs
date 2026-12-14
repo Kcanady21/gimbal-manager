@@ -992,7 +992,7 @@ for line in sys.stdin:
         let root = std::env::temp_dir().join(format!("gimbal-ai8-client2-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        // One server: a tool that sleeps 2 s. Another: it answers at once.
+        // One server: a tool that sleeps 5 s. Another: it answers at once.
         let slow = root.join("slow.py");
         std::fs::write(
             &slow,
@@ -1004,7 +1004,7 @@ for line in sys.stdin:
     if m.get("method") == "server/discover":
         send({"jsonrpc":"2.0","id":i,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}})
     elif m.get("method") == "tools/call":
-        time.sleep(2); send({"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":"slow"}],"isError":False}})
+        time.sleep(5); send({"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":"slow"}],"isError":False}})
     elif i is not None:
         send({"jsonrpc":"2.0","id":i,"result":{"tools":[]}})
 "#,
@@ -1071,7 +1071,7 @@ for line in sys.stdin:
         );
         assert!(q.is_ok(), "{q:?}");
         assert!(
-            start.elapsed() < Duration::from_secs(2),
+            rx.try_recv().is_err() && start.elapsed() < Duration::from_secs(4),
             "the quick server waited for the slow one"
         );
         assert!(rx.recv().unwrap());

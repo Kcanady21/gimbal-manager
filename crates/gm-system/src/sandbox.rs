@@ -1086,7 +1086,10 @@ pub async fn run(
                 }
                 // Drawn again while it's open: still open.
                 None if sandbox::drawn_screen(&chunk) => {}
-                // Ordinary output after such a screen: it was closed.
+                // The menu's own text, read apart from the spaces before it
+                // (a busy machine splits the writes): still open.
+                None if control.drawn_screen.get() && !chunk.contains('\n') => {}
+                // Ordinary lines after such a screen: it was closed.
                 None if control.drawn_screen.replace(false) => control.full_screen.set(None),
                 _ => {}
             }
@@ -1865,6 +1868,35 @@ echo done
         let root = scratch("drawn-menu");
         let places = places(&root);
         let script = "printf '%1920s' ''; printf 'Help improve?  -> No thanks'; IFS= read -rsn1 k </dev/tty; echo; echo done";
+        let command = format!("bash -c {}", sandbox::shell_words(&[script.to_string()]));
+        let work = prepare(&places, &command, Distro::ThisSystem).unwrap();
+        let control: Rc<Control> = Rc::default();
+        control.set_time_limit(Duration::from_secs(20));
+        let (ending, output) = run_here(&work, &places, control).unwrap();
+        discard(&places, &work);
+        let _ = discard_dir(&root);
+        assert_eq!(ending, Ending::Finished, "{output}");
+        assert!(output.contains("so it was closed"), "{output}");
+        assert!(output.contains("done"), "{output}");
+    }
+
+    /// The same menu with its text written apart from the spaces, as a busy
+    /// machine reads them: the text is part of the screen, not a sign it
+    /// closed (it timed out under load before r3).
+    #[test]
+    fn a_menu_drawn_in_two_writes_is_closed() {
+        if !std::process::Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status()
+            .is_ok_and(|s| s.success())
+            || system_program("script").is_none()
+        {
+            eprintln!("skipped: bubblewrap or script can't run here");
+            return;
+        }
+        let root = scratch("drawn-menu-split");
+        let places = places(&root);
+        let script = "printf '%1920s' ''; sleep 0.3; printf 'Help improve?  -> No thanks'; IFS= read -rsn1 k </dev/tty; echo; echo done";
         let command = format!("bash -c {}", sandbox::shell_words(&[script.to_string()]));
         let work = prepare(&places, &command, Distro::ThisSystem).unwrap();
         let control: Rc<Control> = Rc::default();

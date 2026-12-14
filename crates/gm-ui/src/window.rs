@@ -577,6 +577,17 @@ fn reveal(widget: &gtk::Widget) {
         }
         cur = c.parent();
     }
+    // Only the newest reveal acts: one opened a moment earlier (Wallpaper,
+    // then Corner roundness on the same page) must not pull the page back
+    // to its own setting when the page is laid out again.
+    let turn = REVEAL_TURN.with(|t| {
+        t.set(t.get() + 1);
+        t.get()
+    });
+    if let Some(old) = REVEALED.with(|r| r.replace(Some(widget.clone()))) {
+        old.remove_css_class("search-found");
+    }
+    let newest = move || REVEAL_TURN.with(std::cell::Cell::get) == turn;
     scroll_into_view(widget);
     // Marked, not focused: the viewport scrolls to its focus child from a
     // place that may be out of date, past the setting.
@@ -592,16 +603,30 @@ fn reveal(widget: &gtk::Widget) {
         let w = widget.clone();
         a.connect_changed(move |_| {
             let w = w.clone();
-            gtk::glib::idle_add_local_once(move || scroll_into_view(&w));
+            gtk::glib::idle_add_local_once(move || {
+                if newest() {
+                    scroll_into_view(&w);
+                }
+            });
         })
     });
     let w = widget.clone();
     gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1600), move || {
-        w.remove_css_class("search-found");
+        if newest() {
+            w.remove_css_class("search-found");
+            REVEALED.with(|r| r.replace(None));
+        }
         if let (Some(a), Some(id)) = (adjustment, grown) {
             a.disconnect(id);
         }
     });
+}
+
+thread_local! {
+    /// Counts reveals, so an older one's late scrolls know they're stale.
+    static REVEAL_TURN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The setting marked now, unmarked when another is revealed.
+    static REVEALED: RefCell<Option<gtk::Widget>> = const { RefCell::new(None) };
 }
 
 pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Source) -> Rc<Ui> {

@@ -350,3 +350,78 @@ status` says `loggedIn: true`) and the run above went through; the notes'
 r1 section should be read this way.
 
 `scripts/check.sh` after r2: exit 0, "all checks passed".
+
+## r3: steady tests
+
+Kyle chose to fix the flaky tests before the release ("Fix flaky tests
+first", then "Just fix it here"); the list is
+`gimbal-manager-prompts/AI8-r3-fixes.md`. Built in the review session.
+
+- **The director's test port is kept.** `serve()` now binds and calls
+  `serve_on(dir, listener)`; the real `gimbal-ai serve` is unchanged
+  (same bind, same "taken by another program" message). The tests bind
+  `127.0.0.1:0` and hand that listener over, so no other test can take the
+  port in between. The AI-off test holds its port for the whole test: had
+  `serve` tried to bind it, it would have answered "taken", so `Ok` means it
+  bound nothing.
+- **The start wait fails loudly** (10 s; a director that stopped while
+  starting panics with its own error) **and waits for the first scan**: the
+  control socket is bound before the scan and answers only after it, so a
+  plain connect could start a test with no models found
+  (`ollamas_size_is_set_on_the_model_and_put_back` failed this way 7 times
+  in 20 loaded runs). One `status` call now waits for it.
+- **Waits instead of sleeps:** the event listener is waited for by the
+  director's receiver count (was 100 ms); "the port is free" after AI is
+  turned off is waited for (the HTTP task lets the address go just after
+  `serve` returns); the keepalive test loads for 1 s, not 450 ms; the
+  slow shared server sleeps 5 s and the quick one must answer while it is
+  still running; the mid-load request gets 10 s against a 20 s test load.
+  The sleeps that check something does *not* happen ("not yet" at 4
+  minutes, nothing loaded on battery, not before a quiet minute) stay.
+- **A real fix in Gimbal Manager, found by the search test:** `reveal()`
+  scrolls again whenever the page is laid out, for 1.6 s. Opening
+  Wallpaper and then Corner roundness from search within that time left
+  both re-scrolls live, and the page jumped back to Wallpaper (value 205 =
+  Wallpaper's 217 less the 12 px margin; a backtrace at the jump showed
+  `reveal`'s idle `scroll_into_view`). Only the newest reveal acts now, and
+  the setting marked before it is unmarked. The test waits for the row and
+  then checks it stays at the top for 300 ms; that check failed 5 runs in
+  10 before the fix and none after.
+
+### Checked
+
+Three more found by the repeated `check.sh` runs, fixed the same way:
+
+- **gimbal-ai `address_guard_refuses_local_ranges_and_allows_public`**
+  looked up `example.com` through the real DNS in 2 s, so it needed the
+  network. It now checks that `localhost` (the hosts file, no network) is
+  refused; `8.8.8.8` still checks a public address with no lookup.
+- **gm-ui `the_calibration_dialog_and_its_times`**: the test helper
+  `calib_row` waited only until the page's calibration info was non-empty,
+  so its second call (on battery) could open the dialog with the first
+  call's info. It now waits until the page holds the info just set.
+- **gm-system `a_menu_drawn_on_the_dumb_terminal_is_closed`** (M36, not
+  AI8) and **a real fix in the sandbox**: a curses menu on the dumb
+  terminal is found by its screenful of spaces, and the next ordinary
+  output was read as "it closed". Under load the spaces and the menu's
+  text (`Help improve?  -> No thanks`) arrive in two reads, so the menu
+  itself counted as closed, no key was sent, and the run sat until the
+  time limit. Now only output that finishes a line closes it. New test
+  `a_menu_drawn_in_two_writes_is_closed` (a 0.3 s pause between the two)
+  times out without the fix and passes with it.
+
+### Checked
+
+- `cargo test -p gimbal-ai` 20 times in a row with every CPU busy (24
+  busy loops, stopped by PID): **20 of 20 passed** (139 tests, ~5.1 s each).
+  Before the start-wait and port fixes, 11 of 20.
+- `searching_opens_the_page_at_the_setting` through `scripts/headless.sh`
+  10 times, the last 5 with every CPU busy: **10 of 10** (5 of 10 failed
+  the new hold check before the `reveal` fix).
+- `scripts/check.sh` three times in a row after the last fix: **3 of 3
+  passed**, 1,045 tests each; fmt, clippy `-D warnings`, the release
+  build and `cargo deny` pass. Every run's `headless.sh:` line says
+  private, and `gtk4-broadwayd` was gone afterwards. (The two rounds before
+  found the three tests above; each round's failures are fixed here.)
+- gimbal-ai's run is ~5.1 s now (was ~3 s): the keepalive test's 1 s load
+  and the slow shared server's 5 s.

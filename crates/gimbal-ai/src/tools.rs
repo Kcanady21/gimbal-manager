@@ -1244,7 +1244,10 @@ mod tests {
         ] {
             assert!(check_public_url(u, Duration::from_secs(1)).is_err(), "{u}");
         }
-        assert!(check_public_url("https://example.com/", Duration::from_secs(2)).is_ok());
+        // A name is looked up and its addresses checked: localhost comes
+        // from the hosts file, so this needs no network (a public name
+        // would, and failed when the lookup was slow).
+        assert!(check_public_url("http://localhost:13300/", Duration::from_secs(5)).is_err());
         assert!(check_public_url("http://8.8.8.8/", Duration::from_secs(1)).is_ok());
     }
 

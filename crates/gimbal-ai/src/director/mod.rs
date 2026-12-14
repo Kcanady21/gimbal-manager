@@ -2035,6 +2035,16 @@ pub async fn serve(dir: Arc<Director>) -> Result<(), String> {
         .map_err(|e| {
             format!("127.0.0.1:{port} is taken by another program, so Local AI can't use it ({e}).")
         })?;
+    serve_on(dir, tcp).await
+}
+
+/// `serve` after the address is bound: the tests bind their own port and
+/// keep it, so no other test can take it in between.
+pub(crate) async fn serve_on(
+    dir: Arc<Director>,
+    tcp: tokio::net::TcpListener,
+) -> Result<(), String> {
+    let port = dir.cfg.port;
     let socket = dir.world.dirs.socket();
     let unix = control::bind(&socket).map_err(|e| {
         format!(

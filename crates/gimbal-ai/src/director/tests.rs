@@ -541,12 +541,13 @@ struct T {
     maya: Arc<FakeMaya>,
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// A port bound now and kept: handed to `serve_on`, so no other test can
+/// take it between choosing it and the director listening on it.
+fn bound_port() -> (TcpListener, u16) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let port = l.local_addr().unwrap().port();
+    (l, port)
 }
 
 fn put(root: &Path, p: &str, text: &str) {
@@ -604,7 +605,7 @@ async fn start_with(
     };
     let engine = Engine::start();
     let fake = Fake::new(engine.clone());
-    let port = free_port();
+    let (listener, port) = bound_port();
     let mut c = Config {
         port,
         engine_ports: (41310, 41399),
@@ -697,15 +698,33 @@ async fn start_with(
         adapters.push(fake_maya.clone() as Arc<dyn Adapter>);
     }
     let dir = Director::with(c, world, adapters, scanner);
-    let serving = tokio::spawn(serve(dir.clone()));
-    // Up when the socket answers.
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let serving = tokio::spawn(super::serve_on(dir.clone(), listener));
+    // Up when the socket answers; a director that stopped while starting
+    // says why, here, rather than as a refused connection later.
     let sock = dir.world.dirs.socket();
-    for _ in 0..200 {
-        if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
-            break;
+    let begun = Instant::now();
+    while std::os::unix::net::UnixStream::connect(&sock).is_err() {
+        if serving.is_finished() {
+            let why = serving.await;
+            panic!("the director stopped while starting: {why:?}");
         }
+        assert!(
+            begun.elapsed() < Duration::from_secs(10),
+            "the director didn't start in 10 s"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // The socket is bound before the first scan and answers only after it:
+    // one call, so the tests start with the models found.
+    let sock2 = sock.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::client::Client::connect(&sock2, Some(Duration::from_secs(20)))
+            .and_then(|mut c| c.call_value("status", serde_json::json!({})))
+            .expect("the director answers once it has scanned")
+    })
+    .await
+    .unwrap();
     T {
         root,
         dir,
@@ -1264,7 +1283,7 @@ async fn idle_unload_with_a_fake_clock() {
 #[tokio::test(flavor = "multi_thread")]
 async fn keepalive_comments_while_loading_and_the_error_event() {
     let t = start("sse", Settings::default(), |_| {}).await;
-    *t.fake.load_delay.lock().unwrap() = Duration::from_millis(450);
+    *t.fake.load_delay.lock().unwrap() = Duration::from_millis(1000);
     let (s, b) = t
         .post(r#"{"model":"alpha-q4","stream":true,"max_tokens":2}"#)
         .await;
@@ -1445,6 +1464,7 @@ async fn the_socket_methods_versions_and_events() {
     );
     assert!(answer.contains(r#""id":3"#) && answer.contains(r#""code":"version""#));
     // Events, in order, while another connection loads.
+    let listening = t.dir.events.receiver_count();
     let sock3 = sock.clone();
     let events = tokio::task::spawn_blocking(move || {
         let c = crate::client::Client::connect(&sock3, Some(Duration::from_secs(10))).unwrap();
@@ -1457,7 +1477,10 @@ async fn the_socket_methods_versions_and_events() {
         });
         got
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    until("the events connection to listen", || {
+        t.dir.events.receiver_count() > listening
+    })
+    .await;
     t.call("load", serde_json::json!({ "name": "alpha-q4" }))
         .await
         .unwrap();
@@ -1492,7 +1515,9 @@ async fn ai_off_at_the_start_exits() {
         r#"{"enabled": false}"#,
     );
     let rec = Arc::new(crate::sys::Recorded::new(&root.join("rec")));
-    let port = free_port();
+    // Held through the test: had `serve` tried to bind it, it would say
+    // "taken" rather than Ok, so Ok means it bound nothing.
+    let (held, port) = bound_port();
     let dirs = crate::dirs::Dirs::under(&root.join("home"));
     let world = World {
         run: rec.clone(),
@@ -1510,11 +1535,8 @@ async fn ai_off_at_the_start_exits() {
     };
     let dir = Director::with(cfg, world, Vec::new(), Box::new(|_, _| Found::default()));
     let r = tokio::time::timeout(Duration::from_secs(2), serve(dir.clone())).await;
-    assert_eq!(r, Ok(Ok(())));
-    assert!(
-        TcpListener::bind(("127.0.0.1", port)).is_ok(),
-        "nothing listens"
-    );
+    assert_eq!(r, Ok(Ok(())), "it exits without binding");
+    drop(held);
     assert!(!dir.world.dirs.socket().exists());
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1542,10 +1564,11 @@ async fn ai_turned_off_while_running_unloads_then_exits() {
     let r = tokio::time::timeout(Duration::from_secs(5), serving).await;
     assert!(matches!(r, Ok(Ok(Ok(())))), "it exited");
     assert_eq!(fake.log(), ["load alpha-q4 32768", "unload alpha-q4"]);
-    assert!(
-        TcpListener::bind(("127.0.0.1", port)).is_ok(),
-        "the port is free"
-    );
+    // The address is let go as the listener's task ends, just after.
+    until("the port to be free", || {
+        TcpListener::bind(("127.0.0.1", port)).is_ok()
+    })
+    .await;
     assert!(!dir.world.dirs.socket().exists(), "the socket is gone");
     let _ = std::fs::remove_dir_all(&dir.world.dirs.runtime);
     let _ = std::fs::remove_dir_all(&root);
@@ -1753,7 +1776,7 @@ async fn a_load_that_eats_the_reserve_is_stopped() {
 async fn a_real_request_mid_load_comes_first() {
     let t = start("cal-midload", Settings::default(), |_| {}).await;
     add_card(&t, 1 << 30);
-    *t.fake.test_delay.lock().unwrap() = Duration::from_secs(5);
+    *t.fake.test_delay.lock().unwrap() = Duration::from_secs(20);
     t.call("calibrate", serde_json::json!({ "name": "alpha-q4" }))
         .await
         .unwrap();
@@ -1762,7 +1785,7 @@ async fn a_real_request_mid_load_comes_first() {
     let (status, _) = t.post(r#"{"model":"beta-q4","messages":[]}"#).await;
     assert_eq!(status, 200);
     assert!(
-        asked.elapsed() < Duration::from_secs(3),
+        asked.elapsed() < Duration::from_secs(10),
         "served first, not after the test load: {:?}",
         asked.elapsed()
     );
