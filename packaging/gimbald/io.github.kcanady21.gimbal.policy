@@ -48,7 +48,7 @@
     </defaults>
   </action>
   <action id="io.github.kcanady21.gimbal.pin-apps">
-    <description>Pin or unpin an app</description>
+    <description>Pin or unpin an app (including a system Flatpak's mask)</description>
     <message>Authentication is required to pin or unpin an app on this computer.</message>
     <icon_name>system-software-install</icon_name>
     <defaults>

@@ -69,8 +69,9 @@ in
     # password) hands an admin's app updates to gimbald for the next Gimbal
     # OS update. Nothing installs then: "Update now" still asks, and
     # gimbald takes only newer versions of apps already installed.
-    # M45: pinning and unpinning (SetPinned) only write apps-pinned.json:
-    # no rebuild, no download, so wheel members need no password.
+    # M45: pinning and unpinning (SetPinned) write apps-pinned.json and mask
+    # or unmask system Flatpaks as root: no rebuild, no download, so wheel
+    # members need no password (Flatpak's own Configure action would ask).
     security.polkit.extraConfig = ''
       polkit.addRule(function (action, subject) {
         if ((action.id == "io.github.kcanady21.gimbal.stage-updates" ||

@@ -129,6 +129,14 @@ pub struct Recipe {
 /// A Debian package name Gimbal can translate (gimbal-nix
 /// `lib/deb-programs.nix` and `lib/deb-depends.nix`, P6c2).
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct PackageVersion {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct DebPackage {
     /// `program` (installed on the system), `library` (for nix-ld), or
     /// `base` (every Gimbal OS has it).
@@ -136,6 +144,10 @@ pub struct DebPackage {
     /// The nixpkgs packages it becomes, with versions (`git-2.51.0`).
     #[serde(default)]
     pub provides: Vec<String>,
+    /// M45 F4: each package's name and version, without splitting `provides`
+    /// (an older index may omit it).
+    #[serde(default)]
+    pub packages: Vec<PackageVersion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]

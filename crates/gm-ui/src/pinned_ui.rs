@@ -4,17 +4,23 @@
 //! update", the result on the row, and "Update" once a newer version was
 //! found.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use adw::prelude::*;
 use gm_core::appimage_update::Available;
 use gm_core::auto_update::{self as au, Switch};
+use gm_core::flatpak::Installation;
 use gm_core::page::Kind;
 use gm_core::pinned::{self as pin, PinnedApp, PinnedCheck};
 
 use crate::apps_page::{self, AppsPage, Job, Source};
+
+#[cfg(test)]
+pub(crate) static NEWEST_INDEX_READS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
 
 /// One pinned row's last check result, kept until the next check.
 #[derive(Debug, Clone)]
@@ -40,20 +46,42 @@ pub fn refresh(page: &AppsPage) {
     });
 }
 
+/// M45 F3: a row is pinned when the pin is actually there: `apps-pinned.json`
+/// has its entry for system kinds, and the Flatpak is masked for Flatpaks.
+/// (The saved switch choice alone doesn't count: the pin is written later.)
 pub fn is_pinned(page: &AppsPage, kind: Switch, id: &str) -> bool {
-    au::is_pinned(&page.auto.borrow(), kind, id)
+    match kind {
+        Switch::Flatpak => {
+            let masks = page.flatpak_masks.borrow();
+            if let Some(app) = page.flatpaks.borrow().iter().find(|f| f.id == id) {
+                masks.has(app.installation, id)
+            } else {
+                masks.system.contains(id) || masks.user.contains(id)
+            }
+        }
+        _ => page.pinned.borrow().contains_key(id),
+    }
+}
+
+/// Whether a pin for `id` is being written now; its switch stays insensitive.
+pub fn is_in_flight(page: &AppsPage, id: &str) -> bool {
+    page.pins_in_flight.borrow().contains(id)
 }
 
 /// R6: M40's saved "off" choices (or a pin file out of step with the
 /// switches) are brought into `apps-pinned.json` at the app's current
 /// version. Only system-managed apps; Flatpaks are masked once their
-/// installation is read.
+/// installation is read. A failure reverts that app's switch to on and
+/// leaves its reason on the row, so the next refresh doesn't retry it.
 pub fn sync_choices(page: &Rc<AppsPage>) {
     let apps = page.apps.borrow().clone();
     let mut wanted: Vec<(String, bool)> = Vec::new();
     let pinned = page.pinned.borrow().clone();
     let auto = page.auto.borrow().clone();
     let mut consider = |id: &str, kind: Switch| {
+        if page.pins_in_flight.borrow().contains(id) {
+            return;
+        }
         let want = !auto.is_on(kind, id);
         if want != pinned.contains_key(id) {
             wanted.push((id.to_string(), want));
@@ -108,20 +136,39 @@ pub fn pinned_version(page: &AppsPage, kind: Switch, id: &str, known: &str) -> S
     String::new()
 }
 
+/// R7's pinned sentence (M45 F4 adapts it for an install command).
+pub fn pinned_line(page: &AppsPage, kind: Switch, id: &str, known: &str) -> Option<String> {
+    if !is_pinned(page, kind, id) {
+        return None;
+    }
+    let version = pinned_version(page, kind, id, known);
+    Some(if kind == Switch::Translated {
+        au::pinned_text_translated(&version)
+    } else {
+        au::pinned_text(&version)
+    })
+}
+
 /// The subtitle addition for a pinned row (R7), or empty when it's not
 /// pinned.
 pub fn suffix(page: &AppsPage, kind: Switch, id: &str, known: &str) -> String {
+    match pinned_line(page, kind, id, known) {
+        Some(l) => format!(" · {l}"),
+        None => String::new(),
+    }
+}
+
+/// The check result kept on the row (R3), or empty. While a check runs it
+/// says "Checking for an update…"; a failed pin's reason is shown once.
+pub fn result_suffix(page: &AppsPage, kind: Switch, id: &str) -> String {
+    if let Some(err) = page.pin_errors.borrow().get(id) {
+        return format!(" · {err}");
+    }
     if !is_pinned(page, kind, id) {
         return String::new();
     }
-    let version = pinned_version(page, kind, id, known);
-    format!(" · {}", au::pinned_text(&version))
-}
-
-/// The check result kept on the row (R3), or empty.
-pub fn result_suffix(page: &AppsPage, kind: Switch, id: &str) -> String {
-    if !is_pinned(page, kind, id) {
-        return String::new();
+    if page.pinned_checking.borrow().contains(id) {
+        return " · Checking for an update…".into();
     }
     match page.pinned_checks.borrow().get(id) {
         Some(r) => format!(" · {}", r.check.line()),
@@ -129,23 +176,27 @@ pub fn result_suffix(page: &AppsPage, kind: Switch, id: &str) -> String {
     }
 }
 
-/// Adds "Check for update" and, once a newer version was found, "Update"
-/// to a pinned row.
-pub fn add_suffix_buttons(
-    page: &Rc<AppsPage>,
-    row: &adw::ActionRow,
-    kind: Switch,
-    id: &str,
-    name: &str,
-) {
+/// M45 F7: the pinned row's buttons ("Check for update", and "Update" once
+/// a newer version was found) on their own line under the row, so the R7
+/// sentence and the result aren't squeezed into a narrow column beside them.
+pub fn extra_line(page: &Rc<AppsPage>, kind: Switch, id: &str, name: &str) -> Option<gtk::Widget> {
     if !is_pinned(page, kind, id) {
-        return;
+        return None;
     }
+    let checking = page.pinned_checking.borrow().contains(id);
     let found = page
         .pinned_checks
         .borrow()
         .get(id)
         .is_some_and(|r| r.check.available());
+    let line = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk::Align::End)
+        .margin_end(12)
+        .margin_bottom(6)
+        .build();
+    line.set_widget_name(&format!("pinned-actions-{id}"));
     if found {
         let update = gtk::Button::builder()
             .label("Update")
@@ -155,16 +206,18 @@ pub fn add_suffix_buttons(
         update.set_widget_name(&format!("update-{id}"));
         let (p, id2, name2) = (page.clone(), id.to_string(), name.to_string());
         update.connect_clicked(move |_| update_pinned(&p, id2.clone(), name2.clone()));
-        row.add_suffix(&update);
+        line.append(&update);
     }
     let check = gtk::Button::builder()
         .label("Check for update")
         .valign(gtk::Align::Center)
+        .sensitive(!checking)
         .build();
     check.set_widget_name(&format!("check-update-{id}"));
     let (p, id2, name2) = (page.clone(), id.to_string(), name.to_string());
     check.connect_clicked(move |_| check_pinned(&p, id2.clone(), name2.clone()));
-    row.add_suffix(&check);
+    line.append(&check);
+    Some(line.upcast())
 }
 
 fn kind_of_installed(page: &AppsPage, id: &str) -> Option<Kind> {
@@ -187,10 +240,16 @@ fn kind_of_installed(page: &AppsPage, id: &str) -> Option<Kind> {
 }
 
 /// R3: checks one app now, ignoring caches, without installing anything.
+/// Only one check per app runs at a time; while it runs the row says so and
+/// its button is insensitive (M45 F5).
 pub fn check_pinned(page: &Rc<AppsPage>, id: String, name: String) {
     let Some(kind) = kind_of_installed(page, &id) else {
         return;
     };
+    if !page.pinned_checking.borrow_mut().insert(id.clone()) {
+        return;
+    }
+    apps_page::draw(page);
     let source = page.source.clone();
     let apps = page.apps.borrow().clone();
     let index = page.source.index();
@@ -216,6 +275,7 @@ pub fn check_pinned(page: &Rc<AppsPage>, id: String, name: String) {
         };
         let result = check_kind(&input).await;
         let _ = name;
+        p.pinned_checking.borrow_mut().remove(&id);
         p.pinned_checks.borrow_mut().insert(id, result);
         apps_page::draw(&p);
     });
@@ -492,28 +552,101 @@ fn check_appimage_one(
     Ok((c, available))
 }
 
-/// The newest Gimbal OS's index (B4): from the installed system when it's
-/// the newest, else the cached index for the newest Gimbal OS commit. A
-/// test override (`GIMBAL_MANAGER_NEWEST_INDEX`) reads a file directly.
+/// One in-flight build per revision, shared by every row waiting on it
+/// (M45 F5).
+#[derive(Clone)]
+enum BuildState {
+    Building,
+    Done(Result<String, String>),
+}
+
+type SharedBuild = Arc<(Mutex<BuildState>, Condvar)>;
+
+static BUILDS: OnceLock<Mutex<HashMap<String, SharedBuild>>> = OnceLock::new();
+
+fn shared_newest_text(
+    key: &str,
+    build: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    let map = BUILDS.get_or_init(|| Mutex::new(HashMap::new()));
+    let (entry, owner) = {
+        let mut m = map.lock().expect("newest builds");
+        if let Some(e) = m.get(key) {
+            (e.clone(), false)
+        } else {
+            let e: SharedBuild = Arc::new((Mutex::new(BuildState::Building), Condvar::new()));
+            m.insert(key.to_string(), e.clone());
+            (e, true)
+        }
+    };
+    let (lock, cv) = &*entry;
+    let mut state = lock.lock().expect("newest build state");
+    if owner {
+        drop(state);
+        let result = build();
+        let mut state = lock.lock().expect("newest build state");
+        *state = BuildState::Done(result.clone());
+        cv.notify_all();
+        drop(state);
+        map.lock().expect("newest builds").remove(key);
+        result
+    } else {
+        loop {
+            match &*state {
+                BuildState::Done(r) => return r.clone(),
+                BuildState::Building => {
+                    state = cv.wait(state).expect("newest build wait");
+                }
+            }
+        }
+    }
+}
+
+/// The newest Gimbal OS's index (B4; M45 F5): from the installed system only
+/// when the installed system **is** the newest; else the cached index for
+/// the newest Gimbal OS commit, built once, or a plain reason it couldn't be
+/// checked. Never falls back to the installed index when the newest is
+/// unknown or its build failed.
 async fn newest_index(source: &Source) -> Result<gm_core::nixindex::Index, String> {
+    #[cfg(test)]
+    NEWEST_INDEX_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     match source {
         Source::Fake(dir) => {
-            let path = dir.join("newest-nixpkgs-apps.json");
-            let path = if path.exists() {
-                path
-            } else {
-                dir.join("nixpkgs-apps.json")
-            };
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| format!("Couldn't read the newest index: {e}"))?;
-            Ok(gm_core::nixindex::Index::parse(Some(&text)))
+            let newest_path = dir.join("newest-nixpkgs-apps.json");
+            if newest_path.exists() {
+                let text = std::fs::read_to_string(&newest_path)
+                    .map_err(|e| format!("Couldn't read the newest app list: {e}."))?;
+                return Ok(gm_core::nixindex::Index::parse(Some(&text)));
+            }
+            let installed_text =
+                std::fs::read_to_string(dir.join("nixpkgs-apps.json")).unwrap_or_default();
+            let installed = gm_core::nixindex::Index::parse(Some(&installed_text));
+            let current = std::fs::read_to_string(dir.join("flake.lock"))
+                .ok()
+                .and_then(|t| gm_core::sysupdate::parse_lock(&t));
+            let current_rev = current.as_ref().map(|c| c.rev.clone());
+            let newest = crate::library_page::latest(source, current.as_ref()).await;
+            match newest {
+                crate::library_page::Latest::Known(rev)
+                    if current_rev.as_deref() == Some(rev.as_str()) =>
+                {
+                    Ok(installed)
+                }
+                crate::library_page::Latest::Known(_) => {
+                    Err("The newest Gimbal OS's app list isn't available here.".into())
+                }
+                crate::library_page::Latest::Failed(why) => Err(why),
+                crate::library_page::Latest::Checking => {
+                    Err("Couldn't check which Gimbal OS is the newest.".into())
+                }
+            }
         }
         Source::System => {
             if let Some(path) = std::env::var_os("GIMBAL_MANAGER_NEWEST_INDEX")
                 && !path.is_empty()
             {
                 let text = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("Couldn't read the newest index: {e}"))?;
+                    .map_err(|e| format!("Couldn't read the newest app list: {e}."))?;
                 return Ok(gm_core::nixindex::Index::parse(Some(&text)));
             }
             let installed_text =
@@ -524,11 +657,18 @@ async fn newest_index(source: &Source) -> Result<gm_core::nixindex::Index, Strin
                 .and_then(|t| gm_core::sysupdate::parse_lock(&t));
             let current_rev = current.as_ref().map(|c| c.rev.clone());
             let newest = crate::library_page::latest(source, current.as_ref()).await;
-            let crate::library_page::Latest::Known(rev) = newest else {
-                return Ok(installed);
+            let rev = match newest {
+                crate::library_page::Latest::Known(rev) => rev,
+                crate::library_page::Latest::Failed(why) => return Err(why),
+                crate::library_page::Latest::Checking => {
+                    return Err("Couldn't check which Gimbal OS is the newest.".into());
+                }
             };
             if current_rev.as_deref() == Some(rev.as_str()) {
                 return Ok(installed);
+            }
+            if current_rev.is_none() {
+                return Err("Couldn't read this computer's Gimbal OS version.".into());
             }
             let cache = glib::user_cache_dir()
                 .join("gimbal-manager")
@@ -537,45 +677,49 @@ async fn newest_index(source: &Source) -> Result<gm_core::nixindex::Index, Strin
                 return Ok(gm_core::nixindex::Index::parse(Some(&text)));
             }
             let Some(origin) = current.as_ref().and_then(|c| c.origin.clone()) else {
-                return Ok(installed);
+                return Err(
+                    "This computer's Gimbal OS doesn't say where updates come from.".into(),
+                );
             };
             let url = format!("{}#packages.x86_64-linux.nixpkgs-index", origin.at(&rev));
             let cache2 = cache.clone();
             let built = gio::spawn_blocking(move || {
-                let out = std::process::Command::new("nix")
-                    .args([
-                        "--extra-experimental-features",
-                        "nix-command flakes",
-                        "build",
-                        "--no-link",
-                        "--print-out-paths",
-                        &url,
-                    ])
-                    .stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .output()
-                    .ok()?;
-                if !out.status.success() {
-                    return None;
-                }
-                let store = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let text = std::fs::read_to_string(
-                    Path::new(&store).join("share/gimbal/nixpkgs-apps.json"),
-                )
-                .ok()?;
-                if let Some(dir) = cache2.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&cache2, &text);
-                Some(text)
+                shared_newest_text(&url, || {
+                    let out = std::process::Command::new("nix")
+                        .args([
+                            "--extra-experimental-features",
+                            "nix-command flakes",
+                            "build",
+                            "--no-link",
+                            "--print-out-paths",
+                            &url,
+                        ])
+                        .stdin(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .output()
+                        .map_err(|e| {
+                            format!("Couldn't run the build of the newest app list: {e}.")
+                        })?;
+                    if !out.status.success() {
+                        return Err(
+                            "The newest Gimbal OS's app list couldn't be built.".to_string()
+                        );
+                    }
+                    let store = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let text = std::fs::read_to_string(
+                        Path::new(&store).join("share/gimbal/nixpkgs-apps.json"),
+                    )
+                    .map_err(|_| "The newest Gimbal OS's app list couldn't be read.".to_string())?;
+                    if let Some(dir) = cache2.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = std::fs::write(&cache2, &text);
+                    Ok(text)
+                })
             })
             .await
-            .ok()
-            .flatten();
-            Ok(match built {
-                Some(text) => gm_core::nixindex::Index::parse(Some(&text)),
-                None => installed,
-            })
+            .unwrap_or_else(|_| Err("The newest Gimbal OS's app list couldn't be built.".into()));
+            built.map(|text| gm_core::nixindex::Index::parse(Some(&text)))
         }
     }
 }
@@ -636,12 +780,17 @@ pub fn update_pinned(page: &Rc<AppsPage>, id: String, name: String) {
                 );
                 return;
             };
+            let version = if next.version.is_empty() {
+                to
+            } else {
+                next.version
+            };
             Job::UpdatePinned {
                 id,
                 name,
                 rev: next.rev,
                 nar_hash: next.nar_hash,
-                version: to,
+                version,
             }
         }
     };
@@ -656,8 +805,68 @@ pub fn update_pinned(page: &Rc<AppsPage>, id: String, name: String) {
     );
 }
 
+/// Updates the saved switch choice to match reality (a failed pin puts the
+/// switch back on; a failed unpin puts it back off).
+fn set_choice(page: &Rc<AppsPage>, id: &str, on: bool) {
+    let mut auto = page.auto.borrow_mut();
+    auto.set(id, on);
+    let path = page.source.auto_update_path();
+    if let Err(e) = gm_system::auto_update::write_whole(&path, &auto.to_json()) {
+        apps_page::set_note(page, &e, true);
+    }
+}
+
+/// The tests' fake pin failure list: `pin-fail` lines of `id` or
+/// `id<TAB>reason in plain words`.
+fn fake_pin_failures(dir: &Path) -> BTreeMap<String, String> {
+    let text = std::fs::read_to_string(dir.join("pin-fail")).unwrap_or_default();
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (id, why) = line.split_once('\t').unwrap_or((
+            line,
+            "This computer's Gimbal OS setup doesn't name its package set.",
+        ));
+        out.insert(id.trim().to_string(), why.trim().to_string());
+    }
+    out
+}
+
+fn failed_phrase(pinned: bool, why: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    if pinned {
+        format!("Couldn't pin it: {why}.")
+    } else {
+        format!("Couldn't unpin it: {why}.")
+    }
+}
+
+/// Applies a finished pin request: switches for what failed go back to
+/// what's true, the reason stays on the failed row, and the rows redraw.
+fn finish_pins(page: &Rc<AppsPage>, wanted: &[(String, bool)], failed: Vec<(String, String)>) {
+    let failed: BTreeMap<String, String> = failed.into_iter().collect();
+    for (id, pinned) in wanted {
+        page.pins_in_flight.borrow_mut().remove(id);
+        if let Some(why) = failed.get(id) {
+            let phrase = failed_phrase(*pinned, why);
+            page.pin_errors.borrow_mut().insert(id.clone(), phrase);
+            set_choice(page, id, *pinned);
+        } else {
+            page.pin_errors.borrow_mut().remove(id);
+        }
+    }
+    if matches!(page.source, Source::System) {
+        refresh(page);
+    }
+    apps_page::draw(page);
+}
+
 /// Pins or unpins a system app through gimbald (or the tests' stand-in),
-/// and masks/unmasks a Flatpak in its own installation.
+/// and masks/unmasks a Flatpak in its own installation (system Flatpaks
+/// through gimbald's SetPinned, user ones with `flatpak mask --user`).
 pub fn set_pin_side_effect(page: &Rc<AppsPage>, kind: Switch, id: &str, pinned: bool) {
     match kind {
         Switch::Flatpak => {
@@ -666,16 +875,85 @@ pub fn set_pin_side_effect(page: &Rc<AppsPage>, kind: Switch, id: &str, pinned: 
             let Some(app) = flatpaks.into_iter().find(|f| f.id == id) else {
                 return;
             };
+            page.pins_in_flight.borrow_mut().insert(id.to_string());
+            page.pin_errors.borrow_mut().remove(id);
+            let p0 = page.clone();
+            glib::idle_add_local_once(move || apps_page::draw(&p0));
             let p = page.clone();
+            let id = id.to_string();
             glib::spawn_future_local(async move {
-                let flatpak = crate::flatpak_ui::flatpak_for(&source);
-                let r = if pinned {
-                    flatpak.mask(&app).await
-                } else {
-                    flatpak.unmask(&app).await
+                let slow = matches!(&source, Source::Fake(dir) if dir.join("pin-slow").exists());
+                if slow {
+                    glib::timeout_future(std::time::Duration::from_millis(150)).await;
+                }
+                let fake_fail = match &source {
+                    Source::Fake(dir) => fake_pin_failures(dir).get(&id).cloned(),
+                    Source::System => None,
                 };
-                if let Err(e) = r {
-                    apps_page::set_note(&p, &e, true);
+                let r: Result<(), String> = if let Some(why) = fake_fail {
+                    Err(why)
+                } else if matches!(source, Source::System)
+                    && app.installation == Installation::System
+                {
+                    let action = if pinned {
+                        "mask-flatpak"
+                    } else {
+                        "unmask-flatpak"
+                    };
+                    let reply: Result<(), String> = async {
+                        let client = gm_system::Client::system().await?;
+                        let reply = client
+                            .set_pinned_actions(&[(id.clone(), action.to_string())], |_| {})
+                            .await?;
+                        if let Some((_, why)) = reply
+                            .failed
+                            .into_iter()
+                            .find(|(failed_id, _)| failed_id == &id)
+                        {
+                            return Err(why);
+                        }
+                        if !reply.outcome.ok {
+                            return Err(reply.outcome.message);
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    reply
+                } else {
+                    let flatpak = crate::flatpak_ui::flatpak_for(&source);
+                    async {
+                        // F2: read the masks first; only change what differs.
+                        let current = gio::spawn_blocking({
+                            let f = flatpak.clone();
+                            move || f.masks(app.installation)
+                        })
+                        .await
+                        .unwrap_or_else(|_| Err("Reading Flatpak's masks failed.".into()))?;
+                        if current.contains(&id) == pinned {
+                            return Ok(());
+                        }
+                        if pinned {
+                            flatpak.mask(&app).await
+                        } else {
+                            flatpak.unmask(&app).await
+                        }
+                    }
+                    .await
+                };
+                p.pins_in_flight.borrow_mut().remove(&id);
+                match r {
+                    Ok(()) => {
+                        p.flatpak_masks
+                            .borrow_mut()
+                            .set(app.installation, &id, pinned);
+                        p.pin_errors.borrow_mut().remove(&id);
+                    }
+                    Err(why) => {
+                        p.pin_errors
+                            .borrow_mut()
+                            .insert(id.clone(), failed_phrase(pinned, &why));
+                        set_choice(&p, &id, pinned);
+                    }
                 }
                 apps_page::draw(&p);
             });
@@ -692,92 +970,189 @@ pub fn set_pin_side_effect(page: &Rc<AppsPage>, kind: Switch, id: &str, pinned: 
 }
 
 /// Writes pins for several system apps at once: one gimbald SetPinned job
-/// for the real system; the stand-in's file for the tests.
+/// for the real system; the stand-in's file for the tests. Every app it can
+/// be done for is pinned; failures put just those switches back (M45 F3).
 pub fn set_system_pins(page: &Rc<AppsPage>, wanted: &[(String, bool)]) {
     if wanted.is_empty() {
         return;
     }
+    {
+        let mut in_flight = page.pins_in_flight.borrow_mut();
+        let mut errors = page.pin_errors.borrow_mut();
+        for (id, _) in wanted {
+            in_flight.insert(id.clone());
+            errors.remove(id);
+        }
+    }
+    let p0 = page.clone();
+    glib::idle_add_local_once(move || apps_page::draw(&p0));
     match &page.source {
         Source::Fake(dir) => {
-            let apps = page.apps.borrow().clone();
-            let index = page.source.index();
-            let lock = std::fs::read_to_string(dir.join("flake.lock")).unwrap_or_default();
-            let mut inputs = pin::parse_inputs(&lock);
-            if inputs.is_empty() {
-                let mut dummy = BTreeMap::new();
-                dummy.insert(
-                    pin::INPUT_NIXPKGS.to_string(),
-                    pin::Source {
-                        rev: "1111111111111111111111111111111111111111".into(),
-                        nar_hash: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
-                    },
+            let dir = dir.clone();
+            let wanted = wanted.to_vec();
+            let p = page.clone();
+            glib::spawn_future_local(async move {
+                if dir.join("pin-slow").exists() {
+                    glib::timeout_future(std::time::Duration::from_millis(150)).await;
+                }
+                let apps = p.apps.borrow().clone();
+                let index = p.source.index();
+                let lock = std::fs::read_to_string(dir.join("flake.lock")).unwrap_or_default();
+                let mut inputs = pin::parse_inputs(&lock);
+                if inputs.is_empty() {
+                    let mut dummy = BTreeMap::new();
+                    dummy.insert(
+                        pin::INPUT_NIXPKGS.to_string(),
+                        pin::Source {
+                            rev: "1111111111111111111111111111111111111111".into(),
+                            nar_hash: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                        },
+                    );
+                    dummy.insert(
+                        pin::INPUT_UNSTABLE.to_string(),
+                        pin::Source {
+                            rev: "2222222222222222222222222222222222222222".into(),
+                            nar_hash: "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=".into(),
+                        },
+                    );
+                    dummy.insert(
+                        pin::INPUT_DOCKER.to_string(),
+                        dummy[pin::INPUT_UNSTABLE].clone(),
+                    );
+                    dummy.insert(
+                        pin::INPUT_TAILSCALE.to_string(),
+                        dummy[pin::INPUT_UNSTABLE].clone(),
+                    );
+                    dummy.insert(pin::INPUT_R.to_string(), dummy[pin::INPUT_UNSTABLE].clone());
+                    inputs = dummy;
+                }
+                let held = gm_core::versions::parse_held(
+                    std::fs::read_to_string(dir.join(gm_core::versions::HELD_FILE))
+                        .ok()
+                        .as_deref(),
                 );
-                dummy.insert(
-                    pin::INPUT_UNSTABLE.to_string(),
-                    pin::Source {
-                        rev: "2222222222222222222222222222222222222222".into(),
-                        nar_hash: "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=".into(),
-                    },
-                );
-                dummy.insert(
-                    pin::INPUT_DOCKER.to_string(),
-                    dummy[pin::INPUT_UNSTABLE].clone(),
-                );
-                dummy.insert(
-                    pin::INPUT_TAILSCALE.to_string(),
-                    dummy[pin::INPUT_UNSTABLE].clone(),
-                );
-                dummy.insert(pin::INPUT_R.to_string(), dummy[pin::INPUT_UNSTABLE].clone());
-                inputs = dummy;
-            }
-            let path = page.source.pinned_path();
-            let text = std::fs::read_to_string(&path).ok();
-            let mut pinned = pin::parse(text.as_deref());
-            for (id, on) in wanted {
-                if *on {
-                    if let Ok(entry) = pin::entry_for(&apps, &index, &inputs, id) {
-                        pinned.insert(id.clone(), entry);
+                let fails = fake_pin_failures(&dir);
+                let path = p.source.pinned_path();
+                let text = std::fs::read_to_string(&path).ok();
+                let mut pinned = pin::parse(text.as_deref());
+                let mut failed: Vec<(String, String)> = Vec::new();
+                for (id, on) in &wanted {
+                    if let Some(why) = fails.get(id) {
+                        failed.push((id.clone(), why.clone()));
+                        continue;
+                    }
+                    if *on {
+                        match pin::entry_for(&apps, &index, &inputs, &held, id) {
+                            Ok(entry) => {
+                                pinned.insert(id.clone(), entry);
+                            }
+                            Err(why) => failed.push((id.clone(), why)),
+                        }
+                    } else {
+                        pinned.remove(id);
+                    }
+                }
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let text = if pinned.is_empty() {
+                    String::new()
+                } else {
+                    pin::to_json(&pinned)
+                };
+                if text.is_empty() {
+                    let _ = std::fs::remove_file(&path);
+                    p.pinned.replace(pinned);
+                } else if let Err(e) = std::fs::write(&path, text) {
+                    apps_page::set_note(&p, &format!("Couldn't save the pinned apps: {e}"), true);
+                    for (id, _) in &wanted {
+                        failed.push((id.clone(), format!("Couldn't save the pinned apps: {e}")));
                     }
                 } else {
-                    pinned.remove(id);
+                    p.pinned.replace(pinned);
                 }
-            }
-            let dir = page.source.config_dir();
-            let _ = dir;
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let text = if pinned.is_empty() {
-                String::new()
-            } else {
-                pin::to_json(&pinned)
-            };
-            if text.is_empty() {
-                let _ = std::fs::remove_file(&path);
-            } else if let Err(e) = std::fs::write(&path, text) {
-                apps_page::set_note(page, &format!("Couldn't save the pinned apps: {e}"), true);
-            }
-            page.pinned.replace(pinned);
+                finish_pins(&p, &wanted, failed);
+            });
         }
         Source::System => {
             let wanted = wanted.to_vec();
             let p = page.clone();
             glib::spawn_future_local(async move {
-                let client = match gm_system::Client::system().await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        apps_page::set_note(&p, &e, true);
-                        return;
+                let mut failed: Vec<(String, String)> = Vec::new();
+                match gm_system::Client::system().await {
+                    Ok(client) => {
+                        let actions: Vec<(String, String)> = wanted
+                            .iter()
+                            .map(|(id, on)| {
+                                (id.clone(), if *on { "pin" } else { "unpin" }.to_string())
+                            })
+                            .collect();
+                        match client.set_pinned_actions(&actions, |_| {}).await {
+                            Ok(reply) => {
+                                if !reply.outcome.ok && reply.failed.is_empty() {
+                                    for (id, _) in &wanted {
+                                        failed.push((id.clone(), reply.outcome.message.clone()));
+                                    }
+                                } else {
+                                    failed = reply.failed;
+                                }
+                            }
+                            Err(e) => {
+                                for (id, _) in &wanted {
+                                    failed.push((id.clone(), e.clone()));
+                                }
+                            }
+                        }
                     }
-                };
-                match client.set_pinned(&wanted, |_| {}).await {
-                    Ok(o) if o.ok => {}
-                    Ok(o) => apps_page::set_note(&p, &o.message, true),
-                    Err(e) => apps_page::set_note(&p, &e, true),
+                    Err(e) => {
+                        for (id, _) in &wanted {
+                            failed.push((id.clone(), e.clone()));
+                        }
+                    }
                 }
-                crate::pinned_ui::refresh(&p);
-                crate::apps_page::draw(&p);
+                finish_pins(&p, &wanted, failed);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn one_build_per_revision_is_shared_by_every_row_waiting_on_it() {
+        let key = format!("shared-build-test-{}", std::process::id());
+        let builds = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let count = builds.clone();
+        let k = key.clone();
+        let first = std::thread::spawn(move || {
+            shared_newest_text(&k, || {
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = started_tx.send(());
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                Ok("the newest index".to_string())
+            })
+        });
+        started_rx.recv().unwrap();
+        let count2 = builds.clone();
+        let k2 = key;
+        let second = std::thread::spawn(move || {
+            shared_newest_text(&k2, || {
+                count2.fetch_add(1, Ordering::SeqCst);
+                Ok("a second build".to_string())
+            })
+        });
+        let a = first.join().unwrap().unwrap();
+        let b = second.join().unwrap().unwrap();
+        assert_eq!(a, "the newest index");
+        assert_eq!(b, "the newest index", "the waiting row shares the result");
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            1,
+            "one nix build for one revision"
+        );
     }
 }

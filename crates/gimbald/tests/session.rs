@@ -140,6 +140,7 @@ impl Setup {
         ] {
             extra.push((var, fixture(tool)));
         }
+        extra.push(("GIMBALD_FLATPAK", dir.join("flatpak/flatpak")));
         extra.push(("GIMBALD_BY_UUID", dir.join("by-uuid")));
         extra.push(("GIMBALD_MAPPER_DIR", dir.join("mapper")));
         extra.push(("GIMBALD_EVDEV_LST", fixture("evdev.lst")));
@@ -4188,8 +4189,12 @@ fn pinning_writes_the_pin_no_rebuild_and_beats_a_hold() {
     let l = &p["localsend"];
     assert_eq!(
         (l.rev.as_str(), l.nar_hash.as_str(), l.version.as_str()),
-        (UNSTABLE, "sha256-u", "1.19.0"),
-        "a latest app pins the rolling set"
+        (
+            "3333333333333333333333333333333333333333",
+            "sha256-h",
+            "1.19.0"
+        ),
+        "a held app pins the held revision it was already running, not the set the hold avoided"
     );
     let v = &p["vscode"];
     assert_eq!(
@@ -4221,6 +4226,330 @@ fn pinning_writes_the_pin_no_rebuild_and_beats_a_hold() {
             .unwrap()
     });
     assert!(!o.ok);
+}
+
+#[test]
+fn pinning_pins_every_app_it_can_and_names_the_ones_it_couldnt() {
+    const NIX: &str = "1111111111111111111111111111111111111111";
+    const UNSTABLE: &str = "2222222222222222222222222222222222222222";
+    let s = Setup::new("m45-pin-partial");
+    std::fs::write(s.dir.join("config/flake.lock"), pin_lock(NIX, UNSTABLE)).unwrap();
+    let o = s.with(async |cl| {
+        cl.install_nixpkgs("vscode", "", Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    let o = s.with(async |cl| {
+        cl.install_recipe("docker", "", Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    let deb = s.deb("zoom", "1.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let before = rebuild_count(&s);
+    let reply = s.with(async |c| {
+        c.set_pinned_report(
+            &[
+                ("vscode".into(), true),
+                ("docker".into(), true),
+                ("zoom".into(), true),
+            ],
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(reply.outcome.ok, "{}", reply.outcome.message);
+    assert_eq!(reply.failed.len(), 1, "{:?}", reply.failed);
+    assert_eq!(reply.failed[0].0, "docker");
+    assert!(
+        reply.failed[0].1.contains("doesn't name the package set"),
+        "{}",
+        reply.failed[0].1
+    );
+    assert!(
+        reply.outcome.message.contains("Couldn't pin Docker"),
+        "{}",
+        reply.outcome.message
+    );
+    let p = pinned(&s);
+    assert!(p.contains_key("vscode") && p.contains_key("zoom"));
+    assert!(!p.contains_key("docker"), "the failed one isn't pinned");
+    assert_eq!(rebuild_count(&s), before, "still no rebuild");
+}
+
+#[test]
+fn system_flatpak_masks_go_through_gimbald_and_only_change_what_differs() {
+    let s = Setup::new("m45-mask-flatpak");
+    let fp = s.dir.join("flatpak");
+    gm_system::flatpak::testing::install(&fp);
+    let calls = || std::fs::read_to_string(fp.join("calls.log")).unwrap_or_default();
+    let reply = s.with(async |c| {
+        c.set_pinned_actions(&[("org.example.App".into(), "mask-flatpak".into())], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(reply.outcome.ok, "{}", reply.outcome.message);
+    assert!(reply.failed.is_empty());
+    assert!(fp.join("masks-system/org.example.App").exists());
+    let log = calls();
+    assert!(
+        log.lines().any(|l| l == "mask --system org.example.App"),
+        "{log}"
+    );
+    // Already masked: the next call lists the masks and changes nothing.
+    let log_before = log
+        .lines()
+        .filter(|l| *l == "mask --system org.example.App")
+        .count();
+    let reply = s.with(async |c| {
+        c.set_pinned_actions(&[("org.example.App".into(), "mask-flatpak".into())], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(reply.outcome.ok);
+    let log = calls();
+    assert_eq!(
+        log.lines()
+            .filter(|l| *l == "mask --system org.example.App")
+            .count(),
+        log_before,
+        "already masked: no second mask command: {log}"
+    );
+    // An unmask runs --remove, and a failure is reported per app while the
+    // other entries still go through.
+    let reply = s.with(async |c| {
+        c.set_pinned_actions(
+            &[("org.example.App".into(), "unmask-flatpak".into())],
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(reply.outcome.ok, "{}", reply.outcome.message);
+    assert!(!fp.join("masks-system/org.example.App").exists());
+    assert!(
+        calls()
+            .lines()
+            .any(|l| l == "mask --remove --system org.example.App")
+    );
+    std::fs::write(fp.join("fail-mask"), "").unwrap();
+    let reply = s.with(async |c| {
+        c.set_pinned_actions(&[("org.example.App".into(), "mask-flatpak".into())], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!reply.outcome.ok, "all failed says so");
+    assert_eq!(reply.failed.len(), 1);
+    assert_eq!(reply.failed[0].0, "org.example.App");
+    assert!(
+        reply.failed[0].1.contains("mask failed"),
+        "{}",
+        reply.failed[0].1
+    );
+    // Nothing pinned in apps-pinned.json: Flatpaks pin by their mask.
+    assert!(pinned(&s).is_empty());
+}
+
+fn pin_lock_all(nixpkgs: &str, unstable: &str, docker: &str) -> String {
+    format!(
+        r#"{{"nodes":{{"gimbal":{{"inputs":{{"nixpkgs":"nixpkgs","nixpkgs-unstable":"nixpkgs-unstable","nixpkgs-docker":"nixpkgs-docker","nixpkgs-tailscale":"nixpkgs-tailscale","nixpkgs-r":"nixpkgs-r"}},"locked":{{"lastModified":1796417288,"narHash":"sha256-g","owner":"Kcanady21","repo":"gimbal-nix","rev":"{nixpkgs}","type":"github"}},"original":{{"owner":"Kcanady21","ref":"stable","repo":"gimbal-nix","type":"github"}}}},"nixpkgs":{{"locked":{{"narHash":"sha256-n","rev":"{nixpkgs}","type":"github"}}}},"nixpkgs-unstable":{{"locked":{{"narHash":"sha256-u","rev":"{unstable}","type":"github"}}}},"nixpkgs-docker":{{"locked":{{"narHash":"sha256-d","rev":"{docker}","type":"github"}}}},"nixpkgs-tailscale":{{"locked":{{"narHash":"sha256-t","rev":"{unstable}","type":"github"}}}},"nixpkgs-r":{{"locked":{{"narHash":"sha256-r","rev":"{unstable}","type":"github"}}}},"root":{{"inputs":{{"gimbal":"gimbal"}}}}}},"root":"root","version":7}}"#
+    )
+}
+
+/// M45 F6, on this machine with the test gimbald and scratch dirs (a
+/// stand-in for the build VM): every kind pins with no rebuild and no
+/// download; moving the lock and Update now leaves pinned entries alone;
+/// per-app Update keeps each pinned at its new version.
+#[test]
+fn f6_pin_every_kind_no_rebuild_move_lock_and_update_each_one() {
+    const NIX: &str = "1111111111111111111111111111111111111111";
+    const UNSTABLE: &str = "2222222222222222222222222222222222222222";
+    const UNEW: &str = "4444444444444444444444444444444444444444";
+    const HASH: &str = "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=";
+    let s = Setup::new("m45-f6-on-machine");
+    let fp = s.dir.join("flatpak");
+    gm_system::flatpak::testing::install(&fp);
+    std::fs::write(
+        s.dir.join("config/flake.lock"),
+        pin_lock_all(NIX, UNSTABLE, UNSTABLE),
+    )
+    .unwrap();
+    // Store NixOS apps: one "latest", one "stable"; Docker; .deb; AppImage.
+    for (attr, c) in [("localsend", Channel::Latest), ("vscode", Channel::Stable)] {
+        let o = s.with(async |cl| cl.install_nixpkgs(attr, "", c, |_| {}).await.unwrap());
+        assert!(o.ok, "{}", o.message);
+    }
+    let o = s.with(async |cl| {
+        cl.install_recipe("docker", "", Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    let deb = s.deb("zoom", "1.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let image = s.appimage("notes", "Notes", "1.0", 2);
+    assert!(
+        s.with(async |c| c.install_appimage(&image, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let before_rebuilds = rebuild_count(&s);
+    let before_apps = s.apps();
+    let before_root = |id: &str| s.root(id);
+    let before_roots = [before_root("zoom"), before_root("notes")];
+    let before_versions: Vec<(&str, String)> = vec![
+        (
+            "localsend",
+            before_apps.nix("localsend").unwrap().version.clone(),
+        ),
+        ("vscode", before_apps.nix("vscode").unwrap().version.clone()),
+        ("docker", String::new()),
+        ("zoom", before_apps.deb("zoom").unwrap().version.clone()),
+        (
+            "notes",
+            before_apps.appimage("notes").unwrap().version.clone(),
+        ),
+    ];
+    // Pin every system kind and the system Flatpak.
+    let reply = s.with(async |c| {
+        c.set_pinned_report(
+            &[
+                ("localsend".into(), true),
+                ("vscode".into(), true),
+                ("docker".into(), true),
+                ("zoom".into(), true),
+                ("notes".into(), true),
+            ],
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(reply.outcome.ok, "{}", reply.outcome.message);
+    assert!(reply.failed.is_empty(), "{:?}", reply.failed);
+    let fp_reply = s.with(async |c| {
+        c.set_pinned_actions(
+            &[("org.example.Flatpak".into(), "mask-flatpak".into())],
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(fp_reply.outcome.ok, "{}", fp_reply.outcome.message);
+    assert_eq!(
+        rebuild_count(&s),
+        before_rebuilds,
+        "pinning causes no rebuild"
+    );
+    let after_apps = s.apps();
+    assert_eq!(
+        after_apps.nix("localsend").unwrap().version,
+        before_versions[0].1.as_str()
+    );
+    assert_eq!(
+        after_apps.nix("vscode").unwrap().version,
+        before_versions[1].1.as_str()
+    );
+    assert_eq!(
+        after_apps.deb("zoom").unwrap().version,
+        before_versions[3].1.as_str()
+    );
+    assert_eq!(
+        after_apps.appimage("notes").unwrap().version,
+        before_versions[4].1.as_str()
+    );
+    assert_eq!(
+        [before_root("zoom"), before_root("notes")],
+        before_roots,
+        "the .deb and AppImage store roots didn't change"
+    );
+    let p = pinned(&s);
+    println!("F6 pinned on this machine:");
+    for (id, version) in &before_versions {
+        let e = &p[*id];
+        println!(
+            "  {id}: version {version} ({}) -> pinned rev {} version {}",
+            if e.rev.is_empty() { "marker" } else { "set" },
+            if e.rev.is_empty() { "(none)" } else { &e.rev },
+            e.version
+        );
+    }
+    assert_eq!(p["localsend"].rev, UNSTABLE);
+    assert_eq!(p["vscode"].rev, NIX);
+    assert_eq!(p["docker"].rev, UNSTABLE);
+    assert!(p["zoom"].rev.is_empty() && p["notes"].rev.is_empty());
+    assert!(fp.join("masks-system/org.example.Flatpak").exists());
+    println!(
+        "  Flatpak org.example.Flatpak: masked system (calls: {})",
+        std::fs::read_to_string(fp.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("mask"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    // Move the package sets and run Update now: pinned entries stay as they
+    // were; the lock moves.
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    std::fs::write(s.dir.join("state/next-lock"), pin_lock_all(NEW, UNEW, UNEW)).unwrap();
+    let pinned_before = std::fs::read_to_string(s.dir.join("config/apps-pinned.json")).unwrap();
+    let o = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(locked_rev(&s), NEW, "the lock moved");
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("config/apps-pinned.json")).unwrap(),
+        pinned_before,
+        "the pinned entries didn't move"
+    );
+    println!(
+        "F6 Update now with moved lock {}: pinned entries unchanged ({} pinned); unpinned apps have no entry",
+        &locked_rev(&s)[..7],
+        pinned(&s).len()
+    );
+    // Per-app Update on a NixOS app and a recipe: rebuilds, stays pinned.
+    let o = s.with(async |c| {
+        c.update_pinned("vscode", UNEW, HASH, "1.99.0", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(pinned(&s)["vscode"].version, "1.99.0");
+    assert_eq!(s.apps().nix("vscode").unwrap().version, "1.99.0");
+    let o = s.with(async |c| {
+        c.update_pinned("docker", UNEW, HASH, "30.0.0", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(pinned(&s)["docker"].version, "30.0.0");
+    // Per-app Update on .deb and AppImage through the usual jobs: the marker
+    // version follows and the app stays pinned.
+    let deb2 = s.deb("zoom", "2.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&deb2, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let image2 = s.appimage("notes", "Notes", "1.1", 2);
+    assert!(
+        s.with(async |c| c.install_appimage(&image2, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let p = pinned(&s);
+    assert_eq!(p["zoom"].version, "2.0");
+    assert_eq!(p["notes"].version, "1.1");
+    assert!(p["vscode"].version == "1.99.0" && p["docker"].version == "30.0.0");
+    println!(
+        "F6 per-app updates stayed pinned: vscode {}, docker {}, zoom {}, notes {}",
+        p["vscode"].version, p["docker"].version, p["zoom"].version, p["notes"].version
+    );
 }
 
 #[test]

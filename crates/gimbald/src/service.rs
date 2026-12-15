@@ -313,6 +313,10 @@ const XML: &str = r#"
       <arg type="b" name="ok"/>
       <arg type="s" name="message"/>
     </signal>
+    <signal name="PinnedFailed">
+      <arg type="u" name="job"/>
+      <arg type="a(ss)" name="failed"/>
+    </signal>
     <property name="Busy" type="b" access="read"/>
   </interface>
 </node>
@@ -755,14 +759,17 @@ impl Daemon {
                     .get::<Vec<(String, String)>>()
                     .unwrap_or_default()
                 {
-                    match what.as_str() {
-                        "pin" => apps.push((id, true)),
-                        "unpin" => apps.push((id, false)),
+                    let op = match what.as_str() {
+                        "pin" => crate::pinned::PinOp::Pin,
+                        "unpin" => crate::pinned::PinOp::Unpin,
+                        "mask-flatpak" => crate::pinned::PinOp::MaskFlatpak,
+                        "unmask-flatpak" => crate::pinned::PinOp::UnmaskFlatpak,
                         _ => {
                             invocation.return_dbus_error(ERROR_FAILED, "Unknown pin choice.");
                             return;
                         }
-                    }
+                    };
+                    apps.push((id, op));
                 }
                 Work::SetPinned(apps)
             }
@@ -1084,6 +1091,7 @@ impl Daemon {
         // record says what happened (seen in the build VM).
         let applied = matches!(work, Work::Apply);
         let mut went_back = None;
+        let mut pinned_failed: Vec<(String, String)> = Vec::new();
         let result = match work {
             Work::Install(fd, url) => install(&mut job, fd, &url).await,
             Work::InstallAppImage(fd, url, name) => {
@@ -1098,7 +1106,21 @@ impl Daemon {
             Work::SetChannels(apps, apply) => {
                 crate::held::set_channels(&mut job, apps, apply).await
             }
-            Work::SetPinned(apps) => crate::pinned::set_pinned(&mut job, apps).await,
+            Work::SetPinned(apps) => {
+                let total = apps.len();
+                match crate::pinned::set_pinned(&mut job, apps).await {
+                    Ok((message, failed)) => {
+                        let all_failed = total > 0 && failed.len() == total;
+                        pinned_failed = failed;
+                        if all_failed {
+                            Err(message)
+                        } else {
+                            Ok(message)
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             Work::UpdatePinned(id, rev, nar_hash, version) => {
                 crate::pinned::update_pinned(&mut job, &id, &rev, &nar_hash, &version).await
             }
@@ -1189,6 +1211,12 @@ impl Daemon {
             _ => message,
         };
         job.log(&message);
+        if !pinned_failed.is_empty() {
+            job.signal(
+                "PinnedFailed",
+                (job.id(), pinned_failed.clone()).to_variant(),
+            );
+        }
         job.progress(1.0, if ok { "Done" } else { "Failed" });
         // Not busy before Finished goes out: a client that answers Finished
         // with its next call (gimbal-client, the tests) must not find this
@@ -1210,8 +1238,9 @@ enum Work {
     InstallRecipe(String, String, String, Channel),
     /// M41: (id, track) pairs, and whether to rebuild now.
     SetChannels(Vec<(String, Channel)>, bool),
-    /// M45: (id, pinned) pairs, written to `apps-pinned.json`; no rebuild.
-    SetPinned(Vec<(String, bool)>),
+    /// M45: (id, operation) pairs, written to `apps-pinned.json` and system
+    /// Flatpak masks; no rebuild.
+    SetPinned(Vec<(String, crate::pinned::PinOp)>),
     /// M45: a pinned app to a newer package set, then a rebuild.
     UpdatePinned(String, String, String, String),
     /// Packages (kind, id, track), files, the calling user (M29) and the

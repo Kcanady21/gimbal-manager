@@ -14522,13 +14522,16 @@ fn deb_updates_built_into_the_prepare_say_ready_and_update_now_is_offered() {
     // Its own Update still works first.
     assert!(find_button(ui.apps.list.upcast_ref(), "update-slack-desktop").is_some());
     // Switched off (pinned, M45), it isn't "ready" any more.
-    ui.apps.auto.borrow_mut().set("slack-desktop", false);
-    crate::apps_page::draw(&ui.apps);
-    assert!(deb_subtitle(&ui, "Slack").contains(
-        "Pinned at 4.53.292. It won't get updates, including security fixes, until you update it."
-    ));
+    row_switch(&ui, "slack-desktop").unwrap().set_active(false);
+    settle("the pinned row", || {
+        deb_subtitle(&ui, "Slack").contains(
+            "Pinned at 4.53.292. It won't get updates, including security fixes, until you update it.",
+        )
+    });
     assert!(!deb_subtitle(&ui, "Slack").contains("Ready:"));
-    assert!(!row_switch(&ui, "slack-desktop").unwrap().is_active());
+    settle("the switch", || {
+        row_switch(&ui, "slack-desktop").is_some_and(|s| !s.is_active())
+    });
     let _ = dir;
 }
 
@@ -14745,6 +14748,8 @@ fn a_pinned_nixos_app_checks_for_updates_and_updates_staying_pinned() {
 fn a_pinned_row_says_up_to_date_and_an_unpinned_row_has_no_check_button() {
     let (ui, _, dir) = window_with_apps_then("pinned-up-to-date", "no-device\n", |dir| {
         versions_fixture(dir);
+        // The installed system is the newest one, so its own index is fine.
+        system_fixture(dir, OLD_REV);
         std::fs::write(
             dir.join("apps.json"),
             r#"{"version":1,"nixpkgs":[
@@ -14784,6 +14789,438 @@ fn a_pinned_row_says_up_to_date_and_an_unpinned_row_has_no_check_button() {
         row_subtitle(&ui, "Spotify").contains("Up to date (1.2.95)")
     });
     let _ = dir;
+}
+
+/// M45 F2: a pinned system Flatpak whose mask is already there: the start-up
+/// sync changes nothing (no `flatpak mask --system <id>`).
+#[gtk::test]
+fn a_pinned_system_flatpak_already_masked_runs_no_mask_command_at_start() {
+    use gm_system::flatpak::testing::row;
+    let mut f = PathBuf::new();
+    let (ui, _, _dir) = window_with_apps_then("pinned-flatpak-masked", "no-device\n", |dir| {
+        f = flatpak_fixture(
+            dir,
+            &row(
+                "org.localsend.localsend_app",
+                "LocalSend",
+                "1.18.2",
+                "system",
+            ),
+        );
+        std::fs::create_dir_all(f.join("masks-system")).unwrap();
+        std::fs::write(f.join("masks-system/org.localsend.localsend_app"), "").unwrap();
+        std::fs::write(
+            dir.join("auto-update.json"),
+            r#"{"version":1,"off":["org.localsend.localsend_app"],"maya_carried":true}"#,
+        )
+        .unwrap();
+    });
+    settle("the pinned row", || {
+        row_subtitle(&ui, "LocalSend").contains("Pinned at 1.18.2")
+    });
+    assert!(
+        !row_switch(&ui, "org.localsend.localsend_app")
+            .unwrap()
+            .is_active()
+    );
+    let calls = std::fs::read_to_string(f.join("calls.log")).unwrap_or_default();
+    assert!(
+        !calls
+            .lines()
+            .any(|l| l == "mask --system org.localsend.localsend_app"),
+        "already masked: no mask command at start-up:\n{calls}"
+    );
+}
+
+/// M45 F3: R8 with a fake whose pin fails for one app out of three: the other
+/// two are pinned, just that switch goes back on, and the reason is on its row.
+#[gtk::test]
+fn a_failed_pin_puts_only_that_switch_back_on_with_the_reason() {
+    let (ui, _, dir) = window_with_apps_then("pin-partial", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+        std::fs::write(
+            dir.join("pin-fail"),
+            "webex\tIts package set isn't in this computer's setup.\n",
+        )
+        .unwrap();
+    });
+    settle("the rows", || {
+        row_switch(&ui, "slack-desktop").is_some()
+            && row_switch(&ui, "webex").is_some()
+            && row_switch(&ui, "mystery-app").is_some()
+    });
+    ui.apps.auto_all.set_active(false);
+    let confirm = ui
+        .apps
+        .auto_confirm
+        .borrow()
+        .clone()
+        .expect("R8 confirmation");
+    answer_dialog(&confirm, "off");
+    settle("the two pinned and the failed switch back on", || {
+        let slack = row_switch(&ui, "slack-desktop").is_some_and(|s| !s.is_active());
+        let webex = row_switch(&ui, "webex").is_some_and(|s| s.is_active());
+        let mystery = row_switch(&ui, "mystery-app").is_some_and(|s| !s.is_active());
+        slack && webex && mystery
+    });
+    let pinned = pinned_file(&dir);
+    assert!(pinned.contains_key("slack-desktop"));
+    assert!(pinned.contains_key("mystery-app"));
+    assert!(!pinned.contains_key("webex"), "the failed one isn't pinned");
+    let auto = auto_file(&dir);
+    assert!(auto.is_on(gm_core::auto_update::Switch::Deb, "webex"));
+    assert!(!auto.is_on(gm_core::auto_update::Switch::Deb, "slack-desktop"));
+    let line = deb_subtitle(&ui, "Webex");
+    assert!(
+        line.contains("Couldn't pin it: Its package set isn't in this computer's setup."),
+        "{line}"
+    );
+    assert!(!line.contains("Pinned at"), "{line}");
+    assert!(deb_subtitle(&ui, "Slack").contains("Pinned at 4.53.292"));
+    assert!(!ui.apps.auto_all.is_active());
+}
+
+/// M45 F3/R6: a carried-over off choice whose pin fails puts its switch back
+/// on and shows the reason; the next refresh doesn't retry it.
+#[gtk::test]
+fn a_failed_carried_over_pin_shows_its_reason_and_isnt_retried() {
+    let (ui, _, dir) = window_with_apps_then("pin-sync-fails", "no-device\n", |dir| {
+        versions_fixture(dir);
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("auto-update.json"),
+            r#"{"version":1,"off":["moonlight-qt"],"maya_carried":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("pin-fail"),
+            "moonlight-qt\tThis computer's Gimbal OS setup doesn't name its package set.\n",
+        )
+        .unwrap();
+    });
+    settle("the failed pin put the switch back on", || {
+        row_switch(&ui, "moonlight-qt").is_some_and(|s| s.is_active())
+    });
+    let line = row_subtitle(&ui, "Moonlight");
+    assert!(
+        line.contains(
+            "Couldn't pin it: This computer's Gimbal OS setup doesn't name its package set."
+        ),
+        "{line}"
+    );
+    assert!(!line.contains("Pinned at"), "{line}");
+    assert!(pinned_file(&dir).is_empty());
+    assert!(auto_file(&dir).is_on(gm_core::auto_update::Switch::Nix, "moonlight-qt"));
+    // No retry on the next refresh, even though the failure is gone.
+    std::fs::remove_file(dir.join("pin-fail")).unwrap();
+    crate::apps_page::refresh(&ui.apps);
+    for _ in 0..50 {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(row_switch(&ui, "moonlight-qt").is_some_and(|s| s.is_active()));
+    assert!(pinned_file(&dir).is_empty());
+    assert!(row_subtitle(&ui, "Moonlight").contains("Couldn't pin it:"));
+}
+
+/// M45 F3: while a pin is being written its switch is insensitive.
+#[gtk::test]
+fn a_pin_being_written_makes_its_switch_insensitive() {
+    let (ui, _, dir) = window_with_apps_then("pin-slow", "no-device\n", |dir| {
+        versions_fixture(dir);
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("pin-slow"), "").unwrap();
+    });
+    settle("the row", || row_switch(&ui, "moonlight-qt").is_some());
+    row_switch(&ui, "moonlight-qt").unwrap().set_active(false);
+    settle("the switch insensitive while writing", || {
+        row_switch(&ui, "moonlight-qt").is_some_and(|s| !s.is_sensitive())
+    });
+    settle("the pin written", || {
+        row_subtitle(&ui, "Moonlight").contains("Pinned at 6.2.0")
+    });
+    settle("the switch sensitive again", || {
+        row_switch(&ui, "moonlight-qt").is_some_and(|s| s.is_sensitive() && !s.is_active())
+    });
+    assert!(!pinned_file(&dir).is_empty());
+    let _ = &dir;
+}
+
+/// M45 F4: a pinned install command's row and check show package versions,
+/// find which package is newer, update it, and then say up to date.
+#[gtk::test]
+fn a_pinned_install_command_checks_package_versions_both_answers() {
+    let (ui, _, dir) = window_with_apps_then("pinned-command", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("nixpkgs-apps.json"),
+            r#"{"version":1,"apps":{},"commands":{},"recipes":{},"debPackages":{
+              "ripgrep":{"kind":"program","provides":["ripgrep-14.1.1"],
+                "packages":[{"name":"ripgrep","version":"14.1.1"}]},
+              "jq":{"kind":"program","provides":["jq-1.7.1"],
+                "packages":[{"name":"jq","version":"1.7.1"}]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("nixpkgs-packages.json"),
+            r#"{"version":1,"rev":"x","packages":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"translated":[{"id":"command-test","name":"Test","insteadOf":"","debs":["ripgrep","jq"],"packages":[],"libraries":[]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("newest-nixpkgs-apps.json"),
+            r#"{"version":1,"debPackages":{
+              "ripgrep":{"kind":"program","provides":["ripgrep-14.2.0"],
+                "packages":[{"name":"ripgrep","version":"14.2.0"}]},
+              "jq":{"kind":"program","provides":["jq-1.7.1"],
+                "packages":[{"name":"jq","version":"1.7.1"}]}},
+              "inputs":{"nixpkgs":{"rev":"3333333333333333333333333333333333333333","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="}}}"#,
+        )
+        .unwrap();
+    });
+    settle("the row", || row_switch(&ui, "command-test").is_some());
+    let title = "Packages for Test";
+    row_switch(&ui, "command-test").unwrap().set_active(false);
+    settle("the pinned row", || {
+        row_subtitle(&ui, title).contains(
+            "Pinned at its current versions (jq 1.7.1, ripgrep 14.1.1). It won't get updates, including security fixes, until you update it.",
+        )
+    });
+    find_button(ui.apps.list.upcast_ref(), "check-update-command-test")
+        .unwrap()
+        .emit_clicked();
+    settle("the newer package named", || {
+        row_subtitle(&ui, title).contains("Update available: ripgrep 14.1.1 → 14.2.0")
+    });
+    find_button(ui.apps.list.upcast_ref(), "update-command-test")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    settle("the new version pinned", || {
+        row_subtitle(&ui, title)
+            .contains("Pinned at its current versions (jq 1.7.1, ripgrep 14.2.0)")
+    });
+    assert_eq!(
+        pinned_file(&dir)["command-test"].version,
+        "jq 1.7.1, ripgrep 14.2.0"
+    );
+    find_button(ui.apps.list.upcast_ref(), "check-update-command-test")
+        .unwrap()
+        .emit_clicked();
+    settle("up to date", || {
+        row_subtitle(&ui, title).contains("Up to date (jq 1.7.1, ripgrep 14.2.0)")
+    });
+}
+
+/// M45 F6/per-app: a pinned .deb checks and updates, staying pinned.
+#[gtk::test]
+fn a_pinned_deb_checks_updates_and_stays_pinned() {
+    let (ui, _, dir) = window_with_apps_then("pinned-deb", "no-device\n", |dir| {
+        deb_updates_fixture(dir, "slack-desktop-4.54.1-amd64.deb");
+    });
+    settle("the row", || row_switch(&ui, "slack-desktop").is_some());
+    row_switch(&ui, "slack-desktop").unwrap().set_active(false);
+    settle("pinned", || {
+        deb_subtitle(&ui, "Slack").contains("Pinned at 4.53.292")
+    });
+    find_button(ui.apps.list.upcast_ref(), "check-update-slack-desktop")
+        .unwrap()
+        .emit_clicked();
+    settle("update available", || {
+        deb_subtitle(&ui, "Slack").contains("Update available: 4.53.292 → 4.54.1")
+    });
+    find_button(ui.apps.list.upcast_ref(), "update-slack-desktop")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    settle("pinned at the new version", || {
+        deb_subtitle(&ui, "Slack").contains("Pinned at 4.54.1")
+    });
+    assert_eq!(pinned_file(&dir)["slack-desktop"].version, "4.54.1");
+}
+
+/// M45 F6/per-app: a pinned AppImage checks and updates, staying pinned.
+#[gtk::test]
+fn a_pinned_appimage_checks_updates_and_stays_pinned() {
+    let (ui, _, dir) = window_with_apps("pinned-appimage", "no-device\n");
+    let file = appimage(&dir, "org.example.Tool", "Example Tool", "2.4.1", 2);
+    appimage_preview(&ui, &file)
+        .dialog
+        .emit_by_name::<()>("response", &[&"add"]);
+    assert!(finish(&ui).ok);
+    settle("the row", || row_switch(&ui, "org.example.Tool").is_some());
+    row_switch(&ui, "org.example.Tool")
+        .unwrap()
+        .set_active(false);
+    settle("pinned", || {
+        row_subtitle(&ui, "Example Tool").contains("Pinned at 2.4.1")
+    });
+    std::fs::write(
+        dir.join("updates.json"),
+        r#"{"org.example.Tool":{"version":"2.5.0","url":"https://example.com/Tool-2.5.0-x86_64.AppImage","file_name":"Tool-2.5.0-x86_64.AppImage"}}"#,
+    )
+    .unwrap();
+    find_button(ui.apps.list.upcast_ref(), "check-update-org.example.Tool")
+        .unwrap()
+        .emit_clicked();
+    settle("update available", || {
+        row_subtitle(&ui, "Example Tool").contains("Update available: 2.4.1 → 2.5.0")
+    });
+    find_button(ui.apps.list.upcast_ref(), "update-org.example.Tool")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    settle("pinned at the new version", || {
+        row_subtitle(&ui, "Example Tool").contains("Pinned at 2.5.0")
+    });
+    assert_eq!(pinned_file(&dir)["org.example.Tool"].version, "2.5.0");
+}
+
+/// M45 F5: while a check runs it says so and its button is insensitive; a
+/// double click starts one check; an offline check says it couldn't check,
+/// never "Up to date".
+#[gtk::test]
+fn a_pinned_check_shows_progress_runs_once_and_says_offline() {
+    let (ui, _, dir) = window_with_apps_then("pinned-check-progress", "no-device\n", |dir| {
+        versions_fixture(dir);
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("auto-update.json"),
+            r#"{"version":1,"off":["moonlight-qt"],"maya_carried":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("apps-pinned.json"),
+            r#"{"moonlight-qt":{"rev":"3333333333333333333333333333333333333333","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=","version":"6.2.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("newest-nixpkgs-apps.json"),
+            r#"{"version":1,"flathub":{
+              "com.moonlight_stream.Moonlight":{"attr":"moonlight-qt","name":"Moonlight","version":"6.3.0","latestVersion":"6.3.0","pname":"moonlight-qt"}},
+              "inputs":{"nixpkgs":{"rev":"3333333333333333333333333333333333333333","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="}}}"#,
+        )
+        .unwrap();
+    });
+    settle("the pinned row", || {
+        row_subtitle(&ui, "Moonlight").contains("Pinned at 6.2.0")
+            && find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt").is_some()
+    });
+    crate::pinned_ui::NEWEST_INDEX_READS.store(0, std::sync::atomic::Ordering::SeqCst);
+    find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt")
+        .unwrap()
+        .emit_clicked();
+    // Immediately (before the next main-loop turn): the row says it is
+    // checking and the button is insensitive; a second click does nothing.
+    let line = row_subtitle(&ui, "Moonlight");
+    assert!(line.contains("Checking for an update…"), "{line}");
+    let button = find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt").unwrap();
+    assert!(
+        !button.is_sensitive(),
+        "the button is insensitive while checking"
+    );
+    button.emit_clicked();
+    settle("the check result", || {
+        row_subtitle(&ui, "Moonlight").contains("Update available: 6.2.0 → 6.3.0")
+    });
+    assert_eq!(
+        crate::pinned_ui::NEWEST_INDEX_READS.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a double click started only one check"
+    );
+    let _ = dir;
+}
+
+#[gtk::test]
+fn an_offline_pinned_check_says_it_couldnt_check() {
+    let (ui, _, _dir) = window_with_apps_then("pinned-check-offline", "no-device\n", |dir| {
+        versions_fixture(dir);
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("auto-update.json"),
+            r#"{"version":1,"off":["moonlight-qt"],"maya_carried":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("apps-pinned.json"),
+            r#"{"moonlight-qt":{"rev":"3333333333333333333333333333333333333333","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=","version":"6.2.0"}}"#,
+        )
+        .unwrap();
+    });
+    settle("the pinned row", || {
+        row_subtitle(&ui, "Moonlight").contains("Pinned at 6.2.0")
+            && find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt").is_some()
+    });
+    find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt")
+        .unwrap()
+        .emit_clicked();
+    settle("the offline answer", || {
+        row_subtitle(&ui, "Moonlight").starts_with("NixOS version · Pinned at 6.2.0")
+            && row_subtitle(&ui, "Moonlight").contains("Couldn't check for an update:")
+    });
+    let line = row_subtitle(&ui, "Moonlight");
+    assert!(line.contains("Couldn't check for an update:"), "{line}");
+    assert!(line.contains("no connection"), "{line}");
+    assert!(!line.contains("Up to date"), "{line}");
+}
+
+#[gtk::test]
+fn a_missing_newest_index_never_says_up_to_date() {
+    let (ui, _, _dir) = window_with_apps_then("pinned-check-no-index", "no-device\n", |dir| {
+        versions_fixture(dir);
+        // The installed system isn't the newest one, and the newest index
+        // isn't there: it must not compare against the installed index.
+        system_fixture(dir, NEW_REV);
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("auto-update.json"),
+            r#"{"version":1,"off":["moonlight-qt"],"maya_carried":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("apps-pinned.json"),
+            r#"{"moonlight-qt":{"rev":"3333333333333333333333333333333333333333","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=","version":"6.2.0"}}"#,
+        )
+        .unwrap();
+    });
+    settle("the pinned row", || {
+        row_subtitle(&ui, "Moonlight").contains("Pinned at 6.2.0")
+            && find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt").is_some()
+    });
+    find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt")
+        .unwrap()
+        .emit_clicked();
+    settle("the couldn't-check answer", || {
+        row_subtitle(&ui, "Moonlight").contains("Couldn't check for an update:")
+    });
+    let line = row_subtitle(&ui, "Moonlight");
+    assert!(!line.contains("Up to date"), "{line}");
 }
 
 // ------------------------------------------------------------ AI2 + AI3 Local AI

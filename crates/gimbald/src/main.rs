@@ -75,6 +75,9 @@ pub struct Config {
     pub test_closing: bool,
     /// `git`, for asking which commit the followed branch has (P5e).
     pub git: String,
+    /// `flatpak`, for masking system Flatpaks for SetPinned (M45 F2;
+    /// `GIMBALD_FLATPAK` in tests).
+    pub flatpak: String,
     /// The running kernel's release; `None` reads `/proc` (tests set it).
     pub kernel_release: Option<String>,
     /// The system profile whose generations are recorded and gone back to
@@ -168,6 +171,7 @@ impl Config {
             test_auth_delay_ms: 0,
             test_closing: false,
             git: "git".into(),
+            flatpak: "flatpak".into(),
             kernel_release: None,
             profile: Some(PathBuf::from(gm_core::generations::PROFILE)),
             booted: Some(PathBuf::from(gm_core::generations::BOOTED)),
@@ -239,6 +243,7 @@ impl Config {
                 .unwrap_or(0),
             test_closing: std::env::var("GIMBALD_TEST_CLOSING").is_ok_and(|v| v == "1"),
             git: std::env::var("GIMBALD_GIT").unwrap_or_else(|_| "git".into()),
+            flatpak: std::env::var("GIMBALD_FLATPAK").unwrap_or_else(|_| "flatpak".into()),
             kernel_release: std::env::var("GIMBALD_KERNEL_RELEASE").ok(),
             profile: std::env::var("GIMBALD_PROFILE").ok().map(PathBuf::from),
             booted: std::env::var("GIMBALD_BOOTED").ok().map(PathBuf::from),

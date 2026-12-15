@@ -536,6 +536,7 @@ fn auto_switch(
         .subtitle(kind.subtitle())
         .subtitle_lines(0)
         .active(page.auto.borrow().is_on(kind, id))
+        .sensitive(!crate::pinned_ui::is_in_flight(page, id))
         .build();
     row.set_widget_name(&format!("auto-update-{name}"));
     let (p, id) = (page.clone(), id.to_string());

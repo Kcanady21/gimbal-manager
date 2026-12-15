@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gm_core::catalog::{self, CatalogApp};
-use gm_core::flatpak::{self as fp, Installed, Ref, RemoteInfo, Update};
+use gm_core::flatpak::{self as fp, Installation, Installed, Ref, RemoteInfo, Update};
 
 /// Where Flatpak is, and the files Gimbal Manager reads beside it.
 #[derive(Debug, Clone, PartialEq)]
@@ -234,6 +234,40 @@ impl Flatpak {
             on_line,
         )
         .await
+    }
+
+    /// M45 F2/F3: the apps masked in an installation (`flatpak mask
+    /// --system|--user` with no id lists them). Reading needs no helper
+    /// and no password.
+    pub fn masks(
+        &self,
+        installation: Installation,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        let text = self.output(&["mask", installation.flag()])?;
+        Ok(text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// M45 F2: reads the current masks and only runs `flatpak mask` when the
+    /// app's state differs. For a user installation as the user; the system
+    /// installation's masks go through gimbald (SetPinned).
+    pub async fn set_mask_if_needed(&self, app: &Installed, masked: bool) -> Result<(), String> {
+        if app.installation == Installation::System {
+            return Err("System Flatpaks are masked through gimbald.".into());
+        }
+        let masks = self.masks(app.installation)?;
+        if masks.contains(&app.id) == masked {
+            return Ok(());
+        }
+        if masked {
+            self.mask(app).await
+        } else {
+            self.unmask(app).await
+        }
     }
 
     /// M45: masks an app in its own installation, so `flatpak update`
@@ -462,15 +496,23 @@ case "$1" in
     changed "$where" ;;
   mask)
     [ -e "$d/fail-mask" ] && { echo "error: mask failed"; exit 1; }
+    mask_id=""
+    for a in "$@"; do
+      case "$a" in mask|--system|--user|--remove) ;; *) mask_id="$a" ;; esac
+    done
     mkdir -p "$d/masks-$where"
-    if echo "$*" | grep -q -- "--remove"; then
-      rm -f "$d/masks-$where/$last"
-      echo "Removed mask $last"
+    if [ -z "$mask_id" ]; then
+      # No id: list the installation's masks (M45 F2).
+      ls -1 "$d/masks-$where" 2>/dev/null || true
+    elif echo "$*" | grep -q -- "--remove"; then
+      rm -f "$d/masks-$where/$mask_id"
+      echo "Removed mask $mask_id"
+      changed "$where"
     else
-      touch "$d/masks-$where/$last"
-      echo "Masked $last"
-    fi
-    changed "$where" ;;
+      touch "$d/masks-$where/$mask_id"
+      echo "Masked $mask_id"
+      changed "$where"
+    fi ;;
   update)
     [ -e "$d/fail" ] && refused
     # Every app ref named (M40 updates several at once); none means all.
@@ -596,6 +638,30 @@ mod tests {
         .unwrap();
         let apps = f.installed().unwrap();
         let firefox = apps.iter().find(|a| a.id == "org.mozilla.firefox").unwrap();
+        // Listing masks and only masking what differs (M45 F2).
+        assert!(f.masks(Installation::System).unwrap().is_empty());
+        assert!(
+            block(f.set_mask_if_needed(firefox, false)).is_err(),
+            "system masks go through gimbald"
+        );
+        let mut user = firefox.clone();
+        user.installation = Installation::User;
+        block(f.set_mask_if_needed(&user, true)).unwrap();
+        assert!(
+            f.masks(Installation::User)
+                .unwrap()
+                .contains("org.mozilla.firefox")
+        );
+        let count_masking = || {
+            std::fs::read_to_string(d.join("calls.log"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| *l == "mask --user org.mozilla.firefox")
+                .count()
+        };
+        let before = count_masking();
+        block(f.set_mask_if_needed(&user, true)).unwrap();
+        assert_eq!(count_masking(), before, "already masked: no mask command");
         // Masked: even an explicit update leaves it at 140.
         block(f.mask(firefox)).unwrap();
         block(f.update(Some(firefox), |_| {})).unwrap();

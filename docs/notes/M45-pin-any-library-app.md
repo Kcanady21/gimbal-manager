@@ -327,3 +327,281 @@ committed locally; Kyle pushes.
    carries over as pinned. Maya stays off/pinned until turned on.
 8. Export & restore, History: `apps-pinned.json` is included, restored and
    goes back with a generation.
+
+## r1 (Dec 15, 2026): fixes after review
+
+Brief: `../gimbal-manager-prompts/M45-r1-fixes.md`. gimbal-nix commit
+`9c6ea20` sits on `1adeb0b`; gimbal-manager's r1 commit sits on `3d67d2b`.
+Neither first build commit was rewritten.
+
+### What changed
+
+- **F1 — a held app pins to the set it was held on.** `pinned::entry_for`
+  now takes the held apps and, when the app is held, returns the hold's
+  `rev`, `narHash` and `version` (falling back to the index version only if
+  the hold has no version). `gimbald::pinned::set_pinned` still removes the
+  hold entry, so a pin beats a hold while keeping exactly what was running.
+  - `gm-core` test `a_held_app_pins_to_its_held_revision_and_version`.
+  - gimbald test `pinning_writes_the_pin_no_rebuild_and_beats_a_hold` now
+    expects LocalSend's held `3333…`/`sha256-h`/`1.19.0`, not `UNSTABLE`.
+  - `checks/apps-pinned/apps-pinned.json` pins OrcaSlicer at the held
+    revision `78cc855…` (`sha256-lyvl…`), and the check expects the held
+    set's store path (below).
+- **F2 — system Flatpak masks go through gimbald.**
+  - `SetPinned` now also accepts `mask-flatpak` / `unmask-flatpak` for
+    system Flatpaks. gimbald runs `flatpak mask [--remove] --system <id>` as
+    root (`GIMBALD_FLATPAK`, default `flatpak`), after reading
+    `flatpak mask --system` (no id: it lists masks) and only changing what
+    differs. It uses the **same `io.github.kcanady21.gimbal.pin-apps`
+    action** as pinning (policy defaults `auth_admin_keep`; `nix/gimbald.nix`
+    lets `wheel` do it without a password), so pinning never asks for a
+    password. The policy description now mentions masks.
+  - What asks what: reading masks (`flatpak mask --system` / `--user` with
+    no id) runs as the user and needs no helper or polkit; masking or
+    unmasking a **system** Flatpak is gimbald's `SetPinned` under `pin-apps`;
+    a **user** Flatpak uses `flatpak mask --user` as the user; R4's
+    UpdatePinned for a NixOS app, recipe, install command, `.deb` or AppImage
+    uses gimbald's job with `manage-apps` (the password), and for a pinned
+    **system** Flatpak its unmask and mask also go through gimbald's
+    `SetPinned` (`pin-apps`), around `flatpak update --system` (Flatpak's own
+    update rule); its user Flatpak uses `--user` mask and update.
+  - UI `refresh_flatpaks` reads both installations' masks before drawing, so
+    a row is pinned from the mask and the start-up R6 sync only masks an app
+    whose mask is missing. `Flatpak::set_mask_if_needed` does the same for
+    user Flatpaks; the stand-in `flatpak` lists `masks-<where>` when no id
+    is given.
+  - Tests: gimbald `system_flatpak_masks_go_through_gimbald_and_only_change_what_differs`
+    (stand-in records `mask --system` listing, one `mask --system ID`,
+    `mask --remove --system ID`, and a failed mask in the reply); gm-system
+    `masks_skip_updates_and_a_pinned_update_unmasks_updates_and_masks_again`
+    now also checks listing and no second mask; UI
+    `a_pinned_system_flatpak_already_masked_runs_no_mask_command_at_start`.
+- **F3 — "Pinned" is the pin, not just the saved choice.**
+  - `pinned_ui::is_pinned` reads `apps-pinned.json` for system kinds and the
+    installation's masks for Flatpaks. A pin requested by a switch is
+    in flight: its switch (row and app page) is insensitive while it's
+    written. A failed pin puts that app's switch/choice back on and shows
+    the reason on its row (`Couldn't pin it: …`); `sync_choices` follows the
+    same rule, so a failed carried-over off choice isn't retried on every
+    refresh.
+  - `SetPinned` is no longer all-or-nothing: `gimbald::pinned::set_pinned`
+    tries every entry, writes the ones that worked, and returns the failed
+    ids with plain reasons. The job emits a new D-Bus signal
+    `PinnedFailed(u job, a(ss) failed)` before `Finished`; `gm-system`'s
+    `Client::set_pinned_report` / `set_pinned_actions` return
+    `PinnedReply { outcome, failed }`. Only an all-failed call has
+    `outcome.ok == false`; a partial call is `ok` with the failed list, and
+    the UI puts just those switches back.
+  - Tests: gimbald `pinning_pins_every_app_it_can_and_names_the_ones_it_couldnt`
+    (vscode and zoom pinned, Docker failed with the lock reason in the
+    reply); UI `a_failed_pin_puts_only_that_switch_back_on_with_the_reason`
+    (R8 with a fake whose pin fails for one of three),
+    `a_failed_carried_over_pin_shows_its_reason_and_isnt_retried`, and
+    `a_pin_being_written_makes_its_switch_insensitive`.
+- **F4 — install commands have package versions.**
+  - gimbal-nix's index `debPackages` entries now carry
+    `packages: [{ name, version }]` as well as `provides`; gm-core reads
+    them and falls back to splitting `provides` (`ripgrep-14.1.1`) for an
+    older index. `translated_packages` / `translated_version` format
+    "jq 1.7.1, ripgrep 14.1.1"; `parse_package_versions` reads both the new
+    form and old hyphenated names.
+  - `check_system` has a translated branch that compares each package's
+    version in the newest Gimbal OS's set and names only the changed ones:
+    "Update available: ripgrep 14.1.1 → 14.2.0" (several are listed with
+    each name). `next.version` is the full newest list, so R4 stores the new
+    set's versions.
+  - Pinned words for an install command are "Pinned at its current versions
+    (jq 1.7.1, ripgrep 14.1.1). It won't get updates, including security
+    fixes, until you update it." (`auto_update::pinned_text_translated`).
+  - Tests: gm-core `translated_versions_use_names_and_versions_and_name_what_changed`,
+    updated pinned check test; UI
+    `a_pinned_install_command_checks_package_versions_both_answers`
+    (available then up to date); gimbal-nix check asserts the index's
+    translated versions.
+- **F5 — per-app check progress, one at a time, honest failures.**
+  - `pinned_checking` keeps one check per app; the row says "Checking for
+    an update…" and the button is insensitive until it finishes.
+  - `shared_newest_text` shares one `nix build` per newest revision/URL
+    across waiting rows (`BUILDS` map + condvar); unit test
+    `one_build_per_revision_is_shared_by_every_row_waiting_on_it`.
+  - `newest_index` no longer falls back to the installed index unless the
+    installed Gimbal OS is the newest. Failed `latest`, missing origin,
+    missing newest index, or a failed `nix build` return plain errors, so
+    the row says `Couldn't check for an update: …`, never "Up to date".
+  - Tests: UI `a_pinned_check_shows_progress_runs_once_and_says_offline`
+    (Checking…, insensitive button, double click = one check),
+    `an_offline_pinned_check_says_it_couldnt_check`,
+    `a_missing_newest_index_never_says_up_to_date`.
+- **F6 — the VM tests, run where this machine allows.** The persistent
+  build VM wasn't available: `/mnt/nvme-storage/gimbal-nix/vm` is absent
+  and no `qemu-system-x86_64` is on PATH (only test-driver QEMU in the Nix
+  store), so the run below is on this machine with the test gimbald
+  (`--test-session`) and scratch folders under `/tmp/gimbal-m45r1-*`, plus
+  real Nix evaluation for store paths and the Flatpak stand-in / scratch
+  dirs. Commands and output are in "F6 results" below.
+- **F7 — small things.**
+  - `apps.nix` keys pinned trees/sets by revision (`pinnedRevTrees` /
+    `pinnedRevSets`, like `heldSets`), so apps on one revision share one
+    nixpkgs import. On the same 12-app reference machine pinned at
+    `58ac2f0…`: `/run/current-system/sw/bin/time -f '%M KB' nix eval --impure
+    --raw --expr '((builtins.getFlake "path:…").lib.mkInstalledSystem
+    …/machine.nix).config.system.build.toplevel.drvPath'` was **2,477,044 KB**
+    before and **1,461,340 KB** after (the toplevel drv also changed only
+    because r1's index gained the F4 `packages` field; all pinned app store
+    paths are identical, shown in F6 results).
+  - The Library row keeps its subtitle (R7 words + check result) and moves
+    **Check for update** and **Update** onto their own line under the row
+    (`pinned_ui::extra_line`), leaving the subtitle readable at the default
+    960-pixel window width. New screenshot:
+    `docs/notes/m45-shots/06-check-available-readable.png` (Moonlight pinned
+    at 6.2.0 with "Update available: 6.2.0 → 6.3.0"; sentence and result
+    each wrap to two lines, not eight).
+  - `checks/apps-pinned.nix` now pins OrcaSlicer at its held revision and
+    says why the version is the same as stable (2.4.2) while the store paths
+    differ: `/nix/store/2w5cpd5…-orca-slicer-2.4.2` (held) vs
+    `/nix/store/5akfdq4…-orca-slicer-2.4.2` (stable).
+
+### Checks (r1)
+
+- **gimbal-manager `scripts/check.sh`**: passed (fmt, clippy `-D warnings`,
+  tests on a private headless Mango, release build, cargo deny
+  `advisories ok, bans ok, licenses ok, sources ok`). **1,078 tests passed,
+  0 failed, 1 ignored**: gimbal-accents 2, gimbal-ai 139, gimbal-portal 2,
+  gimbald 78 session + 3 unit, gm-core 477, gm-network 2, gm-system 75 (1
+  ignored) + 3 apt_bridge + 4 export_restore, gm-ui 291 + 2
+  `exit_node_cmd`. Log: `/tmp/gimbal-m45r1-check.log`. (The shell this run
+  started in sets `OPENCODE_CONFIG` for its own agent, which gm-system's
+  Claude Code no-config test correctly rejects; the check was run with
+  `OPENCODE_CONFIG` unset.)
+- **gimbal-nix**:
+  - `nix build .#checks.x86_64-linux.apps-pinned` passed
+    (`/nix/store/i4mqkq4vs0b3vrxzjjcavsq4gqyvsrh8-apps-pinned.txt`):
+    ```
+    ok: OpenCode's two versions differ (2.3.0, 2.5.0), so the check means something
+    ok: pinned OpenCode is the stable set's 2.3.0, not the rolling 2.5.0
+    ok: unpinned latest Discord moves with the rolling set, 1.0.171
+    ok: pinned held OrcaSlicer keeps the held set's store path (2.4.2; stable is 2.4.2; the paths differ: /nix/store/2w5cpd5nczqkb4chfc0nv52c9di8908g-orca-slicer-2.4.2 vs /nix/store/5akfdq4c0v96mai8fq939pikah9km25f-orca-slicer-2.4.2)
+    ok: pinned Docker's package is the pinned set's 29.10.1
+    ok: pinned Tailscale's package is the pinned set's 1.106.3
+    ok: pinned install command's ripgrep is from its pinned set
+    ok: Docker's pinned set differs from the rolling one, so the check means something
+    ok: the index carries the package sets' revisions
+    ok: the index gives Docker's version without offering a channel choice
+    ok: the index carries translated packages' names and versions (ripgrep 15.2.0)
+    ```
+  - `nix build .#checks.x86_64-linux.apps-pinned-vm` passed
+    (`/nix/store/gmch8hikijfhddmj0nvsxa2hp0jj578f-vm-test-run-apps-pinned-vm`).
+  - `nix flake check --no-build` passed (exit 0) after commit `9c6ea20`.
+- **New screenshot**:
+  ![Check for update at the default width](m45-shots/06-check-available-readable.png)
+
+### F6 results (on this machine; the build VM was absent)
+
+Reason: there is no persistent build VM here (`/mnt/nvme-storage/gimbal-nix/vm`
+does not exist, no running `qemu-system-x86_64` and none on PATH). Everything
+below uses scratch folders: `/tmp/gimbal-m45r1-f6-eval/`,
+`/tmp/gimbal-m45r1-live/`, and each gimbald session test's own temp folder.
+
+1. **Pinning every kind causes no rebuild or download; system Flatpak mask
+   via gimbald.** Command:
+   `cargo test -p gimbald --test session f6_pin_every_kind -- --nocapture`
+   (test gimbald on a private D-Bus, scratch config/state, fake store and
+   rebuild, Flatpak stand-in):
+   ```
+   F6 pinned on this machine:
+     localsend: version 1.19.0 (set) -> pinned rev 2222… version 1.19.0
+     vscode: version 1.95.3 (set) -> pinned rev 1111… version 1.95.3
+     docker: version  (set) -> pinned rev 2222… version 
+     zoom: version 1.0 (marker) -> pinned rev (none) version 1.0
+     notes: version 1.0 (marker) -> pinned rev (none) version 1.0
+     Flatpak org.example.Flatpak: masked system (calls: mask --system; mask --system org.example.Flatpak)
+   F6 Update now with moved lock bbbbbbb: pinned entries unchanged (5 pinned); unpinned apps have no entry
+   F6 per-app updates stayed pinned: vscode 1.99.0, docker 30.0.0, zoom 2.0, notes 1.1
+   ```
+   The test asserts rebuild count unchanged while pinning (`.deb`/AppImage
+   store roots unchanged too), and the moved lock (`next-lock`, `Update now`)
+   leaves `apps-pinned.json` byte-identical.
+2. **Store paths before and after pinning, including a held app (F1), with
+   real Nix evaluation.** Scratch machine
+   `/tmp/gimbal-m45r1-f6-eval/{before,after}` with localsend (latest),
+   vscode (stable), orca-slicer (held at `78cc855…`, latest), discord
+   (unpinned latest), Docker, Tailscale and a translated `ripgrep` command;
+   `after` adds `apps-pinned.json` (orca-slicer at the held revision) and
+   removes its hold. Command:
+   `F6_MACHINE=…/before nix eval --impure --json --expr "import …/eval.nix"`
+   (then `after`):
+   ```
+   before:
+     localsend  /nix/store/wkf0hpqkyij3m0893vh16k26c1pji7ni-localsend-1.18.0
+     vscode     /nix/store/wxqhvbjwb3wqsmf6m2fawyja90k05fkw-vscode-1.150.0
+     orca-slicer /nix/store/2w5cpd5nczqkb4chfc0nv52c9di8908g-orca-slicer-2.4.2
+     discord    /nix/store/9vnqbw58j6wgrs2k644svmgscg2fj4y2-discord-1.0.171
+     docker     /nix/store/g4ild7qbjmcy0q4189z60cz678r6ghh5-docker-29.10.1
+     tailscale  /nix/store/k9913c0yzfng6l35q65x9s7n05yrnbb2-tailscale-1.106.4
+     ripgrep    /nix/store/y6aiwsx3n0z6nnbg0bcmg3dz9va2sd5p-ripgrep-15.2.0
+     toplevel   /nix/store/gkxnl6g4hgpmzp4x1aq77b3yb1gk9i3s-nixos-system-gimbal-reference-26.11.20261214.58ac2f0.drv
+   after: every line above is identical (all 8 SAME), including held
+   orca-slicer's store path.
+   ```
+3. **Moving the package sets: pinned keep their set/version, unpinned move.**
+   The `apps-pinned` check output above has pinned OpenCode on the stable set
+   (2.4.4 vs rolling 2.5.0) while unpinned latest Discord follows the rolling
+   set (1.0.171); the gimbald `Update now` run with the moved lock above kept
+   all pinned entries unchanged (and `apps-pinned-vm` passed for pinned
+   Docker/Tailscale across an input move).
+4. **Check for updates skips pinned apps.** In the live run with fake apps
+   (`GIMBAL_MANAGER_FAKE_APPS`, scratch XDG dirs, headless Mango), clicking
+   Check for updates wrote to `/tmp/gimbal-m45r1-live/app.log`:
+   ```
+   moonlight-qt: pinned; skipped
+   spotify: pinned; skipped
+   moonlight-qt: pinned; skipped
+   spotify: pinned; skipped
+   ```
+5. **Per-app Check for update and Update on each kind; each stays pinned.**
+   - NixOS app: `a_pinned_nixos_app_checks_for_updates_and_updates_staying_pinned`
+     (Update available 6.2.0 → 6.3.0, Update, pinned at 6.3.0).
+   - Recipe: gm-core `the_system_check_finds_a_newer_version_and_its_source`
+     (Ollama available) and gimbald F6 test's `UpdatePinned` on Docker
+     (30.0.0, still pinned).
+   - Translated command: `a_pinned_install_command_checks_package_versions_both_answers`.
+   - `.deb`: `a_pinned_deb_checks_updates_and_stays_pinned`.
+   - AppImage: `a_pinned_appimage_checks_updates_and_stays_pinned`.
+   - Flatpak: `a_flatpak_has_update_automatically_and_update_still_works_when_off`
+     (Check for update 1.18.2 → 1.19.0; Update unmasks, updates, masks;
+     still pinned), plus gm-system `masks_skip_updates_and_a_pinned_update_unmasks_updates_and_masks_again`.
+   - Held app: pinning localSend with a hold and pinning OrcaSlicer at the
+     held revision keeps the held store path (item 2 above) and the gimbald
+     test's pin entry has the held `rev`/`narHash`/`version`.
+
+### Decisions on my own
+
+- F2: the gimbald-side mask actions are sent as `mask-flatpak` /
+  `unmask-flatpak` in `SetPinned`'s existing `a(ss)` list, so no new D-Bus
+  method or polkit action is needed. Reading the masks stays a user command;
+  only changing a system mask needs gimbald (root).
+- F3: `PinnedFailed` is a new signal emitted just before the job's
+  `Finished`, so existing job calls and the `Finished` signature are
+  unchanged; `PinnedReply` carries the failed `(id, reason)` list. An
+  all-failed `SetPinned` is `ok = false` with the same list; a partial one is
+  `ok = true` and the UI reverts only the failed switches. A failed sync
+  reverts that app's saved switch to on (the person's off choice did not
+  become a pin), and the reason stays on the row until the switch changes.
+- F4: the index carries `packages` objects with `name`/`version`; old
+  indexes still work by splitting `provides` on the last hyphen before a
+  digit. For a translated command, `Update available` names changed packages
+  as `name old → new` (one package matches the brief's example exactly);
+  with several, both sides list each changed package.
+- F5: the shared newest-build map is keyed by the exact `nix build` URL
+  (origin@revision) and removed when done, so a failed build can be retried
+  later while every waiting row gets the same answer. In the fake source,
+  no newest index and no matching installed/newest revision is an error,
+  never a fallback.
+- F6: because the persistent build VM isn't present, the on-machine run is
+  the fallback the brief allows; it uses test gimbald, real Nix evaluation
+  for store paths, and the Flatpak stand-in (no real Flatpak/system change).
+- F7: the pinned row keeps the R7 sentence and result in the row subtitle
+  and moves only the two buttons to their own line under the row; that keeps
+  the row's existing text and tests while fixing the squeezing. The two
+  OrcaSlicer versions happen to match at 2.4.2, so the check message says
+  so and shows both store paths.

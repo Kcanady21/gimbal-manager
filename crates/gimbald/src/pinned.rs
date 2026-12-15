@@ -101,8 +101,86 @@ pub fn ids(c: &Config) -> Vec<String> {
     pin::ids(&read(c))
 }
 
-/// `SetPinned`: writes or removes the entries; nothing is rebuilt.
-pub async fn set_pinned(job: &mut Job, wanted: Vec<(String, bool)>) -> Result<String, String> {
+/// What one `SetPinned` entry asks for (M45 F2/F3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinOp {
+    Pin,
+    Unpin,
+    /// System Flatpaks only: the user app does its own `--user` mask.
+    MaskFlatpak,
+    UnmaskFlatpak,
+}
+
+impl PinOp {
+    fn pins(self) -> bool {
+        matches!(self, PinOp::Pin | PinOp::MaskFlatpak)
+    }
+}
+
+/// The Flatpak ids masked in the system installation, from
+/// `flatpak mask --system` (no id: it lists them).
+fn system_masks(c: &Config) -> Result<std::collections::BTreeSet<String>, String> {
+    let out = std::process::Command::new(&c.flatpak)
+        .args(["mask", "--system"])
+        .env("LC_ALL", "C.UTF-8")
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "Flatpak isn't installed.".to_string()
+            } else {
+                format!("Couldn't run Flatpak: {e}")
+            }
+        })?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(gm_core::flatpak::plain_error(&format!("{text}\n{err}")));
+    }
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Runs `flatpak mask [--remove] --system <id>` as root.
+fn change_mask(c: &Config, id: &str, remove: bool) -> Result<(), String> {
+    let mut args = vec!["mask"];
+    if remove {
+        args.push("--remove");
+    }
+    args.extend(["--system", id]);
+    let out = std::process::Command::new(&c.flatpak)
+        .args(&args)
+        .env("LC_ALL", "C.UTF-8")
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "Flatpak isn't installed.".to_string()
+            } else {
+                format!("Couldn't run Flatpak: {e}")
+            }
+        })?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Err(gm_core::flatpak::plain_error(&text))
+}
+
+/// `SetPinned`: pins or unpins every app it can and returns what couldn't be
+/// done (id and why in plain words) in the reply. Nothing is rebuilt. System
+/// Flatpaks are masked and unmasked here, as root, under the same action;
+/// only what differs from `flatpak mask --system` is changed.
+pub async fn set_pinned(
+    job: &mut Job,
+    wanted: Vec<(String, PinOp)>,
+) -> Result<(String, Vec<(String, String)>), String> {
     let c = job.config().clone();
     if wanted.is_empty() {
         return Err("No app was named.".into());
@@ -114,23 +192,70 @@ pub async fn set_pinned(job: &mut Job, wanted: Vec<(String, bool)>) -> Result<St
     let held_before = crate::held::read(&c);
     let mut pinned = read(&c);
     let mut held = held_before.clone();
+    let mut masks: Option<std::collections::BTreeSet<String>> = None;
     let mut done: Vec<(String, bool)> = Vec::new();
-    for (id, want_pinned) in &wanted {
-        if !installed(&apps, id) {
-            return Err(format!("“{id}” isn't installed."));
-        }
-        let name = name_of(&apps, id);
-        if *want_pinned {
-            let entry = pin::entry_for(&apps, &index, &inputs, id)?;
-            pinned.insert(id.clone(), entry);
-            held.remove(id);
-            done.push((name, true));
-        } else {
-            pinned.remove(id);
-            done.push((name, false));
+    let mut failed: Vec<(String, String)> = Vec::new();
+    let mut changed_pinned = false;
+    for (id, op) in &wanted {
+        match op {
+            PinOp::Pin | PinOp::Unpin => {
+                if !installed(&apps, id) {
+                    failed.push((id.clone(), "It isn't installed.".into()));
+                    continue;
+                }
+                let name = name_of(&apps, id);
+                if *op == PinOp::Pin {
+                    match pin::entry_for(&apps, &index, &inputs, &held_before, id) {
+                        Ok(entry) => {
+                            pinned.insert(id.clone(), entry);
+                            held.remove(id);
+                            changed_pinned = true;
+                            done.push((name, true));
+                        }
+                        Err(why) => failed.push((id.clone(), why)),
+                    }
+                } else {
+                    if pinned.remove(id).is_some() {
+                        changed_pinned = true;
+                    }
+                    done.push((name, false));
+                }
+            }
+            PinOp::MaskFlatpak | PinOp::UnmaskFlatpak => {
+                if !gm_core::flatpak::valid_id(id) {
+                    failed.push((id.clone(), "That isn't a Flatpak app id.".into()));
+                    continue;
+                }
+                if masks.is_none() {
+                    match system_masks(&c) {
+                        Ok(m) => masks = Some(m),
+                        Err(why) => {
+                            failed.push((id.clone(), why));
+                            continue;
+                        }
+                    }
+                }
+                let now = masks.as_mut().expect("masks read");
+                let want_masked = *op == PinOp::MaskFlatpak;
+                if now.contains(id) == want_masked {
+                    done.push((id.clone(), want_masked));
+                    continue;
+                }
+                match change_mask(&c, id, !want_masked) {
+                    Ok(()) => {
+                        if want_masked {
+                            now.insert(id.clone());
+                        } else {
+                            now.remove(id);
+                        }
+                        done.push((id.clone(), want_masked));
+                    }
+                    Err(why) => failed.push((id.clone(), why)),
+                }
+            }
         }
     }
-    if let Err(e) = write(&c, &pinned) {
+    if changed_pinned && let Err(e) = write(&c, &pinned) {
         restore(&c, &old_pinned);
         return Err(e);
     }
@@ -152,13 +277,36 @@ pub async fn set_pinned(job: &mut Job, wanted: Vec<(String, bool)>) -> Result<St
     let words = gm_core::auto_update::and_list(&names);
     let all_pin = done.iter().all(|(_, p)| *p);
     let all_unpin = done.iter().all(|(_, p)| !*p);
-    if all_pin {
-        Ok(format!("{words} pinned."))
+    let mut message = if names.is_empty() {
+        String::new()
+    } else if all_pin {
+        format!("{words} pinned.")
     } else if all_unpin {
-        Ok(format!("{words} unpinned."))
+        format!("{words} unpinned.")
     } else {
-        Ok("The pinned apps changed.".into())
+        "The pinned apps changed.".into()
+    };
+    for (id, why) in &failed {
+        let name = name_of(&apps, id);
+        let pin = wanted
+            .iter()
+            .find(|(i, _)| i == id)
+            .is_some_and(|(_, op)| op.pins());
+        let verb = if pin {
+            "Couldn't pin"
+        } else {
+            "Couldn't unpin"
+        };
+        if !message.is_empty() {
+            message.push(' ');
+        }
+        message.push_str(&format!(
+            "{verb} {name}: {}",
+            why.trim().trim_end_matches('.')
+        ));
+        message.push('.');
     }
+    Ok((message, failed))
 }
 
 /// `UpdatePinned` (R4/B5): rewrites one pinned app's package set, rebuilds

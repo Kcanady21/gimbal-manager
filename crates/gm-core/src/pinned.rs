@@ -197,28 +197,100 @@ pub fn input_for(apps: &Apps, id: &str, _index: &Index) -> Option<&'static str> 
     None
 }
 
-/// "git-2.51.0, jq-1.7.1": what an install command's translated packages
-/// are at, for `version` in `apps-pinned.json` and the per-app check.
-pub fn translated_version(index: &Index, app: &crate::apps::TranslatedApp) -> String {
-    let mut parts: Vec<String> = Vec::new();
+/// Splits a nixpkgs package name with its version (`git-2.51.0`) into
+/// ("git", "2.51.0"). Names with no version part keep an empty version.
+pub fn split_package_name(name: &str) -> (String, String) {
+    let bytes = name.as_bytes();
+    for (i, c) in name.char_indices().skip(1) {
+        if c == '-' && bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit()) {
+            return (name[..i].to_string(), name[i + 1..].to_string());
+        }
+    }
+    (name.to_string(), String::new())
+}
+
+/// The packages an install command's translation names, with their
+/// versions, from the index: `(name, version)`, sorted by name.
+pub fn translated_packages(
+    index: &Index,
+    app: &crate::apps::TranslatedApp,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
     for name in &app.debs {
-        if let Some(d) = index.deb_packages.get(name) {
-            if d.kind == "base" {
-                continue;
+        match index.deb_packages.get(name) {
+            Some(d) if d.kind == "base" => continue,
+            Some(d) if !d.packages.is_empty() => {
+                for p in &d.packages {
+                    if !p.name.is_empty() {
+                        out.push((p.name.clone(), p.version.clone()));
+                    }
+                }
             }
-            let mut p = d.provides.clone();
-            p.sort();
-            parts.extend(p);
-        } else {
-            parts.push(name.clone());
+            Some(d) => {
+                for p in &d.provides {
+                    out.push(split_package_name(p));
+                }
+            }
+            None => out.push((name.clone(), String::new())),
         }
     }
     for attr in app.packages.iter().chain(app.libraries.iter()) {
-        parts.push(attr.clone());
+        if let Some(e) = index.by_attr(attr) {
+            let name = if e.pname.is_empty() {
+                attr.clone()
+            } else {
+                e.pname.clone()
+            };
+            out.push((name, e.version.clone()));
+        } else {
+            out.push((attr.clone(), String::new()));
+        }
     }
-    parts.sort();
-    parts.dedup();
-    parts.join(", ")
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
+/// "jq 1.7.1, ripgrep 14.1.1": what an install command's translated packages
+/// are at, for `version` in `apps-pinned.json` and the per-app check.
+pub fn translated_version(index: &Index, app: &crate::apps::TranslatedApp) -> String {
+    format_packages(&translated_packages(index, app))
+}
+
+/// "jq 1.7.1, ripgrep 14.1.1" from (name, version) pairs; a package with no
+/// known version shows just its name.
+pub fn format_packages(pkgs: &[(String, String)]) -> String {
+    pkgs.iter()
+        .map(|(name, version)| {
+            let v = version.trim();
+            if v.is_empty() {
+                name.clone()
+            } else {
+                format!("{name} {v}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Reads back either the current "ripgrep 14.1.1, jq 1.7.1" form or an
+/// older "ripgrep-14.1.1" one.
+pub fn parse_package_versions(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for part in text.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (name, version) = match part.split_once(char::is_whitespace) {
+            Some((n, v)) => (n.trim().to_string(), v.trim().to_string()),
+            None => split_package_name(part),
+        };
+        if !name.is_empty() {
+            out.insert(name, version);
+        }
+    }
+    out
 }
 
 /// The version an installed NixOS app or recipe has, from the index's
@@ -308,15 +380,31 @@ pub fn newest_for(newest: &Index, apps: &Apps, id: &str) -> Option<(&'static str
     None
 }
 
-/// Makes the pin entry for an installed app from `inputs`: `Err` when its
-/// input isn't in the lock (the app can't be pinned safely).
+/// Makes the pin entry for an installed app from `inputs` and `held`:
+/// `Err` when its input isn't in the lock (the app can't be pinned safely).
+/// A held app is pinned at the revision it's held on, so pinning keeps the
+/// build it already has instead of moving it to the revision that failed.
 pub fn entry_for(
     apps: &Apps,
     index: &Index,
     inputs: &BTreeMap<String, Source>,
+    held: &crate::versions::Held,
     id: &str,
 ) -> Result<PinnedApp, String> {
-    let version = index_version(index, apps, id);
+    let mut version = index_version(index, apps, id);
+    if let Some(h) = held
+        .get(id)
+        .filter(|h| !h.rev.is_empty() && !h.nar_hash.is_empty())
+    {
+        if !h.version.is_empty() {
+            version = h.version.clone();
+        }
+        return Ok(PinnedApp {
+            rev: h.rev.clone(),
+            nar_hash: h.nar_hash.clone(),
+            version,
+        });
+    }
     if let Some(input) = input_for(apps, id, index) {
         let Some(src) = inputs.get(input) else {
             return Err(format!(
@@ -426,6 +514,9 @@ pub fn newer_version(new: &str, old: &str) -> bool {
 /// the pinned version with the newest Gimbal OS's index, and name the
 /// newest package set for R4's Update.
 pub fn check_system(installed: &str, newest: &Index, apps: &Apps, id: &str) -> PinnedCheck {
+    if let Some(t) = apps.translated(id) {
+        return check_translated(installed, newest, t);
+    }
     let Some((input, target)) = newest_for(newest, apps, id) else {
         return PinnedCheck::Failed("Gimbal doesn't know this app's newest version.".into());
     };
@@ -442,6 +533,64 @@ pub fn check_system(installed: &str, newest: &Index, apps: &Apps, id: &str) -> P
         PinnedCheck::Available {
             from: installed.to_string(),
             to: target,
+            next: source,
+        }
+    } else {
+        PinnedCheck::UpToDate {
+            version: installed.to_string(),
+        }
+    }
+}
+
+/// An install command's check (M45 F4): compare each package's version
+/// with the newest Gimbal OS's set, naming only the packages that are newer.
+fn check_translated(
+    installed: &str,
+    newest: &Index,
+    app: &crate::apps::TranslatedApp,
+) -> PinnedCheck {
+    let target_pkgs = translated_packages(newest, app);
+    let target = format_packages(&target_pkgs);
+    let old_pkgs = parse_package_versions(installed);
+    let mut changes: Vec<(String, String, String)> = Vec::new();
+    for (name, new_v) in &target_pkgs {
+        let Some(old_v) = old_pkgs.get(name) else {
+            continue;
+        };
+        if newer_version(new_v, old_v) {
+            changes.push((name.clone(), old_v.clone(), new_v.clone()));
+        }
+    }
+    if !changes.is_empty() {
+        let (from, to) = if changes.len() == 1 {
+            let (name, old_v, new_v) = &changes[0];
+            (format!("{name} {old_v}"), new_v.clone())
+        } else {
+            (
+                changes
+                    .iter()
+                    .map(|(n, o, _)| format!("{n} {o}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                changes
+                    .iter()
+                    .map(|(n, _, v)| format!("{n} {v}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        };
+        let source = newest
+            .inputs
+            .get(INPUT_NIXPKGS)
+            .filter(|s| valid_pin(&s.rev, &s.nar_hash))
+            .map(|s| PinnedApp {
+                rev: s.rev.clone(),
+                nar_hash: s.nar_hash.clone(),
+                version: target,
+            });
+        PinnedCheck::Available {
+            from,
+            to,
             next: source,
         }
     } else {
@@ -549,7 +698,7 @@ mod tests {
                 id: "command-test".into(),
                 name: "Test".into(),
                 instead_of: String::new(),
-                debs: vec!["jq".into()],
+                debs: vec!["jq".into(), "ripgrep".into()],
                 packages: vec![],
                 libraries: vec![],
             }],
@@ -602,20 +751,43 @@ mod tests {
                     },
                 ),
             ]),
-            deb_packages: BTreeMap::from([(
-                "jq".to_string(),
-                crate::nixindex::DebPackage {
-                    kind: "program".into(),
-                    provides: vec!["jq-1.7.1".into()],
-                },
-            )]),
-            inputs: BTreeMap::from([(
-                INPUT_UNSTABLE.to_string(),
-                Source {
-                    rev: "a349d4b3ce421fa2a68b233bf13609665ebf0884".into(),
-                    nar_hash: "sha256-CiN1yJeCXmymj87irCF6TEvUCqZU7dRwN0C91bQ5t/Y=".into(),
-                },
-            )]),
+            deb_packages: BTreeMap::from([
+                (
+                    "jq".to_string(),
+                    crate::nixindex::DebPackage {
+                        kind: "program".into(),
+                        provides: vec!["jq-1.7.1".into()],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "ripgrep".to_string(),
+                    crate::nixindex::DebPackage {
+                        kind: "program".into(),
+                        provides: vec!["ripgrep-14.1.1".into()],
+                        packages: vec![crate::nixindex::PackageVersion {
+                            name: "ripgrep".into(),
+                            version: "14.1.1".into(),
+                        }],
+                    },
+                ),
+            ]),
+            inputs: BTreeMap::from([
+                (
+                    INPUT_UNSTABLE.to_string(),
+                    Source {
+                        rev: "a349d4b3ce421fa2a68b233bf13609665ebf0884".into(),
+                        nar_hash: "sha256-CiN1yJeCXmymj87irCF6TEvUCqZU7dRwN0C91bQ5t/Y=".into(),
+                    },
+                ),
+                (
+                    INPUT_NIXPKGS.to_string(),
+                    Source {
+                        rev: "58ac2f0e900fb9d4929b18f4e4c5864aeabeb978".into(),
+                        nar_hash: "sha256-cYyke1a3amlesLdu33moyhg7741pkxk5mSHfta6kYyo=".into(),
+                    },
+                ),
+            ]),
             ..Index::default()
         }
     }
@@ -649,14 +821,61 @@ mod tests {
                 },
             ),
         ]);
-        let e = entry_for(&apps, &index, &inputs, "discord").unwrap();
+        let no_held = crate::versions::Held::new();
+        let e = entry_for(&apps, &index, &inputs, &no_held, "discord").unwrap();
         assert_eq!((e.rev.as_str(), e.version.as_str()), ("aaa", "1.0.171"));
-        let e = entry_for(&apps, &index, &inputs, "zoom").unwrap();
+        let e = entry_for(&apps, &index, &inputs, &no_held, "zoom").unwrap();
         assert_eq!((e.rev.as_str(), e.version.as_str()), ("", "7.2.5"));
         assert!(
-            entry_for(&apps, &index, &inputs, "docker").is_err(),
+            entry_for(&apps, &index, &inputs, &no_held, "docker").is_err(),
             "no docker input in this lock"
         );
+    }
+
+    #[test]
+    fn a_held_app_pins_to_its_held_revision_and_version() {
+        let apps = sample_apps();
+        let index = sample_index();
+        let inputs = BTreeMap::from([
+            (
+                INPUT_UNSTABLE.to_string(),
+                Source {
+                    rev: "a349d4b3ce421fa2a68b233bf13609665ebf0884".into(),
+                    nar_hash: "sha256-CiN1yJeCXmymj87irCF6TEvUCqZU7dRwN0C91bQ5t/Y=".into(),
+                },
+            ),
+            (
+                INPUT_NIXPKGS.to_string(),
+                Source {
+                    rev: "58ac2f0e900fb9d4929b18f4e4c5864aeabeb978".into(),
+                    nar_hash: "sha256-cYyke1a3amlesLdu33moyhg7741pkxk5mSHfta6kYyo=".into(),
+                },
+            ),
+        ]);
+        let mut held = crate::versions::Held::new();
+        held.insert(
+            "discord".into(),
+            crate::versions::HeldApp {
+                rev: "3333333333333333333333333333333333333333".into(),
+                nar_hash: "sha256-held".into(),
+                why: "x".into(),
+                name: "Discord".into(),
+                version: "1.0.160".into(),
+            },
+        );
+        let e = entry_for(&apps, &index, &inputs, &held, "discord").unwrap();
+        assert_eq!(
+            (e.rev.as_str(), e.nar_hash.as_str(), e.version.as_str()),
+            (
+                "3333333333333333333333333333333333333333",
+                "sha256-held",
+                "1.0.160"
+            ),
+            "a held app keeps the revision and version it was running"
+        );
+        // A stable app isn't affected by another app's hold.
+        let e = entry_for(&apps, &index, &inputs, &held, "command-test").unwrap();
+        assert_eq!(e.rev, "58ac2f0e900fb9d4929b18f4e4c5864aeabeb978");
     }
 
     #[test]
@@ -679,9 +898,54 @@ mod tests {
         assert_eq!(up.line(), "Up to date (1.0.171)");
         let r = check_system("0.40.17", &index, &apps, "ollama");
         assert!(r.available());
-        let t = check_system("jq-1.7.0", &index, &apps, "command-test");
-        assert_eq!(t.line(), "Update available: jq-1.7.0 → jq-1.7.1");
+        let t = check_system("jq 1.7.0, ripgrep 14.1.1", &index, &apps, "command-test");
+        assert_eq!(t.line(), "Update available: jq 1.7.0 → 1.7.1");
+        let up = check_system("jq 1.7.1, ripgrep 14.1.1", &index, &apps, "command-test");
+        assert_eq!(up.line(), "Up to date (jq 1.7.1, ripgrep 14.1.1)");
+        // The legacy name-with-hyphen form still reads.
+        let legacy = check_system("jq-1.7.0, ripgrep-14.1.1", &index, &apps, "command-test");
+        assert_eq!(legacy.line(), "Update available: jq 1.7.0 → 1.7.1");
         assert!(!valid_pin("abc", "sha256-x"));
         assert!(!valid_pin("a349d4b3", "not-a-hash"));
+    }
+
+    #[test]
+    fn translated_versions_use_names_and_versions_and_name_what_changed() {
+        let apps = sample_apps();
+        let mut newest = sample_index();
+        newest.deb_packages.get_mut("ripgrep").unwrap().packages =
+            vec![crate::nixindex::PackageVersion {
+                name: "ripgrep".into(),
+                version: "14.2.0".into(),
+            }];
+        let t = apps.translated("command-test").unwrap();
+        assert_eq!(translated_version(&newest, t), "jq 1.7.1, ripgrep 14.2.0");
+        let c = check_system("jq 1.7.1, ripgrep 14.1.1", &newest, &apps, "command-test");
+        assert_eq!(c.line(), "Update available: ripgrep 14.1.1 → 14.2.0");
+        match &c {
+            PinnedCheck::Available { next, .. } => {
+                let next = next.as_ref().expect("the newest nixpkgs set");
+                assert_eq!(next.version, "jq 1.7.1, ripgrep 14.2.0");
+                assert_eq!(next.rev, "58ac2f0e900fb9d4929b18f4e4c5864aeabeb978");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Both newer: each one is named.
+        newest.deb_packages.get_mut("jq").unwrap().provides = vec!["jq-1.8.0".into()];
+        newest.deb_packages.get_mut("jq").unwrap().packages =
+            vec![crate::nixindex::PackageVersion {
+                name: "jq".into(),
+                version: "1.8.0".into(),
+            }];
+        let both = check_system("jq 1.7.1, ripgrep 14.1.1", &newest, &apps, "command-test");
+        assert_eq!(
+            both.line(),
+            "Update available: jq 1.7.1, ripgrep 14.1.1 → jq 1.8.0, ripgrep 14.2.0"
+        );
+        assert_eq!(
+            parse_package_versions("jq 1.7.1, ripgrep 14.1.1")["jq"],
+            "1.7.1"
+        );
+        assert_eq!(parse_package_versions("jq-1.7.1")["jq"], "1.7.1");
     }
 }

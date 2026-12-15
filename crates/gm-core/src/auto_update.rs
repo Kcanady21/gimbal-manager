@@ -107,6 +107,20 @@ pub fn pinned_text(version: &str) -> String {
     }
 }
 
+/// The pinned row's words for an install command (M45 F4): its packages
+/// each have a version, so the row says "Pinned at its current versions
+/// (ripgrep 14.1.1, jq 1.7.1). …" and keeps R7's sentence.
+pub fn pinned_text_translated(versions: &str) -> String {
+    let v = versions.trim();
+    if v.is_empty() {
+        "Pinned at its current versions. It won't get updates, including security fixes, until you update it.".into()
+    } else {
+        format!(
+            "Pinned at its current versions ({v}). It won't get updates, including security fixes, until you update it."
+        )
+    }
+}
+
 /// Whether an app is pinned: its switch is off (R2, R6).
 pub fn is_pinned(choices: &Choices, kind: Switch, id: &str) -> bool {
     !choices.is_on(kind, id)
@@ -627,6 +641,10 @@ mod tests {
         assert_eq!(
             pinned_text("2.4.2"),
             "Pinned at 2.4.2. It won't get updates, including security fixes, until you update it."
+        );
+        assert_eq!(
+            pinned_text_translated("ripgrep 14.1.1, jq 1.7.1"),
+            "Pinned at its current versions (ripgrep 14.1.1, jq 1.7.1). It won't get updates, including security fixes, until you update it."
         );
         // Off means pinned; unpinned skips nothing that is on.
         let mut c = Choices::default();

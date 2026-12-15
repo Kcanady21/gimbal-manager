@@ -67,6 +67,14 @@ pub struct Outcome {
     pub message: String,
 }
 
+/// `SetPinned`'s reply (M45 F3): how the job ended and the apps it couldn't
+/// pin or unpin, with why in plain words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinnedReply {
+    pub outcome: Outcome,
+    pub failed: Vec<(String, String)>,
+}
+
 /// A connection to gimbald.
 pub struct Client {
     bus: gio::DBusConnection,
@@ -261,17 +269,33 @@ impl Client {
         apps: &[(String, bool)],
         on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
-        let list: Vec<(String, String)> = apps
-            .iter()
-            .map(|(id, pinned)| {
-                (
-                    id.clone(),
-                    if *pinned { "pin" } else { "unpin" }.to_string(),
-                )
-            })
-            .collect();
+        let list = pin_actions(apps);
         self.job("SetPinned", Some((list,).to_variant()), &[], on)
             .await
+    }
+
+    /// M45 F3: the same, with the full reply: each app that couldn't be
+    /// pinned or unpinned and why.
+    pub async fn set_pinned_report(
+        &self,
+        apps: &[(String, bool)],
+        on: impl FnMut(Event),
+    ) -> Result<PinnedReply, String> {
+        let list = pin_actions(apps);
+        self.set_pinned_actions(&list, on).await
+    }
+
+    /// M45 F2/F3: `SetPinned` with explicit actions: `pin`, `unpin`,
+    /// `mask-flatpak` or `unmask-flatpak` (system Flatpaks).
+    pub async fn set_pinned_actions(
+        &self,
+        actions: &[(String, String)],
+        on: impl FnMut(Event),
+    ) -> Result<PinnedReply, String> {
+        let (outcome, failed) = self
+            .job_full("SetPinned", Some((actions.to_vec(),).to_variant()), &[], on)
+            .await?;
+        Ok(PinnedReply { outcome, failed })
     }
 
     /// M45 (R4/B5): updates one pinned NixOS app, recipe or install
@@ -585,8 +609,20 @@ impl Client {
         method: &str,
         args: Option<glib::Variant>,
         files: &[&std::fs::File],
-        mut on: impl FnMut(Event),
+        on: impl FnMut(Event),
     ) -> Result<Outcome, String> {
+        self.job_full(method, args, files, on)
+            .await
+            .map(|(outcome, _)| outcome)
+    }
+
+    async fn job_full(
+        &self,
+        method: &str,
+        args: Option<glib::Variant>,
+        files: &[&std::fs::File],
+        mut on: impl FnMut(Event),
+    ) -> Result<(Outcome, Vec<(String, String)>), String> {
         // Subscribe first: the job's first signals can follow the reply
         // closely.
         let (send, receive) = async_channel::unbounded::<(u32, Signal)>();
@@ -609,6 +645,9 @@ impl Client {
                     "Finished" => p
                         .get::<(u32, bool, String)>()
                         .map(|(_, ok, m)| Signal::Finished(ok, m)),
+                    "PinnedFailed" => p
+                        .get::<(u32, Vec<(String, String)>)>()
+                        .map(|(_, f)| Signal::PinnedFailed(f)),
                     _ => None,
                 };
                 if let Some(s) = parsed {
@@ -688,6 +727,7 @@ impl Client {
                 let _ = send.try_send((0, Signal::Lost));
             }
         }
+        let mut failed: Vec<(String, String)> = Vec::new();
         while let Ok((job, signal)) = receive.recv().await {
             match signal {
                 Signal::Lost => {
@@ -695,14 +735,17 @@ impl Client {
                     // any that are still being delivered a moment.
                     let grace = glib::timeout_future(std::time::Duration::from_millis(500));
                     return match drain(&receive, id, &mut on, grace).await {
-                        Some(outcome) => Ok(outcome),
+                        Some(outcome) => Ok((outcome, failed)),
                         None => Err(lost_contact),
                     };
                 }
                 _ if job != id => continue,
                 Signal::Progress(f, s) => on(Event::Progress(f, s)),
                 Signal::Log(l) => on(Event::Log(l)),
-                Signal::Finished(ok, message) => return Ok(Outcome { ok, message }),
+                Signal::PinnedFailed(f) => failed = f,
+                Signal::Finished(ok, message) => {
+                    return Ok((Outcome { ok, message }, failed));
+                }
             }
         }
         Err(lost_contact)
@@ -796,8 +839,20 @@ enum Signal {
     Progress(f64, String),
     Log(String),
     Finished(bool, String),
+    PinnedFailed(Vec<(String, String)>),
     /// gimbald's name lost its owner mid-job.
     Lost,
+}
+
+fn pin_actions(apps: &[(String, bool)]) -> Vec<(String, String)> {
+    apps.iter()
+        .map(|(id, pinned)| {
+            (
+                id.clone(),
+                if *pinned { "pin" } else { "unpin" }.to_string(),
+            )
+        })
+        .collect()
 }
 
 /// What the preview shows about a `.deb` before anything is installed

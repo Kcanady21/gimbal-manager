@@ -20,6 +20,34 @@ use gm_core::apps::{AppImageApp, Apps, DebApp, NixApp, RecipeApp, TranslatedApp}
 use gm_core::nixindex::{self, Index};
 use gm_system::{AppImagePreview, Event, Outcome, Preview};
 
+/// M45 F2/F3: Flatpak masks per installation, read with `flatpak mask`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FlatpakMasks {
+    pub system: std::collections::BTreeSet<String>,
+    pub user: std::collections::BTreeSet<String>,
+}
+
+impl FlatpakMasks {
+    pub fn has(&self, installation: gm_core::flatpak::Installation, id: &str) -> bool {
+        match installation {
+            gm_core::flatpak::Installation::System => self.system.contains(id),
+            gm_core::flatpak::Installation::User => self.user.contains(id),
+        }
+    }
+
+    pub fn set(&mut self, installation: gm_core::flatpak::Installation, id: &str, masked: bool) {
+        let set = match installation {
+            gm_core::flatpak::Installation::System => &mut self.system,
+            gm_core::flatpak::Installation::User => &mut self.user,
+        };
+        if masked {
+            set.insert(id.to_string());
+        } else {
+            set.remove(id);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     /// gimbald on the system bus; apps.json in /etc/nixos.
@@ -215,6 +243,12 @@ pub struct AppsPage {
     /// M45: `apps-pinned.json`, and each pinned row's last check result.
     pub pinned: RefCell<gm_core::pinned::Pinned>,
     pub pinned_checks: RefCell<std::collections::BTreeMap<String, crate::pinned_ui::PinnedResult>>,
+    /// M45 F2/F3: Flatpak masks, pins being written, failed pins' reasons,
+    /// and checks in progress.
+    pub flatpak_masks: RefCell<FlatpakMasks>,
+    pub pins_in_flight: RefCell<std::collections::BTreeSet<String>>,
+    pub pin_errors: RefCell<std::collections::BTreeMap<String, String>>,
+    pub pinned_checking: RefCell<std::collections::BTreeSet<String>>,
     /// R8's confirmation before turning every app's switch off.
     pub auto_confirm: RefCell<Option<adw::AlertDialog>>,
     /// R6: old "off" Flatpaks have been masked once in this session.
@@ -560,6 +594,10 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         auto: RefCell::new(source.auto_choices()),
         pinned: RefCell::new(gm_core::pinned::Pinned::new()),
         pinned_checks: RefCell::new(std::collections::BTreeMap::new()),
+        flatpak_masks: RefCell::new(FlatpakMasks::default()),
+        pins_in_flight: RefCell::new(std::collections::BTreeSet::new()),
+        pin_errors: RefCell::new(std::collections::BTreeMap::new()),
+        pinned_checking: RefCell::new(std::collections::BTreeSet::new()),
         auto_confirm: RefCell::new(None),
         flatpak_masks_synced: std::cell::Cell::new(false),
         versions: RefCell::new(crate::versions_ui::read_settings(&source)),
@@ -1072,6 +1110,36 @@ pub(crate) fn fake_checks(dir: &Path, apps: &[AppImageApp]) -> Checks {
         .collect()
 }
 
+fn pinned_extra_for(
+    page: &Rc<AppsPage>,
+    apps: &Apps,
+    thing: &gm_core::search::Thing,
+    name: &str,
+) -> Option<gtk::Widget> {
+    use gm_core::auto_update::Switch;
+    use gm_core::search::Thing;
+    let (kind, id) = match thing {
+        Thing::Deb(id) => (Switch::Deb, id.clone()),
+        Thing::AppImage(id) => (Switch::AppImage, id.clone()),
+        Thing::Nix(id) => (Switch::Nix, id.clone()),
+        Thing::Translated(id) => (Switch::Translated, id.clone()),
+        Thing::Recipe(id) if id == gm_core::auto_update::MAYA => (Switch::Maya, id.clone()),
+        Thing::Recipe(id) => (Switch::Recipe, id.clone()),
+        Thing::Flatpak(id) => (Switch::Flatpak, id.clone()),
+    };
+    let fallback = if kind == Switch::Deb {
+        apps.deb(&id).map(|d| d.summary.clone()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let name = if name.is_empty() {
+        if fallback.is_empty() { &id } else { &fallback }
+    } else {
+        name
+    };
+    crate::pinned_ui::extra_line(page, kind, &id, name)
+}
+
 /// Redraws the list from what was read last: one row per app once the
 /// search index is ready (G12), one per installed thing until then.
 pub(crate) fn draw(page: &Rc<AppsPage>) {
@@ -1094,37 +1162,64 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
             for item in items {
                 page.list
                     .append(&installed_row(page, &apps, &flatpaks, &item));
+                if let [thing] = item.things.as_slice()
+                    && let Some(extra) = pinned_extra_for(page, &apps, thing, &item.app.name)
+                {
+                    page.list.append(&extra);
+                }
             }
         }
         None => {
             use gm_core::search::Thing;
-            let mut rows: Vec<(Thing, adw::ActionRow)> = Vec::new();
+            let mut rows: Vec<(Thing, adw::ActionRow, String)> = Vec::new();
             for d in &apps.debs {
-                rows.push((Thing::Deb(d.id.clone()), deb_row(page, d)));
+                let title = if d.summary.is_empty() {
+                    d.id.clone()
+                } else {
+                    d.summary.clone()
+                };
+                rows.push((Thing::Deb(d.id.clone()), deb_row(page, d), title));
             }
             for n in &apps.nixpkgs {
-                rows.push((Thing::Nix(n.attr.clone()), nix_row(page, n)));
+                rows.push((Thing::Nix(n.attr.clone()), nix_row(page, n), n.name.clone()));
             }
             for r in &apps.recipes {
-                rows.push((Thing::Recipe(r.id.clone()), recipe_row(page, r)));
+                rows.push((
+                    Thing::Recipe(r.id.clone()),
+                    recipe_row(page, r),
+                    r.name.clone(),
+                ));
             }
             for t in &apps.translated {
-                rows.push((Thing::Translated(t.id.clone()), translated_row(page, t)));
+                let title = format!("Packages for {}", t.name);
+                rows.push((
+                    Thing::Translated(t.id.clone()),
+                    translated_row(page, t),
+                    title,
+                ));
             }
             for a in &apps.appimages {
-                rows.push((Thing::AppImage(a.id.clone()), appimage_row(page, a)));
+                rows.push((
+                    Thing::AppImage(a.id.clone()),
+                    appimage_row(page, a),
+                    a.name.clone(),
+                ));
             }
             for f in page.flatpaks.borrow().clone().iter() {
                 rows.push((
                     Thing::Flatpak(f.id.clone()),
                     crate::flatpak_ui::row(page, f),
+                    f.display_name().to_string(),
                 ));
             }
             // Updates first here too (S4).
             let waiting = waiting_things(page);
-            rows.sort_by_key(|(thing, _)| !waiting.contains(thing));
-            for (_, row) in rows {
+            rows.sort_by_key(|(thing, _, _)| !waiting.contains(thing));
+            for (thing, row, name) in rows {
                 page.list.append(&row);
+                if let Some(extra) = pinned_extra_for(page, &apps, &thing, &name) {
+                    page.list.append(&extra);
+                }
             }
         }
     }
@@ -1308,6 +1403,7 @@ pub(crate) fn set_auto(
             set_note(page, &e, true);
         }
     }
+    page.pin_errors.borrow_mut().remove(id);
     crate::pinned_ui::set_pin_side_effect(page, kind, id, !on);
     let p = page.clone();
     glib::idle_add_local_once(move || draw(&p));
@@ -1324,6 +1420,7 @@ pub(crate) fn auto_toggle(
     let words = format!("Update {name} automatically");
     let switch = gtk::Switch::builder()
         .active(page.auto.borrow().is_on(kind, id))
+        .sensitive(!crate::pinned_ui::is_in_flight(page, id))
         .valign(gtk::Align::Center)
         .tooltip_text(&words)
         .build();
@@ -1704,7 +1801,6 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         row.add_suffix(&button);
     }
     row.add_suffix(&remove_button(page, &d.id, title));
-    crate::pinned_ui::add_suffix_buttons(page, &row, Switch::Deb, &d.id, title);
     row.add_suffix(&auto_toggle(page, Switch::Deb, &d.id, title));
     row
 }
@@ -1766,7 +1862,6 @@ fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
     if let Some(b) = crate::versions_ui::details_button(page, &n.attr, &n.name) {
         row.add_suffix(&b);
     }
-    crate::pinned_ui::add_suffix_buttons(page, &row, Switch::Nix, &n.attr, &n.name);
     row.add_suffix(&auto_toggle(page, Switch::Nix, &n.attr, &n.name));
     row
 }
@@ -1842,7 +1937,6 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
     if let Some(b) = crate::versions_ui::details_button(page, &r.id, &r.name) {
         row.add_suffix(&b);
     }
-    crate::pinned_ui::add_suffix_buttons(page, &row, switch_kind, &r.id, &r.name);
     row.add_suffix(&auto_toggle(page, switch_kind, &r.id, &r.name));
     row
 }
@@ -1872,7 +1966,6 @@ fn translated_row(page: &Rc<AppsPage>, t: &TranslatedApp) -> adw::ActionRow {
         "system-software-install-symbolic",
     ));
     row.add_suffix(&remove_button(page, &t.id, &title));
-    crate::pinned_ui::add_suffix_buttons(page, &row, Switch::Translated, &t.id, &title);
     row.add_suffix(&auto_toggle(page, Switch::Translated, &t.id, &title));
     row
 }
@@ -1944,7 +2037,6 @@ fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
         row.add_suffix(&button);
     }
     row.add_suffix(&remove_button(page, &a.id, &a.name));
-    crate::pinned_ui::add_suffix_buttons(page, &row, Switch::AppImage, &a.id, &a.name);
     row.add_suffix(&auto_toggle(page, Switch::AppImage, &a.id, &a.name));
     row
 }
@@ -3322,7 +3414,7 @@ fn start_progress(page: &Rc<AppsPage>, job: &Job) -> Rc<ProgressForm> {
 /// A change without the progress dialog: the welcome runs its own (M29).
 pub(crate) async fn run_quiet(p: &Rc<AppsPage>, job: &Job, on: impl FnMut(Event)) -> Outcome {
     let result = match &p.source {
-        _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, job, on).await,
+        _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, &p.source, job, on).await,
         _ if matches!(job, Job::UpdateMaya { .. }) => run_maya_update(p, job, on).await,
         Source::System => run_system(job, on).await,
         Source::Fake(dir) => run_fake(dir, job, on).await,
@@ -3334,7 +3426,7 @@ async fn perform(p: &Rc<AppsPage>, job: &Job, form: &Rc<ProgressForm>) -> Outcom
     let f = form.clone();
     let on = move |e: Event| show_event(&f, e);
     let result = match &p.source {
-        _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, job, on).await,
+        _ if job.is_flatpak() => crate::flatpak_ui::run_job(&p.flatpak, &p.source, job, on).await,
         _ if matches!(job, Job::UpdateMaya { .. }) => run_maya_update(p, job, on).await,
         Source::System => run_system(job, on).await,
         Source::Fake(dir) => run_fake(dir, job, on).await,

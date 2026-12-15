@@ -15,6 +15,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gm_core::catalog::CatalogApp;
 use gm_core::flatpak::{Installation, Installed, Ref, Update};
+// M45 F3: pinned rows follow the masks, not just the saved switch choice.
 use gm_system::flatpak::Flatpak;
 use gm_system::{Event, Outcome};
 
@@ -80,17 +81,33 @@ pub fn load_catalog(page: &Rc<AppsPage>) {
     });
 }
 
-/// Reads the installed Flatpaks again (off the main thread) and redraws.
-/// Without Flatpak there's simply nothing to list.
+/// Reads the installed Flatpaks and each installation's masks again (off
+/// the main thread) and redraws. Without Flatpak there's simply nothing to
+/// list.
 pub fn refresh_flatpaks(page: &Rc<AppsPage>) {
     let flatpak = page.flatpak.clone();
     let p = page.clone();
     glib::spawn_future_local(async move {
-        let result = gio::spawn_blocking(move || flatpak.installed())
-            .await
-            .unwrap_or_else(|_| Err("Reading Flatpak's list failed.".into()));
+        let (result, masks) = gio::spawn_blocking(move || {
+            let mut masks = apps_page::FlatpakMasks::default();
+            if let Ok(m) = flatpak.masks(Installation::System) {
+                masks.system = m;
+            }
+            if let Ok(m) = flatpak.masks(Installation::User) {
+                masks.user = m;
+            }
+            (flatpak.installed(), masks)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            (
+                Err("Reading Flatpak's list failed.".into()),
+                Default::default(),
+            )
+        });
         p.flatpak_reads.set(p.flatpak_reads.get() + 1);
         let had = !p.flatpaks.borrow().is_empty();
+        p.flatpak_masks.replace(masks);
         match result {
             Ok(apps) => {
                 // An update that's no longer installed isn't waiting.
@@ -99,20 +116,29 @@ pub fn refresh_flatpaks(page: &Rc<AppsPage>) {
                     .retain(|u| apps.iter().any(|a| a.id == u.id && a.version != u.version));
                 let first = !had && !apps.is_empty();
                 p.flatpaks.replace(apps);
-                // M45, R6: apps switched off in M40 (or unmasked by hand)
-                // are masked once in this session.
+                // M45, R6 / F2: apps switched off in M40 are masked once in
+                // this session, and only when the mask isn't already there.
                 if !p.flatpak_masks_synced.get() {
                     p.flatpak_masks_synced.set(true);
                     let auto = p.auto.borrow().clone();
-                    for a in p.flatpaks.borrow().iter() {
-                        if !auto.is_on(gm_core::auto_update::Switch::Flatpak, &a.id) {
-                            crate::pinned_ui::set_pin_side_effect(
-                                &p,
-                                gm_core::auto_update::Switch::Flatpak,
-                                &a.id,
-                                true,
-                            );
-                        }
+                    let masks = p.flatpak_masks.borrow().clone();
+                    let todo: Vec<String> = p
+                        .flatpaks
+                        .borrow()
+                        .iter()
+                        .filter(|a| {
+                            !auto.is_on(gm_core::auto_update::Switch::Flatpak, &a.id)
+                                && !masks.has(a.installation, &a.id)
+                        })
+                        .map(|a| a.id.clone())
+                        .collect();
+                    for id in todo {
+                        crate::pinned_ui::set_pin_side_effect(
+                            &p,
+                            gm_core::auto_update::Switch::Flatpak,
+                            &id,
+                            true,
+                        );
                     }
                 }
                 if first {
@@ -136,16 +162,14 @@ pub fn read_updates(flatpak: &Flatpak, force: bool) -> Option<Vec<Update>> {
 /// The updates that still apply: an installed app, at another version. A
 /// day-old cache may list one that was installed since.
 pub fn pending_updates(page: &AppsPage) -> Vec<Update> {
-    let apps = page.flatpaks.borrow();
-    let auto = page.auto.borrow();
-    page.flatpak_updates
-        .borrow()
-        .iter()
+    let apps = page.flatpaks.borrow().clone();
+    let updates = page.flatpak_updates.borrow().clone();
+    updates
+        .into_iter()
         .filter(|u| {
             apps.iter().any(|a| a.id == u.id && a.version != u.version)
-                && auto.is_on(gm_core::auto_update::Switch::Flatpak, &u.id)
+                && !crate::pinned_ui::is_pinned(page, gm_core::auto_update::Switch::Flatpak, &u.id)
         })
-        .cloned()
         .collect()
 }
 
@@ -252,13 +276,6 @@ pub fn row(page: &Rc<AppsPage>, a: &Installed) -> adw::ActionRow {
     let app = a.clone();
     remove.connect_clicked(move |_| confirm_remove(&p, &app));
     row.add_suffix(&remove);
-    crate::pinned_ui::add_suffix_buttons(
-        page,
-        &row,
-        gm_core::auto_update::Switch::Flatpak,
-        &a.id,
-        &name,
-    );
     row.add_suffix(&apps_page::auto_toggle(
         page,
         gm_core::auto_update::Switch::Flatpak,
@@ -313,10 +330,29 @@ pub fn confirm_remove(page: &Rc<AppsPage>, app: &Installed) {
     apps_page::present(page, &dialog);
 }
 
+async fn mask_system_flatpak(id: &str, action: &str) -> Result<(), String> {
+    let client = gm_system::Client::system().await?;
+    let reply = client
+        .set_pinned_actions(&[(id.to_string(), action.to_string())], |_| {})
+        .await?;
+    if let Some((_, why)) = reply
+        .failed
+        .into_iter()
+        .find(|(failed_id, _)| failed_id == id)
+    {
+        return Err(why);
+    }
+    if !reply.outcome.ok {
+        return Err(reply.outcome.message);
+    }
+    Ok(())
+}
+
 /// Runs a Flatpak job, turning Flatpak's lines into the dialog's stage and
 /// log. The list refreshes through the monitors and after the job.
 pub async fn run_job(
     flatpak: &Flatpak,
+    source: &crate::apps_page::Source,
     job: &Job,
     mut on: impl FnMut(Event),
 ) -> Result<Outcome, String> {
@@ -336,7 +372,24 @@ pub async fn run_job(
         }
         Job::UpdateFlatpak { app, pinned, .. } => {
             if *pinned && let Some(a) = app {
-                flatpak.update_pinned(a, &mut line).await
+                if a.installation == Installation::System
+                    && matches!(source, crate::apps_page::Source::System)
+                {
+                    // M45 F2: unmask and mask through gimbald (same pin-apps
+                    // action, no password); mask again even on failure.
+                    let unmasked = mask_system_flatpak(&a.id, "unmask-flatpak").await;
+                    let updated = match &unmasked {
+                        Ok(()) => flatpak.update(Some(a), &mut line).await,
+                        Err(e) => Err(e.clone()),
+                    };
+                    let masked = mask_system_flatpak(&a.id, "mask-flatpak").await;
+                    updated?;
+                    unmasked?;
+                    masked?;
+                    Ok(())
+                } else {
+                    flatpak.update_pinned(a, &mut line).await
+                }
             } else {
                 flatpak.update(app.as_ref(), &mut line).await
             }
