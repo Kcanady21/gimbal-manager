@@ -288,14 +288,14 @@ fn failed_row(st: &OsJobStatus) -> OsJobRow {
 }
 
 /// The held line (HANDOFF-24 r1 F4): "<what> didn't pass Gimbal's checks,
-/// so it's held back", for every group held back.
+/// so it's held back.", for every group held back.
 fn held_words(st: &OsJobStatus) -> Option<String> {
     if st.held.is_empty() {
         return None;
     }
     let held: Vec<String> = st.held.iter().map(|h| h.what.clone()).collect();
     Some(format!(
-        "{} didn't pass Gimbal's checks, so {} held back",
+        "{} didn't pass Gimbal's checks, so {} held back.",
         gm_core::auto_update::and_list(&held),
         if st.held.len() > 1 { "they're" } else { "it's" }
     ))

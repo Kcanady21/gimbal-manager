@@ -3491,7 +3491,7 @@ fn os_job_words_say_what_the_check_is_doing_in_plain_words() {
         Some(OsJobRow {
             title: "Published: Gimbal OS ggggggg.".into(),
             subtitle: Some(
-                "Noctalia 5.7.0 and the login screen 1.7.2 didn't pass Gimbal's checks, so it's held back"
+                "Noctalia 5.7.0 and the login screen 1.7.2 didn't pass Gimbal's checks, so it's held back."
                     .into()
             ),
         })
@@ -3514,7 +3514,7 @@ fn os_job_words_say_what_the_check_is_doing_in_plain_words() {
         Some(OsJobRow {
             title: "A new version is ready but not published yet: Gimbal OS eeeeeee.".into(),
             subtitle: Some(
-                "Tailscale 1.106.4 didn't pass Gimbal's checks, so it's held back".into()
+                "Tailscale 1.106.4 didn't pass Gimbal's checks, so it's held back.".into()
             ),
         })
     );
@@ -3524,7 +3524,7 @@ fn os_job_words_say_what_the_check_is_doing_in_plain_words() {
     assert_eq!(
         os_job_words(Some(&held_only), false, true, None, now, None),
         row(
-            "Noctalia 5.7.0 and the login screen 1.7.2 didn't pass Gimbal's checks, so it's held back"
+            "Noctalia 5.7.0 and the login screen 1.7.2 didn't pass Gimbal's checks, so it's held back."
         )
     );
     // Testing: what's being tested.
@@ -3845,7 +3845,7 @@ fn the_library_row_shows_the_publishing_jobs_result() {
         (
             "Published: Gimbal OS ggggggg.".to_string(),
             Some(
-                "Noctalia 5.7.0 and the login screen 1.7.2 didn't pass Gimbal's checks, so it's held back"
+                "Noctalia 5.7.0 and the login screen 1.7.2 didn't pass Gimbal's checks, so it's held back."
                     .to_string()
             )
         )
