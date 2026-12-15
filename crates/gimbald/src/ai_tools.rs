@@ -8,17 +8,76 @@ use std::os::unix::fs::PermissionsExt;
 
 use crate::service::Job;
 
-fn write_file(path: &std::path::Path, on: bool) -> Result<(), String> {
+#[derive(Debug, Clone, Default)]
+struct AiToolsFile {
+    local_pages: bool,
+    unsandboxed: Vec<(String, String)>,
+}
+
+fn read_file(path: &std::path::Path) -> AiToolsFile {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return AiToolsFile::default();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return AiToolsFile::default();
+    };
+    let local_pages = v
+        .get("local_pages")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+    let unsandboxed = v
+        .get("unsandboxed")
+        .and_then(|u| u.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    Some((
+                        e.get("id")?.as_str()?.to_string(),
+                        e.get("pin")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    AiToolsFile {
+        local_pages,
+        unsandboxed,
+    }
+}
+
+fn format_file(f: &AiToolsFile) -> String {
+    if f.unsandboxed.is_empty() {
+        return format!(
+            "{{\"local_pages\": {}}}\n",
+            if f.local_pages { "true" } else { "false" }
+        );
+    }
+    let entries: Vec<String> = f
+        .unsandboxed
+        .iter()
+        .map(|(id, pin)| {
+            format!(
+                "{{\"id\": {}, \"pin\": {}}}",
+                serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(pin).unwrap_or_else(|_| "\"\"".into())
+            )
+        })
+        .collect();
+    format!(
+        "{{\"local_pages\": {}, \"unsandboxed\": [{}]}}\n",
+        if f.local_pages { "true" } else { "false" },
+        entries.join(", ")
+    )
+}
+
+fn write_struct(path: &std::path::Path, f: &AiToolsFile) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("couldn't make {}: {e}", dir.display()))?;
     }
-    let text = format!(
-        "{{\"local_pages\": {}}}\n",
-        if on { "true" } else { "false" }
-    );
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("couldn't write ai-tools.json: {e}"))?;
+    std::fs::write(&tmp, format_file(f))
+        .map_err(|e| format!("couldn't write ai-tools.json: {e}"))?;
     // The file is root's because gimbald is root; 0644 so the director can
     // read it, but only root can write it.
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))
@@ -26,7 +85,43 @@ fn write_file(path: &std::path::Path, on: bool) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("couldn't write ai-tools.json: {e}"))
 }
 
-/// `SetAiLocalPages(b on)`: writes the root-owned switch. No rebuild: the
+fn write_file(path: &std::path::Path, on: bool) -> Result<(), String> {
+    let mut f = read_file(path);
+    f.local_pages = on;
+    write_struct(path, &f)
+}
+
+/// `SetAiUnsandboxed(s id, s pin, b on)`: adds or removes one exact pin
+/// from the root-owned `unsandboxed` list, keeping `local_pages` as it is.
+pub async fn set_unsandboxed(
+    job: &mut Job,
+    id: &str,
+    pin: &str,
+    on: bool,
+) -> Result<String, String> {
+    let path = job.config().ai_tools_file.clone();
+    job.progress(0.2, "Saving the AI tool's sandbox setting");
+    let mut f = read_file(&path);
+    if on {
+        f.unsandboxed.retain(|(i, _)| i != id);
+        f.unsandboxed.push((id.to_string(), pin.to_string()));
+    } else {
+        f.unsandboxed.retain(|(i, p)| !(i == id && p == pin));
+    }
+    write_struct(&path, &f)?;
+    job.log(&format!(
+        "ai-tools.json: unsandboxed {} {} (root-owned, 0644)",
+        id,
+        if on { "added" } else { "removed" }
+    ));
+    Ok(if on {
+        format!("{id} may now run without the sandbox.")
+    } else {
+        format!("{id} runs in the sandbox again.")
+    })
+}
+
+/// `SetAiLocalPages/// `SetAiLocalPages(b on)`: writes the root-owned switch. No rebuild: the
 /// director re-reads the file when it changes.
 pub async fn set(job: &mut Job, on: bool) -> Result<String, String> {
     let path = job.config().ai_tools_file.clone();
@@ -77,6 +172,37 @@ mod tests {
             .unwrap();
         assert!(action.contains("<allow_active>auth_admin</allow_active>"));
         assert!(!action.contains("auth_admin_keep"));
+        // AI8b: the unsandboxed list keeps local_pages and the file stays 0644.
+        write_file(&p, true).unwrap();
+        let f = AiToolsFile {
+            local_pages: true,
+            unsandboxed: vec![("time".into(), "1.0:abc".into())],
+        };
+        write_struct(&p, &f).unwrap();
+        let back = read_file(&p);
+        assert!(back.local_pages);
+        assert_eq!(back.unsandboxed, [("time".into(), "1.0:abc".into())]);
+        assert!(
+            std::fs::read_to_string(&p)
+                .unwrap()
+                .contains("\"local_pages\": true")
+        );
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        let action2 = policy
+            .split("ai-unsandboxed-tool")
+            .nth(1)
+            .and_then(|s| s.split("</action>").next())
+            .unwrap();
+        for allow in ["allow_any", "allow_inactive", "allow_active"] {
+            assert!(
+                action2.contains(&format!("<{allow}>auth_admin</{allow}>")),
+                "{allow}"
+            );
+        }
+        assert!(!action2.contains("auth_admin_keep"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

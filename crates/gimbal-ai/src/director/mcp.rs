@@ -48,6 +48,7 @@ enum Era {
 enum Source {
     Own(String),
     Shared { id: String, tool: String },
+    Added { id: String, tool: String },
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +70,7 @@ struct ToolOutput {
     backend: String,
     is_error: bool,
     local: bool,
+    blocked: bool,
 }
 
 /// A failed call: a JSON-RPC error's code and message.
@@ -387,6 +389,49 @@ fn catalog_inner(dir: &Arc<Director>, app: &str, all: bool) -> Vec<Tool> {
             });
         }
     }
+    for added in &cfg.added {
+        let defs = match mcp_client::tools_for_added(dir, added, Duration::from_secs(30)) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        for def in defs {
+            let original = def.get("name").and_then(Value::as_str).unwrap_or("");
+            if original.is_empty() {
+                continue;
+            }
+            let name = unique_name(&tools::tool_name(&added.id, original), &mut seen);
+            if !all && !cfg.on_for(app, &name) {
+                continue;
+            }
+            let description = def
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{}'s {original} tool.", added.title));
+            let mut annotations = def.get("annotations").cloned().unwrap_or_else(|| json!({}));
+            if annotations.get("openWorldHint").is_none() {
+                annotations["openWorldHint"] = json!(true);
+            }
+            out.push(Tool {
+                name: name.clone(),
+                title: def
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or(original)
+                    .to_string(),
+                description,
+                schema: def
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type":"object"})),
+                annotations,
+                source: Source::Added {
+                    id: added.id.clone(),
+                    tool: original.to_string(),
+                },
+            });
+        }
+    }
     out
 }
 
@@ -666,6 +711,53 @@ async fn call(
                 Err(_) => error_output(&backend, "The tool call stopped unexpectedly.".into()),
             }
         }
+        Source::Added { id, tool } => {
+            let added = cfg
+                .added_named(id)
+                .cloned()
+                .ok_or_else(|| CallFail::args("That tool was removed."))?;
+            let id = id.clone();
+            let tool = tool.clone();
+            let args2 = args.clone();
+            let d = dir.clone();
+            let backend = id.clone();
+            match tokio::task::spawn_blocking(move || {
+                mcp_client::call_added(&d, &added, &tool, args2, FORWARD_TIMEOUT)
+            })
+            .await
+            {
+                Ok(answer) => match answer.result {
+                    Ok(v) => {
+                        let mut out = ToolOutput {
+                            backend: id,
+                            blocked: answer.blocked_local,
+                            ..Default::default()
+                        };
+                        out.content = Some(v.get("content").cloned().unwrap_or_else(|| json!([])));
+                        out.text = out
+                            .content
+                            .as_ref()
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|c| c.get("text").and_then(Value::as_str))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            })
+                            .unwrap_or_default();
+                        out.structured = v.get("structuredContent").cloned();
+                        out.is_error = v.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                        out
+                    }
+                    Err(e) => {
+                        let mut o = error_output(&backend, e);
+                        o.blocked = answer.blocked_local;
+                        o
+                    }
+                },
+                Err(_) => error_output(&backend, "The tool call stopped unexpectedly.".into()),
+            }
+        }
         Source::Own(kind) => call_own(dir, app, kind, &args).await?,
     };
     let ms = started.elapsed().as_millis();
@@ -679,6 +771,9 @@ async fn call(
     ];
     if out.local {
         fields.push(("local", "true".into()));
+    }
+    if out.blocked {
+        fields.push(("blocked", "local".into()));
     }
     dir.log("tool", &fields);
     Ok(out)
@@ -1666,6 +1761,41 @@ pub fn tools_state(dir: &Arc<Director>) -> Value {
                          "from":shared.from,"command":shared.command,"args":shared.args,
                          "url":shared.url}));
     }
+    for added in &cfg.added {
+        let (running, error) = mcp_client::added_state(dir, added);
+        let key = format!("{}\u{1f}", added.id);
+        let count = std::fs::read_to_string(dir.world.dirs.tool_lists())
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("entries")?.as_object().cloned())
+            .and_then(|entries| {
+                entries
+                    .into_iter()
+                    .find(|(k, _)| k.starts_with(&key))
+                    .and_then(|(_, v)| v.as_array().map(|a| a.len()))
+            });
+        let tool_dir = dir.world.dirs.added_tool(&added.id);
+        let pin = tools::install::load_pin(&tool_dir);
+        let sandboxed = added.kind != "url"
+            && !tools::sandbox::unsandboxed(&dir.world.ai_tools, &tool_dir, added);
+        let settings = pin.as_ref().map(|p| p.settings.clone()).unwrap_or_default();
+        let values = pin.as_ref().map(|p| p.values.clone()).unwrap_or_default();
+        let args_template = pin
+            .as_ref()
+            .map(|p| p.args_template.clone())
+            .unwrap_or_default();
+        let pin_s = pin.as_ref().map(|p| p.pin.clone()).unwrap_or_default();
+        rows.push(json!({
+            "id": added.id, "title": added.title, "added": true, "set_up": true,
+            "running": running, "error": error, "tool_count": count,
+            "version": added.version, "kind": added.kind, "source": added.source,
+            "registry_name": added.registry_name, "package": added.package,
+            "command": added.command, "args": added.args, "url": added.url,
+            "env_keys": added.env_keys, "header_keys": added.header_keys,
+            "grants": added.grants, "pin": pin_s, "sandboxed": sandboxed,
+            "settings": settings, "values": values, "args_template": args_template,
+        }));
+    }
     json!({"tools":rows,"default_search":cfg.search_backend(),"default_read":cfg.read_backend(),
            "address":format!("http://127.0.0.1:{}/mcp", dir.cfg.port),
            "local_pages":local_pages_allowed(dir)})
@@ -1723,6 +1853,9 @@ pub fn test(dir: &Arc<Director>, id: &str) -> Result<Value, String> {
             if let Some(shared) = cfg.shared_named(id) {
                 let n = mcp_client::test(dir, shared, Duration::from_secs(30))?;
                 json!({"ok":true,"message":format!("{} offers {n} tools", shared.title)})
+            } else if let Some(added) = cfg.added_named(id) {
+                let n = mcp_client::test_added(dir, added, Duration::from_secs(30))?;
+                json!({"ok":true,"message":format!("{} offers {n} tools", added.title)})
             } else {
                 return Err("That tool isn't set up.".into());
             }

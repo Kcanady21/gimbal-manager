@@ -39,6 +39,9 @@ pub const FIREWALL: &str = "io.github.kcanady21.gimbal.firewall";
 /// AI8: let tools open pages on this computer and the home network. Its
 /// policy is `auth_admin`, not `_keep`: the password is asked every time.
 pub const AI_LOCAL_PAGES: &str = "io.github.kcanady21.gimbal.ai-local-pages";
+/// AI8b: run one added tool without the sandbox, for that exact pin. Its
+/// policy is `auth_admin`, the password every time.
+pub const AI_UNSANDBOXED_TOOL: &str = "io.github.kcanady21.gimbal.ai-unsandboxed-tool";
 /// Bring Gimbal's settings and imported apps over from an export (M24).
 pub const RESTORE: &str = "io.github.kcanady21.gimbal.restore";
 /// Turn the history on or off, or delete it (H1, H8).

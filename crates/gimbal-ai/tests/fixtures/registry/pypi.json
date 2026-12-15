@@ -1,0 +1,51 @@
+{
+  "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.Abhinay-kal/api-everything",
+    "description": "Serve a website's own JSON as a REST API and MCP tools using a real browser. Read-only.",
+    "repository": {
+      "url": "https://github.com/Abhinay-kal/Api-everything",
+      "source": "github"
+    },
+    "version": "0.8.0",
+    "packages": [
+      {
+        "registryType": "pypi",
+        "identifier": "api-everything",
+        "version": "0.8.0",
+        "transport": {
+          "type": "stdio"
+        },
+        "packageArguments": [
+          {
+            "description": "Run the stdio MCP bridge to a running `api-everything serve` daemon.",
+            "type": "positional",
+            "value": "mcp"
+          },
+          {
+            "description": "Comma-separated sites to offer as tools. Leave it out to offer every site.",
+            "default": "hackernews,github,wikipedia,mastodon,substack",
+            "type": "named",
+            "name": "--sites"
+          }
+        ],
+        "environmentVariables": [
+          {
+            "description": "Optional path to a file containing API_EVERYTHING_TOKEN when the daemon requires authentication.",
+            "isSecret": true,
+            "name": "API_EVERYTHING_TOKEN_FILE"
+          }
+        ]
+      }
+    ]
+  },
+  "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+      "status": "active",
+      "statusChangedAt": "2026-11-29T10:26:22.538813Z",
+      "publishedAt": "2026-11-29T10:26:22.538813Z",
+      "updatedAt": "2026-11-29T10:26:22.538813Z",
+      "isLatest": true
+    }
+  }
+}

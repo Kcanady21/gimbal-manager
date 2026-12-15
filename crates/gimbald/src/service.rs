@@ -276,6 +276,12 @@ const XML: &str = r#"
       <arg type="b" name="on" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
+    <method name="SetAiUnsandboxed">
+      <arg type="s" name="id" direction="in"/>
+      <arg type="s" name="pin" direction="in"/>
+      <arg type="b" name="on" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
     <method name="SetSharingPassword">
       <arg type="h" name="password" direction="in"/>
       <arg type="u" name="job" direction="out"/>
@@ -666,6 +672,7 @@ impl Daemon {
             "SetSharing" | "SetSharingPassword" => polkit::SHARING,
             "SetFirewall" => polkit::FIREWALL,
             "SetAiLocalPages" => polkit::AI_LOCAL_PAGES,
+            "SetAiUnsandboxed" => polkit::AI_UNSANDBOXED_TOOL,
             "SetGaming" => polkit::GAMING,
             "RestoreChoices" => polkit::RESTORE,
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
@@ -948,6 +955,11 @@ impl Daemon {
             "SetAiLocalPages" => {
                 Work::SetAiLocalPages(params.child_value(0).get::<bool>().unwrap_or(false))
             }
+            "SetAiUnsandboxed" => Work::SetAiUnsandboxed(
+                params.child_value(0).str().unwrap_or_default().to_string(),
+                params.child_value(1).str().unwrap_or_default().to_string(),
+                params.child_value(2).get::<bool>().unwrap_or(false),
+            ),
             "SetGaming" => {
                 Work::SetGaming(params.child_value(0).str().unwrap_or_default().to_string())
             }
@@ -1079,6 +1091,7 @@ impl Daemon {
             | Work::FreeSnapshots(_)
             | Work::SetSharingPassword(..)
             | Work::SetAiLocalPages(_)
+            | Work::SetAiUnsandboxed(..)
             | Work::SetChannels(_, false) => (false, false),
             Work::Apply | Work::Update(_) => (true, false),
             _ => (true, true),
@@ -1162,6 +1175,9 @@ impl Daemon {
             Work::SetSharing(json) => crate::sharing::set(&mut job, &json).await,
             Work::SetFirewall(json) => crate::firewall::set(&mut job, &json).await,
             Work::SetAiLocalPages(on) => crate::ai_tools::set(&mut job, on).await,
+            Work::SetAiUnsandboxed(id, pin, on) => {
+                crate::ai_tools::set_unsandboxed(&mut job, &id, &pin, on).await
+            }
             Work::SetGaming(json) => crate::gaming::set(&mut job, &json).await,
             Work::RestoreChoices(choices, apps, caller) => {
                 crate::restore::restore_choices(&mut job, choices, apps, caller).await
@@ -1272,6 +1288,8 @@ enum Work {
     SetFirewall(String),
     /// AI8: the local-pages switch (decision 6), root-owned.
     SetAiLocalPages(bool),
+    /// AI8b: one exact added-tool pin outside the sandbox, root-owned.
+    SetAiUnsandboxed(String, String, bool),
     SetGaming(String),
     RestoreChoices(Vec<(String, OwnedFd)>, Vec<OwnedFd>, crate::drives::Caller),
     SetSharingPassword(Option<OwnedFd>, String),

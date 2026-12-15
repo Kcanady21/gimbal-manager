@@ -15642,6 +15642,421 @@ fn found_servers_are_listed_and_sharing_asks() {
     assert!(!text.contains("\"art\""), "{text}");
 }
 
+/// AI8b: search the Registry, More, a plan with a setting and a secret, Add
+/// with progress, Test after it, and the new row.
+#[gtk::test]
+fn adding_a_tool_searches_the_registry_and_adds_it() {
+    use gimbal_ai::tools::plan::{PlanSetting, ToolPlan};
+    let (ui, _, dir) = window_with_apps_then("tools-add", "no-device\n", |dir| {
+        let home = dir.join("ai-home");
+        std::fs::create_dir_all(home.join(".config/gimbal-ai")).unwrap();
+        std::fs::write(dir.join("agents.json"), r#"{"enabled": true}"#).unwrap();
+    });
+    let fake = fake_director(&dir);
+    let plan = ToolPlan {
+        id: "time".into(),
+        title: "Time".into(),
+        description: "A live clock.".into(),
+        version: "1.0.0".into(),
+        kind: "program".into(),
+        package: String::new(),
+        source: "registry".into(),
+        registry_name: "io.github.example/time".into(),
+        publisher: "io.github.example".into(),
+        vouches: "The registry checked that the name `io.github.example/time` belongs to that GitHub account. It doesn't check what the tool does.".into(),
+        repository: Some("https://example.com/time".into()),
+        command: "/opt/time --stdio".into(),
+        program: "/opt/time".into(),
+        args: vec!["--stdio".into()],
+        settings: vec![
+            PlanSetting {
+                name: "TZ".into(),
+                description: "Time zone".into(),
+                default: Some("UTC".into()),
+                target: "arg".into(),
+                ..Default::default()
+            },
+            PlanSetting {
+                name: "API_KEY".into(),
+                description: "API key".into(),
+                required: true,
+                secret: true,
+                secret_guessed: true,
+                target: "env".into(),
+                target_name: "API_KEY".into(),
+                ..Default::default()
+            },
+        ],
+        sandbox: true,
+        ..Default::default()
+    };
+    fake.set(
+        "registry_pages",
+        serde_json::json!({
+            "": {"entries": [{"name":"io.github.example/time","title":"Time","description":"A live clock.","publisher":"io.github.example","version":"1.0.0","how":"Runs on this computer"}], "next_cursor": "c1"},
+            "c1": {"entries": [{"name":"io.github.example/other","title":"Other","description":"Another tool.","publisher":"io.github.example","version":"2.0.0","how":"Online"}], "next_cursor": null}
+        }),
+    );
+    fake.set(
+        "plans",
+        serde_json::json!({"registry:io.github.example/time": plan}),
+    );
+    open_tools(&ui);
+    tools_button(&ui, "agent-tools-add").emit_clicked();
+    settle("the add dialog", || ui.ai.tools.dialog.borrow().is_some());
+    let search = find_widget(ui.ai.tools.root.upcast_ref(), "never");
+    assert!(search.is_none());
+    let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    let child = d.extra_child().unwrap();
+    let search = find_widget(child.upcast_ref(), "agent-tools-add-search")
+        .unwrap()
+        .downcast::<gtk::Entry>()
+        .unwrap();
+    search.set_text("time");
+    find_widget(child.upcast_ref(), "agent-tools-add-search-go")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle("the first result", || {
+        find_widget(child.upcast_ref(), "agent-tools-add-result-0").is_some()
+    });
+    // More brings the second page.
+    find_widget(child.upcast_ref(), "agent-tools-add-more")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle("the second page", || {
+        find_widget(child.upcast_ref(), "agent-tools-add-result-1").is_some()
+    });
+    find_widget(child.upcast_ref(), "agent-tools-add-choose-0")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle("the plan", || ui.ai.tools.add_plan.borrow().is_some());
+    let plan_d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    let plan_child = plan_d.extra_child().unwrap();
+    let cmd = find_widget(plan_child.upcast_ref(), "agent-tools-plan-command")
+        .unwrap()
+        .downcast::<gtk::Label>()
+        .unwrap();
+    assert_eq!(cmd.label(), "/opt/time --stdio");
+    let text: Vec<String> = {
+        let mut ws = Vec::new();
+        all_widgets(plan_child.upcast_ref(), &mut ws);
+        ws.iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .map(|l| l.label().to_string())
+            .collect()
+    };
+    assert!(
+        text.iter()
+            .any(|t| t.contains("doesn't check what the tool does")),
+        "{text:?}"
+    );
+    assert!(
+        text.iter()
+            .any(|t| t.contains("The sandbox keeps this tool away from your files and keys")),
+        "{text:?}"
+    );
+    let secret = find_widget(plan_child.upcast_ref(), "agent-tools-add-setting-API_KEY")
+        .unwrap()
+        .downcast::<adw::PasswordEntryRow>()
+        .unwrap();
+    secret.set_text("sekrit-123");
+    let tz = find_widget(plan_child.upcast_ref(), "agent-tools-add-setting-TZ")
+        .unwrap()
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    tz.set_text("UTC");
+    plan_d.emit_by_name::<()>("response", &[&"add"]);
+    settle("the added row", || {
+        find_widget(ui.ai.tools.root.upcast_ref(), "agent-tools-added-time").is_some()
+    });
+    let key = tools_apps_dir(&ui).join("keyring/time-API_KEY");
+    assert_eq!(std::fs::read_to_string(&key).unwrap(), "sekrit-123");
+    let p = tools_home(&ui).join(".config/gimbal-ai/tools.json");
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(text.contains("\"id\": \"time\""), "{text}");
+    assert!(!text.contains("sekrit-123"), "a secret reached tools.json");
+    // The progress dialog showed the Test's answer.
+    settle("the test's answer", || {
+        let d = ui.ai.tools.dialog.borrow().clone();
+        let Some(d) = d else { return false };
+        let Some(child) = d.extra_child() else {
+            return false;
+        };
+        find_widget(child.upcast_ref(), "agent-tools-add-progress")
+            .and_then(|w| w.downcast::<gtk::Label>().ok())
+            .is_some_and(|l| l.label().contains("Time offers 2 tools"))
+    });
+    let row = named_row(ui.ai.tools.root.upcast_ref(), "agent-tools-added-time");
+    assert!(
+        row.subtitle()
+            .unwrap_or_default()
+            .contains("In the sandbox")
+    );
+}
+
+/// AI8b: Paste with kinds and an unreadable one; filepath settings get a
+/// folder chooser; blocked plans can't be added.
+#[gtk::test]
+fn pasting_opens_plans_and_unreadable_text_says_so() {
+    use gimbal_ai::tools::plan::{PlanSetting, ToolPlan};
+    let (ui, _, dir) = window_with_apps_then("tools-paste", "no-device\n", |dir| {
+        let home = dir.join("ai-home");
+        std::fs::create_dir_all(home.join(".config/gimbal-ai")).unwrap();
+        std::fs::write(dir.join("agents.json"), r#"{"enabled": true}"#).unwrap();
+    });
+    let fake = fake_director(&dir);
+    let npm = ToolPlan {
+        id: "pkg".into(),
+        title: "Pkg".into(),
+        description: "Pasted command".into(),
+        version: "1.2.3".into(),
+        kind: "npm".into(),
+        package: "pkg".into(),
+        source: "pasted".into(),
+        command: "node node_modules/pkg/bin.js".into(),
+        program: "node".into(),
+        args: vec!["node_modules/pkg/bin.js".into()],
+        sandbox: true,
+        ..Default::default()
+    };
+    let url = ToolPlan {
+        id: "example".into(),
+        title: "Example".into(),
+        description: "Pasted address".into(),
+        version: "online".into(),
+        kind: "url".into(),
+        source: "pasted".into(),
+        command: "https://example.com/mcp".into(),
+        url: Some("https://example.com/mcp".into()),
+        ..Default::default()
+    };
+    let file = ToolPlan {
+        id: "files".into(),
+        title: "Files".into(),
+        description: "Filesystem".into(),
+        version: "1.0.0".into(),
+        kind: "npm".into(),
+        package: "@modelcontextprotocol/server-filesystem".into(),
+        source: "pasted".into(),
+        command: "node files.js".into(),
+        program: "node".into(),
+        args: vec!["files.js".into(), "{allowed_directory}".into()],
+        settings: vec![PlanSetting {
+            name: "allowed_directory".into(),
+            description: "Folder".into(),
+            required: true,
+            file_path: true,
+            target: "arg".into(),
+            ..Default::default()
+        }],
+        sandbox: true,
+        ..Default::default()
+    };
+    let blocked = ToolPlan {
+        id: "pasted".into(),
+        title: "Pasted tool".into(),
+        description: "Pasted text".into(),
+        version: "local".into(),
+        kind: "program".into(),
+        source: "pasted".into(),
+        blocked: Some("Gimbal can't tell what this runs. What it could read: do the thing".into()),
+        blocked_code: Some("unreadable".into()),
+        ..Default::default()
+    };
+    fake.set(
+        "plans",
+        serde_json::json!({
+            "pasted:npx -y pkg@1.2.3": npm,
+            "pasted:https://example.com/mcp": url,
+            "pasted:files": file,
+            "pasted:do the thing": blocked,
+        }),
+    );
+    open_tools(&ui);
+    for (text, kind, blocked_plan) in [
+        ("npx -y pkg@1.2.3", "npm", false),
+        ("https://example.com/mcp", "url", false),
+        ("files", "npm", false),
+        ("do the thing", "program", true),
+    ] {
+        tools_button(&ui, "agent-tools-add").emit_clicked();
+        settle("the add dialog", || ui.ai.tools.dialog.borrow().is_some());
+        let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+        let child = d.extra_child().unwrap();
+        let paste = find_widget(child.upcast_ref(), "agent-tools-add-paste")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        paste.set_text(text);
+        find_widget(child.upcast_ref(), "agent-tools-add-continue")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        settle("the plan", || {
+            ui.ai
+                .tools
+                .add_plan
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.source == "pasted")
+        });
+        let plan = ui.ai.tools.add_plan.borrow().clone().unwrap();
+        assert_eq!(plan.kind, kind, "{text}");
+        let plan_d = ui.ai.tools.dialog.borrow().clone().unwrap();
+        let plan_child = plan_d.extra_child().unwrap();
+        if blocked_plan {
+            assert!(find_widget(plan_child.upcast_ref(), "agent-tools-plan-blocked").is_some());
+            assert!(
+                find_widget(plan_child.upcast_ref(), "agent-tools-plan-blocked")
+                    .unwrap()
+                    .downcast::<gtk::Label>()
+                    .unwrap()
+                    .label()
+                    .contains("Gimbal can't tell what this runs")
+            );
+        }
+        if text == "files" {
+            assert!(
+                find_widget(
+                    plan_child.upcast_ref(),
+                    "agent-tools-add-folder-allowed_directory"
+                )
+                .is_some()
+            );
+        }
+        plan_d.force_close();
+        ui.ai.tools.dialog.borrow_mut().take();
+        ui.ai.tools.add_plan.borrow_mut().take();
+        spin();
+    }
+}
+
+/// AI8b: Settings and access… (settings, grants, Run without the sandbox),
+/// Check for a newer version, and Remove's dialog.
+#[gtk::test]
+fn an_added_tools_settings_check_and_remove() {
+    use gimbal_ai::tools::{Added, Grants, Tools};
+    let (ui, _, dir) = window_with_apps_then("tools-added", "no-device\n", |dir| {
+        let home = dir.join("ai-home");
+        std::fs::create_dir_all(home.join(".config/gimbal-ai")).unwrap();
+        std::fs::write(dir.join("agents.json"), r#"{"enabled": true}"#).unwrap();
+    });
+    let fake = fake_director(&dir);
+    let dirs = gimbal_ai::Dirs::under(&dir.join("ai-home"));
+    let mut cfg = Tools::default();
+    cfg.added.push(Added {
+        id: "time".into(),
+        title: "Time".into(),
+        source: "pasted".into(),
+        version: "1.0.0".into(),
+        kind: "program".into(),
+        package: String::new(),
+        command: "/opt/time".into(),
+        args: vec!["--stdio".into()],
+        env_keys: vec!["API_KEY".into()],
+        grants: Grants::default(),
+        ..Default::default()
+    });
+    cfg.save(&dirs.tools()).unwrap();
+    let key = dir.join("keyring/time-API_KEY");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "sekrit").unwrap();
+    fake.set(
+        "tools_state",
+        serde_json::json!({"tools": [{
+            "id": "time", "title": "Time", "added": true, "set_up": true,
+            "version": "1.0.0", "kind": "program", "source": "pasted",
+            "command": "/opt/time", "args": ["--stdio"], "env_keys": ["API_KEY"],
+            "pin": "1.0.0:abcd", "sandboxed": true,
+            "settings": [{"name": "TZ", "description": "", "required": false,
+                          "secret": false, "secret_guessed": false, "default": "UTC",
+                          "target": "arg", "target_name": ""}],
+            "values": {"TZ": "UTC"}
+        }], "address": "http://127.0.0.1:13300/mcp", "local_pages": false}),
+    );
+    open_tools(&ui);
+    settle("the added row", || {
+        find_widget(ui.ai.tools.root.upcast_ref(), "agent-tools-added-time").is_some()
+    });
+    let row = named_row(ui.ai.tools.root.upcast_ref(), "agent-tools-added-time");
+    assert!(
+        row.subtitle()
+            .unwrap_or_default()
+            .contains("In the sandbox")
+    );
+    tools_button(&ui, "agent-tools-added-settings-time").emit_clicked();
+    settle("the settings dialog", || {
+        find_widget(ui.ai.tools.root.upcast_ref(), "never").is_none()
+    });
+    let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    let child = d.extra_child().unwrap();
+    assert!(find_widget(child.upcast_ref(), "agent-tools-settings-unsandboxed").is_some());
+    let text: Vec<String> = {
+        let mut ws = Vec::new();
+        all_widgets(child.upcast_ref(), &mut ws);
+        ws.iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .map(|l| l.label().to_string())
+            .collect()
+    };
+    assert!(
+        text.iter().any(|t| t.contains(
+            "Without the sandbox, this tool can read and change everything your account can"
+        )),
+        "{text:?}"
+    );
+    let sw = find_widget(child.upcast_ref(), "agent-tools-settings-unsandboxed")
+        .unwrap()
+        .downcast::<gtk::Switch>()
+        .unwrap();
+    sw.set_active(true);
+    let ai_tools = dir.join("ai-tools.json");
+    assert!(
+        std::fs::read_to_string(&ai_tools)
+            .unwrap()
+            .contains("\"id\":\"time\"")
+    );
+    d.emit_by_name::<()>("response", &[&"save"]);
+    settle("the change call", || {
+        fake.calls().iter().any(|c| c.starts_with("tools.change"))
+    });
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|c| c.contains("tools.change") && c.contains("TZ"))
+    );
+    // Check for a newer version: newest first.
+    tools_button(&ui, "agent-tools-added-check-time").emit_clicked();
+    settle("the check", || {
+        ui.ai.tools.last_note.borrow().contains("newest")
+    });
+    let note = ui.ai.tools.last_note.borrow().clone();
+    assert!(note.contains("newest"), "{note}");
+    // Remove's dialog says exactly what goes.
+    tools_button(&ui, "agent-tools-added-remove-time").emit_clicked();
+    settle("the remove dialog", || {
+        ui.ai.tools.dialog.borrow().is_some()
+    });
+    let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    assert_eq!(d.heading().unwrap(), "Remove Time?");
+    assert_eq!(
+        d.body(),
+        "Deletes Time, its folder and its saved keys. Its own files in that folder go too."
+    );
+    d.emit_by_name::<()>("response", &[&"remove"]);
+    settle("the row to go", || {
+        find_widget(ui.ai.tools.root.upcast_ref(), "agent-tools-added-time").is_none()
+    });
+    assert!(!key.exists(), "the saved key is deleted too");
+}
+
 /// AI2 T2–T4: the fixture's models, one row each, and all six engines.
 #[gtk::test]
 fn local_ai_lists_every_model_and_engine() {
@@ -15975,6 +16390,7 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
     let _ = std::fs::remove_file(&sock);
     std::fs::write(dir.join("ai-socket"), sock.display().to_string()).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let f = FakeDirector {
         sock,
         calls: Default::default(),
@@ -15989,7 +16405,12 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                 ] },
                 "settings": { "schema": 2, "reserve_mib": 3584 }
             },
-            "models": []
+            "models": [],
+            "tools_state": {"tools": [], "address": "http://127.0.0.1:13300/mcp",
+                            "local_pages": false, "default_search": null, "default_read": null},
+            "registry_pages": {},
+            "plans": {},
+            "update_check": {"newest": true, "message": "This is the newest version."}
         }))),
         memory_first: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
     };
@@ -15999,11 +16420,40 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
         f.state.clone(),
         f.memory_first.clone(),
     );
+    let dir = dir.to_path_buf();
     std::thread::spawn(move || {
+        fn broadcast(
+            subs: &std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+            v: &serde_json::Value,
+        ) {
+            let line = format!("{v}\n");
+            let mut list = subs.lock().unwrap();
+            let mut keep = Vec::new();
+            for mut s in list.drain(..) {
+                if s.write_all(line.as_bytes()).is_ok() {
+                    keep.push(s);
+                }
+            }
+            *list = keep;
+        }
+        fn title_of(dir: &std::path::Path, id: &str) -> String {
+            let p = dir.join("ai-home/.config/gimbal-ai/tools.json");
+            let cfg = gimbal_ai::tools::Tools::load(&p);
+            cfg.added_named(id)
+                .map(|a| a.title.clone())
+                .unwrap_or_else(|| id.to_string())
+        }
         for s in listener.incoming().flatten() {
             connects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let (calls, state, memory_first) = (calls.clone(), state.clone(), memory_first.clone());
+            let (calls, state, memory_first, events, dir) = (
+                calls.clone(),
+                state.clone(),
+                memory_first.clone(),
+                events.clone(),
+                dir.clone(),
+            );
             std::thread::spawn(move || {
+                let ev_stream = s.try_clone().unwrap();
                 let mut w = s.try_clone().unwrap();
                 let r = std::io::BufReader::new(s);
                 for line in r.lines() {
@@ -16014,6 +16464,14 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                         v["method"].as_str().unwrap_or("").to_string(),
                     );
                     let params = v["params"].clone();
+                    if method == "events" {
+                        events.lock().unwrap().push(ev_stream.try_clone().unwrap());
+                        let answer = serde_json::json!({ "id": id, "ok": true, "result": { "events": true } });
+                        if w.write_all(format!("{answer}\n").as_bytes()).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     if method != "status" && method != "models" && method != "calibration" {
                         calls.lock().unwrap().push(format!("{method} {params}"));
                     }
@@ -16025,7 +16483,6 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                         "models" => {
                             serde_json::json!({ "id": id, "ok": true, "result": st["models"] })
                         }
-                        // AI4b: each model's stored calibration.
                         "calibration" => {
                             match st["calibs"].get(params["name"].as_str().unwrap_or("")) {
                                 Some(v) => serde_json::json!({ "id": id, "ok": true, "result": v }),
@@ -16033,6 +16490,178 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                                     serde_json::json!({ "id": id, "ok": false, "code": "unknown", "error": "No such model." })
                                 }
                             }
+                        }
+                        "tools" => {
+                            serde_json::json!({ "id": id, "ok": true, "result": st["tools_state"] })
+                        }
+                        "tools.list" => {
+                            let list = st["tools_list"].get(params["app"].as_str().unwrap_or("other")).cloned()
+                                .unwrap_or_else(|| serde_json::json!({"app": params["app"], "tools": [], "count": 0, "description_chars": 0, "about_tokens": 0}));
+                            serde_json::json!({ "id": id, "ok": true, "result": list })
+                        }
+                        "tools.registry" => {
+                            let cur = params["cursor"].as_str().unwrap_or("").to_string();
+                            let page = st["registry_pages"].get(&cur).cloned().unwrap_or_else(
+                                || serde_json::json!({"entries": [], "next_cursor": null}),
+                            );
+                            serde_json::json!({ "id": id, "ok": true, "result": page })
+                        }
+                        "tools.plan" => {
+                            let key = if let Some(name) = params["registry"]["name"].as_str() {
+                                format!("registry:{name}")
+                            } else {
+                                format!("pasted:{}", params["pasted"].as_str().unwrap_or(""))
+                            };
+                            match st["plans"].get(&key) {
+                                Some(p) => serde_json::json!({ "id": id, "ok": true, "result": p }),
+                                None => {
+                                    serde_json::json!({ "id": id, "ok": false, "code": "tool", "error": "No such plan." })
+                                }
+                            }
+                        }
+                        "tools.add" | "tools.update" => {
+                            let update = method == "tools.update";
+                            let plan = params["plan"].clone();
+                            let tool_id = if update {
+                                params["id"].as_str().unwrap_or("tool").to_string()
+                            } else {
+                                plan["id"].as_str().unwrap_or("tool").to_string()
+                            };
+                            let job: u64 = if update { 2 } else { 1 };
+                            let prefix = if update { "tools.update" } else { "tools.add" };
+                            let (dir, events, plan2, params2, id2) = (
+                                dir.clone(),
+                                events.clone(),
+                                plan,
+                                params.clone(),
+                                tool_id.clone(),
+                            );
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(60));
+                                broadcast(
+                                    &events,
+                                    &serde_json::json!({
+                                        "event": format!("{prefix}.progress"), "job": job,
+                                        "id": id2, "line": "Installing the package…"
+                                    }),
+                                );
+                                std::thread::sleep(Duration::from_millis(60));
+                                // Save the added tool into tools.json, as the director would.
+                                let p = dir.join("ai-home/.config/gimbal-ai/tools.json");
+                                let mut cfg = gimbal_ai::tools::Tools::load(&p);
+                                let values =
+                                    params2["values"].as_object().cloned().unwrap_or_default();
+                                let mut env = std::collections::BTreeMap::new();
+                                let mut env_keys = Vec::new();
+                                if let Some(obj) = plan2["env"].as_object() {
+                                    for (k, v) in obj {
+                                        if let Some(s) = v.as_str() {
+                                            env.insert(k.clone(), s.to_string());
+                                        }
+                                    }
+                                }
+                                if let Some(settings) = plan2["settings"].as_array() {
+                                    for s in settings {
+                                        let name = s["name"].as_str().unwrap_or("").to_string();
+                                        let secret = s["secret"].as_bool().unwrap_or(false);
+                                        let target = s["target"].as_str().unwrap_or("env");
+                                        let target_name =
+                                            s["target_name"].as_str().unwrap_or(&name).to_string();
+                                        if values.get(&name).and_then(|v| v.as_str()).is_some() {
+                                            env.insert(
+                                                target_name.clone(),
+                                                values[&name].as_str().unwrap_or("").to_string(),
+                                            );
+                                        } else if secret {
+                                            env_keys.push(if target == "env" {
+                                                target_name
+                                            } else {
+                                                name
+                                            });
+                                        } else if let Some(d) = s["default"].as_str()
+                                            && !values.contains_key(&name)
+                                        {
+                                            env.insert(target_name, d.to_string());
+                                        }
+                                    }
+                                }
+                                let grants: gimbal_ai::tools::Grants =
+                                    serde_json::from_value(params2["grants"].clone())
+                                        .unwrap_or_default();
+                                let added = gimbal_ai::tools::Added {
+                                    id: id2.clone(),
+                                    title: plan2["title"].as_str().unwrap_or(&id2).to_string(),
+                                    source: plan2["source"]
+                                        .as_str()
+                                        .unwrap_or("registry")
+                                        .to_string(),
+                                    registry_name: plan2["registry_name"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    version: plan2["version"]
+                                        .as_str()
+                                        .unwrap_or("1.0.0")
+                                        .to_string(),
+                                    kind: plan2["kind"].as_str().unwrap_or("program").to_string(),
+                                    package: plan2["package"].as_str().unwrap_or("").to_string(),
+                                    command: plan2["program"].as_str().unwrap_or("").to_string(),
+                                    args: plan2["args"]
+                                        .as_array()
+                                        .map(|a| {
+                                            a.iter()
+                                                .filter_map(|x| x.as_str().map(str::to_string))
+                                                .collect()
+                                        })
+                                        .unwrap_or_default(),
+                                    env,
+                                    env_keys,
+                                    url: plan2["url"].as_str().map(str::to_string),
+                                    headers: std::collections::BTreeMap::new(),
+                                    header_keys: Vec::new(),
+                                    grants,
+                                };
+                                cfg.added.retain(|a| a.id != id2);
+                                cfg.added.push(added);
+                                let _ = cfg.save(&p);
+                                broadcast(
+                                    &events,
+                                    &serde_json::json!({
+                                        "event": format!("{prefix}.done"), "job": job, "id": id2,
+                                        "tool_count": 2, "title": plan2["title"],
+                                        "version": plan2["version"], "removed_keys": []
+                                    }),
+                                );
+                            });
+                            serde_json::json!({ "id": id, "ok": true, "result": { "job": job, "id": tool_id } })
+                        }
+                        "tools.test" => {
+                            let id_s = params["id"].as_str().unwrap_or("");
+                            let title = title_of(&dir, id_s);
+                            serde_json::json!({ "id": id, "ok": true, "result": {
+                                "ok": true, "message": format!("{title} offers 2 tools"), "ms": 1
+                            }})
+                        }
+                        "tools.change" => {
+                            serde_json::json!({ "id": id, "ok": true, "result": {"ok": true} })
+                        }
+                        "tools.remove" => {
+                            let p = dir.join("ai-home/.config/gimbal-ai/tools.json");
+                            let mut cfg = gimbal_ai::tools::Tools::load(&p);
+                            let id_s = params["id"].as_str().unwrap_or("").to_string();
+                            let mut keys = Vec::new();
+                            if let Some(a) = cfg.added.iter().find(|a| a.id == id_s) {
+                                keys.extend(a.env_keys.iter().cloned());
+                                keys.extend(a.header_keys.iter().cloned());
+                            }
+                            cfg.added.retain(|a| a.id != id_s);
+                            let _ = cfg.save(&p);
+                            serde_json::json!({ "id": id, "ok": true, "result": {
+                                "removed": true, "id": id_s, "keys": keys
+                            }})
+                        }
+                        "tools.update.check" => {
+                            serde_json::json!({ "id": id, "ok": true, "result": st["update_check"] })
                         }
                         "load"
                             if !params["anyway"].as_bool().unwrap_or(false)

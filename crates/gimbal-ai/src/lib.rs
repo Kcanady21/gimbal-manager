@@ -37,6 +37,7 @@ pub mod quant;
 pub mod remove;
 pub mod rewrite;
 pub mod scan;
+pub mod secrets;
 pub mod settings;
 pub mod sys;
 pub mod tools;

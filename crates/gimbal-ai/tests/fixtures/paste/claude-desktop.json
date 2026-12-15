@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "example": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "pkg"
+      ],
+      "env": {
+        "API_KEY": "YOUR_KEY",
+        "PLAIN": "/tmp/x"
+      }
+    }
+  }
+}

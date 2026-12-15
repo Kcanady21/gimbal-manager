@@ -1,0 +1,43 @@
+{
+  "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.modelcontextprotocol/server-filesystem",
+    "description": "Read, write, search and edit files, with access limited to allowed directories or client Roots",
+    "title": "Filesystem",
+    "repository": {
+      "url": "https://github.com/modelcontextprotocol/servers",
+      "source": "github",
+      "subfolder": "src/filesystem"
+    },
+    "version": "2.4.3",
+    "packages": [
+      {
+        "registryType": "npm",
+        "identifier": "@modelcontextprotocol/server-filesystem",
+        "version": "2.4.3",
+        "transport": {
+          "type": "stdio"
+        },
+        "packageArguments": [
+          {
+            "description": "A directory the server may read and write. Repeat for each directory to allow.",
+            "isRequired": true,
+            "format": "filepath",
+            "type": "positional",
+            "isRepeated": true,
+            "valueHint": "allowed_directory"
+          }
+        ]
+      }
+    ]
+  },
+  "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+      "status": "active",
+      "statusChangedAt": "2026-12-11T08:27:01.005142Z",
+      "publishedAt": "2026-12-11T08:27:01.005142Z",
+      "updatedAt": "2026-12-11T08:27:01.005142Z",
+      "isLatest": true
+    }
+  }
+}

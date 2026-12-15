@@ -1,0 +1,1 @@
+docker run -i --rm -e X=1 --privileged --network host -v /:/host --device /dev/null -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/example/tool:1.0 --flag

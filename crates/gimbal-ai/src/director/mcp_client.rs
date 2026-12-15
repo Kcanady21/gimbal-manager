@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 
 use super::net;
 use super::{Director, Fail};
-use crate::tools::{Ready, Shared};
+use crate::tools::sandbox;
+use crate::tools::{self, Added, Ready, Shared};
 
 pub const MODERN: &str = "2026-07-28";
 pub const LEGACY: &str = "2025-11-25";
@@ -358,23 +359,61 @@ pub fn start(dir: &Director, shared: &Shared) -> Result<Running, String> {
 
 // -------------------------------------------------------------------- HTTP
 
-fn http_headers(dir: &Director, shared: &Shared) -> Result<BTreeMap<String, String>, String> {
-    let mut h = shared.headers.clone();
+fn http_headers_for(
+    dir: &Director,
+    id: &str,
+    title: &str,
+    headers: &BTreeMap<String, String>,
+    header_keys: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut h = headers.clone();
     h.insert(
         "Accept".into(),
         "application/json, text/event-stream".into(),
     );
     h.insert("Content-Type".into(), "application/json".into());
-    for name in &shared.header_keys {
-        let Some(key) = dir.tool_key(&shared.id, name) else {
+    for name in header_keys {
+        let Some(key) = dir.tool_key(id, name) else {
             return Err(format!(
-                "A key for {} is missing from the keyring: {name}.",
-                shared.title
+                "A key for {title} is missing from the keyring: {name}."
             ));
         };
-        h.insert(name.clone(), key);
+        let placeholder = format!("{{{name}}}");
+        let mut used = false;
+        for v in h.values_mut() {
+            if v.contains(&placeholder) {
+                *v = v.replace(&placeholder, &key);
+                used = true;
+            }
+        }
+        if !used {
+            match h.get_mut(name) {
+                Some(v) if !v.is_empty() => {
+                    // A header named after its setting holds the whole value.
+                    if v.contains("Bearer ") || v.contains(' ') {
+                        // Leave a template's plain prefix alone only when it
+                        // had a placeholder; here the whole value is the key.
+                    }
+                    *v = key;
+                }
+                Some(v) => *v = key,
+                None => {
+                    h.insert(name.clone(), key);
+                }
+            }
+        }
     }
     Ok(h)
+}
+
+fn http_headers(dir: &Director, shared: &Shared) -> Result<BTreeMap<String, String>, String> {
+    http_headers_for(
+        dir,
+        &shared.id,
+        &shared.title,
+        &shared.headers,
+        &shared.header_keys,
+    )
 }
 
 fn parse_rpc(reply: net::Reply) -> Result<(Value, Option<String>), String> {
@@ -526,13 +565,15 @@ fn http_initialize(
     Ok((era, session))
 }
 
-fn http_tools(dir: &Director, shared: &Shared, timeout: Duration) -> Result<Vec<Value>, String> {
-    let url = shared.url.as_deref().ok_or("no address")?;
-    let headers = http_headers(dir, shared)?;
-    let (era, session) = http_ready(url, &headers, timeout)?;
+fn http_tools_with(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> Result<Vec<Value>, String> {
+    let (era, session) = http_ready(url, headers, timeout)?;
     let (v, _) = http_rpc(
         url,
-        &headers,
+        headers,
         &era,
         session.as_deref(),
         "tools/list",
@@ -553,19 +594,23 @@ fn http_tools(dir: &Director, shared: &Shared, timeout: Duration) -> Result<Vec<
         .unwrap_or_default())
 }
 
-fn http_call(
-    dir: &Director,
-    shared: &Shared,
+fn http_tools(dir: &Director, shared: &Shared, timeout: Duration) -> Result<Vec<Value>, String> {
+    let url = shared.url.as_deref().ok_or("no address")?;
+    let headers = http_headers(dir, shared)?;
+    http_tools_with(url, &headers, timeout)
+}
+
+fn http_call_with(
+    url: &str,
+    headers: &BTreeMap<String, String>,
     tool: &str,
     arguments: Value,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let url = shared.url.as_deref().ok_or("no address")?;
-    let headers = http_headers(dir, shared)?;
-    let (era, session) = http_ready(url, &headers, timeout)?;
+    let (era, session) = http_ready(url, headers, timeout)?;
     let (v, _) = http_rpc(
         url,
-        &headers,
+        headers,
         &era,
         session.as_deref(),
         "tools/call",
@@ -580,6 +625,18 @@ fn http_call(
             .to_string());
     }
     Ok(v.get("result").cloned().unwrap_or_else(|| json!({})))
+}
+
+fn http_call(
+    dir: &Director,
+    shared: &Shared,
+    tool: &str,
+    arguments: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let url = shared.url.as_deref().ok_or("no address")?;
+    let headers = http_headers(dir, shared)?;
+    http_call_with(url, &headers, tool, arguments, timeout)
 }
 
 // ------------------------------------------------------------------ cache
@@ -847,6 +904,498 @@ pub fn keyed(ready: &Ready) -> bool {
 /// A failure as a socket error (the director's socket methods use it).
 pub fn fail(message: String) -> Fail {
     Fail::new(500, "tool", message)
+}
+
+// -------------------------------------------------------------- added (AI8b)
+
+/// One added tool's answer and whether it looked like the sandbox blocked a
+/// local connection (decision 5a).
+#[derive(Debug, Clone)]
+pub struct AddedAnswer {
+    pub result: Result<Value, String>,
+    pub blocked_local: bool,
+}
+
+fn tool_program(key: &str, name: &str) -> String {
+    if let Some(p) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+        return PathBuf::from(p).display().to_string();
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&path) {
+            let p = d.join(name);
+            if p.is_file() {
+                return p.display().to_string();
+            }
+        }
+    }
+    name.to_string()
+}
+
+fn node_program() -> String {
+    tool_program("GIMBAL_NODE", "node")
+}
+
+fn docker_program() -> String {
+    tool_program("GIMBAL_DOCKER", "docker")
+}
+
+fn desktop_socket() -> Option<PathBuf> {
+    let rt = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let d = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    let p = PathBuf::from(rt).join(d);
+    p.exists().then_some(p)
+}
+
+fn spawn_child(mut c: Command, id: &str, title: &str) -> Result<Running, String> {
+    c.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("{title} couldn't start ({e})."))?;
+    let stdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let stderr = child.stderr.take().ok_or("no stderr")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut line = Vec::new();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    while line.last() == Some(&b'\n') || line.last() == Some(&b'\r') {
+                        line.pop();
+                    }
+                    if tx
+                        .send(String::from_utf8_lossy(&line).into_owned())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let errors = Arc::new(Mutex::new(VecDeque::new()));
+    let keep = errors.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let mut k = keep.lock().unwrap();
+                    k.push_back(line.trim_end().to_string());
+                    while k.len() > 50 {
+                        k.pop_front();
+                    }
+                }
+            }
+        }
+    });
+    Ok(Running {
+        id: id.to_string(),
+        child,
+        stdin,
+        rx,
+        stderr: errors,
+        last_used: Instant::now(),
+        next_id: 1,
+        era: None,
+    })
+}
+
+/// Starts an added tool: through the sandbox (or docker run), unless its
+/// id and exact pin are in the root-owned unsandboxed list.
+pub fn start_added(dir: &Director, added: &Added) -> Result<Running, String> {
+    let tool_dir = dir.world.dirs.added_tool(&added.id);
+    let env = sandbox::resolve_env(added, &|name| dir.tool_key(&added.id, name))?;
+    if added.kind == "oci" {
+        let pin = tools::install::load_pin(&tool_dir);
+        let image = pin
+            .and_then(|p| p.docker_digest)
+            .or_else(|| {
+                let p = added.package.clone();
+                p.contains('@').then_some(p)
+            })
+            .unwrap_or_else(|| added.package.clone());
+        let docker = docker_program();
+        let argv = sandbox::docker_argv(Path::new(&docker), added, &image);
+        let mut c = Command::new(&argv[0]);
+        c.args(&argv[1..]).current_dir(&tool_dir);
+        for (k, v) in &env {
+            c.env(k, v);
+        }
+        return spawn_child(c, &added.id, &added.title);
+    }
+    let (program, args) = match added.kind.as_str() {
+        "npm" => {
+            let p = node_program();
+            (p, added.args.clone())
+        }
+        "pypi" => {
+            let p = if added.command.starts_with('/') {
+                added.command.clone()
+            } else {
+                tool_dir.join(&added.command).display().to_string()
+            };
+            (p, added.args.clone())
+        }
+        _ => (added.command.clone(), added.args.clone()),
+    };
+    if program.is_empty() {
+        return Err(format!("{} has no command to run.", added.title));
+    }
+    if added.kind != "pypi" && !Path::new(&program).exists() {
+        return Err(format!("{} isn't there any more.", added.title));
+    }
+    if added.kind == "program" && !Path::new(&program).exists() {
+        return Err(format!("{} isn't there any more.", added.title));
+    }
+    let unsandboxed = sandbox::unsandboxed(&dir.world.ai_tools, &tool_dir, added);
+    if unsandboxed {
+        let mut c = Command::new(&program);
+        c.args(&args).current_dir(&tool_dir);
+        for (k, v) in &env {
+            c.env(k, v);
+        }
+        return spawn_child(c, &added.id, &added.title);
+    }
+    let resolv = dir
+        .world
+        .dirs
+        .cache_home
+        .join("gimbal-ai/sandbox")
+        .join(format!("{}.resolv.conf", added.id));
+    let paths = sandbox::real_paths(&tool_dir, &resolv)?;
+    let spec = sandbox::SandboxSpec {
+        tool_dir: tool_dir.clone(),
+        real_home: dir.world.dirs.home.clone(),
+        grants: added.grants.clone(),
+        program: program.clone(),
+        args,
+        env,
+        desktop_socket: desktop_socket(),
+        bind_program: (added.kind == "program").then(|| PathBuf::from(&program)),
+    };
+    let cmd = sandbox::sandbox_command(&paths, &spec);
+    let mut c = Command::new(&cmd.argv[0]);
+    c.args(&cmd.argv[1..]).env_clear();
+    for (k, v) in &cmd.env {
+        c.env(k, v);
+    }
+    spawn_child(c, &added.id, &added.title)
+}
+
+fn added_cache_key(dir: &Director, added: &Added) -> String {
+    let dir = dir.world.dirs.added_tool(&added.id);
+    let pin = tools::install::load_pin(&dir)
+        .map(|p| p.pin)
+        .unwrap_or_else(|| added.version.clone());
+    format!(
+        "{}\u{1f}added:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        added.id,
+        pin,
+        added.kind,
+        added.package,
+        added.command,
+        added.args.join("\u{1f}"),
+        added.env.keys().cloned().collect::<Vec<_>>().join(","),
+        added.env_keys.join(","),
+        added.header_keys.join(","),
+        added.url.clone().unwrap_or_default()
+    )
+}
+
+fn added_eligible(dir: &Director, added: &Added) -> bool {
+    if added.kind == "url" || added.grants.local_network {
+        return false;
+    }
+    let tool_dir = dir.world.dirs.added_tool(&added.id);
+    !sandbox::unsandboxed(&dir.world.ai_tools, &tool_dir, added)
+}
+
+fn blocked_message(dir: &Director, added: &Added, text: &str) -> bool {
+    if !added_eligible(dir, added) || !sandbox::looks_blocked(text) {
+        return false;
+    }
+    note_error(dir, &added.id, sandbox::BLOCKED_ROW.to_string());
+    true
+}
+
+fn content_text(v: &Value) -> String {
+    v.get("content")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| c.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+fn append_model_line(v: &mut Value, line: &str) {
+    if let Some(content) = v.get_mut("content").and_then(Value::as_array_mut) {
+        content.push(json!({"type":"text","text":line}));
+    } else {
+        v["content"] = json!([{"type":"text","text":line}]);
+    }
+}
+
+fn http_headers_added(dir: &Director, added: &Added) -> Result<BTreeMap<String, String>, String> {
+    http_headers_for(
+        dir,
+        &added.id,
+        &added.title,
+        &added.headers,
+        &added.header_keys,
+    )
+}
+
+fn slot_added(dir: &Director, added: &Added) -> Result<Arc<Mutex<Running>>, String> {
+    let mut servers = dir
+        .tool_servers
+        .lock()
+        .map_err(|_| "The tool servers are busy.".to_string())?;
+    if let Some(s) = servers.get(&added.id) {
+        return Ok(s.clone());
+    }
+    let started = start_added(dir, added);
+    let running = match started {
+        Ok(r) => Arc::new(Mutex::new(r)),
+        Err(e) => {
+            if blocked_message(dir, added, &e) {
+                note_error(dir, &added.id, sandbox::BLOCKED_ROW.to_string());
+            } else {
+                note_error(dir, &added.id, e.clone());
+            }
+            return Err(e);
+        }
+    };
+    servers.insert(added.id.clone(), running.clone());
+    Ok(running)
+}
+
+/// The tools an added server offers, from the cache when the pin and
+/// settings haven't changed.
+pub fn tools_for_added(
+    dir: &Director,
+    added: &Added,
+    timeout: Duration,
+) -> Result<Vec<Value>, String> {
+    let key = added_cache_key(dir, added);
+    let mut cache = load_cache(dir);
+    if let Some(tools) = cache.entries.get(&key) {
+        return Ok(tools.clone());
+    }
+    let result = if let Some(url) = &added.url {
+        http_headers_added(dir, added).and_then(|h| http_tools_with(url, &h, timeout))
+    } else {
+        let running = slot_added(dir, added)?;
+        running
+            .lock()
+            .map_err(|_| "The tool server is busy.".to_string())?
+            .list(timeout)
+            .map_err(|e| e.words())
+    };
+    match result {
+        Ok(tools) => {
+            clear_error(dir, &added.id);
+            cache.entries.insert(key, tools.clone());
+            save_cache(dir, &cache);
+            Ok(tools)
+        }
+        Err(e) => {
+            if blocked_message(dir, added, &e) {
+                note_error(dir, &added.id, sandbox::BLOCKED_ROW.to_string());
+            } else {
+                note_error(dir, &added.id, e.clone());
+            }
+            if let Some(old) = cache
+                .entries
+                .iter()
+                .find(|(k, _)| k.starts_with(&format!("{}\u{1f}", added.id)))
+                .map(|(_, v)| v.clone())
+            {
+                Ok(old)
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+/// A forwarded call to an added server, with decision 5a's guess at a
+/// blocked local connection.
+pub fn call_added(
+    dir: &Director,
+    added: &Added,
+    tool: &str,
+    arguments: Value,
+    timeout: Duration,
+) -> AddedAnswer {
+    if let Some(url) = &added.url {
+        let r = http_headers_added(dir, added)
+            .and_then(|h| http_call_with(url, &h, tool, arguments, timeout));
+        if let Err(e) = &r {
+            note_error(dir, &added.id, e.clone());
+        } else {
+            clear_error(dir, &added.id);
+        }
+        return AddedAnswer {
+            result: r,
+            blocked_local: false,
+        };
+    }
+    let running = match slot_added(dir, added) {
+        Ok(r) => r,
+        Err(e) => {
+            let blocked = blocked_message(dir, added, &e);
+            let result = Err(if blocked {
+                format!("{e}\n\n{}", sandbox::blocked_model_line(&e))
+            } else {
+                e
+            });
+            return AddedAnswer {
+                result,
+                blocked_local: blocked,
+            };
+        }
+    };
+    let first = match running.lock() {
+        Ok(mut r) => r.call(tool, arguments.clone(), timeout),
+        Err(_) => {
+            return AddedAnswer {
+                result: Err("The tool server is busy.".to_string()),
+                blocked_local: false,
+            };
+        }
+    };
+    let answer = match first {
+        Err(CallError::Failed(e)) if e.contains("stopped") => {
+            let last = running.lock().map(|r| r.last_error()).unwrap_or_default();
+            stop(dir, &added.id);
+            match slot_added(dir, added) {
+                Err(err) => Err(CallError::Failed(err)),
+                Ok(fresh) => {
+                    let r = match fresh.lock() {
+                        Ok(mut r) => r.call(tool, arguments, timeout),
+                        Err(_) => Err(CallError::Failed("The tool server is busy.".into())),
+                    };
+                    if r.is_ok() {
+                        clear_error(dir, &added.id);
+                        r
+                    } else if last.is_empty() {
+                        Err(CallError::Failed(e))
+                    } else {
+                        Err(CallError::Failed(format!("{e} ({last})")))
+                    }
+                }
+            }
+        }
+        other => other,
+    };
+    match answer {
+        Err(CallError::Timeout) => {
+            stop(dir, &added.id);
+            let message = "The tool server didn't answer in time.".to_string();
+            note_error(dir, &added.id, message.clone());
+            AddedAnswer {
+                result: Err(message),
+                blocked_local: false,
+            }
+        }
+        Err(e) => {
+            let last = running.lock().map(|r| r.last_error()).unwrap_or_default();
+            let message = e.words();
+            let message = if last.is_empty() {
+                message
+            } else {
+                format!("{message} ({last})")
+            };
+            let blocked = blocked_message(dir, added, &message);
+            let result = Err(if blocked {
+                format!("{message}\n\n{}", sandbox::blocked_model_line(&message))
+            } else {
+                message
+            });
+            if !blocked {
+                note_error(dir, &added.id, result.clone().unwrap_err());
+            }
+            AddedAnswer {
+                result,
+                blocked_local: blocked,
+            }
+        }
+        Ok(mut v) => {
+            let is_error = v.get("isError").and_then(Value::as_bool).unwrap_or(false);
+            let text = content_text(&v);
+            if is_error && blocked_message(dir, added, &text) {
+                let line = sandbox::blocked_model_line(&text);
+                append_model_line(&mut v, &line);
+                AddedAnswer {
+                    result: Ok(v),
+                    blocked_local: true,
+                }
+            } else {
+                clear_error(dir, &added.id);
+                AddedAnswer {
+                    result: Ok(v),
+                    blocked_local: false,
+                }
+            }
+        }
+    }
+}
+
+/// Starts an added server for Test, answers with its tool count, and stops
+/// it again when it wasn't in use before.
+pub fn test_added(dir: &Director, added: &Added, timeout: Duration) -> Result<usize, String> {
+    if added.url.is_some() {
+        let headers = http_headers_added(dir, added)?;
+        return http_tools_with(added.url.as_deref().ok_or("no address")?, &headers, timeout)
+            .map(|t| t.len());
+    }
+    let was_running = dir
+        .tool_servers
+        .lock()
+        .map_err(|_| "The tool servers are busy.".to_string())?
+        .contains_key(&added.id);
+    let tools = tools_for_added(dir, added, timeout);
+    if !was_running {
+        stop(dir, &added.id);
+    }
+    tools.map(|t| t.len())
+}
+
+/// An added tool's running state and last failure, for the Tools section.
+pub fn added_state(dir: &Director, added: &Added) -> (bool, Option<String>) {
+    let running = if added.url.is_some() {
+        true
+    } else {
+        dir.tool_servers
+            .lock()
+            .map(|s| s.contains_key(&added.id))
+            .unwrap_or(false)
+    };
+    let error = dir
+        .tool_errors
+        .lock()
+        .ok()
+        .and_then(|e| e.get(&added.id).cloned());
+    (running, error)
+}
+
+/// Clears a tool's cached list entries (after remove/update).
+pub fn forget_tool_lists(dir: &Director, id: &str) {
+    let mut cache = load_cache(dir);
+    cache
+        .entries
+        .retain(|k, _| !k.starts_with(&format!("{id}\u{1f}")));
+    save_cache(dir, &cache);
 }
 
 #[cfg(test)]

@@ -1,0 +1,2 @@
+TypeError: fetch failed
+CAUSE: EHOSTUNREACH connect EHOSTUNREACH 192.168.1.1:80 - Local (0.0.0.0:0)

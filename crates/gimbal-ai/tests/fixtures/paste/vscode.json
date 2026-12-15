@@ -1,0 +1,14 @@
+{
+  "servers": {
+    "example": {
+      "type": "stdio",
+      "command": "/opt/tools/server",
+      "args": [
+        "--stdio"
+      ],
+      "env": {
+        "TOKEN": "YOUR_TOKEN"
+      }
+    }
+  }
+}

@@ -20,7 +20,13 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
+
+pub mod install;
+pub mod paste;
+pub mod plan;
+pub mod registry;
+pub mod sandbox;
 pub const SEARXNG_PORT: u16 = 13301;
 pub const CAMOFOX_PORT: u16 = 13302;
 pub const SEARCH_ORDER: [&str; 5] = ["searxng", "tavily", "brave", "exa", "firecrawl"];
@@ -69,6 +75,58 @@ pub struct Shared {
     pub header_keys: Vec<String>,
 }
 
+/// A folder a sandboxed tool may see (AI8b decision 5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantedFolder {
+    pub path: String,
+    #[serde(default)]
+    pub write: bool,
+}
+
+/// What a sandboxed tool may use besides its own folder and the internet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grants {
+    #[serde(default)]
+    pub folders: Vec<GrantedFolder>,
+    #[serde(default)]
+    pub desktop: bool,
+    #[serde(default)]
+    pub local_network: bool,
+}
+
+/// A tool added from the MCP Registry or pasted in (AI8b, tools.json schema
+/// 2). The exact installed pin lives in its folder's `pin.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Added {
+    pub id: String,
+    pub title: String,
+    /// `registry` or `pasted`.
+    pub source: String,
+    #[serde(default)]
+    pub registry_name: String,
+    pub version: String,
+    /// `npm`, `pypi`, `oci`, `program` or `url`.
+    pub kind: String,
+    #[serde(default)]
+    pub package: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub header_keys: Vec<String>,
+    #[serde(default)]
+    pub grants: Grants,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppTools {
     /// Tool names switched off for this app; everything else is on.
@@ -89,6 +147,8 @@ pub struct Tools {
     #[serde(default)]
     pub shared: Vec<Shared>,
     #[serde(default)]
+    pub added: Vec<Added>,
+    #[serde(default)]
     pub apps: BTreeMap<String, AppTools>,
 }
 
@@ -104,6 +164,7 @@ impl Default for Tools {
             default_search: None,
             default_read: None,
             shared: Vec::new(),
+            added: Vec::new(),
             apps: BTreeMap::new(),
         }
     }
@@ -121,6 +182,11 @@ impl Tools {
             .ok()
             .and_then(|t| serde_json::from_str::<Tools>(&t).ok())
             .filter(|t| t.schema <= SCHEMA)
+            .map(|mut t| {
+                // A schema-1 file loads as schema 2 with added: [].
+                t.schema = SCHEMA;
+                t
+            })
             .unwrap_or_default()
     }
 
@@ -206,6 +272,47 @@ impl Tools {
 
     pub fn shared_named(&self, id: &str) -> Option<&Shared> {
         self.shared.iter().find(|s| s.id == id)
+    }
+
+    pub fn added_named(&self, id: &str) -> Option<&Added> {
+        self.added.iter().find(|s| s.id == id)
+    }
+
+    /// A new id that no shared or added server uses: `time`, `time_2`, …
+    pub fn unique_id(&self, base: &str) -> String {
+        let clean = clean_id(base);
+        let used = |id: &str| {
+            self.added.iter().any(|a| a.id == id) || self.shared.iter().any(|s| s.id == id)
+        };
+        if !used(&clean) {
+            return clean;
+        }
+        for n in 2..1000 {
+            let c = format!("{clean}_{n}");
+            if !used(&c) {
+                return c;
+            }
+        }
+        format!("{clean}_{}", std::process::id())
+    }
+
+    /// Whether an added tool is allowed outside the sandbox: its id and its
+    /// current pin must both be in the root-owned `/etc/gimbal/ai-tools.json`.
+    pub fn unsandboxed_listed(&self, id: &str, pin: &str, ai_tools: &Path) -> bool {
+        let Ok(text) = std::fs::read_to_string(ai_tools) else {
+            return false;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return false;
+        };
+        v.get("unsandboxed")
+            .and_then(|u| u.as_array())
+            .is_some_and(|a| {
+                a.iter().any(|e| {
+                    e.get("id").and_then(|x| x.as_str()) == Some(id)
+                        && e.get("pin").and_then(|x| x.as_str()) == Some(pin)
+                })
+            })
     }
 }
 
@@ -398,6 +505,31 @@ fn with_secrets(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     s
+}
+
+/// Cleans a tool id: ASCII letters, digits and `_` (like AI8's tool names), at most 40 chars,
+/// starting with a letter or digit. Empty becomes `tool`.
+pub fn clean_id(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out.truncate(40);
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "tool".to_string()
+    } else {
+        out
+    }
 }
 
 fn title_from(id: &str) -> String {
@@ -1078,6 +1210,53 @@ pub fn check_public_url(url: &str, timeout: Duration) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `url` (or a bare host with an optional port) points at this
+/// computer, the home network or Tailscale. Localhost, `*.local`, names
+/// without a dot and every range the address guard refuses count as local.
+pub fn is_local_address(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let candidate = if t.contains("://") {
+        t.to_string()
+    } else if t.contains(char::is_whitespace) {
+        return false;
+    } else {
+        format!("http://{t}")
+    };
+    let Ok((host, _port, _path)) = parse_http_url(&candidate) else {
+        // A bare host like `localhost` or `192.168.1.5` still parses with
+        // the http prefix above; anything else isn't an address.
+        return false;
+    };
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || (!host.contains('.') && host.parse::<IpAddr>().is_err())
+    {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return blocked_ip(ip);
+    }
+    // A public-looking name is looked up briefly, like the guard does.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(
+            (host.as_str(), 80u16)
+                .to_socket_addrs()
+                .map(|a| a.map(|sa| sa.ip()).collect::<Vec<_>>()),
+        );
+    });
+    if let Ok(Ok(addrs)) = rx.recv_timeout(Duration::from_millis(500))
+        && !addrs.is_empty()
+    {
+        return addrs.iter().any(|ip| blocked_ip(*ip));
+    }
+    false
+}
+
 /// A key never reaches an error message or a log.
 pub fn redact(text: &str, key: Option<&str>) -> String {
     match key {
@@ -1284,6 +1463,53 @@ mod tests {
             clean_url("http://example.com\\a\tb").unwrap(),
             "http://example.com/ab"
         );
+    }
+
+    #[test]
+    fn schema_one_loads_as_schema_two_with_no_added() {
+        let dir = std::env::temp_dir().join(format!("gimbal-ai8b-s12-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("tools.json");
+        std::fs::write(
+            &p,
+            r#"{"schema":1,"ready":{"tavily":{"key":true}},"shared":[],"apps":{}}"#,
+        )
+        .unwrap();
+        let t = Tools::load(&p);
+        assert_eq!(t.schema, 2);
+        assert!(t.added.is_empty());
+        assert!(t.ready("tavily").key);
+        t.save(&p).unwrap();
+        assert!(
+            std::fs::read_to_string(&p)
+                .unwrap()
+                .contains("\"schema\": 2")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_addresses_are_recognised_for_the_setting_note() {
+        for u in [
+            "http://localhost:8080",
+            "http://127.0.0.1:8123",
+            "http://192.168.1.50:8123",
+            "http://10.0.0.5",
+            "http://100.75.147.32",
+            "http://notes.local:1234",
+            "http://homeserver",
+            "192.168.1.2:80",
+        ] {
+            assert!(is_local_address(u), "{u}");
+        }
+        for u in [
+            "https://example.com",
+            "https://api.example.com/mcp",
+            "http://8.8.8.8/",
+        ] {
+            assert!(!is_local_address(u), "{u}");
+        }
     }
 
     #[test]

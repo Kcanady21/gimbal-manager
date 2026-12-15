@@ -177,6 +177,16 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
+  <action id="io.github.kcanady21.gimbal.ai-unsandboxed-tool">
+    <description>Run an added AI tool without the sandbox</description>
+    <message>Authentication is required to let this AI tool run without the sandbox. Without the sandbox, it can read and change everything your account can. The password is asked every time.</message>
+    <icon_name>security-high</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
   <action id="io.github.kcanady21.gimbal.computer">
     <description>Change the time zone setting, language, formats or name</description>
     <message>Authentication is required to change how the time zone is set, the language and formats, or this computer's name.</message>

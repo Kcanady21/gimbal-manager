@@ -1,0 +1,9 @@
+{
+  "command": "/opt/tools/server",
+  "args": [
+    "--stdio"
+  ],
+  "env": {
+    "SECRET_THING": "x"
+  }
+}

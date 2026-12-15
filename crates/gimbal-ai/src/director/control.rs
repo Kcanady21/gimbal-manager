@@ -271,6 +271,57 @@ async fn call(dir: &Arc<Director>, req: &Request) -> Result<serde_json::Value, F
                 .await
                 .map_err(|_| Fail::new(500, "tool", "The app's tools couldn't be listed."))
         }
+        // AI8b: Add a tool…: the Registry, plans, pinned installs, updates,
+        // settings changes and remove.
+        "tools.registry" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::added::registry(&d, &p))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The Registry search stopped unexpectedly."))?
+        }
+        "tools.plan" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::added::plan(&d, &p))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The plan stopped unexpectedly."))?
+        }
+        "tools.add" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::added::add_job(&d, &p, false))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The install stopped unexpectedly."))?
+        }
+        "tools.update.check" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::added::update_check(&d, &p))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The update check stopped unexpectedly."))?
+        }
+        "tools.update" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::added::add_job(&d, &p, true))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The update stopped unexpectedly."))?
+        }
+        "tools.change" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::added::change(&d, &p))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The change stopped unexpectedly."))?
+        }
+        "tools.remove" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::added::remove(&d, &p))
+                .await
+                .map_err(|_| Fail::new(500, "tool", "The remove stopped unexpectedly."))?
+        }
         "tools.test" => {
             let id = p
                 .get("id")

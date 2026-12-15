@@ -9,7 +9,7 @@
 //! the local markers are gone and the units stopped.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gimbal_ai::client::Client as DirectorClient;
-use gimbal_ai::tools::{self, Shared, Tools};
+use gimbal_ai::tools::plan::ToolPlan;
+use gimbal_ai::tools::{self, Added, GrantedFolder, Grants, Shared, Tools};
 use gm_core::apps::{Apps, Channel};
 use gm_system::Client;
 
@@ -117,8 +118,11 @@ pub struct AiTools {
     pub read_row: adw::ComboRow,
     pub advanced: adw::ExpanderRow,
     pub local_pages: adw::SwitchRow,
+    pub added_group: adw::PreferencesGroup,
+    pub added_list: gtk::ListBox,
     pub found_group: adw::PreferencesGroup,
     pub found_list: gtk::ListBox,
+    pub add_button: gtk::Button,
     pub found_note: gtk::Label,
     pub address: adw::ActionRow,
     /// The address the row shows; Copy takes this (G3).
@@ -137,6 +141,9 @@ pub struct AiTools {
     pub lists: RefCell<BTreeMap<String, serde_json::Value>>,
     pub found: RefCell<Vec<tools::FoundServer>>,
     pub dialog: RefCell<Option<adw::AlertDialog>>,
+    /// The plan last shown, for the tests.
+    pub add_plan: RefCell<Option<ToolPlan>>,
+    /// The last dialog's title/extra widgets are found by name.
     drawing: Cell<bool>,
     pub search_ids: RefCell<Vec<String>>,
     pub read_ids: RefCell<Vec<String>>,
@@ -302,6 +309,16 @@ pub fn build(source: Source) -> Rc<AiTools> {
     advanced_group.add(&advanced);
     root.add(&advanced_group);
 
+    let added_group = adw::PreferencesGroup::builder()
+        .title("Added tools")
+        .description("Tools you added from the MCP Registry or pasted in. They run in the sandbox unless you allowed otherwise.")
+        .build();
+    added_group.set_widget_name("agent-tools-added");
+    let added_list = boxed("agent-tools-added-list");
+    added_group.add(&added_list);
+    added_group.set_visible(false);
+    root.add(&added_group);
+
     let found_group = adw::PreferencesGroup::builder()
         .title("Found on this computer")
         .description("Tool servers other apps have already set up. Sharing adds them to the tools address; it never changes the other app.")
@@ -315,6 +332,11 @@ pub fn build(source: Source) -> Rc<AiTools> {
         .build();
     found_note.set_widget_name("agent-tools-found-note");
     found_group.add(&found_list);
+    let add_row = action_row("Add a tool…", "agent-tools-add-row");
+    add_row.set_subtitle("From the MCP Registry, or paste a command, an address or a tool's JSON.");
+    let add_button = button("Add a tool…", "agent-tools-add");
+    add_row.add_suffix(&add_button);
+    found_group.add(&add_row);
     found_group.add(&found_note);
     root.add(&found_group);
 
@@ -358,8 +380,11 @@ pub fn build(source: Source) -> Rc<AiTools> {
         read_row,
         advanced,
         local_pages,
+        added_group,
+        added_list,
         found_group,
         found_list,
+        add_button,
         found_note,
         address,
         address_text: RefCell::new(format!(
@@ -378,6 +403,7 @@ pub fn build(source: Source) -> Rc<AiTools> {
         lists: RefCell::default(),
         found: RefCell::default(),
         dialog: RefCell::default(),
+        add_plan: RefCell::default(),
         drawing: Cell::new(false),
         search_ids: RefCell::default(),
         read_ids: RefCell::default(),
@@ -535,6 +561,7 @@ pub fn sync_units(backend: &Backend, ai_on: bool) {
 /// online key, or a shared server (decision 10).
 pub fn any_tool_set_up(tools: &Tools) -> bool {
     !tools.shared.is_empty()
+        || !tools.added.is_empty()
         || tools
             .ready
             .values()
@@ -732,6 +759,7 @@ fn draw(page: &Rc<AiTools>) {
     let found = tools::found(&dirs);
     page.found.replace(found.servers);
     draw_found(page, &cfg);
+    draw_added(page, &cfg, &state);
     page.drawing.set(false);
 }
 
@@ -1448,6 +1476,10 @@ pub fn show_choices(page: &Rc<AiTools>, app: &'static str, title: &str) {
 fn connect(page: &Rc<AiTools>) {
     {
         let p = page.clone();
+        page.add_button.connect_clicked(move |_| open_add(&p));
+    }
+    {
+        let p = page.clone();
         page.searxng
             .install
             .connect_clicked(move |_| install(&p, "searxng", "SearXNG"));
@@ -1583,6 +1615,1562 @@ fn connect(page: &Rc<AiTools>) {
             b.connect_clicked(move |_| show_choices(&p, app, title));
         }
     }
+}
+
+// --------------------------------------------------------- AI8b added tools
+
+fn how_row_label(kind: &str) -> &'static str {
+    match kind {
+        "url" => "Online",
+        "oci" => "In Docker",
+        _ => "On this computer",
+    }
+}
+
+fn sandbox_label(added: &Added, sandboxed: bool) -> String {
+    match added.kind.as_str() {
+        "url" => format!("Online, at {}", added.url.clone().unwrap_or_default()),
+        "oci" => "In Docker".into(),
+        _ if sandboxed => "In the sandbox".into(),
+        _ => "Without the sandbox".into(),
+    }
+}
+
+fn draw_added(page: &Rc<AiTools>, cfg: &Tools, state: &serde_json::Value) {
+    page.added_list.remove_all();
+    let rows_state = state
+        .get("tools")
+        .and_then(|t| t.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for added in &cfg.added {
+        let row_state = rows_state
+            .iter()
+            .find(|r| r["id"] == added.id.as_str())
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let sandboxed = row_state
+            .get("sandboxed")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(added.kind != "url");
+        let title = added.title.clone();
+        let row = action_row(&title, &format!("agent-tools-added-{}", added.id));
+        let mut parts = vec![
+            format!("Version {}", added.version),
+            how_row_label(&added.kind).to_string(),
+        ];
+        if added.kind != "url" && added.kind != "oci" {
+            parts.push(sandbox_label(added, sandboxed));
+        }
+        if let Some(err) = row_state.get("error").and_then(|e| e.as_str())
+            && !err.is_empty()
+        {
+            parts.push(err.to_string());
+        }
+        row.set_subtitle(&parts.join(" · "));
+        if added.kind != "url" && added.kind != "oci" && !sandboxed {
+            let label = gtk::Label::builder()
+                .label("Without the sandbox")
+                .css_classes(["warning"])
+                .build();
+            label.set_widget_name(&format!("agent-tools-added-sandbox-{}", added.id));
+            row.add_prefix(&label);
+        }
+        let test = button("Test", &format!("agent-tools-added-test-{}", added.id));
+        let settings = button(
+            "Settings and access…",
+            &format!("agent-tools-added-settings-{}", added.id),
+        );
+        let check = button(
+            "Check for a newer version",
+            &format!("agent-tools-added-check-{}", added.id),
+        );
+        let remove = button("Remove", &format!("agent-tools-added-remove-{}", added.id));
+        remove.add_css_class("destructive-action");
+        for b in [&test, &settings, &check, &remove] {
+            row.add_suffix(b);
+        }
+        {
+            let p = page.clone();
+            let id = added.id.clone();
+            test.connect_clicked(move |_| run_test(&p, &id));
+        }
+        {
+            let p = page.clone();
+            let added = added.clone();
+            let row_state = row_state.clone();
+            settings.connect_clicked(move |_| open_settings(&p, &added, &row_state));
+        }
+        {
+            let p = page.clone();
+            let added = added.clone();
+            check.connect_clicked(move |_| check_update(&p, &added));
+        }
+        {
+            let p = page.clone();
+            let added = added.clone();
+            remove.connect_clicked(move |_| ask_remove_added(&p, &added));
+        }
+        page.added_list.append(&row);
+    }
+    page.added_group.set_visible(!cfg.added.is_empty());
+}
+
+fn background_call<F>(backend: Backend, method: String, params: serde_json::Value, then: F)
+where
+    F: FnOnce(Result<serde_json::Value, gimbal_ai::client::Failed>) + 'static,
+{
+    glib::spawn_future_local(async move {
+        let r = gio::spawn_blocking(move || {
+            let mut c = DirectorClient::connect(&backend.socket(), Some(Duration::from_secs(120)))?;
+            c.call_value(&method, params)
+        })
+        .await;
+        match r {
+            Ok(Ok(v)) => then(Ok(v)),
+            Ok(Err(e)) => then(Err(e)),
+            Err(_) => then(Err(gimbal_ai::client::Failed {
+                message: "The director stopped unexpectedly.".into(),
+                code: Some("connect".into()),
+                data: None,
+            })),
+        }
+    });
+}
+
+fn watch_tool_events(
+    backend: Backend,
+    prefix: &'static str,
+    id: String,
+    mut on_event: impl FnMut(&serde_json::Value) + 'static,
+) {
+    let (tx, rx) = async_channel::unbounded::<serde_json::Value>();
+    let sock = backend.socket();
+    std::thread::spawn(move || {
+        if let Ok(c) = DirectorClient::connect(&sock, None) {
+            let _ = c.events(|v| {
+                let ev = v.get("event").and_then(|e| e.as_str()).unwrap_or("");
+                let same_id = v.get("id").and_then(|x| x.as_str()) == Some(id.as_str());
+                if ev.starts_with(prefix) && same_id {
+                    let stop = ev.ends_with(".done") || ev.ends_with(".failed");
+                    let _ = tx.send_blocking(v);
+                    !stop
+                } else {
+                    true
+                }
+            });
+        }
+    });
+    glib::spawn_future_local(async move {
+        while let Ok(v) = rx.recv().await {
+            on_event(&v);
+        }
+    });
+}
+
+#[derive(Clone)]
+enum TextWidget {
+    Entry(adw::EntryRow),
+    Secret(adw::PasswordEntryRow),
+}
+
+fn connect_text_changed(w: &TextWidget, f: impl Fn(String) + 'static) {
+    match w {
+        TextWidget::Entry(e) => {
+            let f = f;
+            e.connect_changed(move |e| f(e.text().to_string()));
+        }
+        TextWidget::Secret(e) => {
+            let f = f;
+            e.connect_changed(move |e| f(e.text().to_string()));
+        }
+    }
+}
+
+impl TextWidget {
+    fn text(&self) -> String {
+        match self {
+            TextWidget::Entry(e) => e.text().to_string(),
+            TextWidget::Secret(e) => e.text().to_string(),
+        }
+    }
+    fn set_text(&self, s: &str) {
+        match self {
+            TextWidget::Entry(e) => e.set_text(s),
+            TextWidget::Secret(e) => e.set_text(s),
+        }
+    }
+}
+
+struct PlanForm {
+    plan: ToolPlan,
+    entries: BTreeMap<String, TextWidget>,
+    keep: BTreeMap<String, gtk::CheckButton>,
+    grants: Rc<RefCell<Grants>>,
+    existing_secrets: BTreeSet<String>,
+}
+
+#[derive(Clone)]
+struct GrantWidgets {
+    list: gtk::ListBox,
+    grants: Rc<RefCell<Grants>>,
+}
+
+fn refresh_grants_section(g: &GrantWidgets) {
+    g.list.remove_all();
+    let folders = g.grants.borrow().folders.clone();
+    for (i, f) in folders.iter().enumerate() {
+        let row = action_row(
+            &if f.write {
+                format!("Can read and change {}", f.path)
+            } else {
+                format!("Can read {}", f.path)
+            },
+            &format!("agent-tools-grant-folder-{i}"),
+        );
+        row.set_subtitle("Files in this folder, including any passwords saved in them, can be read by this tool.");
+        let sw = gtk::Switch::builder()
+            .active(true)
+            .valign(gtk::Align::Center)
+            .build();
+        sw.set_widget_name(&format!("agent-tools-folder-on-{i}"));
+        {
+            let grants = g.grants.clone();
+            let list = g.list.clone();
+            let path = f.path.clone();
+            sw.connect_active_notify(move |s| {
+                if !s.is_active() {
+                    grants.borrow_mut().folders.retain(|f| f.path != path);
+                    let _ = &list;
+                }
+            });
+        }
+        row.add_suffix(&sw);
+        let change = gtk::Switch::builder()
+            .active(f.write)
+            .valign(gtk::Align::Center)
+            .build();
+        change.set_widget_name(&format!("agent-tools-folder-write-{i}"));
+        change.set_tooltip_text(Some("Can change files in this folder"));
+        {
+            let grants = g.grants.clone();
+            let path = f.path.clone();
+            change.connect_active_notify(move |s| {
+                let mut b = grants.borrow_mut();
+                if let Some(x) = b.folders.iter_mut().find(|x| x.path == path) {
+                    x.write = s.is_active();
+                }
+            });
+        }
+        row.add_suffix(&change);
+        g.list.append(&row);
+    }
+    let _ = (0..folders.len()).last();
+}
+
+fn build_grants_section(
+    box_: &gtk::Box,
+    grants: Rc<RefCell<Grants>>,
+    parent: Option<gtk::Window>,
+) -> GrantWidgets {
+    let heading = gtk::Label::builder()
+        .label("Its own folder and the internet")
+        .xalign(0.0)
+        .wrap(true)
+        .build();
+    heading.set_widget_name("agent-tools-grant-own");
+    box_.append(&heading);
+    let list = boxed("agent-tools-grant-list");
+    box_.append(&list);
+    let gw = GrantWidgets {
+        list: list.clone(),
+        grants: grants.clone(),
+    };
+    refresh_grants_section(&gw);
+    let give = gtk::Button::with_label("Give it access to a folder…");
+    give.set_widget_name("agent-tools-add-give-folder");
+    give.set_halign(gtk::Align::Start);
+    {
+        let grants = grants.clone();
+        let gw2 = gw.clone();
+        let parent = parent.clone();
+        give.connect_clicked(move |_| {
+            let fd = gtk::FileDialog::builder()
+                .title("Folder the tool can read")
+                .build();
+            let grants = grants.clone();
+            let gw3 = gw2.clone();
+            fd.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |r| {
+                if let Ok(file) = r
+                    && let Some(path) = file.path()
+                {
+                    let s = path.display().to_string();
+                    let mut b = grants.borrow_mut();
+                    if !b.folders.iter().any(|f| f.path == s) {
+                        b.folders.push(GrantedFolder {
+                            path: s,
+                            write: false,
+                        });
+                    }
+                    drop(b);
+                    refresh_grants_section(&gw3);
+                }
+            });
+        });
+    }
+    box_.append(&give);
+    let desktop = gtk::Switch::builder().valign(gtk::Align::Center).build();
+    desktop.set_active(grants.borrow().desktop);
+    desktop.set_widget_name("agent-tools-add-grant-desktop");
+    let desk_row = action_row("Can open windows", "agent-tools-grant-desktop-row");
+    desk_row.set_subtitle("The desktop's Wayland socket only.");
+    desk_row.add_suffix(&desktop);
+    {
+        let grants = grants.clone();
+        desktop.connect_active_notify(move |s| grants.borrow_mut().desktop = s.is_active());
+    }
+    box_.append(&desk_row);
+    let local = gtk::Switch::builder().valign(gtk::Align::Center).build();
+    local.set_active(grants.borrow().local_network);
+    local.set_widget_name("agent-tools-add-grant-local");
+    let local_row = action_row(
+        "Can reach programs on this computer and your home network",
+        "agent-tools-grant-local-row",
+    );
+    local_row.set_subtitle("Off by default. Turn it on only for a tool that talks to a local app.");
+    local_row.add_suffix(&local);
+    {
+        let grants = grants.clone();
+        local.connect_active_notify(move |s| grants.borrow_mut().local_network = s.is_active());
+    }
+    box_.append(&local_row);
+    // The switches returned in PlanForm are found by name in tests; keep a
+    // pair of invisible anchors here for the caller to clone the real ones.
+    gw
+}
+
+fn open_add(page: &Rc<AiTools>) {
+    let d = adw::AlertDialog::builder()
+        .heading("Add a tool…")
+        .body("Find a tool in the registry, or paste what its instructions give you.")
+        .build();
+    d.set_widget_name("agent-tools-add-dialog");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.set_widget_name("agent-tools-add-content");
+    // Search.
+    let search_title = gtk::Label::builder()
+        .label("Search the registry")
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
+    content.append(&search_title);
+    let search_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let search = gtk::Entry::builder()
+        .placeholder_text("Search tools…")
+        .hexpand(true)
+        .build();
+    search.set_widget_name("agent-tools-add-search");
+    let search_go = gtk::Button::with_label("Search");
+    search_go.set_widget_name("agent-tools-add-search-go");
+    search_box.append(&search);
+    search_box.append(&search_go);
+    content.append(&search_box);
+    let results = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    results.set_widget_name("agent-tools-add-results");
+    content.append(&results);
+    let more = gtk::Button::with_label("More");
+    more.set_widget_name("agent-tools-add-more");
+    more.set_halign(gtk::Align::Start);
+    more.set_visible(false);
+    content.append(&more);
+    // Paste.
+    let paste_title = gtk::Label::builder()
+        .label("Or paste it")
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .margin_top(8)
+        .build();
+    content.append(&paste_title);
+    let paste = gtk::Entry::builder()
+        .placeholder_text("A command, an address, or the JSON from the tool's instructions — tools apps call MCP servers.")
+        .build();
+    paste.set_widget_name("agent-tools-add-paste");
+    content.append(&paste);
+    let cont = gtk::Button::with_label("Continue");
+    cont.set_widget_name("agent-tools-add-continue");
+    cont.set_halign(gtk::Align::Start);
+    content.append(&cont);
+    let status = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    status.set_widget_name("agent-tools-add-status");
+    content.append(&status);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&content)
+        .min_content_height(360)
+        .max_content_height(520)
+        .build();
+    d.set_extra_child(Some(&scroll));
+    d.add_response("close", "Close");
+    d.set_response_appearance("close", adw::ResponseAppearance::Default);
+
+    // Search results state.
+    let query_state = Rc::new(RefCell::new(String::new()));
+    let cursor_state = Rc::new(RefCell::new(Option::<String>::None));
+    let results_ref = results.clone();
+    let status_ref = status.clone();
+    let more_ref = more.clone();
+    let p_for_rows = page.clone();
+    let fill_results = {
+        let results = results_ref.clone();
+        let status = status_ref.clone();
+        let _ = &more_ref;
+        let page = p_for_rows.clone();
+        move |entries: &[serde_json::Value], append: bool| {
+            if !append {
+                results.remove_all();
+            }
+            for (i, e) in entries.iter().enumerate() {
+                let idx = if append {
+                    results.observe_children().n_items() as usize + i
+                } else {
+                    i
+                };
+                let title = e.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let desc = e.get("description").and_then(|x| x.as_str()).unwrap_or("");
+                let pubr = e.get("publisher").and_then(|x| x.as_str()).unwrap_or("");
+                let ver = e.get("version").and_then(|x| x.as_str()).unwrap_or("");
+                let how = e.get("how").and_then(|x| x.as_str()).unwrap_or("");
+                let row = action_row(
+                    &format!("{title} · {name}"),
+                    &format!("agent-tools-add-result-{idx}"),
+                );
+                row.set_subtitle(&format!("{desc} · {pubr} · {ver} · {how}"));
+                let choose = button("Choose", &format!("agent-tools-add-choose-{idx}"));
+                let p = page.clone();
+                let entry_name = name.to_string();
+                let entry_version = ver.to_string();
+                choose.connect_clicked(move |_| {
+                    plan_registry(&p, &entry_name, &entry_version, None);
+                });
+                row.add_suffix(&choose);
+                results.append(&row);
+            }
+            status.set_text("");
+        }
+    };
+    let fill_results = Rc::new(fill_results);
+    {
+        let page = page.clone();
+        let search = search.clone();
+        let status = status.clone();
+        let query_state = query_state.clone();
+        let cursor_state = cursor_state.clone();
+        let more = more.clone();
+        let fill_results = fill_results.clone();
+        let do_search = {
+            let page = page.clone();
+            let status = status.clone();
+            let search = search.clone();
+            let query_state = query_state.clone();
+            let cursor_state = cursor_state.clone();
+            let more = more.clone();
+            let fill_results = fill_results.clone();
+            move |next: bool| {
+                let q = if next {
+                    query_state.borrow().clone()
+                } else {
+                    search.text().trim().to_string()
+                };
+                if !next {
+                    query_state.replace(q.clone());
+                    cursor_state.replace(None);
+                }
+                let cursor = if next {
+                    cursor_state.borrow().clone()
+                } else {
+                    None
+                };
+                status.set_text("Searching…");
+                let backend = page.backend.clone();
+                let status2 = status.clone();
+                let fill = fill_results.clone();
+                let more2 = more.clone();
+                let cursor_state2 = cursor_state.clone();
+                let params = serde_json::json!({"query": q, "cursor": cursor});
+                background_call(backend, "tools.registry".into(), params, move |r| match r {
+                    Ok(v) => {
+                        let entries = v
+                            .get("entries")
+                            .and_then(|e| e.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        if entries.is_empty() {
+                            status2.set_text("No tools found.");
+                        }
+                        fill(&entries, next);
+                        let nc = v
+                            .get("next_cursor")
+                            .and_then(|c| c.as_str())
+                            .map(str::to_string);
+                        more2.set_visible(nc.is_some());
+                        cursor_state2.replace(nc);
+                    }
+                    Err(e) => status2.set_text(&e.message),
+                });
+            }
+        };
+        let do_search = Rc::new(do_search);
+        {
+            let ds = do_search.clone();
+            search_go.connect_clicked(move |_| ds(false));
+        }
+        {
+            let ds = do_search.clone();
+            search.connect_activate(move |_| ds(false));
+        }
+        {
+            let ds = do_search.clone();
+            more.connect_clicked(move |_| ds(true));
+        }
+    }
+    {
+        let p = page.clone();
+        let paste = paste.clone();
+        let status = status.clone();
+        cont.connect_clicked(move |_| {
+            let text = paste.text().to_string();
+            if text.trim().is_empty() {
+                status.set_text("Paste a command, an address or the JSON first.");
+                return;
+            }
+            plan_pasted(&p, &text, None);
+        });
+    }
+    page.dialog.replace(Some(d.clone()));
+    present(page, &d);
+}
+
+fn plan_registry(page: &Rc<AiTools>, name: &str, version: &str, id: Option<&str>) {
+    let backend = page.backend.clone();
+    let page = page.clone();
+    let name = name.to_string();
+    let version = version.to_string();
+    let id = id.map(str::to_string);
+    background_call(
+        backend,
+        "tools.plan".into(),
+        serde_json::json!({"registry": {"name": name, "version": version}}),
+        move |r| match r {
+            Ok(v) => match serde_json::from_value::<ToolPlan>(v) {
+                Ok(mut plan) => {
+                    if let Some(id) = &id {
+                        plan.id = id.clone();
+                    }
+                    show_plan(&page, plan, id.is_some(), Vec::new());
+                }
+                Err(e) => note(&page, &format!("The plan wasn't readable: {e}")),
+            },
+            Err(e) => note(&page, &e.message),
+        },
+    );
+}
+
+fn plan_pasted(page: &Rc<AiTools>, text: &str, id: Option<&str>) {
+    let backend = page.backend.clone();
+    let page = page.clone();
+    let text = text.to_string();
+    let id = id.map(str::to_string);
+    background_call(
+        backend,
+        "tools.plan".into(),
+        serde_json::json!({"pasted": text}),
+        move |r| match r {
+            Ok(v) => match serde_json::from_value::<ToolPlan>(v) {
+                Ok(mut plan) => {
+                    if let Some(id) = &id {
+                        plan.id = id.clone();
+                    }
+                    show_plan(&page, plan, id.is_some(), Vec::new());
+                }
+                Err(e) => note(&page, &format!("The plan wasn't readable: {e}")),
+            },
+            Err(e) => note(&page, &e.message),
+        },
+    );
+}
+
+fn show_plan(page: &Rc<AiTools>, plan: ToolPlan, updating: bool, changes: Vec<String>) {
+    page.add_plan.replace(Some(plan.clone()));
+    let heading = if updating {
+        format!("Update {}", plan.title)
+    } else {
+        format!("Add {}?", plan.title)
+    };
+    let d = adw::AlertDialog::builder()
+        .heading(&heading)
+        .body(&plan.description)
+        .build();
+    d.set_widget_name("agent-tools-plan-dialog");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.set_widget_name("agent-tools-plan-content");
+    // Publisher and vouches.
+    if !plan.publisher.is_empty() {
+        let l = gtk::Label::builder()
+            .label(format!("Publisher: {}", plan.publisher))
+            .xalign(0.0)
+            .wrap(true)
+            .build();
+        l.set_widget_name("agent-tools-plan-publisher");
+        content.append(&l);
+    }
+    if !plan.vouches.is_empty() {
+        let l = gtk::Label::builder()
+            .label(&plan.vouches)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        l.set_widget_name("agent-tools-plan-vouches");
+        content.append(&l);
+    }
+    let ver_l = gtk::Label::builder()
+        .label(format!("Version {}", plan.version))
+        .xalign(0.0)
+        .wrap(true)
+        .build();
+    ver_l.set_widget_name("agent-tools-plan-version");
+    content.append(&ver_l);
+    if let Some(repo) = &plan.repository {
+        let link = gtk::LinkButton::with_label(repo, "Repository");
+        link.set_widget_name("agent-tools-plan-repository");
+        link.set_halign(gtk::Align::Start);
+        content.append(&link);
+    }
+    for c in &changes {
+        let l = gtk::Label::builder()
+            .label(format!("Changed: {c}"))
+            .xalign(0.0)
+            .wrap(true)
+            .build();
+        l.set_widget_name("agent-tools-plan-change");
+        content.append(&l);
+    }
+    // How it runs.
+    let how = match plan.kind.as_str() {
+        "url" => format!("Online, at {}", plan.url.clone().unwrap_or_default()),
+        "oci" => "In Docker".to_string(),
+        _ => "On this computer, in the sandbox".to_string(),
+    };
+    let how_l = gtk::Label::builder()
+        .label(format!("How it runs: {how}"))
+        .xalign(0.0)
+        .wrap(true)
+        .build();
+    how_l.set_widget_name("agent-tools-plan-how");
+    content.append(&how_l);
+    if let Some(n) = &plan.network_note {
+        let l = gtk::Label::builder()
+            .label(n)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        content.append(&l);
+    }
+    if !plan.command.is_empty() {
+        let cmd = gtk::Label::builder()
+            .label(&plan.command)
+            .selectable(true)
+            .wrap(true)
+            .xalign(0.0)
+            .css_classes(["monospace", "caption"])
+            .build();
+        cmd.set_widget_name("agent-tools-plan-command");
+        content.append(&cmd);
+    }
+    if let Some(blocked) = &plan.blocked {
+        let l = gtk::Label::builder()
+            .label(blocked)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["error"])
+            .build();
+        l.set_widget_name("agent-tools-plan-blocked");
+        content.append(&l);
+    }
+    // Settings.
+    let grants = Rc::new(RefCell::new(plan.access.clone()));
+    let mut entries = BTreeMap::new();
+    let mut keep = BTreeMap::new();
+    let mut labels = BTreeMap::new();
+    if !plan.settings.is_empty() {
+        let h = gtk::Label::builder()
+            .label("Settings")
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build();
+        content.append(&h);
+        for s in &plan.settings {
+            let title = if s.description.is_empty() {
+                s.name.clone()
+            } else {
+                format!("{} ({})", s.name, s.description)
+            };
+            let title = if s.required {
+                format!("{title} · required")
+            } else {
+                title
+            };
+            let widget = if s.secret {
+                let e = adw::PasswordEntryRow::builder().title(&title).build();
+                e.set_widget_name(&format!("agent-tools-add-setting-{}", s.name));
+                if let Some(def) = &s.default {
+                    e.set_text(def);
+                }
+                if let Some(choices) = s.choices.first() {
+                    let _ = choices;
+                }
+                content.append(&e);
+                TextWidget::Secret(e)
+            } else {
+                let e = adw::EntryRow::builder().title(&title).build();
+                e.set_widget_name(&format!("agent-tools-add-setting-{}", s.name));
+                if let Some(def) = &s.default {
+                    e.set_text(def);
+                } else if let Some(c) = s.choices.first() {
+                    e.set_text(c);
+                }
+                content.append(&e);
+                TextWidget::Entry(e)
+            };
+            if s.file_path {
+                let choose = gtk::Button::with_label("Choose folder…");
+                choose.set_widget_name(&format!("agent-tools-add-folder-{}", s.name));
+                choose.set_halign(gtk::Align::Start);
+                let entry = widget.clone();
+                let grants2 = grants.clone();
+                let name = s.name.clone();
+                let page_for_folder = page.clone();
+                choose.connect_clicked(move |_| {
+                    let win = page_for_folder.root.root().and_downcast::<gtk::Window>();
+                    let fd = gtk::FileDialog::builder()
+                        .title("Folder for this setting")
+                        .build();
+                    let entry = entry.clone();
+                    let grants2 = grants2.clone();
+                    let name = name.clone();
+                    fd.select_folder(win.as_ref(), gio::Cancellable::NONE, move |r| {
+                        if let Ok(file) = r
+                            && let Some(path) = file.path()
+                        {
+                            let s = path.display().to_string();
+                            entry.set_text(&s);
+                            let mut b = grants2.borrow_mut();
+                            if !b.folders.iter().any(|f| f.path == s) {
+                                b.folders.push(GrantedFolder {
+                                    path: s,
+                                    write: false,
+                                });
+                            }
+                        }
+                        let _ = &name;
+                    });
+                });
+                content.append(&choose);
+            }
+            let note_l = gtk::Label::builder()
+                .wrap(true)
+                .xalign(0.0)
+                .css_classes(["dim-label", "caption"])
+                .build();
+            note_l.set_widget_name(&format!("agent-tools-add-note-{}", s.name));
+            let cur = s.default.clone().unwrap_or_default();
+            let local_note_text = "This points at your home network. The tool can't reach it unless you turn on Can reach programs on this computer and your home network.";
+            if gimbal_ai::tools::is_local_address(&cur) {
+                note_l.set_text(local_note_text);
+            }
+            {
+                let note_live = note_l.clone();
+                connect_text_changed(&widget, move |t| {
+                    if gimbal_ai::tools::is_local_address(&t) {
+                        note_live.set_text(local_note_text);
+                    } else if note_live.text() == local_note_text {
+                        note_live.set_text("");
+                    }
+                });
+            }
+            content.append(&note_l);
+            labels.insert(s.name.clone(), note_l);
+            if s.secret {
+                let check = gtk::CheckButton::with_label("Keep in the keyring");
+                check.set_active(true);
+                check.set_widget_name(&format!("agent-tools-add-keyring-{}", s.name));
+                content.append(&check);
+                keep.insert(s.name.clone(), check);
+            }
+            entries.insert(s.name.clone(), widget);
+        }
+    }
+    // What it can use.
+    let h = gtk::Label::builder()
+        .label("What it can use")
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
+    content.append(&h);
+    let gw = build_grants_section(
+        &content,
+        grants.clone(),
+        page.root.root().and_downcast::<gtk::Window>(),
+    );
+    let _ = &gw;
+    // Find the real switches by name in the content.
+    let find_switch = |name: &str| -> gtk::Switch {
+        fn walk(w: &gtk::Widget, name: &str) -> Option<gtk::Switch> {
+            if w.widget_name() == name {
+                return w.clone().downcast::<gtk::Switch>().ok();
+            }
+            let mut c = w.first_child();
+            while let Some(x) = c {
+                if let Some(s) = walk(&x, name) {
+                    return Some(s);
+                }
+                c = x.next_sibling();
+            }
+            None
+        }
+        walk(content.upcast_ref(), name).expect("the grant switch")
+    };
+    let desktop_switch = find_switch("agent-tools-add-grant-desktop");
+    let local_switch = find_switch("agent-tools-add-grant-local");
+    // What Gimbal leaves out.
+    if !plan.leaves_out.is_empty() {
+        let h = gtk::Label::builder()
+            .label("What Gimbal leaves out")
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build();
+        content.append(&h);
+        for l in &plan.leaves_out {
+            let label = gtk::Label::builder()
+                .label(format!("Leaves out: {l}"))
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            content.append(&label);
+        }
+    }
+    if !plan.other_ways.is_empty() {
+        let h = gtk::Label::builder()
+            .label("Other ways to run it")
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build();
+        content.append(&h);
+        for w in &plan.other_ways {
+            let text = match &w.reason {
+                Some(r) => format!("{}: {r}", w.label),
+                None => w.label.clone(),
+            };
+            let label = gtk::Label::builder()
+                .label(&text)
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            content.append(&label);
+        }
+    }
+    let always = gtk::Label::builder()
+        .label("The sandbox keeps this tool away from your files and keys. It can't stop the tool from sending text that tries to steer the model.")
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    always.set_widget_name("agent-tools-plan-sandbox-line");
+    content.append(&always);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&content)
+        .min_content_height(380)
+        .max_content_height(620)
+        .build();
+    d.set_extra_child(Some(&scroll));
+    d.add_response("cancel", "Cancel");
+    let response = if updating { "update" } else { "add" };
+    d.add_response(response, if updating { "Update" } else { "Add" });
+    d.set_response_appearance(response, adw::ResponseAppearance::Suggested);
+    d.set_response_enabled(response, plan.blocked.is_none());
+
+    let _ = (&desktop_switch, &local_switch, &labels);
+    let form = Rc::new(PlanForm {
+        plan: plan.clone(),
+        entries,
+        keep,
+        grants: grants.clone(),
+        existing_secrets: BTreeSet::new(),
+    });
+    let p = page.clone();
+    let form2 = form.clone();
+    let d2 = d.clone();
+    d.connect_response(None, move |_, got| {
+        if got == response {
+            submit_plan(&p, &form2, updating);
+        }
+    });
+    let _ = d2;
+    page.dialog.replace(Some(d.clone()));
+    present(page, &d);
+}
+
+type CollectedForm = (BTreeMap<String, String>, Grants, Vec<(String, String)>);
+
+fn collect_form(form: &PlanForm) -> Result<CollectedForm, String> {
+    let mut values = BTreeMap::new();
+    let mut secrets: Vec<(String, String)> = Vec::new();
+    let mut grants = form.grants.borrow().clone();
+    for s in &form.plan.settings {
+        let Some(w) = form.entries.get(&s.name) else {
+            continue;
+        };
+        let text = w.text().trim().to_string();
+        let keep = s.secret && form.keep.get(&s.name).is_some_and(|c| c.is_active());
+        if s.file_path && !text.is_empty() && !grants.folders.iter().any(|f| f.path == text) {
+            grants.folders.push(GrantedFolder {
+                path: text.clone(),
+                write: false,
+            });
+        }
+        if keep {
+            if s.required && text.is_empty() && !form.existing_secrets.contains(&s.name) {
+                return Err(format!(
+                    "{} is required.",
+                    if s.description.is_empty() {
+                        &s.name
+                    } else {
+                        &s.description
+                    }
+                ));
+            }
+            if !text.is_empty() {
+                secrets.push((s.name.clone(), text));
+            }
+        } else {
+            if s.required && text.is_empty() {
+                return Err(format!(
+                    "{} is required.",
+                    if s.description.is_empty() {
+                        &s.name
+                    } else {
+                        &s.description
+                    }
+                ));
+            }
+            values.insert(s.name.clone(), text);
+        }
+    }
+    Ok((values, grants, secrets))
+}
+
+fn submit_plan(page: &Rc<AiTools>, form: &PlanForm, updating: bool) {
+    let (values, grants, secrets) = match collect_form(form) {
+        Ok(v) => v,
+        Err(e) => {
+            note(page, &e);
+            return;
+        }
+    };
+    let id = form.plan.id.clone();
+    let title = form.plan.title.clone();
+    let backend = page.backend.clone();
+    for (name, value) in secrets {
+        if let Err(e) = store_key(
+            &backend,
+            &id,
+            &name,
+            &format!("Gimbal AI tool: {title}"),
+            &value,
+        ) {
+            note(page, &e);
+            return;
+        }
+    }
+    if let Some(d) = page.dialog.borrow().clone() {
+        d.force_close();
+    }
+    let progress = open_progress(page, if updating { "Updating" } else { "Adding" }, &title);
+    let progress_label = progress.0.clone();
+    let lines = progress.1.clone();
+    let lines_show = progress.1.clone();
+    let id_for_events = id.clone();
+    let prefix: &'static str = if updating {
+        "tools.update"
+    } else {
+        "tools.add"
+    };
+    let p2 = page.clone();
+    let lines_event = lines_show.clone();
+    let progress_event_label = progress_label.clone();
+    watch_tool_events(backend.clone(), prefix, id_for_events.clone(), move |v| {
+        let ev = v.get("event").and_then(|e| e.as_str()).unwrap_or("");
+        if ev.ends_with(".progress") {
+            let line = v.get("line").and_then(|l| l.as_str()).unwrap_or("");
+            let mut t = lines_event.borrow_mut();
+            *t = format!("{}\n{line}", t.trim_end());
+            progress_event_label.set_text(t.trim_start());
+        } else if ev.ends_with(".done") {
+            let count = v.get("tool_count").and_then(|c| c.as_u64()).unwrap_or(0);
+            let removed = v
+                .get("removed_keys")
+                .and_then(|k| k.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for k in removed {
+                if let Some(name) = k.as_str() {
+                    let _ = clear_key(&p2.backend, &id_for_events, name);
+                }
+            }
+            let p3 = p2.clone();
+            let id2 = id_for_events.clone();
+            let lines_done = lines.clone();
+            let prog_label = progress_event_label.clone();
+            background_call(
+                p2.backend.clone(),
+                "tools.test".into(),
+                serde_json::json!({"id": id2}),
+                move |r| {
+                    let test_line = match r {
+                        Ok(v) => v
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("Test finished.")
+                            .to_string(),
+                        Err(e) => e.message,
+                    };
+                    let mut t = lines_done.borrow_mut();
+                    t.push_str(&format!("\nDone: {count} tools. {test_line}"));
+                    prog_label.set_text(t.trim_start());
+                    drop(t);
+                    note(&p3, &test_line);
+                    refresh(&p3);
+                },
+            );
+        } else if ev.ends_with(".failed") {
+            let message = v
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("It failed.")
+                .to_string();
+            let mut t = lines_event.borrow_mut();
+            t.push_str(&format!("\n{message}"));
+            progress_event_label.set_text(t.trim_start());
+            note(&p2, &message);
+        }
+    });
+    let params = serde_json::json!({
+        "id": id,
+        "plan": &form.plan,
+        "values": values,
+        "grants": grants,
+    });
+    let method = if updating {
+        "tools.update"
+    } else {
+        "tools.add"
+    };
+    let p_fail = page.clone();
+    let progress2 = progress_label.clone();
+    background_call(backend, method.into(), params, move |r| match r {
+        Ok(v) => {
+            let _ = v;
+        }
+        Err(e) => {
+            progress2.set_text(&e.message);
+            note(&p_fail, &e.message);
+        }
+    });
+}
+
+fn open_progress(page: &Rc<AiTools>, verb: &str, title: &str) -> (gtk::Label, Rc<RefCell<String>>) {
+    let d = adw::AlertDialog::builder()
+        .heading(format!("{verb} {title}…"))
+        .build();
+    d.set_widget_name("agent-tools-add-progress-dialog");
+    let label = gtk::Label::builder()
+        .label("Starting…")
+        .selectable(true)
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["monospace", "caption"])
+        .build();
+    label.set_widget_name("agent-tools-add-progress");
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&label)
+        .min_content_height(180)
+        .max_content_height(400)
+        .build();
+    d.set_extra_child(Some(&scroll));
+    d.add_response("close", "Close");
+    page.dialog.replace(Some(d.clone()));
+    present(page, &d);
+    (label, Rc::new(RefCell::new(String::new())))
+}
+
+fn check_update(page: &Rc<AiTools>, added: &Added) {
+    let backend = page.backend.clone();
+    let p = page.clone();
+    let id = added.id.clone();
+    note(&p, "Checking for a newer version…");
+    background_call(
+        backend,
+        "tools.update.check".into(),
+        serde_json::json!({"id": id}),
+        move |r| match r {
+            Ok(v) => {
+                let newest = v.get("newest").and_then(|b| b.as_bool()).unwrap_or(true);
+                if newest {
+                    let msg = v
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("This is the newest version.");
+                    note(&p, msg);
+                } else if let Some(plan) = v
+                    .get("plan")
+                    .cloned()
+                    .and_then(|pl| serde_json::from_value::<ToolPlan>(pl).ok())
+                {
+                    let changes: Vec<String> = v
+                        .get("changes")
+                        .and_then(|c| c.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    show_plan(&p, plan, true, changes);
+                }
+            }
+            Err(e) => note(&p, &e.message),
+        },
+    );
+}
+
+fn ask_remove_added(page: &Rc<AiTools>, added: &Added) {
+    let d = adw::AlertDialog::builder()
+        .heading(format!("Remove {}?", added.title))
+        .body(format!(
+            "Deletes {}, its folder and its saved keys. Its own files in that folder go too.",
+            added.title
+        ))
+        .build();
+    d.set_widget_name("agent-tools-remove-added-dialog");
+    d.add_response("cancel", "Cancel");
+    d.add_response("remove", "Remove");
+    d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    let p = page.clone();
+    let id = added.id.clone();
+    d.connect_response(None, move |_, got| {
+        if got == "remove" {
+            remove_added(&p, &id);
+        }
+    });
+    page.dialog.replace(Some(d.clone()));
+    present(page, &d);
+}
+
+fn remove_added(page: &Rc<AiTools>, id: &str) {
+    let backend = page.backend.clone();
+    let p = page.clone();
+    let id = id.to_string();
+    background_call(
+        backend,
+        "tools.remove".into(),
+        serde_json::json!({"id": id}),
+        move |r| {
+            let p2 = p.clone();
+            let id2 = id.clone();
+            let backend2 = p.backend.clone();
+            match r {
+                Ok(v) => {
+                    let keys = v
+                        .get("keys")
+                        .and_then(|k| k.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    for k in keys {
+                        if let Some(name) = k.as_str() {
+                            let _ = clear_key(&backend2, &id2, name);
+                        }
+                    }
+                    note(&p2, "Removed.");
+                    refresh(&p2);
+                }
+                Err(e) => note(&p2, &e.message),
+            }
+        },
+    );
+}
+
+fn read_unsandboxed(backend: &Backend) -> Vec<(String, String)> {
+    let path = local_pages_file(backend);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    v.get("unsandboxed")
+        .and_then(|u| u.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    Some((
+                        e.get("id")?.as_str()?.to_string(),
+                        e.get("pin")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn write_unsandboxed_fake(backend: &Backend, id: &str, pin: &str, on: bool) {
+    let path = local_pages_file(backend);
+    let local_pages = read_local_pages(backend);
+    let mut list = read_unsandboxed(backend);
+    list.retain(|(i, p)| !(i == id && p == pin));
+    if on {
+        list.push((id.to_string(), pin.to_string()));
+    }
+    let entries: Vec<serde_json::Value> = list
+        .iter()
+        .map(|(i, p)| serde_json::json!({"id": i, "pin": p}))
+        .collect();
+    let v = serde_json::json!({"local_pages": local_pages, "unsandboxed": entries});
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(
+        &path,
+        format!("{}\n", serde_json::to_string(&v).unwrap_or_default()),
+    );
+}
+
+fn open_settings(page: &Rc<AiTools>, added: &Added, row_state: &serde_json::Value) {
+    let plan_json = serde_json::json!({
+        "id": added.id, "title": added.title, "description": "",
+        "version": added.version, "kind": added.kind, "package": added.package,
+        "source": added.source, "registry_name": added.registry_name,
+        "command": added.command, "program": added.command,
+        "args": row_state.get("args_template").cloned().unwrap_or(serde_json::json!(added.args)),
+        "url": added.url, "env": {}, "headers": {},
+        "settings": row_state.get("settings").cloned().unwrap_or(serde_json::json!([])),
+        "access": added.grants,
+        "sandbox": added.kind != "url" && added.kind != "oci",
+    });
+    let plan: ToolPlan = serde_json::from_value(plan_json).unwrap_or_default();
+    let values_json = row_state
+        .get("values")
+        .cloned()
+        .unwrap_or(serde_json::json!({}));
+    let current_values: BTreeMap<String, String> = values_json
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let d = adw::AlertDialog::builder()
+        .heading(format!("{}: settings and access", added.title))
+        .build();
+    d.set_widget_name("agent-tools-settings-dialog");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let grants = Rc::new(RefCell::new(added.grants.clone()));
+    let mut entries = BTreeMap::new();
+    let mut keep = BTreeMap::new();
+    let mut labels = BTreeMap::new();
+    for s in &plan.settings {
+        let title = if s.description.is_empty() {
+            s.name.clone()
+        } else {
+            format!("{} ({})", s.name, s.description)
+        };
+        let widget = if s.secret {
+            let e = adw::PasswordEntryRow::builder().title(&title).build();
+            e.set_widget_name(&format!("agent-tools-settings-setting-{}", s.name));
+            content.append(&e);
+            TextWidget::Secret(e)
+        } else {
+            let e = adw::EntryRow::builder().title(&title).build();
+            e.set_widget_name(&format!("agent-tools-settings-setting-{}", s.name));
+            if let Some(v) = current_values.get(&s.name) {
+                e.set_text(v);
+            } else if let Some(def) = &s.default {
+                e.set_text(def);
+            }
+            content.append(&e);
+            TextWidget::Entry(e)
+        };
+        if s.file_path {
+            let choose = gtk::Button::with_label("Choose folder…");
+            choose.set_widget_name(&format!("agent-tools-settings-folder-{}", s.name));
+            choose.set_halign(gtk::Align::Start);
+            let entry = widget.clone();
+            let grants2 = grants.clone();
+            let page_for_folder = page.clone();
+            choose.connect_clicked(move |_| {
+                let win = page_for_folder.root.root().and_downcast::<gtk::Window>();
+                let fd = gtk::FileDialog::builder()
+                    .title("Folder for this setting")
+                    .build();
+                let entry = entry.clone();
+                let grants2 = grants2.clone();
+                fd.select_folder(win.as_ref(), gio::Cancellable::NONE, move |r| {
+                    if let Ok(file) = r
+                        && let Some(path) = file.path()
+                    {
+                        let s = path.display().to_string();
+                        entry.set_text(&s);
+                        let mut b = grants2.borrow_mut();
+                        if !b.folders.iter().any(|f| f.path == s) {
+                            b.folders.push(GrantedFolder {
+                                path: s,
+                                write: false,
+                            });
+                        }
+                    }
+                });
+            });
+            content.append(&choose);
+        }
+        if s.secret {
+            let check = gtk::CheckButton::with_label("Keep in the keyring");
+            check.set_active(true);
+            check.set_widget_name(&format!("agent-tools-settings-keyring-{}", s.name));
+            content.append(&check);
+            keep.insert(s.name.clone(), check);
+        }
+        let note_l = gtk::Label::builder()
+            .wrap(true)
+            .xalign(0.0)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        note_l.set_widget_name(&format!("agent-tools-settings-note-{}", s.name));
+        let cur = current_values
+            .get(&s.name)
+            .cloned()
+            .or_else(|| s.default.clone())
+            .unwrap_or_default();
+        let local_note_text = "This points at your home network. The tool can't reach it unless you turn on Can reach programs on this computer and your home network.";
+        if gimbal_ai::tools::is_local_address(&cur) {
+            note_l.set_text(local_note_text);
+        }
+        {
+            let note_live = note_l.clone();
+            connect_text_changed(&widget, move |t| {
+                if gimbal_ai::tools::is_local_address(&t) {
+                    note_live.set_text(local_note_text);
+                } else if note_live.text() == local_note_text {
+                    note_live.set_text("");
+                }
+            });
+        }
+        content.append(&note_l);
+        labels.insert(s.name.clone(), note_l);
+        entries.insert(s.name.clone(), widget);
+    }
+    let h = gtk::Label::builder()
+        .label("What it can use")
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
+    content.append(&h);
+    let gw = build_grants_section(
+        &content,
+        grants.clone(),
+        page.root.root().and_downcast::<gtk::Window>(),
+    );
+    let _ = &gw;
+    let find_switch = |name: &str| -> gtk::Switch {
+        fn walk(w: &gtk::Widget, name: &str) -> Option<gtk::Switch> {
+            if w.widget_name() == name {
+                return w.clone().downcast::<gtk::Switch>().ok();
+            }
+            let mut c = w.first_child();
+            while let Some(x) = c {
+                if let Some(s) = walk(&x, name) {
+                    return Some(s);
+                }
+                c = x.next_sibling();
+            }
+            None
+        }
+        walk(content.upcast_ref(), name).expect("the grant switch")
+    };
+    let desktop = find_switch("agent-tools-add-grant-desktop");
+    let local = find_switch("agent-tools-add-grant-local");
+    // Run without the sandbox (not for online or Docker tools).
+    if added.kind != "url" && added.kind != "oci" {
+        let pin = row_state
+            .get("pin")
+            .and_then(|p| p.as_str())
+            .unwrap_or("")
+            .to_string();
+        let sandboxed = row_state
+            .get("sandboxed")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(true);
+        let h = gtk::Label::builder()
+            .label("Sandbox")
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build();
+        content.append(&h);
+        let warning = gtk::Label::builder()
+            .label("Without the sandbox, this tool can read and change everything your account can, including your files and saved passwords. Only do this for a tool you trust.")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["error", "caption"])
+            .build();
+        content.append(&warning);
+        let sw = gtk::Switch::builder()
+            .active(!sandboxed)
+            .valign(gtk::Align::Center)
+            .build();
+        sw.set_widget_name("agent-tools-settings-unsandboxed");
+        let row = action_row(
+            "Run without the sandbox",
+            "agent-tools-settings-unsandboxed-row",
+        );
+        row.set_subtitle("This asks for the administrator's password every time.");
+        row.add_suffix(&sw);
+        let p = page.clone();
+        let id = added.id.clone();
+        let backend = page.backend.clone();
+        sw.connect_active_notify(move |s| {
+            if p.drawing.get() {
+                return;
+            }
+            let on = s.is_active();
+            let sw2 = s.clone();
+            let p2 = p.clone();
+            let id2 = id.clone();
+            let pin2 = pin.clone();
+            if backend.fake.is_some() {
+                write_unsandboxed_fake(&backend, &id2, &pin2, on);
+                draw(&p2);
+            } else {
+                let p3 = p2.clone();
+                let id3 = id2.clone();
+                glib::spawn_future_local(async move {
+                    let r = match Client::system().await {
+                        Ok(c) => c.set_ai_unsandboxed(&id3, &pin2, on, |_| {}).await,
+                        Err(e) => Err(e),
+                    };
+                    match r {
+                        Ok(done) if done.ok => {
+                            note(&p3, &done.message);
+                            refresh(&p3);
+                        }
+                        Ok(done) => {
+                            note(&p3, &done.message);
+                            sw2.set_active(!on);
+                        }
+                        Err(e) => {
+                            note(&p3, &e);
+                            sw2.set_active(!on);
+                        }
+                    }
+                });
+            }
+        });
+        content.append(&row);
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&content)
+        .min_content_height(360)
+        .max_content_height(600)
+        .build();
+    d.set_extra_child(Some(&scroll));
+    d.add_response("cancel", "Cancel");
+    d.add_response("save", "Save");
+    d.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    let _ = (&desktop, &local, &labels);
+    let existing_secrets: BTreeSet<String> = added
+        .env_keys
+        .iter()
+        .chain(added.header_keys.iter())
+        .cloned()
+        .collect();
+    let form = Rc::new(PlanForm {
+        plan,
+        entries,
+        keep,
+        grants,
+        existing_secrets,
+    });
+    let p = page.clone();
+    let id = added.id.clone();
+    d.connect_response(None, move |_, got| {
+        if got != "save" {
+            return;
+        }
+        let (values, grants, secrets) = match collect_form(&form) {
+            Ok(v) => v,
+            Err(e) => {
+                note(&p, &e);
+                return;
+            }
+        };
+        let backend = p.backend.clone();
+        for s in &form.plan.settings {
+            if s.secret {
+                let keep = form.keep.get(&s.name).is_some_and(|c| c.is_active());
+                let text_empty = form
+                    .entries
+                    .get(&s.name)
+                    .is_none_or(|w| w.text().trim().is_empty());
+                if !keep && text_empty {
+                    let _ = clear_key(&backend, &id, &s.name);
+                }
+            }
+        }
+        for (name, value) in secrets {
+            if let Err(e) = store_key(
+                &backend,
+                &id,
+                &name,
+                &format!("Gimbal AI tool: {}", form.plan.title),
+                &value,
+            ) {
+                note(&p, &e);
+                return;
+            }
+        }
+        let id2 = id.clone();
+        let p2 = p.clone();
+        background_call(
+            backend,
+            "tools.change".into(),
+            serde_json::json!({"id": id2, "values": values, "grants": grants}),
+            move |r| match r {
+                Ok(_) => {
+                    note(&p2, "Saved.");
+                    refresh(&p2);
+                }
+                Err(e) => note(&p2, &e.message),
+            },
+        );
+    });
+    page.dialog.replace(Some(d.clone()));
+    present(page, &d);
 }
 
 trait SocketPort {

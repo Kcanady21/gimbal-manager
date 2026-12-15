@@ -33,6 +33,7 @@ use crate::protocol::{self, LoadedModel, ModelInfo, Status, Swap, Waiting};
 use crate::settings::{self, Settings};
 use crate::sys::{Fetch, Runner, Sys};
 
+pub mod added;
 pub mod calibrate;
 pub mod control;
 pub mod http;
@@ -99,7 +100,11 @@ impl World {
             dirs: Dirs::from_env(),
             apps_json: PathBuf::from("/etc/nixos/apps.json"),
             root: PathBuf::from("/"),
-            ai_tools: PathBuf::from("/etc/gimbal/ai-tools.json"),
+            ai_tools: std::env::var_os("GIMBAL_AI_TOOLS_FILE")
+                .or_else(|| std::env::var_os("GIMBAL_AI_TOOLS"))
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/etc/gimbal/ai-tools.json")),
             secret_tool: None,
             endpoints: Endpoints::default(),
         }
@@ -337,6 +342,8 @@ pub struct Director {
     pub tool_errors: Mutex<BTreeMap<String, String>>,
     /// Camofox tabs: (app, tab id) → last use (AI8).
     pub camofox_tabs: Mutex<BTreeMap<(String, String), Instant>>,
+    /// Job numbers for Add a tool…'s progress events (AI8b).
+    next_tool_job: std::sync::atomic::AtomicU64,
 }
 
 /// A model to send a request to, held while the answer is in progress:
@@ -476,6 +483,7 @@ impl Director {
             tool_servers: Mutex::new(BTreeMap::new()),
             tool_errors: Mutex::new(BTreeMap::new()),
             camofox_tabs: Mutex::new(BTreeMap::new()),
+            next_tool_job: std::sync::atomic::AtomicU64::new(1),
         })
     }
 
@@ -566,6 +574,18 @@ impl Director {
             .unwrap()
             .insert(id, (Instant::now(), key.clone()));
         Some(key)
+    }
+
+    pub fn next_tool_job(&self) -> u64 {
+        self.next_tool_job
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Drops a tool's cached keyring values (after its settings change).
+    pub fn forget_tool_keys(&self, id: &str) {
+        if let Ok(mut keys) = self.tool_keys.lock() {
+            keys.retain(|(tool, _), _| tool != id);
+        }
     }
 
     /// Resolves after `stop` (AI off, or a signal's shutdown).

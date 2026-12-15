@@ -57,6 +57,14 @@
         # so the wrapper's GTK settings and PATH don't reach them, and finds
         # bubblewrap by the path built into it.
         GIMBAL_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+        GIMBAL_PASTA = "${pkgs.passt}/bin/pasta";
+        GIMBAL_IP = "${pkgs.iproute2}/bin/ip";
+        GIMBAL_SH = "${pkgs.bash}/bin/bash";
+        GIMBAL_NODE = "${pkgs.nodejs}/bin/node";
+        GIMBAL_NPM = "${pkgs.nodejs}/bin/npm";
+        GIMBAL_UV = "${pkgs.uv}/bin/uv";
+        GIMBAL_PYTHON = "${pkgs.python3}/bin/python3";
+        UV_PYTHON_DOWNLOADS = "never";
         postFixup = ''
           mv -f "$out/bin/.gimbal-apt-bridge-wrapped" "$out/bin/gimbal-apt-bridge"
         '';

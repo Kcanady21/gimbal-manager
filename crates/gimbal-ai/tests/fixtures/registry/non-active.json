@@ -1,0 +1,50 @@
+{
+  "servers": [
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "dev.reapx/docker-containers",
+        "description": "Scrape Docker Hub container images, tags, pulls and publisher metadata. Pay per row.",
+        "title": "reapx Docker containers - Hub images, tags and pulls",
+        "version": "1.0.0",
+        "websiteUrl": "https://reapx.dev",
+        "icons": [
+          {
+            "src": "https://reapx.dev/reapx-avatar.png",
+            "mimeType": "image/png",
+            "sizes": [
+              "512x512"
+            ]
+          }
+        ],
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://mcp.apify.com/?actors=reapx/docker-hub-scraper",
+            "headers": [
+              {
+                "description": "Your own Apify API token as 'Bearer <token>'. Get one free at https://console.apify.com/account/integrations, or buy a prepaid, spend-capped token with no signup at https://agi.apify.com. Runs bill to your own account, per result returned.",
+                "isRequired": true,
+                "isSecret": true,
+                "name": "Authorization"
+              }
+            ]
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "deprecated",
+          "statusChangedAt": "2026-08-06T00:50:16.613318Z",
+          "statusMessage": "Sources retired. Current tools: dev.reapx/public-sources",
+          "publishedAt": "2026-08-05T03:28:04.428713Z",
+          "updatedAt": "2026-08-06T00:50:16.613318Z",
+          "isLatest": true
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "count": 1
+  }
+}

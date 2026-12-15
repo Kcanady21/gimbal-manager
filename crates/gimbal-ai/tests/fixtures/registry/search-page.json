@@ -1,0 +1,94 @@
+{
+  "servers": [
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "ai.b77/time",
+        "description": "A live clock for your assistant.",
+        "title": "Time",
+        "version": "1.0.0",
+        "websiteUrl": "https://b77.ai/apps/time",
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://time.b77.ai/mcp"
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "active",
+          "statusChangedAt": "2026-08-14T20:37:57.849395Z",
+          "publishedAt": "2026-08-14T20:37:57.849395Z",
+          "updatedAt": "2026-08-14T20:37:57.849395Z",
+          "isLatest": true
+        }
+      }
+    },
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "ai.realtimeapi/mcp",
+        "description": "Live data for AI agents: crypto, Hyperliquid, stocks, news, macro, predictions. Free key or x402.",
+        "title": "RealtimeAPI.ai",
+        "version": "1.0.0",
+        "websiteUrl": "https://realtimeapi.ai/docs#mcp",
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://mcp.realtimeapi.ai/mcp",
+            "headers": [
+              {
+                "description": "RealtimeAPI key (rta_live_...). Mint one free with the create_free_key tool or POST https://api.realtimeapi.ai/keys/free. discover, get_sample, list_feeds and get_quote work without it.",
+                "isSecret": true,
+                "name": "X-API-Key"
+              }
+            ]
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "active",
+          "statusChangedAt": "2026-11-08T23:31:08.319697Z",
+          "publishedAt": "2026-11-08T23:31:08.319697Z",
+          "updatedAt": "2026-11-08T23:31:08.319697Z",
+          "isLatest": true
+        }
+      }
+    },
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "ai.realtimer/calls",
+        "description": "Read your saved Realtimer sales call transcripts and AI summaries. Read-only, needs Realtimer Pro.",
+        "title": "Realtimer",
+        "repository": {
+          "url": "https://github.com/aryzh/realtimer-mcp",
+          "source": "github"
+        },
+        "version": "1.0.2",
+        "websiteUrl": "https://realtimer.ai/help/claude/",
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://realtimer.ai/api/mcp"
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "active",
+          "statusChangedAt": "2026-12-03T17:09:06.8459Z",
+          "publishedAt": "2026-12-03T17:09:06.8459Z",
+          "updatedAt": "2026-12-03T17:09:06.8459Z",
+          "isLatest": true
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "nextCursor": "ai.realtimer/calls:1.0.2",
+    "count": 3
+  }
+}

@@ -35,6 +35,20 @@ in
       # and systemd-run, systemctl and journalctl are found on the PATH or
       # in /run/current-system/sw/bin, where the system installs them.
       path = [ pkgs.curl config.systemd.package ];
+      # Added tools (AI8b): bubblewrap, pasta, iproute2, Node.js LTS, uv and
+      # Python 3 come from the store by path, never from what the person
+      # installed. Docker comes from the system when its recipe is installed.
+      environment = {
+        GIMBAL_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+        GIMBAL_PASTA = "${pkgs.passt}/bin/pasta";
+        GIMBAL_IP = "${pkgs.iproute2}/bin/ip";
+        GIMBAL_SH = "${pkgs.bash}/bin/bash";
+        GIMBAL_NODE = "${pkgs.nodejs}/bin/node";
+        GIMBAL_NPM = "${pkgs.nodejs}/bin/npm";
+        GIMBAL_UV = "${pkgs.uv}/bin/uv";
+        GIMBAL_PYTHON = "${pkgs.python3}/bin/python3";
+        UV_PYTHON_DOWNLOADS = "never";
+      };
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/gimbal-ai serve";
         Restart = "on-failure";

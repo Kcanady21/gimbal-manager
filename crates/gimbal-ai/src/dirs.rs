@@ -113,6 +113,16 @@ impl Dirs {
         self.config_home.join("gimbal-ai/tools.json")
     }
 
+    /// `~/.local/share/gimbal-ai/tools`: added tools' own folders (AI8b).
+    pub fn added_tools_root(&self) -> PathBuf {
+        self.data_home.join("gimbal-ai/tools")
+    }
+
+    /// An added tool's folder: `~/.local/share/gimbal-ai/tools/<id>`.
+    pub fn added_tool(&self, id: &str) -> PathBuf {
+        self.added_tools_root().join(id)
+    }
+
     /// `~/.config/gimbal-ai/tools`: local tools' markers and settings.
     pub fn tools_dir(&self) -> PathBuf {
         self.config_home.join("gimbal-ai/tools")

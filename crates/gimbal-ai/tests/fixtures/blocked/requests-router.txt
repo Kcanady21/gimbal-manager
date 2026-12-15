@@ -1,0 +1,1 @@
+ConnectionError: HTTPConnectionPool(host='192.168.1.1', port=80): Max retries exceeded with url: / (Caused by NewConnectionError("HTTPConnection(host='192.168.1.1', port=80): Failed to establish a new connection: [Errno 113] No route to host"))

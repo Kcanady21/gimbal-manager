@@ -484,6 +484,24 @@ impl Client {
             .await
     }
 
+    /// AI8b: run one exact added-tool pin without the sandbox. gimbald asks
+    /// polkit's `auth_admin` every time and writes the root-owned list.
+    pub async fn set_ai_unsandboxed(
+        &self,
+        id: &str,
+        pin: &str,
+        on: bool,
+        events: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job(
+            "SetAiUnsandboxed",
+            Some((id, pin, on).to_variant()),
+            &[],
+            events,
+        )
+        .await
+    }
+
     /// `sharing.json`, a rebuild.
     pub async fn set_sharing(&self, json: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {
         self.job("SetSharing", Some((json,).to_variant()), &[], on)

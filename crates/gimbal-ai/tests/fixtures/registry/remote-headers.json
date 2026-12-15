@@ -1,0 +1,32 @@
+{
+  "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "ai.realtimeapi/mcp",
+    "description": "Live data for AI agents: crypto, Hyperliquid, stocks, news, macro, predictions. Free key or x402.",
+    "title": "RealtimeAPI.ai",
+    "version": "1.0.0",
+    "websiteUrl": "https://realtimeapi.ai/docs#mcp",
+    "remotes": [
+      {
+        "type": "streamable-http",
+        "url": "https://mcp.realtimeapi.ai/mcp",
+        "headers": [
+          {
+            "description": "RealtimeAPI key (rta_live_...). Mint one free with the create_free_key tool or POST https://api.realtimeapi.ai/keys/free. discover, get_sample, list_feeds and get_quote work without it.",
+            "isSecret": true,
+            "name": "X-API-Key"
+          }
+        ]
+      }
+    ]
+  },
+  "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+      "status": "active",
+      "statusChangedAt": "2026-11-08T23:31:08.319697Z",
+      "publishedAt": "2026-11-08T23:31:08.319697Z",
+      "updatedAt": "2026-11-08T23:31:08.319697Z",
+      "isLatest": true
+    }
+  }
+}

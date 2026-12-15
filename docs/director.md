@@ -730,3 +730,210 @@ One line per tool call, after it ends:
 `app`, the tool's name, which tool answered, milliseconds, and `ok=ok` or
 `ok=error` (`local=true` when the administrator's switch let it open a local
 address). Never the query, the URL, the page text or the arguments.
+
+## Added tools (AI8b)
+
+**Add a tool…** takes tools from the official MCP Registry, or a command, an
+address or a JSON block pasted in. The director plans, installs, pins and
+runs them; Gimbal Manager shows the plan, asks, stores keys and calls the
+methods below. The Registry is `https://registry.modelcontextprotocol.io/v0.1/servers`
+(`search`, `version=latest`, `limit`, `cursor`); `GIMBAL_AI_REGISTRY_URL`
+overrides it for tests. Only entries whose status is `active` are shown.
+
+### Plans
+
+A plan (the `tools.plan` result) carries `id`, `title`, `description`,
+`version`, `kind` (`npm`, `pypi`, `oci`, `program`, `url` or `unsupported`),
+`package`, `source` (`registry` or `pasted`), `registry_name`, `publisher`,
+`vouches`, `repository`, the exact `command` shown in the dialog, `program`,
+`args` (with `{setting}` placeholders), `url`, `settings`, `access`,
+`leaves_out`, `other_ways`, and `blocked` / `blocked_code` when it can't be
+added. `settings` are `{name, description, required, secret, secret_guessed,
+default, choices, file_path, target (env|header|arg), target_name,
+value_template, boolean}`. Decisions follow AI8b's T1–T2:
+
+- Registry order: npm, PyPI, Docker (when Gimbal's Docker recipe is
+  installed), then a `streamable-http` remote. `sse` says it uses an older
+  connection Gimbal doesn't support; `mcpb` and `nuget` say not supported
+  yet; a package whose local transport is `streamable-http` says it runs as
+  a small web server, which Gimbal doesn't run yet.
+- An unpinned `npx`/`uvx`/`image:latest` is resolved to the current version
+  at plan time (npm and PyPI metadata through `net.rs`; Docker's manifest
+  digest). A Registry package's version is always pinned.
+- `isSecret`, and any setting whose name or description says key, token,
+  secret or password, defaults to the keyring; Gimbal Manager can untick
+  "Keep in the keyring". `format: filepath` settings get a folder chooser
+  and a folder grant.
+- A remote whose probe gets 401 with `WWW-Authenticate … resource_metadata`
+  is `blocked_code: sign_in`: "This tool needs you to sign in, which Gimbal
+  can't do yet."
+- A setting whose value is an address on this computer, the home network or
+  Tailscale (localhost, `*.local`, names without a dot, loopback, RFC1918,
+  169.254/16, 100.64/10 and fc00::/7) gets a note under it naming the
+  "Can reach programs on this computer and your home network" grant; the
+  grant is never turned on for the person.
+- Pasted forms: `npx -y pkg`, `npx pkg@1.2.3 --flag`, `uvx pkg`,
+  `uvx --from pkg cmd`, `docker run …`, a bare program path, an
+  `https://…` address, Claude Desktop's `{"mcpServers": …}`, VS Code's
+  `{"servers": …}` and a single `{"command","args","env"}` object. Anything
+  else is blocked with "Gimbal can't tell what this runs." and what it could
+  read. Docker options from a pasted command or a Registry OCI entry are
+  never passed and are listed under "What Gimbal leaves out".
+
+### `tools.json` (schema 2) and `pin.json`
+
+Schema 2 adds `added` (schema 1 loads as schema 2 with `added: []`):
+
+```json
+{"schema": 2,
+ "ready": {}, "default_search": null, "default_read": null, "shared": [], "apps": {},
+ "added": [{"id": "server-filesystem", "title": "Filesystem",
+            "source": "registry", "registry_name": "io.github.modelcontextprotocol/server-filesystem",
+            "version": "2.4.3", "kind": "npm", "package": "@modelcontextprotocol/server-filesystem",
+            "command": "node", "args": ["node_modules/@modelcontextprotocol/server-filesystem/./dist/index.js", "/home/kyle/Notes"],
+            "env": {}, "env_keys": [], "url": null, "headers": {}, "header_keys": [],
+            "grants": {"folders": [{"path": "/home/kyle/Notes", "write": false}],
+                       "desktop": false, "local_network": false}}]}
+```
+
+Each added tool has `~/.local/share/gimbal-ai/tools/<id>/` with the installed
+package, `home/` (the sandbox's HOME) and `pin.json`:
+
+```json
+{"schema": 1, "id": "server-filesystem", "version": "2.4.3", "kind": "npm",
+ "package": "@modelcontextprotocol/server-filesystem", "source": "registry",
+ "registry_name": "io.github.modelcontextprotocol/server-filesystem",
+ "pin": "2.4.3:0de95e3719353daa", "npm_integrity": "sha512-…",
+ "pypi_hashes": {"mcp_server_time-….whl": "…", "….tar.gz": "…"},
+ "docker_digest": "ghcr.io/…@sha256:…",
+ "command": "node", "args": ["…"], "args_template": ["…", "{allowed_directory}"],
+ "values": {"allowed_directory": "/home/kyle/Notes"},
+ "settings": [ … ], "installed_at": 1797351585}
+```
+
+- **npm:** `npm install --save-exact NAME@VERSION` (caches inside the tool's
+  folder), started as `node` on the package's own `bin`, never `npx`.
+- **PyPI:** `uv venv` with Nix's Python (`UV_PYTHON_DOWNLOADS=never`) and
+  `uv pip install NAME==VERSION`; started from `.venv/bin/<script>`.
+- **Docker:** `docker pull IMAGE:TAG` once; always run as
+  `IMAGE@sha256:…` with `--pull never`.
+- **program/url:** no package; the program path and args or the address.
+
+The `pin` string is the version plus a fingerprint of the recorded artifact
+and command line. Installs run in the sandbox too and delete the folder on
+failure (an update installs beside the old folder, swaps, then deletes the
+old one). Output streams as events; the last 50 lines go in a failure.
+
+### The sandbox
+
+Each added command tool runs in bubblewrap inside pasta:
+
+```text
+pasta -q --config-net --no-map-gw -T none -U none --dns-forward 192.0.2.3 -- sh -c '
+  ip route add unreachable ROUTE …; ip -6 route add unreachable fc00::/7
+  # plus table 4242 + "ip rule add priority 4242 to ROUTE lookup 4242"
+  # (so a connected home /24 or ULA doesn't beat the blocked range)
+  exec bwrap …'
+```
+
+`ROUTE` is 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 and
+169.254.0.0/16. Pasta maps no host loopback (`--no-map-gw`) and forwards no
+ports from the host (`-T none -U none`). The sandbox gets a generated
+`/etc/resolv.conf` naming `192.0.2.3` (pasta's `--dns-forward` address),
+never the host's as it is; pasta forwards those queries to the host's own
+resolver, so Tailscale MagicDNS (`100.100.100.100`, `fd7a:115c:a1e0::53`), a
+loopback resolver and a router all keep working.
+
+Bubblewrap gets `--die-with-parent --new-session --unshare-all --share-net
+--cap-drop ALL` and binds:
+
+- `/nix` read-only and `/run/current-system` read-only (nix-ld's loader and
+  libraries); `/proc`, a fresh `/dev` and a private `/tmp`;
+- the few `/etc` files: certificates, hosts, passwd, group, nsswitch.conf,
+  and the generated resolv.conf; `/bin/sh`, `/usr/bin/env` and the nix-ld
+  loader;
+- granted folders (`--ro-bind`, or `--bind` when write was granted);
+- an empty tmpfs (or empty file) over every AI-D23 secret that exists:
+  `~/.ssh`, `~/.gnupg`, `~/.local/share/keyrings`, browser profiles,
+  `~/.config/gh`, `~/.claude`, `~/.claude.json`, OpenCode's and Hermes's
+  data, `~/.config/gimbal-ai`, `~/.local/share/gimbal-ai` — after the
+  grants and before the tool's own folder, so its folder stays visible and
+  other tools' folders don't;
+- the tool's own folder read-write, with `HOME` set to `home/` inside it.
+
+The environment is cleared by the director and has exactly `PATH`, `HOME`,
+`LANG`, `SSL_CERT_FILE`, nix-ld's `NIX_LD` and `NIX_LD_LIBRARY_PATH`, and
+the tool's settings. There is no `XDG_RUNTIME_DIR` unless "Can open
+windows" is granted; then only the Wayland socket is bound at
+`/run/gimbal/xdg/wayland-0` and `XDG_RUNTIME_DIR`/`WAYLAND_DISPLAY` point at
+it. A key is never in argv: secret values travel in the child's environment.
+
+"Can reach programs on this computer and your home network" turns off the
+network namespace: bubblewrap keeps the host's plain shared network (and its
+resolv.conf), so loopback, the home network and Tailscale work. Docker
+tools are fenced by their container and always use Docker's own network:
+
+```text
+docker run -i --rm --init --pull never --cap-drop ALL --security-opt no-new-privileges \
+  -e NAME … -v GRANTED[:ro] IMAGE@sha256:… ARGS…
+```
+
+`-e NAME` passes each setting's value through the director's environment for
+that one command, never on the command line; `-v` is only for granted
+folders; the entry's own Docker options are never used.
+
+**Run without the sandbox** is stored in the root-owned
+`/etc/gimbal/ai-tools.json` as `unsandboxed: [{id, pin}]`, written by gimbald
+after polkit's `io.github.kcanady21.gimbal.ai-unsandboxed-tool` (`auth_admin`,
+the password every time). The director runs outside the sandbox only when
+the id and the current pin both match; an update or a changed command/args
+changes the pin and puts it back in the sandbox. Missing or unreadable means
+every added tool is sandboxed. The warning says that without the sandbox the
+tool can read and change everything the account can, including saved
+passwords.
+
+**Blocked local connections.** If a sandboxed added tool without the grant
+fails a call or exits and its text or last stderr has `ECONNREFUSED`,
+`Connection refused`, `Network is unreachable`, `No route to host`,
+`EHOSTUNREACH`, `All connection attempts failed` or `Connect call failed`,
+the director appends to the result "This tool was blocked from reaching a
+program on this computer or the home network. The person can allow it in
+Settings → AI & Agents → Tools." ("may have been" when the text names no
+address), sets the row's error to `Blocked from reaching this computer or
+your home network`, and adds `blocked=local` to the `tool` log line. With
+the grant on, or for an unsandboxed tool, nothing is added.
+
+### Socket methods and events (AI8b)
+
+Protocol stays version 1:
+
+- **`tools.registry {query, cursor}`** → `{entries: [{name, title,
+  description, publisher, version, repository, ways, how}], next_cursor,
+  count}` in short form; non-active entries are left out.
+- **`tools.plan {registry: {name, version?}} | {pasted: TEXT}`** → the plan
+  above.
+- **`tools.add {plan, values, grants}`** → `{job, id}` at once, then events
+  `tools.add.progress {job, id, line}`, `tools.add.done {job, id,
+  tool_count, title, version, removed_keys}` or `tools.add.failed {job, id,
+  message, lines}`. Secret values are not sent; Gimbal Manager has already
+  stored them in the keyring under the names the plan gave.
+- **`tools.update.check {id}`** → `{newest: true, message}` or `{newest:
+  false, plan, changes: [plain sentences]}`.
+- **`tools.update {id, plan, values, grants}`** → the same job with
+  `tools.update.progress`, `tools.update.done`, `tools.update.failed`; the
+  new version is installed beside the old, swapped and the old deleted.
+- **`tools.change {id, values, grants}`** → `{ok: true}`: settings and
+  access after adding; the server restarts on next use.
+- **`tools.remove {id}`** → `{removed: true, id, keys: [names]}`: stops it,
+  deletes its folder, removes its Docker image when no other tool uses it,
+  and names the keyring entries Gimbal Manager then deletes.
+- **`tools`** also lists each added tool with `added: true`, `version`,
+  `kind`, `source`, `package`, `command`, `args`, `url`, `env_keys`,
+  `header_keys`, `grants`, `pin`, `sandboxed`, `settings`, `values`,
+  `args_template`, `running`, `error` and `tool_count`. Added tools appear
+  in `tools.list` as `<id>_<tool>` and in Choose tools… per app.
+
+New log kinds, never carrying values: `tool-added`, `tool-updated`,
+`tool-removed` with `id`, `kind`, `version`, `folders`, `folders_write`,
+`desktop`, `local_network`; `tool-install-failed` with `id`, `kind`,
+`version`, `reason`. The `tool` line is unchanged except for `blocked=local`.

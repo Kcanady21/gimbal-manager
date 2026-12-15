@@ -1,0 +1,34 @@
+{
+  "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.basitalisandhu/mcp-dockerfile-lint",
+    "description": "Lint Dockerfiles for root users, latest tags, secrets in ENV or ARG, missing HEALTHCHECK and more.",
+    "title": "Dockerfile Lint",
+    "repository": {
+      "url": "https://github.com/basitalisandhu/dev-mcp-servers",
+      "source": "github",
+      "subfolder": "packages/dockerfile-lint"
+    },
+    "version": "0.3.0",
+    "websiteUrl": "https://basitalisandhu.github.io/dev-mcp-servers/",
+    "packages": [
+      {
+        "registryType": "oci",
+        "identifier": "ghcr.io/basitalisandhu/mcp-dockerfile-lint:0.3.0",
+        "runtimeHint": "docker",
+        "transport": {
+          "type": "stdio"
+        }
+      }
+    ]
+  },
+  "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+      "status": "active",
+      "statusChangedAt": "2026-10-28T12:08:44.562774Z",
+      "publishedAt": "2026-10-28T12:08:44.562774Z",
+      "updatedAt": "2026-10-28T12:08:44.562774Z",
+      "isLatest": true
+    }
+  }
+}
