@@ -637,8 +637,12 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     let p = page.clone();
     page.from_command.connect_clicked(move |_| open_command(&p));
     let p = page.clone();
-    page.check_updates
-        .connect_clicked(move |_| self::check_updates(&p, true));
+    page.check_updates.connect_clicked(move |_| {
+        // HANDOFF-24 T1: on a computer with the publishing job installed,
+        // the click starts the job at that moment too.
+        crate::library_page::os_job_click(&p);
+        self::check_updates(&p, true);
+    });
     let p = page.clone();
     page.update_all
         .connect_clicked(move |_| self::update_all(&p));

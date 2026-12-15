@@ -31,6 +31,286 @@ pub enum Latest {
     Failed(String),
 }
 
+/// The publishing job's status (HANDOFF-24 T1), from its status file
+/// (`~/.local/state/gimbal-os-weekly/status.json`, written by
+/// checks/os-weekly/run.sh). The job writes plain words; they're shown as
+/// they are, so they never say "nixpkgs", "unstable" or "revision".
+#[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
+pub struct OsJobStatus {
+    /// "checking", "testing", "nothing-new", "published", "committed" or
+    /// "failed".
+    #[serde(default)]
+    pub state: String,
+    /// Unix seconds, when the job last wrote the file.
+    #[serde(default)]
+    pub at: u64,
+    /// What moved, in plain words (informational; the row shows the states
+    /// below).
+    #[serde(default)]
+    pub moved: Vec<String>,
+    /// What's being tested, in plain words ("Noctalia 5.7.0", "the login
+    /// screen 1.7.2").
+    #[serde(default)]
+    pub testing: Vec<String>,
+    /// What was held back and why.
+    #[serde(default)]
+    pub held: Vec<OsJobHeld>,
+    /// The published (or committed) revision.
+    #[serde(default)]
+    pub rev: String,
+    /// Why a run stopped.
+    #[serde(default)]
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
+pub struct OsJobHeld {
+    /// What was held back, in plain words ("Noctalia 5.7.0 and the login
+    /// screen 1.7.2").
+    #[serde(default)]
+    pub what: String,
+    /// Why it didn't pass Gimbal's checks.
+    #[serde(default)]
+    pub why: String,
+}
+
+impl OsJobStatus {
+    fn read(path: &std::path::Path) -> Option<OsJobStatus> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<OsJobStatus>(&t).ok())
+    }
+}
+
+/// The publishing job's unit (HANDOFF-24). `checks/os-weekly/install.sh`
+/// installs it on computers that run the publisher (today, Kyle's desktop);
+/// Gimbal Manager asks for the unit, no setting. Exactly two things start it:
+/// Check for updates (`os_job_click`) or the weekly timer. Nothing else.
+pub const OS_JOB_UNIT: &str = "gimbal-os-weekly.service";
+
+fn systemctl(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The job's folder: its status file lives here (the tests' stand-in keeps
+/// its own copy).
+fn os_job_dir(source: &Source) -> PathBuf {
+    match source {
+        Source::System => glib::user_state_dir().join("gimbal-os-weekly"),
+        Source::Fake(dir) => dir.join("os-weekly"),
+    }
+}
+
+/// Is the publishing job installed? Asked for the unit (the tests' stand-in:
+/// an `os-weekly-installed` marker in its folder). Without it the click only
+/// checks what's published, as before (HANDOFF-24 T1).
+pub fn os_job_installed(source: &Source) -> bool {
+    match source {
+        Source::System => systemctl(&["show", "--property=LoadState", "--value", OS_JOB_UNIT])
+            .is_some_and(|s| s.trim() == "loaded"),
+        Source::Fake(dir) => dir.join("os-weekly-installed").exists(),
+    }
+}
+
+fn os_job_unit_active(source: &Source) -> bool {
+    match source {
+        Source::System => std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", OS_JOB_UNIT])
+            .status()
+            .is_ok_and(|s| s.success()),
+        // The tests' stand-in: a marker file while its job "runs".
+        Source::Fake(dir) => dir.join("os-weekly-running").exists(),
+    }
+}
+
+/// The job's row's words for its status, or `None` when there's nothing to
+/// say (no job installed, no status yet, a status too old to trust, or an
+/// update that's already installed). `installed_rev` is the Gimbal OS the
+/// computer runs; `now` is for the freshness checks.
+pub fn os_job_words(
+    status: Option<&OsJobStatus>,
+    running: bool,
+    installed: bool,
+    installed_rev: Option<&str>,
+    now: u64,
+) -> Option<String> {
+    if !installed {
+        return None;
+    }
+    const CHECKING: &str = "Checking NixOS for new versions…";
+    const TWO_WEEKS: u64 = 14 * 24 * 3600;
+    if running {
+        // The job is running right now: it's checking, or it has said what
+        // it's testing. Its old result doesn't matter.
+        return match status {
+            Some(st) if st.state == "testing" && !st.testing.is_empty() => Some(format!(
+                "Testing new versions: {}.",
+                gm_core::auto_update::and_list(&st.testing)
+            )),
+            _ => Some(CHECKING.into()),
+        };
+    }
+    let st = status?;
+    let ongoing = matches!(st.state.as_str(), "checking" | "testing");
+    if ongoing {
+        if now.saturating_sub(st.at) > 120 {
+            // The job stopped without finishing (its unit is gone): don't
+            // keep saying it's checking or testing.
+            return None;
+        }
+    } else if now.saturating_sub(st.at) > TWO_WEEKS {
+        // Older than two weekly runs: not this computer's news any more.
+        return None;
+    }
+    if st.state == "failed" {
+        let why = st.why.trim();
+        return Some(if why.is_empty() {
+            "The update check couldn't finish.".into()
+        } else {
+            format!("The update check couldn't finish. {why}")
+        });
+    }
+    if !st.held.is_empty() {
+        let held: Vec<String> = st.held.iter().map(|h| h.what.clone()).collect();
+        return Some(format!(
+            "{} didn't pass Gimbal's checks, so {} held back",
+            gm_core::auto_update::and_list(&held),
+            if st.held.len() > 1 { "they're" } else { "it's" }
+        ));
+    }
+    match st.state.as_str() {
+        "testing" => {
+            if st.testing.is_empty() {
+                Some(CHECKING.into())
+            } else {
+                Some(format!(
+                    "Testing new versions: {}.",
+                    gm_core::auto_update::and_list(&st.testing)
+                ))
+            }
+        }
+        "nothing-new" => Some("Nothing new".into()),
+        "published" | "committed" => {
+            // An update that's already installed: the row's own words say
+            // "This is the latest version."; the job has nothing to add.
+            let updated = installed_rev.is_some_and(|rev| {
+                rev.starts_with(&st.rev) || st.rev.starts_with(rev.get(..7).unwrap_or(rev))
+            });
+            if updated {
+                return None;
+            }
+            Some(match st.state.as_str() {
+                "published" => format!("Published: Gimbal OS {}.", st.rev),
+                _ => format!(
+                    "A new version is ready but not published yet: Gimbal OS {}.",
+                    st.rev
+                ),
+            })
+        }
+        // "checking", or anything else.
+        _ => Some(CHECKING.into()),
+    }
+}
+
+/// Check for updates (HANDOFF-24 T1): on a computer with the publishing job
+/// installed, the click starts the job at that moment, so Gimbal OS's own
+/// packages are checked right then; elsewhere nothing changes (the click
+/// checks what's published, as before). The job's lock keeps a second start
+/// from running twice.
+pub fn os_job_click(page: &Rc<AppsPage>) {
+    let source = &page.source;
+    let installed = os_job_installed(source);
+    page.system.job_installed.set(installed);
+    if !installed {
+        return;
+    }
+    match source {
+        Source::System => {
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "start", "--no-block", OS_JOB_UNIT])
+                .status();
+        }
+        // The tests' stand-in: record the start in its folder.
+        Source::Fake(dir) => {
+            let _ = std::fs::create_dir_all(dir);
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("os-weekly-starts.log"))
+            {
+                let _ = writeln!(f, "{OS_JOB_UNIT}");
+            }
+        }
+    }
+    let s = &page.system;
+    s.job_running.set(true);
+    s.job_status.replace(None);
+    os_job_watch(page);
+    draw(page);
+}
+
+/// Reads the job's status and whether it's running, then redraws. Called
+/// when the Library's tab is shown (the window builds and refreshes it too).
+pub fn os_job_refresh(page: &Rc<AppsPage>) {
+    let s = &page.system;
+    s.job_installed.set(os_job_installed(&page.source));
+    s.job_status.replace(OsJobStatus::read(
+        &os_job_dir(&page.source).join("status.json"),
+    ));
+    if os_job_unit_active(&page.source) {
+        s.job_running.set(true);
+        os_job_watch(page);
+    } else if !s.job_watching.get() {
+        s.job_running.set(false);
+    }
+    draw(page);
+}
+
+/// While the job runs, its row follows it: the status file is read every
+/// three seconds (the job writes it at every step). The watching stops when
+/// the job is over.
+fn os_job_watch(page: &Rc<AppsPage>) {
+    let s = &page.system;
+    if s.job_watching.get() {
+        return;
+    }
+    s.job_watching.set(true);
+    let p = page.clone();
+    let dir = os_job_dir(&page.source);
+    let status_path = dir.join("status.json");
+    glib::timeout_add_seconds_local(3, move || {
+        let s = &p.system;
+        let running = os_job_unit_active(&p.source);
+        let status = OsJobStatus::read(&status_path);
+        let done = !running
+            && match &status {
+                Some(st) => !matches!(st.state.as_str(), "checking" | "testing"),
+                // No status file: the job never wrote one; stop once the
+                // unit is gone and nothing was seen for two minutes.
+                None => true,
+            };
+        {
+            s.job_running.set(running);
+            s.job_status.replace(status);
+        }
+        draw(&p);
+        if done {
+            s.job_watching.set(false);
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SystemState {
     pub current: Option<Locked>,
@@ -81,6 +361,16 @@ impl SystemState {
 pub struct SystemUi {
     pub group: adw::PreferencesGroup,
     pub version: adw::ActionRow,
+    /// The publishing job's row (HANDOFF-24): what the weekly check's job
+    /// is doing while it runs, and what it found after it.
+    pub job: adw::ActionRow,
+    job_spinner: gtk::Spinner,
+    /// Is the publishing job installed? Asked for the unit at refresh and
+    /// at a click (os_job_installed); the row only shows with it.
+    job_installed: std::cell::Cell<bool>,
+    pub job_running: std::cell::Cell<bool>,
+    pub job_status: RefCell<Option<OsJobStatus>>,
+    job_watching: std::cell::Cell<bool>,
     pub update: gtk::Button,
     pub prepared: adw::ActionRow,
     pub failed: adw::ExpanderRow,
@@ -128,6 +418,13 @@ impl SystemUi {
             .build();
         version.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
         version.add_suffix(&update);
+        // HANDOFF-24: the publishing job's row, under the version.
+        let job = wrapping_row("");
+        job.set_widget_name("os-job");
+        let job_spinner = gtk::Spinner::new();
+        job_spinner.set_visible(false);
+        job.add_prefix(&job_spinner);
+        job.set_visible(false);
         let prepared = wrapping_row("");
         prepared.set_visible(false);
         let failed_log = gtk::Label::builder()
@@ -200,6 +497,7 @@ impl SystemUi {
         advanced.add_row(&apply_row);
         let group = adw::PreferencesGroup::builder().title("Gimbal OS").build();
         group.add(&version);
+        group.add(&job);
         group.add(&prepared);
         group.add(&failed);
         group.add(&kernel);
@@ -209,6 +507,12 @@ impl SystemUi {
         SystemUi {
             group,
             version,
+            job,
+            job_spinner,
+            job_installed: std::cell::Cell::new(false),
+            job_running: std::cell::Cell::new(false),
+            job_status: RefCell::default(),
+            job_watching: std::cell::Cell::new(false),
             update,
             prepared,
             failed,
@@ -385,6 +689,20 @@ pub fn refresh(page: &Rc<AppsPage>) {
             st.latest = Latest::Checking;
         }
     }
+    // HANDOFF-24: the publishing job's status and whether it's running. A
+    // click's start can still be coming up, and the watcher is the source
+    // of truth while it runs: the running flag is only cleared when no
+    // watcher is pending.
+    s.job_installed.set(os_job_installed(&page.source));
+    s.job_status.replace(OsJobStatus::read(
+        &os_job_dir(&page.source).join("status.json"),
+    ));
+    if os_job_unit_active(&page.source) {
+        s.job_running.set(true);
+        os_job_watch(page);
+    } else if !s.job_watching.get() {
+        s.job_running.set(false);
+    }
     draw(page);
     // Firmware waiting (AF4), from fwupd's last check; nothing if it isn't there.
     let p = page.clone();
@@ -490,6 +808,27 @@ pub fn draw(page: &Rc<AppsPage>) {
         (Latest::Known(_), None, _) => "This is the latest version.".to_string(),
     };
     s.version.set_subtitle(&subtitle);
+    // HANDOFF-24: the publishing job's row, while it runs and after it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let words = os_job_words(
+        s.job_status.borrow().as_ref(),
+        s.job_running.get(),
+        s.job_installed.get(),
+        st.current.as_ref().map(|c| c.rev.as_str()),
+        now,
+    );
+    s.job.set_visible(words.is_some());
+    s.job.set_title(words.as_deref().unwrap_or(""));
+    let ongoing = s.job_running.get()
+        || s.job_status
+            .borrow()
+            .as_ref()
+            .is_some_and(|st| matches!(st.state.as_str(), "checking" | "testing"));
+    s.job_spinner.set_spinning(ongoing);
+    s.job_spinner.set_visible(ongoing);
     // Offered when there's something newer, or when we couldn't tell (the
     // update itself finds out).
     let apps_ready = st.apps_ready();

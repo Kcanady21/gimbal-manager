@@ -3409,6 +3409,231 @@ fn a_prepare_that_found_a_failed_import_says_so() {
     );
 }
 
+/// HANDOFF-24 T1: the publishing job's row, in plain words for every state
+/// of its status file — and never "nixpkgs", "unstable" or "revision".
+#[test]
+fn os_job_words_say_what_the_check_is_doing_in_plain_words() {
+    use crate::library_page::{OsJobHeld, OsJobStatus, os_job_words};
+    let now = 2_000_000_000;
+    let st = |state: &str| OsJobStatus {
+        state: state.into(),
+        at: now,
+        ..Default::default()
+    };
+    // No job installed: nothing to say, whatever the file holds.
+    assert_eq!(os_job_words(None, false, false, None, now), None);
+    assert_eq!(
+        os_job_words(Some(&st("published")), false, false, None, now),
+        None
+    );
+    // Running: checking, with or without a status file yet.
+    assert_eq!(
+        os_job_words(None, true, true, None, now),
+        Some("Checking NixOS for new versions…".into())
+    );
+    assert_eq!(
+        os_job_words(Some(&st("nothing-new")), true, true, None, now),
+        Some("Checking NixOS for new versions…".into()),
+        "an old result doesn't matter while it runs"
+    );
+    // Testing: what's being tested.
+    let mut testing = st("testing");
+    testing.testing = [
+        "Noctalia 5.7.0".to_string(),
+        "the login screen 1.7.2".to_string(),
+    ]
+    .to_vec();
+    assert_eq!(
+        os_job_words(Some(&testing), false, true, None, now),
+        Some("Testing new versions: Noctalia 5.7.0 and the login screen 1.7.2.".into())
+    );
+    // Nothing new.
+    assert_eq!(
+        os_job_words(Some(&st("nothing-new")), false, true, None, now),
+        Some("Nothing new".into())
+    );
+    // Published, and the update already installed.
+    let mut published = st("published");
+    published.rev = "ccccccc".into();
+    assert_eq!(
+        os_job_words(Some(&published), false, true, Some("ddddddd1111"), now),
+        Some("Published: Gimbal OS ccccccc.".into())
+    );
+    assert_eq!(
+        os_job_words(Some(&published), false, true, Some("ccccccc2222"), now),
+        None,
+        "installed: the row's own words say it's the latest"
+    );
+    // Committed but not published (a --no-push run).
+    let mut committed = st("committed");
+    committed.rev = "eeeeeee".into();
+    assert_eq!(
+        os_job_words(Some(&committed), false, true, Some("fffffff"), now),
+        Some("A new version is ready but not published yet: Gimbal OS eeeeeee.".into())
+    );
+    // Held back: what, and why it's held.
+    let mut held = st("published");
+    held.rev = "ggggggg".into();
+    held.held = vec![OsJobHeld {
+        what: "Noctalia 5.7.0 and the login screen 1.7.2".into(),
+        why: "rolling-noctalia: x".into(),
+    }];
+    assert_eq!(
+        os_job_words(Some(&held), false, true, Some("ddddddd1111"), now),
+        Some("Noctalia 5.7.0 and the login screen 1.7.2 didn't pass Gimbal's checks, so it's held back".into())
+    );
+    // A run that stopped: why.
+    let mut failed = st("failed");
+    failed.why = "Kyle's system didn't build: x".into();
+    assert_eq!(
+        os_job_words(Some(&failed), false, true, None, now),
+        Some("The update check couldn't finish. Kyle's system didn't build: x".into())
+    );
+    // A job that stopped without finishing goes quiet after two minutes.
+    assert_eq!(
+        os_job_words(Some(&st("checking")), false, true, None, now + 121),
+        None
+    );
+    // A result older than two weekly runs is not this computer's news.
+    assert_eq!(
+        os_job_words(
+            Some(&OsJobStatus {
+                state: "nothing-new".into(),
+                at: now - 15 * 24 * 3600,
+                ..Default::default()
+            }),
+            false,
+            true,
+            None,
+            now
+        ),
+        None
+    );
+    // Plain words only.
+    let words = os_job_words(
+        Some(&{
+            let mut s = st("published");
+            s.rev = "ccccccc".into();
+            s.held = vec![OsJobHeld {
+                what: "Noctalia 5.7.0".into(),
+                why: "".into(),
+            }];
+            s
+        }),
+        false,
+        true,
+        None,
+        now,
+    )
+    .unwrap();
+    for jargon in ["nixpkgs", "unstable", "revision"] {
+        assert!(!words.contains(jargon), "{jargon} in \"{words}\"");
+    }
+}
+
+/// HANDOFF-24 T1: Check for updates starts the publishing job when it's
+/// installed (asked for the unit; the tests' stand-in keeps a marker), and
+/// the row says the check is running.
+#[gtk::test]
+fn check_for_updates_starts_the_publishing_job_when_installed() {
+    let (ui, _, dir) = window_with_apps_then("os-job-click", "no-device\n", |dir| {
+        system_fixture(dir, OLD_REV);
+        std::fs::write(dir.join("os-weekly-installed"), "").unwrap();
+    });
+    system_lines(&ui);
+    assert!(
+        !ui.apps.system.job.is_visible(),
+        "nothing said before a click"
+    );
+    ui.apps.check_updates.emit_clicked();
+    let starts = std::fs::read_to_string(dir.join("os-weekly-starts.log")).unwrap();
+    assert_eq!(starts.trim(), "gimbal-os-weekly.service");
+    assert!(ui.apps.system.job.is_visible());
+    assert_eq!(
+        ui.apps.system.job.title(),
+        "Checking NixOS for new versions…"
+    );
+}
+
+/// HANDOFF-24 T1: on a computer without the job, the click checks what's
+/// published, as before — no start, no row.
+#[gtk::test]
+fn without_the_job_the_click_only_checks_what_is_published() {
+    let (ui, _, dir) = window_with_apps_then("os-job-nojob", "no-device\n", |dir| {
+        system_fixture(dir, NEW_REV);
+    });
+    system_lines(&ui);
+    ui.apps.check_updates.emit_clicked();
+    assert!(!dir.join("os-weekly-starts.log").exists());
+    assert!(!ui.apps.system.job.is_visible());
+    assert_eq!(
+        ui.apps.system.version.subtitle().unwrap_or_default(),
+        "A newer version is available: bbbbbbb."
+    );
+}
+
+/// HANDOFF-24 T1: the row shows the job's result from its status file:
+/// nothing new, testing, published, held back, stopped.
+#[gtk::test]
+fn the_library_row_shows_the_publishing_jobs_result() {
+    let (ui, _, dir) = window_with_apps_then("os-job-result", "no-device\n", |dir| {
+        system_fixture(dir, OLD_REV);
+        std::fs::write(dir.join("os-weekly-installed"), "").unwrap();
+        std::fs::create_dir_all(dir.join("os-weekly")).unwrap();
+    });
+    system_lines(&ui);
+    let s = &ui.apps.system;
+    let status = dir.join("os-weekly").join("status.json");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let show = |json: String| {
+        std::fs::write(&status, &json).unwrap();
+        crate::library_page::refresh(&ui.apps);
+        assert!(s.job.is_visible(), "{json}");
+        s.job.title().to_string()
+    };
+    assert_eq!(
+        show(r#"{"state":"nothing-new","at":NOW}"#.replace("NOW", &now.to_string())),
+        "Nothing new"
+    );
+    assert_eq!(
+        show(
+            r#"{"state":"testing","at":NOW,"testing":["Noctalia 5.7.0","the login screen 1.7.2"]}"#
+                .replace("NOW", &now.to_string())
+        ),
+        "Testing new versions: Noctalia 5.7.0 and the login screen 1.7.2."
+    );
+    assert_eq!(
+        show(r#"{"state":"published","at":NOW,"rev":"ccccccc"}"#.replace("NOW", &now.to_string())),
+        "Published: Gimbal OS ccccccc."
+    );
+    assert_eq!(
+        show(
+            r#"{"state":"published","at":NOW,"rev":"ggggggg","held":[{"what":"Noctalia 5.7.0 and the login screen 1.7.2","why":"rolling-noctalia: x"}]}"#
+                .replace("NOW", &now.to_string())
+        ),
+        "Noctalia 5.7.0 and the login screen 1.7.2 didn't pass Gimbal's checks, so it's held back"
+    );
+    assert_eq!(
+        show(
+            r#"{"state":"failed","at":NOW,"why":"Kyle's system didn't build: x"}"#
+                .replace("NOW", &now.to_string())
+        ),
+        "The update check couldn't finish. Kyle's system didn't build: x"
+    );
+    // The published update installed: the job has nothing to add.
+    std::fs::write(
+        &status,
+        format!(r#"{{"state":"published","at":{},"rev":"ccccccc"}}"#, now),
+    )
+    .unwrap();
+    std::fs::write(dir.join("flake.lock"), lock_at("ccccccc2222")).unwrap();
+    crate::library_page::refresh(&ui.apps);
+    assert!(!s.job.is_visible());
+}
+
 /// M37: the nightly prepare stopped for space. The Library says so while
 /// it's still short, with "Free up space…" to Settings → Storage; "Update
 /// now" stopping for space says so too.

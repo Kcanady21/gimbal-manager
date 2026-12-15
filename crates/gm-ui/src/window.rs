@@ -1114,12 +1114,13 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
     }
     // Coming back to the Library redraws its Gimbal OS group (no network),
     // so space freed meanwhile, in Storage or anywhere else, takes the
-    // space row away at once (M37).
+    // space row away at once (M37). HANDOFF-24: the publishing job's row is
+    // read again too, while it runs.
     {
         let apps = apps.clone();
         tabs.connect_visible_child_name_notify(move |t| {
             if t.visible_child_name().as_deref() == Some("library") {
-                crate::library_page::draw(&apps);
+                crate::library_page::os_job_refresh(&apps);
             }
         });
     }
