@@ -82,11 +82,65 @@ impl OsJobStatus {
     }
 }
 
+/// HANDOFF-24 r1 F5: what this session knows about starting the job from a
+/// click. `at` is the click's time (unix seconds); `unit_seen` says whether
+/// the unit was seen activating or active since the click.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OsJobClick {
+    pub at: u64,
+    pub unit_seen: bool,
+}
+
+/// What the job's row says: a title, and (HANDOFF-24 r1 F4) a subtitle when
+/// there's more to say under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OsJobRow {
+    pub title: String,
+    pub subtitle: Option<String>,
+}
+
+const OS_JOB_CHECKING: &str = "Checking NixOS for new versions…";
+/// HANDOFF-24 r1 F5: how long the row keeps saying the check is running
+/// after a click, before it says the unit never started.
+const OS_JOB_GRACE_S: u64 = 30;
+
+/// A status whose run is over: its result won't change any more (HANDOFF-24
+/// r1 F1 — the job writes it before the report's last steps).
+fn is_result(st: &OsJobStatus) -> bool {
+    !st.held.is_empty()
+        || matches!(
+            st.state.as_str(),
+            "nothing-new" | "published" | "committed" | "failed"
+        )
+}
+
+/// A status written by the run this session's click started (HANDOFF-24 r1
+/// F1): written at or after the click, and the run is over.
+fn from_this_run(st: &OsJobStatus, click: Option<&OsJobClick>) -> bool {
+    click.is_some_and(|c| st.at >= c.at) && is_result(st)
+}
+
 /// The publishing job's unit (HANDOFF-24). `checks/os-weekly/install.sh`
 /// installs it on computers that run the publisher (today, Kyle's desktop);
 /// Gimbal Manager asks for the unit, no setting. Exactly two things start it:
 /// Check for updates (`os_job_click`) or the weekly timer. Nothing else.
 pub const OS_JOB_UNIT: &str = "gimbal-os-weekly.service";
+
+/// The unit a click starts and the row follows. Normally `OS_JOB_UNIT`; a
+/// test-only override (`GIMBAL_MANAGER_TEST_OS_JOB_UNIT`) points a test
+/// build at a separate test unit, so live click tests never start or touch
+/// Kyle's installed unit (HANDOFF-24 r1's testing rule).
+fn os_job_unit() -> &'static str {
+    static UNIT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UNIT.get_or_init(|| {
+        std::env::var("GIMBAL_MANAGER_TEST_OS_JOB_UNIT")
+            .ok()
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| OS_JOB_UNIT.to_string())
+    })
+    .as_str()
+}
 
 fn systemctl(args: &[&str]) -> Option<String> {
     let out = std::process::Command::new("systemctl")
@@ -113,18 +167,18 @@ fn os_job_dir(source: &Source) -> PathBuf {
 /// checks what's published, as before (HANDOFF-24 T1).
 pub fn os_job_installed(source: &Source) -> bool {
     match source {
-        Source::System => systemctl(&["show", "--property=LoadState", "--value", OS_JOB_UNIT])
+        Source::System => systemctl(&["show", "--property=LoadState", "--value", os_job_unit()])
             .is_some_and(|s| s.trim() == "loaded"),
         Source::Fake(dir) => dir.join("os-weekly-installed").exists(),
     }
 }
 
+/// Is the job's unit running? A oneshot unit is "activating" while its
+/// run goes, so both count (HANDOFF-24 r1 F5's first poll lands there).
 fn os_job_unit_active(source: &Source) -> bool {
     match source {
-        Source::System => std::process::Command::new("systemctl")
-            .args(["--user", "is-active", "--quiet", OS_JOB_UNIT])
-            .status()
-            .is_ok_and(|s| s.success()),
+        Source::System => systemctl(&["show", "--property=ActiveState", "--value", os_job_unit()])
+            .is_some_and(|s| matches!(s.trim(), "activating" | "active")),
         // The tests' stand-in: a marker file while its job "runs".
         Source::Fake(dir) => dir.join("os-weekly-running").exists(),
     }
@@ -133,28 +187,48 @@ fn os_job_unit_active(source: &Source) -> bool {
 /// The job's row's words for its status, or `None` when there's nothing to
 /// say (no job installed, no status yet, a status too old to trust, or an
 /// update that's already installed). `installed_rev` is the Gimbal OS the
-/// computer runs; `now` is for the freshness checks.
+/// computer runs; `now` is for the freshness checks; `click` is this
+/// session's last Check for updates click (HANDOFF-24 r1 F5).
 pub fn os_job_words(
     status: Option<&OsJobStatus>,
     running: bool,
     installed: bool,
     installed_rev: Option<&str>,
     now: u64,
-) -> Option<String> {
+    click: Option<&OsJobClick>,
+) -> Option<OsJobRow> {
     if !installed {
         return None;
     }
-    const CHECKING: &str = "Checking NixOS for new versions…";
     const TWO_WEEKS: u64 = 14 * 24 * 3600;
+    // HANDOFF-24 r1 F5: right after a click the unit can take a moment to
+    // appear, and the status file still holds the previous run's result.
+    // Until a status from this run appears or the unit itself is seen
+    // running, the row goes on saying the check is running — for up to 30
+    // seconds. If the unit never starts in that time, the row says so.
+    if let Some(c) = click {
+        let newer = status.is_some_and(|st| st.at >= c.at);
+        if !running && !c.unit_seen && !newer {
+            return Some(OsJobRow {
+                title: if now.saturating_sub(c.at) < OS_JOB_GRACE_S {
+                    OS_JOB_CHECKING.into()
+                } else {
+                    "Couldn't start the update check.".into()
+                },
+                subtitle: None,
+            });
+        }
+    }
     if running {
-        // The job is running right now: it's checking, or it has said what
-        // it's testing. Its old result doesn't matter.
+        // HANDOFF-24 r1 F1: the job writes its result before its last steps
+        // (the report's behind-upstream list). A result written by this run
+        // is shown at once, even while the unit still runs.
         return match status {
-            Some(st) if st.state == "testing" && !st.testing.is_empty() => Some(format!(
-                "Testing new versions: {}.",
-                gm_core::auto_update::and_list(&st.testing)
-            )),
-            _ => Some(CHECKING.into()),
+            Some(st) if from_this_run(st, click) => result_row(st, installed_rev),
+            Some(st) if st.state == "testing" && !st.testing.is_empty() => {
+                Some(testing_row(&st.testing))
+            }
+            _ => Some(checking_row()),
         };
     }
     let st = status?;
@@ -169,54 +243,97 @@ pub fn os_job_words(
         // Older than two weekly runs: not this computer's news any more.
         return None;
     }
-    if st.state == "failed" {
-        let why = st.why.trim();
-        return Some(if why.is_empty() {
+    match st.state.as_str() {
+        "failed" => Some(failed_row(st)),
+        "testing" => {
+            if st.testing.is_empty() {
+                Some(checking_row())
+            } else {
+                Some(testing_row(&st.testing))
+            }
+        }
+        "nothing-new" | "published" | "committed" => result_row(st, installed_rev),
+        // "checking", or anything else.
+        _ => Some(checking_row()),
+    }
+}
+
+fn checking_row() -> OsJobRow {
+    OsJobRow {
+        title: OS_JOB_CHECKING.into(),
+        subtitle: None,
+    }
+}
+
+fn testing_row(testing: &[String]) -> OsJobRow {
+    OsJobRow {
+        title: format!(
+            "Testing new versions: {}.",
+            gm_core::auto_update::and_list(testing)
+        ),
+        subtitle: None,
+    }
+}
+
+fn failed_row(st: &OsJobStatus) -> OsJobRow {
+    let why = st.why.trim();
+    OsJobRow {
+        title: if why.is_empty() {
             "The update check couldn't finish.".into()
         } else {
             format!("The update check couldn't finish. {why}")
+        },
+        subtitle: None,
+    }
+}
+
+/// The held line (HANDOFF-24 r1 F4): "<what> didn't pass Gimbal's checks,
+/// so it's held back", for every group held back.
+fn held_words(st: &OsJobStatus) -> Option<String> {
+    if st.held.is_empty() {
+        return None;
+    }
+    let held: Vec<String> = st.held.iter().map(|h| h.what.clone()).collect();
+    Some(format!(
+        "{} didn't pass Gimbal's checks, so {} held back",
+        gm_core::auto_update::and_list(&held),
+        if st.held.len() > 1 { "they're" } else { "it's" }
+    ))
+}
+
+/// The result's row for a finished run: what it published or committed or
+/// found, and — when a group was held back — the held line under it
+/// (HANDOFF-24 r1 F4). `None` when the update is already installed: the
+/// row's own words then say "This is the latest version."; the job has
+/// nothing to add.
+fn result_row(st: &OsJobStatus, installed_rev: Option<&str>) -> Option<OsJobRow> {
+    let subtitle = held_words(st);
+    if !matches!(st.state.as_str(), "published" | "committed") {
+        // A held-only run (nothing else moved): the held line is the news.
+        return Some(OsJobRow {
+            title: subtitle.unwrap_or_else(|| "Nothing new".into()),
+            subtitle: None,
         });
     }
-    if !st.held.is_empty() {
-        let held: Vec<String> = st.held.iter().map(|h| h.what.clone()).collect();
-        return Some(format!(
-            "{} didn't pass Gimbal's checks, so {} held back",
-            gm_core::auto_update::and_list(&held),
-            if st.held.len() > 1 { "they're" } else { "it's" }
-        ));
+    let updated = installed_rev.is_some_and(|rev| {
+        rev.starts_with(&st.rev) || st.rev.starts_with(rev.get(..7).unwrap_or(rev))
+    });
+    if updated {
+        return None;
     }
-    match st.state.as_str() {
-        "testing" => {
-            if st.testing.is_empty() {
-                Some(CHECKING.into())
-            } else {
-                Some(format!(
-                    "Testing new versions: {}.",
-                    gm_core::auto_update::and_list(&st.testing)
-                ))
-            }
-        }
-        "nothing-new" => Some("Nothing new".into()),
-        "published" | "committed" => {
-            // An update that's already installed: the row's own words say
-            // "This is the latest version."; the job has nothing to add.
-            let updated = installed_rev.is_some_and(|rev| {
-                rev.starts_with(&st.rev) || st.rev.starts_with(rev.get(..7).unwrap_or(rev))
-            });
-            if updated {
-                return None;
-            }
-            Some(match st.state.as_str() {
-                "published" => format!("Published: Gimbal OS {}.", st.rev),
-                _ => format!(
-                    "A new version is ready but not published yet: Gimbal OS {}.",
-                    st.rev
-                ),
-            })
-        }
-        // "checking", or anything else.
-        _ => Some(CHECKING.into()),
-    }
+    Some(match st.state.as_str() {
+        "published" => OsJobRow {
+            title: format!("Published: Gimbal OS {}.", st.rev),
+            subtitle,
+        },
+        _ => OsJobRow {
+            title: format!(
+                "A new version is ready but not published yet: Gimbal OS {}.",
+                st.rev
+            ),
+            subtitle,
+        },
+    })
 }
 
 /// Check for updates (HANDOFF-24 T1): on a computer with the publishing job
@@ -234,7 +351,7 @@ pub fn os_job_click(page: &Rc<AppsPage>) {
     match source {
         Source::System => {
             let _ = std::process::Command::new("systemctl")
-                .args(["--user", "start", "--no-block", OS_JOB_UNIT])
+                .args(["--user", "start", "--no-block", os_job_unit()])
                 .status();
         }
         // The tests' stand-in: record the start in its folder.
@@ -251,6 +368,11 @@ pub fn os_job_click(page: &Rc<AppsPage>) {
         }
     }
     let s = &page.system;
+    // HANDOFF-24 r1 F5: remember the click, so the row can tell a status
+    // from this run apart from the previous run's result, and say so if the
+    // unit never starts.
+    s.job_click_at.set(now_secs());
+    s.job_unit_seen.set(false);
     s.job_running.set(true);
     s.job_status.replace(None);
     os_job_watch(page);
@@ -267,6 +389,7 @@ pub fn os_job_refresh(page: &Rc<AppsPage>) {
     ));
     if os_job_unit_active(&page.source) {
         s.job_running.set(true);
+        s.job_unit_seen.set(true);
         os_job_watch(page);
     } else if !s.job_watching.get() {
         s.job_running.set(false);
@@ -274,9 +397,19 @@ pub fn os_job_refresh(page: &Rc<AppsPage>) {
     draw(page);
 }
 
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// While the job runs, its row follows it: the status file is read every
 /// three seconds (the job writes it at every step). The watching stops when
-/// the job is over.
+/// the job is over. HANDOFF-24 r1 F5: right after a click the unit can take
+/// a moment to appear; until a status from this run or the unit itself shows
+/// up, the row keeps saying the check is running (up to 30 seconds), and if
+/// the unit never starts, the row says so.
 fn os_job_watch(page: &Rc<AppsPage>) {
     let s = &page.system;
     if s.job_watching.get() {
@@ -288,13 +421,32 @@ fn os_job_watch(page: &Rc<AppsPage>) {
     let status_path = dir.join("status.json");
     glib::timeout_add_seconds_local(3, move || {
         let s = &p.system;
+        let now = now_secs();
         let running = os_job_unit_active(&p.source);
+        if running {
+            s.job_unit_seen.set(true);
+        }
         let status = OsJobStatus::read(&status_path);
+        let click_at = s.job_click_at.get();
+        let newer = click_at != 0 && status.as_ref().is_some_and(|st| st.at >= click_at);
+        // F5's grace: the click's start can lag the first polls. Keep the
+        // row on "Checking…" until this run's status or the unit appears.
+        if click_at != 0 && !running && !s.job_unit_seen.get() && !newer {
+            if now.saturating_sub(click_at) < OS_JOB_GRACE_S {
+                draw(&p);
+                return glib::ControlFlow::Continue;
+            }
+            // The unit never started: stop watching; the row says so.
+            s.job_running.set(false);
+            s.job_watching.set(false);
+            draw(&p);
+            return glib::ControlFlow::Break;
+        }
         let done = !running
             && match &status {
-                Some(st) => !matches!(st.state.as_str(), "checking" | "testing"),
+                Some(st) => is_result(st) || now.saturating_sub(st.at) > 120,
                 // No status file: the job never wrote one; stop once the
-                // unit is gone and nothing was seen for two minutes.
+                // unit is gone.
                 None => true,
             };
         {
@@ -371,6 +523,12 @@ pub struct SystemUi {
     pub job_running: std::cell::Cell<bool>,
     pub job_status: RefCell<Option<OsJobStatus>>,
     job_watching: std::cell::Cell<bool>,
+    /// HANDOFF-24 r1 F5: when this session last clicked Check for updates
+    /// (unix seconds; 0 = no click), and whether the unit was seen running
+    /// since then. The row tells a status from that run apart from an older
+    /// one, and says so if the unit never starts.
+    job_click_at: std::cell::Cell<u64>,
+    job_unit_seen: std::cell::Cell<bool>,
     pub update: gtk::Button,
     pub prepared: adw::ActionRow,
     pub failed: adw::ExpanderRow,
@@ -513,6 +671,8 @@ impl SystemUi {
             job_running: std::cell::Cell::new(false),
             job_status: RefCell::default(),
             job_watching: std::cell::Cell::new(false),
+            job_click_at: std::cell::Cell::new(0),
+            job_unit_seen: std::cell::Cell::new(false),
             update,
             prepared,
             failed,
@@ -809,24 +969,42 @@ pub fn draw(page: &Rc<AppsPage>) {
     };
     s.version.set_subtitle(&subtitle);
     // HANDOFF-24: the publishing job's row, while it runs and after it.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let words = os_job_words(
+    let now = now_secs();
+    let click_at = s.job_click_at.get();
+    let click = (click_at != 0).then(|| OsJobClick {
+        at: click_at,
+        unit_seen: s.job_unit_seen.get(),
+    });
+    let row = os_job_words(
         s.job_status.borrow().as_ref(),
         s.job_running.get(),
         s.job_installed.get(),
         st.current.as_ref().map(|c| c.rev.as_str()),
         now,
+        click.as_ref(),
     );
-    s.job.set_visible(words.is_some());
-    s.job.set_title(words.as_deref().unwrap_or(""));
-    let ongoing = s.job_running.get()
-        || s.job_status
-            .borrow()
-            .as_ref()
-            .is_some_and(|st| matches!(st.state.as_str(), "checking" | "testing"));
+    s.job.set_visible(row.is_some());
+    s.job
+        .set_title(row.as_ref().map(|r| r.title.as_str()).unwrap_or(""));
+    s.job.set_subtitle(
+        row.as_ref()
+            .and_then(|r| r.subtitle.as_deref())
+            .unwrap_or(""),
+    );
+    // The spinner turns while the check is still going. HANDOFF-24 r1 F1: a
+    // result written by this run means the answer is in, even while the unit
+    // still runs its last steps.
+    let status = s.job_status.borrow();
+    let finished = status
+        .as_ref()
+        .is_some_and(|st| click_at != 0 && st.at >= click_at && is_result(st));
+    let ongoing = !finished
+        && (s.job_running.get()
+            || status.as_ref().is_some_and(|st| {
+                matches!(st.state.as_str(), "checking" | "testing")
+                    && now.saturating_sub(st.at) <= 120
+            }));
+    drop(status);
     s.job_spinner.set_spinning(ongoing);
     s.job_spinner.set_visible(ongoing);
     // Offered when there's something newer, or when we couldn't tell (the
