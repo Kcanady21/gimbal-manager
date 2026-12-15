@@ -73,6 +73,11 @@ impl Source {
         }
     }
 
+    /// M45: gimbald's pinned apps, beside `apps.json`.
+    pub(crate) fn pinned_path(&self) -> PathBuf {
+        self.config_dir().join(gm_core::pinned::FILE_NAME)
+    }
+
     /// The weekly window's record of what it updated and what failed.
     pub(crate) fn week_path(&self) -> PathBuf {
         match self {
@@ -204,8 +209,16 @@ pub struct AppsPage {
     /// its recipe is installed and set up, and when it was asked.
     pub maya: RefCell<Option<gm_core::maya_update::Status>>,
     pub maya_checked: std::cell::Cell<Option<std::time::Instant>>,
-    /// The automatic-update switches (M40), as last read or set.
+    /// The automatic-update switches (M40; off means pinned in M45), as
+    /// last read or set.
     pub auto: RefCell<gm_core::auto_update::Choices>,
+    /// M45: `apps-pinned.json`, and each pinned row's last check result.
+    pub pinned: RefCell<gm_core::pinned::Pinned>,
+    pub pinned_checks: RefCell<std::collections::BTreeMap<String, crate::pinned_ui::PinnedResult>>,
+    /// R8's confirmation before turning every app's switch off.
+    pub auto_confirm: RefCell<Option<adw::AlertDialog>>,
+    /// R6: old "off" Flatpaks have been masked once in this session.
+    pub flatpak_masks_synced: std::cell::Cell<bool>,
     /// M41: the person's default and the card's "Not now", the held apps,
     /// and the index and package list both versions come from (read with
     /// search's index).
@@ -545,6 +558,10 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         maya: RefCell::default(),
         maya_checked: std::cell::Cell::new(None),
         auto: RefCell::new(source.auto_choices()),
+        pinned: RefCell::new(gm_core::pinned::Pinned::new()),
+        pinned_checks: RefCell::new(std::collections::BTreeMap::new()),
+        auto_confirm: RefCell::new(None),
+        flatpak_masks_synced: std::cell::Cell::new(false),
         versions: RefCell::new(crate::versions_ui::read_settings(&source)),
         held: RefCell::new(gm_system::versions::held(&source.held_path())),
         versions_data: RefCell::default(),
@@ -647,8 +664,17 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     page.update_all
         .connect_clicked(move |_| self::update_all(&p));
     let p = page.clone();
-    page.auto_all
-        .connect_active_notify(move |s| set_all_auto(&p, s.is_active()));
+    page.auto_all.connect_active_notify(move |s| {
+        if p.auto_drawing.get() {
+            return;
+        }
+        let on = s.is_active();
+        if on {
+            set_all_auto(&p, true);
+        } else {
+            confirm_all_off(&p);
+        }
+    });
     crate::versions_ui::connect(&page);
     crate::flatpak_ui::start(&page);
     crate::search_ui::connect(&page);
@@ -679,6 +705,8 @@ pub fn refresh(page: &Rc<AppsPage>) {
     }
     page.held
         .replace(gm_system::versions::held(&page.source.held_path()));
+    crate::pinned_ui::refresh(page);
+    crate::pinned_ui::sync_choices(page);
     draw(page);
     crate::flatpak_ui::refresh_flatpaks(page);
     crate::library_page::refresh(page);
@@ -739,18 +767,80 @@ fn draw_installing(page: &Rc<AppsPage>) {
 /// available) in its folder for AppImages; Flatpaks always ask the
 /// `flatpak` command (a stand-in in the tests).
 pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
+    use gm_core::auto_update::Switch;
     use gm_system::appimage_update as u;
-    let apps = page.apps.borrow().appimages.clone();
-    let debs = page.apps.borrow().debs.clone();
-    let any_flatpak = !page.flatpaks.borrow().is_empty();
+    let auto = page.auto.borrow().clone();
+    let all_appimages = page.apps.borrow().appimages.clone();
+    let all_debs = page.apps.borrow().debs.clone();
+    for a in all_appimages
+        .iter()
+        .filter(|a| !auto.is_on(Switch::AppImage, &a.id))
+    {
+        println!("{}: pinned; skipped", a.id);
+    }
+    for d in all_debs.iter().filter(|d| !auto.is_on(Switch::Deb, &d.id)) {
+        println!("{}: pinned; skipped", d.id);
+    }
+    for f in page
+        .flatpaks
+        .borrow()
+        .iter()
+        .filter(|f| !auto.is_on(Switch::Flatpak, &f.id))
+    {
+        println!("{}: pinned; skipped", f.id);
+    }
+    {
+        let apps = page.apps.borrow();
+        for n in &apps.nixpkgs {
+            if !auto.is_on(Switch::Nix, &n.attr) {
+                println!("{}: pinned; skipped", n.attr);
+            }
+        }
+        for r in &apps.recipes {
+            let kind = if r.id == gm_core::maya_setup::RECIPE {
+                Switch::Maya
+            } else {
+                Switch::Recipe
+            };
+            if !auto.is_on(kind, &r.id) && kind != Switch::Maya {
+                println!("{}: pinned; skipped", r.id);
+            }
+        }
+        for t in &apps.translated {
+            if !auto.is_on(Switch::Translated, &t.id) {
+                println!("{}: pinned; skipped", t.id);
+            }
+        }
+    }
+    let apps: Vec<AppImageApp> = all_appimages
+        .into_iter()
+        .filter(|a| auto.is_on(Switch::AppImage, &a.id))
+        .collect();
+    let debs: Vec<DebApp> = all_debs
+        .into_iter()
+        .filter(|d| auto.is_on(Switch::Deb, &d.id))
+        .collect();
+    let any_flatpak = page
+        .flatpaks
+        .borrow()
+        .iter()
+        .any(|f| auto.is_on(Switch::Flatpak, &f.id));
     // Project Maya (HANDOFF-20): its recipe is installed and Maya is set up.
-    let maya_program = page
+    let maya_installed = page
         .apps
         .borrow()
         .recipe(gm_core::maya_setup::RECIPE)
-        .and_then(|_| page.source.maya_program());
+        .is_some();
+    let maya_pinned = !auto.is_on(Switch::Maya, gm_core::maya_setup::RECIPE);
+    if maya_installed && maya_pinned {
+        println!("{}: pinned; skipped", gm_core::maya_setup::RECIPE);
+    }
+    let maya_program = maya_installed
+        .then(|| page.source.maya_program())
+        .flatten()
+        .filter(|_| !maya_pinned);
     let has_maya = maya_program.is_some();
-    if !has_maya {
+    if !maya_installed {
         page.maya.replace(None);
     }
     // It asks GitHub: once an hour unless asked to check.
@@ -762,8 +852,24 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(3600))
     });
     let maya_record = page.source.maya_record();
-    page.check_updates
-        .set_visible(!apps.is_empty() || any_flatpak || !debs.is_empty() || has_maya);
+    page.check_updates.set_visible(
+        !apps.is_empty()
+            || any_flatpak
+            || !debs.is_empty()
+            || has_maya
+            || page
+                .apps
+                .borrow()
+                .nixpkgs
+                .iter()
+                .any(|n| auto.is_on(gm_core::auto_update::Switch::Nix, &n.attr))
+            || page
+                .apps
+                .borrow()
+                .recipes
+                .iter()
+                .any(|r| auto.is_on(gm_core::auto_update::Switch::Recipe, &r.id)),
+    );
     if force {
         crate::library_page::refresh(page);
     }
@@ -834,13 +940,30 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
             p.maya_checked.set(Some(std::time::Instant::now()));
         }
         if force {
-            let n = checks.values().filter(|c| c.available.is_some()).count()
+            let n = checks
+                .iter()
+                .filter(|(id, c)| {
+                    c.available.is_some()
+                        && p.auto
+                            .borrow()
+                            .is_on(gm_core::auto_update::Switch::AppImage, id)
+                })
+                .count()
                 + deb_checks
-                    .values()
-                    .filter(|c| c.available.is_some())
+                    .iter()
+                    .filter(|(id, c)| {
+                        c.available.is_some()
+                            && p.auto.borrow().is_on(gm_core::auto_update::Switch::Deb, id)
+                    })
                     .count()
                 + crate::flatpak_ui::pending_updates(&p).len()
-                + usize::from(maya_waiting(&p).is_some());
+                + usize::from(
+                    maya_waiting(&p).is_some()
+                        && p.auto.borrow().is_on(
+                            gm_core::auto_update::Switch::Maya,
+                            gm_core::maya_setup::RECIPE,
+                        ),
+                );
             let text = match n {
                 0 => "Your apps are up to date.".to_string(),
                 1 => "An update is available.".to_string(),
@@ -926,7 +1049,7 @@ pub(crate) fn fake_web(
 type Checks = std::collections::BTreeMap<String, gm_system::appimage_update::UpdateCheck>;
 
 /// The tests' stand-in: `updates.json` maps an id to what's available.
-fn fake_checks(dir: &Path, apps: &[AppImageApp]) -> Checks {
+pub(crate) fn fake_checks(dir: &Path, apps: &[AppImageApp]) -> Checks {
     let found: std::collections::BTreeMap<String, gm_core::appimage_update::Available> =
         std::fs::read_to_string(dir.join("updates.json"))
             .ok()
@@ -1030,21 +1153,24 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
 
 /// The installed things with an update waiting (S4's order).
 fn waiting_things(page: &AppsPage) -> Vec<gm_core::search::Thing> {
+    use gm_core::auto_update::Switch;
     use gm_core::search::Thing;
     let apps = page.apps.borrow();
+    let auto = page.auto.borrow();
     let mut out: Vec<Thing> = Vec::new();
     for a in &apps.appimages {
-        if page
-            .updates
-            .borrow()
-            .get(&a.id)
-            .is_some_and(|c| c.available.is_some())
+        if auto.is_on(Switch::AppImage, &a.id)
+            && page
+                .updates
+                .borrow()
+                .get(&a.id)
+                .is_some_and(|c| c.available.is_some())
         {
             out.push(Thing::AppImage(a.id.clone()));
         }
     }
     for d in &apps.debs {
-        if deb_available(page, d).is_some() {
+        if auto.is_on(Switch::Deb, &d.id) && deb_available(page, d).is_some() {
             out.push(Thing::Deb(d.id.clone()));
         }
     }
@@ -1058,8 +1184,16 @@ fn waiting_things(page: &AppsPage) -> Vec<gm_core::search::Thing> {
 }
 
 /// Project Maya's update, when one waits (HANDOFF-20): the job its Update
-/// button and "Update all" run.
+/// button and "Update all" run. A pinned Maya is skipped (M45).
 fn maya_waiting(page: &AppsPage) -> Option<Job> {
+    use gm_core::auto_update::Switch;
+    if !page
+        .auto
+        .borrow()
+        .is_on(Switch::Maya, gm_core::maya_setup::RECIPE)
+    {
+        return None;
+    }
     page.apps.borrow().recipe(gm_core::maya_setup::RECIPE)?;
     let maya = page.maya.borrow();
     let s = maya.as_ref()?;
@@ -1122,26 +1256,61 @@ pub(crate) fn auto_suffix(
     out
 }
 
-/// Every installed app with an "Update automatically" switch (M40): the
-/// Flatpaks, the `.deb`s (not the apt bridge's), the AppImages and Project
-/// Maya.
+/// Every installed Library app and its switch (M45, R1): Flatpaks,
+/// `.deb`s, AppImages, NixOS apps, recipes (Maya included) and install
+/// commands' packages.
 pub(crate) fn switchable(page: &AppsPage) -> Vec<(gm_core::auto_update::Switch, String)> {
-    use gm_core::auto_update::{MAYA, Switch};
+    use gm_core::auto_update::Switch;
     let apps = page.apps.borrow();
     let mut out: Vec<(Switch, String)> = Vec::new();
-    for d in apps.debs.iter().filter(|d| d.updated_by.is_none()) {
+    for d in &apps.debs {
         out.push((Switch::Deb, d.id.clone()));
     }
     for a in &apps.appimages {
         out.push((Switch::AppImage, a.id.clone()));
     }
-    if apps.recipe(MAYA).is_some() {
-        out.push((Switch::Maya, MAYA.to_string()));
+    for r in &apps.recipes {
+        let kind = if r.id == gm_core::auto_update::MAYA {
+            Switch::Maya
+        } else {
+            Switch::Recipe
+        };
+        out.push((kind, r.id.clone()));
     }
     for f in page.flatpaks.borrow().iter() {
         out.push((Switch::Flatpak, f.id.clone()));
     }
+    for n in &apps.nixpkgs {
+        out.push((Switch::Nix, n.attr.clone()));
+    }
+    for t in &apps.translated {
+        out.push((Switch::Translated, t.id.clone()));
+    }
     out
+}
+
+/// Sets one app's switch, saves `auto-update.json` and applies the pin or
+/// unpin (gimbald for system apps, Flatpak's mask for Flatpaks).
+pub(crate) fn set_auto(
+    page: &Rc<AppsPage>,
+    kind: gm_core::auto_update::Switch,
+    id: &str,
+    on: bool,
+) {
+    if page.auto.borrow().is_on(kind, id) == on {
+        return;
+    }
+    {
+        let mut auto = page.auto.borrow_mut();
+        auto.set(id, on);
+        let path = page.source.auto_update_path();
+        if let Err(e) = gm_system::auto_update::write_whole(&path, &auto.to_json()) {
+            set_note(page, &e, true);
+        }
+    }
+    crate::pinned_ui::set_pin_side_effect(page, kind, id, !on);
+    let p = page.clone();
+    glib::idle_add_local_once(move || draw(&p));
 }
 
 /// The switch at the end of an app's Library row (Kyle, Dec 12: visible
@@ -1163,15 +1332,7 @@ pub(crate) fn auto_toggle(
     let (p, id) = (page.clone(), id.to_string());
     switch.connect_active_notify(move |s| {
         let on = s.is_active();
-        if p.auto.borrow().is_on(kind, &id) == on {
-            return;
-        }
-        let path = p.source.auto_update_path();
-        if let Err(e) = gm_system::auto_update::set(&path, &mut p.auto.borrow_mut(), &id, on) {
-            set_note(&p, &e, true);
-        }
-        let p = p.clone();
-        glib::idle_add_local_once(move || draw(&p));
+        set_auto(&p, kind, &id, on);
     });
     switch
 }
@@ -1205,16 +1366,62 @@ fn set_all_auto(page: &Rc<AppsPage>, on: bool) {
             set_note(page, &e, true);
         }
     }
+    // R8: turning it off pins every Library app; on unpins them.
+    let mut system: Vec<(String, bool)> = Vec::new();
+    for (kind, id) in &things {
+        match kind {
+            gm_core::auto_update::Switch::Flatpak => {
+                crate::pinned_ui::set_pin_side_effect(page, *kind, id, !on);
+            }
+            _ => system.push((id.clone(), !on)),
+        }
+    }
+    crate::pinned_ui::set_system_pins(page, &system);
     let p = page.clone();
     glib::idle_add_local_once(move || draw(&p));
+}
+
+/// R8: turning "Update apps automatically" off pins every Library app;
+/// ask once before doing that.
+fn confirm_all_off(page: &Rc<AppsPage>) {
+    let dialog = adw::AlertDialog::builder()
+        .heading("Turn off automatic updates for every app?")
+        .body("Every Library app will be pinned at its current version. It won't get updates, including security fixes, until you update it yourself.")
+        .default_response("cancel")
+        .close_response("cancel")
+        .build();
+    dialog.set_widget_name("auto-update-all-confirm");
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("off", "Turn off and pin all");
+    dialog.set_response_appearance("off", adw::ResponseAppearance::Destructive);
+    let p = page.clone();
+    let d = dialog.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.auto_confirm.replace(None);
+        if response == "off" {
+            set_all_auto(&p, false);
+        } else {
+            draw_auto_all(&p);
+            let p2 = p.clone();
+            glib::idle_add_local_once(move || draw(&p2));
+        }
+        let _ = &d;
+    });
+    page.auto_confirm.replace(Some(dialog.clone()));
+    present(page, &dialog);
 }
 
 /// Every app update waiting, as jobs: "Update all" runs them in turn (all
 /// the Flatpaks are one job, as Flatpak does them together).
 fn update_jobs(page: &AppsPage) -> Vec<Job> {
+    use gm_core::auto_update::Switch;
     let apps = page.apps.borrow().clone();
+    let auto = page.auto.borrow().clone();
     let mut jobs = Vec::new();
     for a in &apps.appimages {
+        if !auto.is_on(Switch::AppImage, &a.id) {
+            continue;
+        }
         let available = page
             .updates
             .borrow()
@@ -1229,6 +1436,9 @@ fn update_jobs(page: &AppsPage) -> Vec<Job> {
         }
     }
     for d in &apps.debs {
+        if !auto.is_on(Switch::Deb, &d.id) {
+            continue;
+        }
         if let Some(a) = deb_available(page, d) {
             let name = if d.summary.is_empty() {
                 &d.id
@@ -1259,12 +1469,14 @@ fn update_jobs(page: &AppsPage) -> Vec<Job> {
                 app: installed,
                 name,
                 version: one.version.clone(),
+                pinned: false,
             });
         }
         _ => jobs.push(Job::UpdateFlatpak {
             app: None,
             name: "your Flatpaks".into(),
             version: String::new(),
+            pinned: false,
         }),
     }
     jobs
@@ -1377,13 +1589,12 @@ fn installed_row(
             .iter()
             .filter_map(|t| {
                 let (kind, id) = match t {
-                    Thing::Deb(id) if apps.deb(id).is_some_and(|d| d.updated_by.is_none()) => {
-                        (gm_core::page::Kind::Deb, id)
-                    }
+                    Thing::Deb(id) => (gm_core::page::Kind::Deb, id),
                     Thing::AppImage(id) => (gm_core::page::Kind::AppImage, id),
                     Thing::Flatpak(id) => (gm_core::page::Kind::Flatpak, id),
                     Thing::Recipe(id) => (gm_core::page::Kind::Recipe, id),
-                    _ => return None,
+                    Thing::Nix(id) => (gm_core::page::Kind::Nix, id),
+                    Thing::Translated(id) => (gm_core::page::Kind::Translated, id),
                 };
                 gm_core::auto_update::switch_for(kind, id).map(|s| (s, id.clone()))
             })
@@ -1419,6 +1630,7 @@ fn remove_button(page: &Rc<AppsPage>, id: &str, label: &str) -> gtk::Button {
 }
 
 fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
+    use gm_core::auto_update::Switch;
     let title = if d.summary.is_empty() {
         &d.id
     } else {
@@ -1429,6 +1641,7 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         gm_core::apps::Mode::Fhs => " · compatibility mode",
     };
     let available = deb_available(page, d);
+    let pinned = crate::pinned_ui::is_pinned(page, Switch::Deb, &d.id);
     let mut subtitle = format!(
         "{} · from {} · .deb{mode}",
         d.version,
@@ -1446,22 +1659,28 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
             .unwrap_or_else(|| by.clone());
         subtitle.push_str(&format!(" · Updated by {name}"));
     }
-    if let Some(a) = &available {
+    if let Some(a) = &available
+        && !pinned
+    {
         subtitle.push_str(&format!(" · Update available: version {}", a.version));
     }
-    // The apt bridge's apps update through their own app: no switch.
-    let has_switch = d.updated_by.is_none();
-    if has_switch {
-        subtitle.push_str(&auto_suffix(
-            page,
-            gm_core::auto_update::Switch::Deb,
-            &d.id,
-            available.as_ref().map(|a| a.version.as_str()),
-        ));
-    }
+    subtitle.push_str(&auto_suffix(
+        page,
+        Switch::Deb,
+        &d.id,
+        available.as_ref().map(|a| a.version.as_str()),
+    ));
+    subtitle.push_str(&crate::pinned_ui::suffix(
+        page,
+        Switch::Deb,
+        &d.id,
+        &d.version,
+    ));
+    subtitle.push_str(&crate::pinned_ui::result_suffix(page, Switch::Deb, &d.id));
     let row = adw::ActionRow::builder()
         .title(title)
         .subtitle(subtitle)
+        .subtitle_lines(0)
         .use_markup(false)
         .build();
     row.add_prefix(&crate::app_icons::image(
@@ -1470,7 +1689,9 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         title,
         "package-x-generic-symbolic",
     ));
-    if let Some(a) = available {
+    if let Some(a) = available
+        && !pinned
+    {
         let button = gtk::Button::builder()
             .label("Update")
             .valign(gtk::Align::Center)
@@ -1483,14 +1704,8 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
         row.add_suffix(&button);
     }
     row.add_suffix(&remove_button(page, &d.id, title));
-    if has_switch {
-        row.add_suffix(&auto_toggle(
-            page,
-            gm_core::auto_update::Switch::Deb,
-            &d.id,
-            title,
-        ));
-    }
+    crate::pinned_ui::add_suffix_buttons(page, &row, Switch::Deb, &d.id, title);
+    row.add_suffix(&auto_toggle(page, Switch::Deb, &d.id, title));
     row
 }
 
@@ -1524,12 +1739,21 @@ pub(crate) fn update_deb_job(
 }
 
 fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
-    let mut subtitle = String::from("NixOS version · updates with Gimbal OS");
+    use gm_core::auto_update::Switch;
+    let mut subtitle = String::from("NixOS version");
     // M41: its track when it isn't the person's default, or its hold.
     subtitle.push_str(&crate::versions_ui::row_note(page, &n.attr, n.channel));
+    subtitle.push_str(&crate::pinned_ui::suffix(
+        page,
+        Switch::Nix,
+        &n.attr,
+        &n.version,
+    ));
+    subtitle.push_str(&crate::pinned_ui::result_suffix(page, Switch::Nix, &n.attr));
     let row = adw::ActionRow::builder()
         .title(&n.name)
         .subtitle(subtitle)
+        .subtitle_lines(0)
         .use_markup(false)
         .build();
     row.add_prefix(&crate::app_icons::image(
@@ -1542,14 +1766,20 @@ fn nix_row(page: &Rc<AppsPage>, n: &NixApp) -> adw::ActionRow {
     if let Some(b) = crate::versions_ui::details_button(page, &n.attr, &n.name) {
         row.add_suffix(&b);
     }
+    crate::pinned_ui::add_suffix_buttons(page, &row, Switch::Nix, &n.attr, &n.name);
+    row.add_suffix(&auto_toggle(page, Switch::Nix, &n.attr, &n.name));
     row
 }
 
 fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
-    let mut subtitle = format!(
-        "Gimbal recipe · set up for {} · updates with Gimbal OS",
-        r.users.join(", ")
-    );
+    use gm_core::auto_update::Switch;
+    let is_maya = r.id == gm_core::auto_update::MAYA;
+    let switch_kind = if is_maya {
+        Switch::Maya
+    } else {
+        Switch::Recipe
+    };
+    let mut subtitle = format!("Gimbal recipe · set up for {}", r.users.join(", "));
     // Project Maya follows its own releases (HANDOFF-20): its update shows
     // here, "1.2.11 → 1.2.14", with Update.
     let maya = (r.id == gm_core::maya_setup::RECIPE)
@@ -1564,22 +1794,30 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
         subtitle = line;
     }
     // Maya updates on its own, with the switch (M40).
-    let is_maya = r.id == gm_core::auto_update::MAYA;
     if is_maya && page.source.maya_program().is_some() {
         let waiting = maya.as_ref().map(|_| "");
-        subtitle.push_str(&auto_suffix(
-            page,
-            gm_core::auto_update::Switch::Maya,
-            &r.id,
-            waiting,
-        ));
+        subtitle.push_str(&auto_suffix(page, Switch::Maya, &r.id, waiting));
     }
     if crate::versions_ui::offers(page, &r.id, true) {
         subtitle.push_str(&crate::versions_ui::row_note(page, &r.id, r.channel));
     }
+    let known = page.maya.borrow().as_ref().and_then(|s| {
+        s.installed
+            .as_deref()
+            .map(gm_core::maya_update::plain)
+            .map(str::to_string)
+    });
+    subtitle.push_str(&crate::pinned_ui::suffix(
+        page,
+        switch_kind,
+        &r.id,
+        known.as_deref().unwrap_or(""),
+    ));
+    subtitle.push_str(&crate::pinned_ui::result_suffix(page, switch_kind, &r.id));
     let row = adw::ActionRow::builder()
         .title(&r.name)
         .subtitle(subtitle)
+        .subtitle_lines(0)
         .use_markup(false)
         .build();
     row.add_prefix(&crate::app_icons::image(
@@ -1604,53 +1842,76 @@ fn recipe_row(page: &Rc<AppsPage>, r: &RecipeApp) -> adw::ActionRow {
     if let Some(b) = crate::versions_ui::details_button(page, &r.id, &r.name) {
         row.add_suffix(&b);
     }
-    if is_maya {
-        row.add_suffix(&auto_toggle(
-            page,
-            gm_core::auto_update::Switch::Maya,
-            &r.id,
-            &r.name,
-        ));
-    }
+    crate::pinned_ui::add_suffix_buttons(page, &row, switch_kind, &r.id, &r.name);
+    row.add_suffix(&auto_toggle(page, switch_kind, &r.id, &r.name));
     row
 }
 
 fn translated_row(page: &Rc<AppsPage>, t: &TranslatedApp) -> adw::ActionRow {
+    use gm_core::auto_update::Switch;
     let title = format!("Packages for {}", t.name);
+    let mut subtitle = format!("From an install command · {}", t.debs.join(", "));
+    subtitle.push_str(&crate::pinned_ui::suffix(
+        page,
+        Switch::Translated,
+        &t.id,
+        "",
+    ));
+    subtitle.push_str(&crate::pinned_ui::result_suffix(
+        page,
+        Switch::Translated,
+        &t.id,
+    ));
     let row = adw::ActionRow::builder()
         .title(&title)
-        .subtitle(format!(
-            "From an install command · {} · updates with Gimbal OS",
-            t.debs.join(", ")
-        ))
+        .subtitle(subtitle)
+        .subtitle_lines(0)
         .use_markup(false)
         .build();
     row.add_prefix(&gtk::Image::from_icon_name(
         "system-software-install-symbolic",
     ));
     row.add_suffix(&remove_button(page, &t.id, &title));
+    crate::pinned_ui::add_suffix_buttons(page, &row, Switch::Translated, &t.id, &title);
+    row.add_suffix(&auto_toggle(page, Switch::Translated, &t.id, &title));
     row
 }
 
 fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
+    use gm_core::auto_update::Switch;
     let available = page
         .updates
         .borrow()
         .get(&a.id)
         .and_then(|c| c.available.clone());
+    let pinned = crate::pinned_ui::is_pinned(page, Switch::AppImage, &a.id);
     let mut subtitle = format!("AppImage · version {} · from {}", a.version, a.publisher);
-    if let Some(new) = &available {
+    if let Some(new) = &available
+        && !pinned
+    {
         subtitle.push_str(&format!(" · Update available: version {}", new.version));
     }
     subtitle.push_str(&auto_suffix(
         page,
-        gm_core::auto_update::Switch::AppImage,
+        Switch::AppImage,
         &a.id,
         available.as_ref().map(|n| n.version.as_str()),
+    ));
+    subtitle.push_str(&crate::pinned_ui::suffix(
+        page,
+        Switch::AppImage,
+        &a.id,
+        &a.version,
+    ));
+    subtitle.push_str(&crate::pinned_ui::result_suffix(
+        page,
+        Switch::AppImage,
+        &a.id,
     ));
     let row = adw::ActionRow::builder()
         .title(&a.name)
         .subtitle(subtitle)
+        .subtitle_lines(0)
         .use_markup(false)
         .build();
     row.add_prefix(&crate::app_icons::image(
@@ -1659,7 +1920,9 @@ fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
         &a.name,
         "application-x-executable-symbolic",
     ));
-    if let Some(new) = available {
+    if let Some(new) = available
+        && !pinned
+    {
         let button = gtk::Button::builder()
             .label("Update")
             .valign(gtk::Align::Center)
@@ -1681,12 +1944,8 @@ fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
         row.add_suffix(&button);
     }
     row.add_suffix(&remove_button(page, &a.id, &a.name));
-    row.add_suffix(&auto_toggle(
-        page,
-        gm_core::auto_update::Switch::AppImage,
-        &a.id,
-        &a.name,
-    ));
+    crate::pinned_ui::add_suffix_buttons(page, &row, Switch::AppImage, &a.id, &a.name);
+    row.add_suffix(&auto_toggle(page, Switch::AppImage, &a.id, &a.name));
     row
 }
 
@@ -1897,7 +2156,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
         if let Some(n) = &nix {
             use_nix = Some(add(
                 format!("NixOS version — {} · Recommended", n.version),
-                "Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.".into(),
+                "Comes from NixOS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.".into(),
             ));
         }
         if let Some((_, r)) = &recipe {
@@ -2164,7 +2423,7 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
         nix_check.set_active(true);
         let nix_row = adw::ActionRow::builder()
             .title(format!("NixOS version — {} · Recommended", n.version))
-            .subtitle("Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.")
+            .subtitle("Comes from NixOS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.")
             .subtitle_lines(0)
             .use_markup(false)
             .activatable_widget(&nix_check)
@@ -2416,10 +2675,21 @@ pub enum Job {
         name: String,
         branch: String,
     },
-    /// One Flatpak, or all of them (`app: None`), F6.
+    /// One Flatpak, or all of them (`app: None`), F6. `pinned` (M45):
+    /// unmask, update, mask again (R4).
     UpdateFlatpak {
         app: Option<gm_core::flatpak::Installed>,
         name: String,
+        version: String,
+        pinned: bool,
+    },
+    /// M45 (R4/B5): a pinned NixOS app, recipe or install command to a
+    /// newer package set, still pinned.
+    UpdatePinned {
+        id: String,
+        name: String,
+        rev: String,
+        nar_hash: String,
         version: String,
     },
     /// F5: keeps the app's files unless `delete_data`.
@@ -2563,6 +2833,13 @@ impl Job {
             Job::InstallFlatpak { name, .. } => format!("Installing {name}"),
             Job::UpdateFlatpak { app: None, .. } => "Updating your Flatpaks".into(),
             Job::UpdateFlatpak { name, .. } => format!("Updating {name}"),
+            Job::UpdatePinned { name, version, .. } => {
+                if version.is_empty() {
+                    format!("Updating pinned {name}")
+                } else {
+                    format!("Updating pinned {name} to version {version}")
+                }
+            }
             Job::RemoveFlatpak { name, .. } => format!("Removing {name}"),
             Job::UpdateDeb {
                 name, available, ..
@@ -2614,6 +2891,9 @@ impl Job {
             }
             Job::UpdateMaya { .. } => {
                 "Maya's files move to the new release. Its engine is rebuilt the next time it starts, which can take a few minutes."
+            }
+            Job::UpdatePinned { .. } => {
+                "Gimbal rebuilds the system with this app's newer version and switches to it. The app stays pinned, so it won't update again until you ask. Your password is asked for first."
             }
             Job::SystemUpdate { .. } => {
                 "Gimbal downloads and builds the new version, then switches to it. You can keep working meanwhile. Your password is asked for first."
@@ -2705,6 +2985,7 @@ impl Job {
             Job::UpdateFlatpak { name, version, .. } => {
                 Some(format!("{name} is updated to version {version}."))
             }
+            Job::UpdatePinned { .. } => None,
             Job::RemoveFlatpak { name, .. } => Some(format!("{name} is removed.")),
             Job::UpdateDeb {
                 name, available, ..
@@ -3147,6 +3428,13 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
             ..
         } => client.install_recipe(id, instead_of, *channel, on).await,
         Job::SetChannels { apps, apply, .. } => client.set_channels(apps, *apply, on).await,
+        Job::UpdatePinned {
+            id,
+            rev,
+            nar_hash,
+            version,
+            ..
+        } => client.update_pinned(id, rev, nar_hash, version, on).await,
         Job::Translated(t) => client.install_translated(t, on).await,
         Job::Remove(id) => client.remove(id, on).await,
         Job::InstallFlatpak { .. } | Job::UpdateFlatpak { .. } | Job::RemoveFlatpak { .. } => {
@@ -3996,10 +4284,33 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: "Flatpak changes don't go through gimbald.".into(),
             }
         }
+        Job::UpdatePinned {
+            id, name, version, ..
+        } => {
+            let pinned_path = dir.join(gm_core::pinned::FILE_NAME);
+            let text = std::fs::read_to_string(&pinned_path).ok();
+            let mut pinned = gm_core::pinned::parse(text.as_deref());
+            if let Some(entry) = pinned.get_mut(id) {
+                entry.version = version.clone();
+                let _ = std::fs::write(&pinned_path, gm_core::pinned::to_json(&pinned));
+            }
+            if let Some(n) = apps.nixpkgs.iter_mut().find(|n| &n.attr == id) {
+                n.version = version.clone();
+            }
+            Outcome {
+                ok: true,
+                message: if version.is_empty() {
+                    format!("{name} is updated and still pinned.")
+                } else {
+                    format!("{name} is updated to version {version} and still pinned.")
+                },
+            }
+        }
         Job::UpdateMaya { .. } => Outcome {
             ok: false,
             message: "Maya's updates don't go through gimbald.".into(),
         },
+
         // The stand-in "downloads": a file name with "wrong" in it is
         // another package; `latest/<id>` holds what "Check now" finds.
         Job::UpdateDeb {
@@ -4121,6 +4432,18 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
     };
     if outcome.ok {
         std::fs::write(&path, apps.to_json()).map_err(|e| e.to_string())?;
+        // M45: a pinned .deb/AppImage stays pinned at its new version.
+        if let Job::UpdateDeb { id, available, .. } | Job::UpdateAppImage { id, available, .. } =
+            job
+        {
+            let pinned_path = dir.join(gm_core::pinned::FILE_NAME);
+            let text = std::fs::read_to_string(&pinned_path).ok();
+            let mut pinned = gm_core::pinned::parse(text.as_deref());
+            if let Some(entry) = pinned.get_mut(id) {
+                entry.version = available.version.clone();
+                let _ = std::fs::write(&pinned_path, gm_core::pinned::to_json(&pinned));
+            }
+        }
     }
     on(Event::Log(outcome.message.clone()));
     Ok(outcome)
@@ -4296,7 +4619,7 @@ fn show_command_choice(page: &Rc<AppsPage>, key: String, app: nixindex::Entry, c
     use_nix.set_active(true);
     let nix_row = adw::ActionRow::builder()
         .title(format!("NixOS version — {} · Recommended", app.version))
-        .subtitle("Updates with Gimbal OS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.")
+        .subtitle("Comes from NixOS, uses the system's own libraries, and is packaged and tested by NixOS. Usually the better choice.")
         .subtitle_lines(0)
         .use_markup(false)
         .activatable_widget(&use_nix)

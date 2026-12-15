@@ -47,6 +47,16 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="io.github.kcanady21.gimbal.pin-apps">
+    <description>Pin or unpin an app</description>
+    <message>Authentication is required to pin or unpin an app on this computer.</message>
+    <icon_name>system-software-install</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
   <action id="io.github.kcanady21.gimbal.go-back">
     <description>Go back to an earlier system</description>
     <message>Authentication is required to go back to an earlier system on this computer.</message>

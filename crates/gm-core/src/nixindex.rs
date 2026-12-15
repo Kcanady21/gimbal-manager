@@ -14,7 +14,7 @@ use serde::Deserialize;
 /// Where gimbal-nix installs the index.
 pub const PATH: &str = "/run/current-system/sw/share/gimbal/nixpkgs-apps.json";
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct Entry {
     /// The nixpkgs attribute path.
     pub attr: String,
@@ -178,6 +178,12 @@ pub struct Index {
     /// NixOS apps that never offer a choice of version (M41): R (D18).
     #[serde(default, rename = "noChoice")]
     pub no_choice: Vec<String>,
+    /// M45: the locked revisions of the package sets this index's versions
+    /// came from (`nixpkgs`, `nixpkgs-unstable`, `nixpkgs-docker`,
+    /// `nixpkgs-tailscale`, `nixpkgs-r`). A per-app check for a pinned
+    /// app uses the newest Gimbal OS's index and its inputs.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, crate::pinned::Source>,
 }
 
 impl Index {

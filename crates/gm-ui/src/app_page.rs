@@ -398,6 +398,10 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
         }
         State::NotInstalled => {}
     }
+    if let Some(sw) = gm_core::auto_update::switch_for(k.kind, &k.id) {
+        subtitle.push_str(&crate::pinned_ui::suffix(page, sw, &k.id, &k.version));
+        subtitle.push_str(&crate::pinned_ui::result_suffix(page, sw, &k.id));
+    }
     let row = adw::ExpanderRow::builder()
         .title(&k.title)
         .subtitle(subtitle)
@@ -474,17 +478,11 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
     if matches!(k.kind, Kind::Nix | Kind::Recipe) {
         version_rows(page, ap, m, k, &row);
     }
-    // M40, D1: the installed kind's "Update automatically", or "Updates
-    // with Gimbal OS" for a kind with no updater of its own.
-    if k.state.installed() {
-        match gm_core::auto_update::switch_for(k.kind, &k.id) {
-            Some(kind) => row.add_row(&auto_switch(page, kind, &k.id, name)),
-            None => {
-                let r = line_row(gm_core::auto_update::WITH_OS_TEXT);
-                r.set_widget_name("updates-with-os");
-                row.add_row(&r);
-            }
-        }
+    // M40, M45: every Library kind has "Update automatically" (off pins).
+    if k.state.installed()
+        && let Some(kind) = gm_core::auto_update::switch_for(k.kind, &k.id)
+    {
+        row.add_row(&auto_switch(page, kind, &k.id, name));
     }
     if k.kind == Kind::Flatpak {
         match &*ap.remote.borrow() {
@@ -543,17 +541,7 @@ fn auto_switch(
     let (p, id) = (page.clone(), id.to_string());
     row.connect_active_notify(move |r| {
         let on = r.is_active();
-        if p.auto.borrow().is_on(kind, &id) == on {
-            return;
-        }
-        let path = p.source.auto_update_path();
-        let result = gm_system::auto_update::set(&path, &mut p.auto.borrow_mut(), &id, on);
-        if let Err(e) = result {
-            apps_page::set_note(&p, &e, true);
-        }
-        // Redrawn after this handler: the row itself is rebuilt.
-        let p = p.clone();
-        glib::idle_add_local_once(move || apps_page::draw(&p));
+        apps_page::set_auto(&p, kind, &id, on);
     });
     row
 }
@@ -867,6 +855,7 @@ fn update(page: &Rc<AppsPage>, k: &KindRow, version: &str, name: &str) {
                         app: Some(app),
                         name: name.to_string(),
                         version: version.to_string(),
+                        pinned: false,
                     },
                 );
             }

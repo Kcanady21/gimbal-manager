@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use gm_core::auto_update::{self as au, Choices, Staged, Week};
+use gm_core::pinned::{self as pin, Pinned};
 
 /// `~/.config/gimbal-manager/auto-update.json` (XDG_CONFIG_HOME's).
 pub fn path() -> PathBuf {
@@ -93,6 +94,16 @@ pub fn read_staged(path: &Path) -> Staged {
     std::fs::read_to_string(path)
         .map(|t| Staged::parse(&t))
         .unwrap_or_default()
+}
+
+/// gimbald's pinned apps (M45), as anyone may read them.
+pub fn read_pinned(path: &Path) -> Pinned {
+    let text = std::fs::read_to_string(path).ok();
+    let (pinned, log) = pin::parse_checked(text.as_deref());
+    if let Some(line) = log {
+        eprintln!("gimbal-manager: {line}");
+    }
+    pinned
 }
 
 #[cfg(test)]

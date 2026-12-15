@@ -23,6 +23,7 @@ mod held;
 mod history;
 mod keyboard;
 mod many;
+mod pinned;
 mod polkit;
 mod power;
 mod restore;

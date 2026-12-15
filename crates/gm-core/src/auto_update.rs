@@ -37,19 +37,23 @@ pub const MAYA: &str = crate::maya_setup::RECIPE;
 /// A `.deb` or AppImage update built into the next Gimbal OS (D3 (a)).
 pub const READY_TEXT: &str = "Ready: installs with the next Gimbal OS update";
 
-/// An app with no updater of its own (a NixOS app, most recipes).
+/// Kept for old callers: core pieces (not Library apps) still update with
+/// Gimbal OS. No Library app uses this line any more (M45).
 pub const WITH_OS_TEXT: &str = "Updates with Gimbal OS";
 
 /// The switch's title on an app's page.
 pub const SWITCH_TITLE: &str = "Update automatically";
 
-/// The kinds of app that update on their own, and so have the switch.
+/// The kinds of Library app, each with the switch (M45, R1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
     Flatpak,
     Maya,
     Deb,
     AppImage,
+    Nix,
+    Recipe,
+    Translated,
 }
 
 impl Switch {
@@ -62,6 +66,9 @@ impl Switch {
             Switch::Deb | Switch::AppImage => {
                 "Downloads its updates once a week, from early Saturday; they install with your next Gimbal OS update."
             }
+            Switch::Nix | Switch::Recipe | Switch::Translated => {
+                "Gets new versions with Gimbal OS updates. When off, it stays at the version it has until you update it."
+            }
         }
     }
 }
@@ -72,8 +79,9 @@ pub fn default_on(kind: Switch) -> bool {
     !matches!(kind, Switch::Maya)
 }
 
-/// Which switch an app's kind row has: Flatpaks, `.deb`s, AppImages and
-/// Project Maya. NixOS apps and other recipes update with Gimbal OS.
+/// Every Library app's kind has the switch (M45, R1): Flatpaks, `.deb`s,
+/// AppImages, NixOS apps, recipes (Maya has its own) and install-command
+/// packages. Core pieces are not Library apps and have none.
 pub fn switch_for(kind: crate::page::Kind, id: &str) -> Option<Switch> {
     use crate::page::Kind;
     match kind {
@@ -81,8 +89,42 @@ pub fn switch_for(kind: crate::page::Kind, id: &str) -> Option<Switch> {
         Kind::Deb => Some(Switch::Deb),
         Kind::AppImage => Some(Switch::AppImage),
         Kind::Recipe if id == MAYA => Some(Switch::Maya),
-        Kind::Nix | Kind::Recipe | Kind::Translated => None,
+        Kind::Recipe => Some(Switch::Recipe),
+        Kind::Nix => Some(Switch::Nix),
+        Kind::Translated => Some(Switch::Translated),
     }
+}
+
+/// The pinned row's words (R7).
+pub fn pinned_text(version: &str) -> String {
+    let v = version.trim();
+    if v.is_empty() {
+        "Pinned. It won't get updates, including security fixes, until you update it.".into()
+    } else {
+        format!(
+            "Pinned at {v}. It won't get updates, including security fixes, until you update it."
+        )
+    }
+}
+
+/// Whether an app is pinned: its switch is off (R2, R6).
+pub fn is_pinned(choices: &Choices, kind: Switch, id: &str) -> bool {
+    !choices.is_on(kind, id)
+}
+
+/// Whether `id` is pinned for any of the Library kinds it's installed as.
+pub fn id_pinned(choices: &Choices, kind: Switch, id: &str) -> bool {
+    is_pinned(choices, kind, id)
+}
+
+/// The ids that take part in checks, Update all, the weekly window and the
+/// notification: every one whose switch is on. Pinned apps are skipped
+/// entirely (M45, R2/B3/B6).
+pub fn unpinned(choices: &Choices, kind: Switch, ids: &[String]) -> Vec<String> {
+    ids.iter()
+        .filter(|id| choices.is_on(kind, id))
+        .cloned()
+        .collect()
 }
 
 /// The person's choices (D2).
@@ -440,11 +482,13 @@ impl Staged {
 
 /// Puts the staged updates into `apps` as an app's own Update would (the
 /// mode the person chose and who updates it are kept), and returns them.
-/// Only updates of installed apps go in, and only newer ones.
-pub fn merge(apps: &mut Apps, staged: &Staged) -> Vec<ReadyApp> {
+/// Only updates of installed apps go in, and only newer ones. Pinned apps
+/// (M45, R2) are left exactly as they are.
+pub fn merge(apps: &mut Apps, staged: &Staged, pinned: &[String]) -> Vec<ReadyApp> {
+    let pinned_set = |id: &str| pinned.iter().any(|p| p == id);
     let staged = staged.still_newer(apps);
     let mut ready = Vec::new();
-    for s in &staged.debs {
+    for s in staged.debs.iter().filter(|d| !pinned_set(&d.id)) {
         let Some(old) = apps.deb(&s.id).cloned() else {
             continue;
         };
@@ -466,7 +510,7 @@ pub fn merge(apps: &mut Apps, staged: &Staged) -> Vec<ReadyApp> {
         });
         apps.upsert(new);
     }
-    for s in &staged.appimages {
+    for s in staged.appimages.iter().filter(|a| !pinned_set(&a.id)) {
         let Some(old) = apps.appimage(&s.id).cloned() else {
             continue;
         };
@@ -568,13 +612,69 @@ mod tests {
 
     #[test]
     fn which_kinds_have_the_switch() {
+        // M45, R1: every Library kind has the switch.
         assert_eq!(switch_for(Kind::Flatpak, "org.x"), Some(Switch::Flatpak));
         assert_eq!(switch_for(Kind::Deb, "zoom"), Some(Switch::Deb));
         assert_eq!(switch_for(Kind::AppImage, "o"), Some(Switch::AppImage));
         assert_eq!(switch_for(Kind::Recipe, MAYA), Some(Switch::Maya));
-        assert_eq!(switch_for(Kind::Recipe, "docker"), None);
-        assert_eq!(switch_for(Kind::Nix, "firefox"), None);
-        assert_eq!(switch_for(Kind::Translated, "x"), None);
+        assert_eq!(switch_for(Kind::Recipe, "docker"), Some(Switch::Recipe));
+        assert_eq!(switch_for(Kind::Nix, "firefox"), Some(Switch::Nix));
+        assert_eq!(
+            switch_for(Kind::Translated, "command-x"),
+            Some(Switch::Translated)
+        );
+        assert!(Switch::Nix.subtitle().contains("stays at the version"));
+        assert_eq!(
+            pinned_text("2.4.2"),
+            "Pinned at 2.4.2. It won't get updates, including security fixes, until you update it."
+        );
+        // Off means pinned; unpinned skips nothing that is on.
+        let mut c = Choices::default();
+        c.set("zoom", false);
+        assert!(is_pinned(&c, Switch::Deb, "zoom"));
+        assert!(!is_pinned(&c, Switch::Deb, "slack"));
+        assert_eq!(
+            unpinned(&c, Switch::Deb, &names(&["zoom", "slack"])),
+            ["slack"]
+        );
+        assert_eq!(
+            unpinned(&c, Switch::Flatpak, &names(&["org.gimp.GIMP", "slack"])),
+            ["org.gimp.GIMP", "slack"]
+        );
+        // M40's saved off choice carries over as pinned (R6).
+        let (old, _) = Choices::parse(Some(
+            r#"{"version":1,"on":["maya"],"off":["zoom"],"maya_carried":true}"#,
+        ));
+        assert!(is_pinned(&old, Switch::Deb, "zoom"));
+        assert!(!is_pinned(&old, Switch::Maya, MAYA));
+    }
+
+    #[test]
+    fn pinned_apps_are_excluded_from_checks_update_all_merge_and_the_notification() {
+        let mut c = Choices::default();
+        c.set("zoom", false);
+        c.set("org.x.Pinned", false);
+        c.set("maya", false);
+        let all = names(&["zoom", "slack", "org.x.Pinned", "org.gimp.GIMP"]);
+        // Check-all, Update all and the notification all use `unpinned`:
+        // pinned ids never appear.
+        assert_eq!(unpinned(&c, Switch::Deb, &all), ["slack", "org.gimp.GIMP"]);
+        assert_eq!(
+            unpinned(&c, Switch::Flatpak, &all),
+            ["slack", "org.gimp.GIMP"]
+        );
+        assert_eq!(
+            unpinned(&c, Switch::Maya, &names(&[MAYA])),
+            Vec::<String>::new()
+        );
+        // The staged merge skips pinned apps too.
+        let mut apps = Apps::parse(None).unwrap();
+        apps.upsert(deb("zoom", "1.0"));
+        let mut staged = Staged::default();
+        staged.put_deb(deb("zoom", "2.0"));
+        let ready = merge(&mut apps, &staged, &names(&["zoom"]));
+        assert!(ready.is_empty());
+        assert_eq!(apps.deb("zoom").unwrap().version, "1.0");
     }
 
     fn names(v: &[&str]) -> Vec<String> {
@@ -696,7 +796,7 @@ mod tests {
         staged.put_deb(deb("gone", "2.0")); // not installed
         staged.put_appimage(image("obsidian", "1.9.0"));
         staged.put_deb(deb("zoom", "6.2")); // replaces 6.1
-        let ready = merge(&mut apps, &staged);
+        let ready = merge(&mut apps, &staged, &[]);
         assert_eq!(
             ready,
             vec![
@@ -722,6 +822,24 @@ mod tests {
         assert_eq!(apps.appimage("obsidian").unwrap().version, "1.9.0");
         // Merged once, nothing is newer any more.
         assert!(staged.still_newer(&apps).is_empty());
+        // M45: a pinned app is excluded from the staged merge.
+        let mut apps2 = Apps::parse(None).unwrap();
+        apps2.upsert(deb("zoom", "6.0"));
+        apps2.upsert_appimage(image("obsidian", "1.8.0"));
+        let mut staged2 = Staged::default();
+        staged2.put_deb(deb("zoom", "6.2"));
+        staged2.put_appimage(image("obsidian", "1.9.0"));
+        let ready2 = merge(&mut apps2, &staged2, &names(&["zoom"]));
+        assert_eq!(
+            ready2.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["obsidian"]
+        );
+        assert_eq!(
+            apps2.deb("zoom").unwrap().version,
+            "6.0",
+            "pinned zoom kept"
+        );
+        assert_eq!(apps2.appimage("obsidian").unwrap().version, "1.9.0");
         // Only what was prepared, at its version.
         let only = staged.only(&ready[1..]);
         assert_eq!(only.ids(), ["obsidian"]);

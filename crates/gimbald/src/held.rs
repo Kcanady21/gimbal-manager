@@ -77,6 +77,14 @@ pub fn notices(held: &Held, apps: &Apps) -> String {
         .join(" ")
 }
 
+/// M45: pinned apps are never held (a pin beats a hold).
+pub fn still_held(c: &Config, held: &Held, apps: &Apps) -> Held {
+    let pinned = crate::pinned::read(c);
+    let mut out = v::still_held(held, apps);
+    out.retain(|id, _| !pinned.contains_key(id));
+    out
+}
+
 /// `SetChannels` (B3, decision 6): each app's track in `apps.json`. Only
 /// installed NixOS apps and recipes that offer the choice. With `apply`
 /// the system is rebuilt (undone when it fails); without, the next Gimbal
@@ -135,7 +143,7 @@ pub async fn set_channels(
     }
     // A switch to stable needs no hold any more.
     let held_before = read(&c);
-    let held_now = v::still_held(&held_before, &list);
+    let held_now = still_held(&c, &held_before, &list);
     write(&c, &held_now)?;
     if rebuild(job).await? {
         return Ok(if all_same {
@@ -161,12 +169,19 @@ pub async fn set_channels(
 /// Where the holds start for a build of the next system (decision 5):
 /// the apps already held stay held when the rolling revision didn't move;
 /// when it did, each one is tried once without its hold.
-pub fn starting_holds(held: &Held, apps: &Apps, rolling_moved: bool) -> Held {
-    if rolling_moved {
+pub fn starting_holds(
+    held: &Held,
+    apps: &Apps,
+    rolling_moved: bool,
+    pinned: &std::collections::BTreeSet<String>,
+) -> Held {
+    let mut out = if rolling_moved {
         Held::new()
     } else {
         v::still_held(held, apps)
-    }
+    };
+    out.retain(|id, _| !pinned.contains(id));
+    out
 }
 
 /// After a failed build: the most-up-to-date apps it blames that aren't
@@ -183,9 +198,10 @@ pub fn hold_culprits(
 ) -> Option<Held> {
     let index = index(c);
     let packages = packages(c);
+    let pinned = crate::pinned::read(c);
     let candidates: Vec<(String, String)> = v::latest_candidates(apps, &index)
         .into_iter()
-        .filter(|(id, _)| !holds.contains_key(id))
+        .filter(|(id, _)| !holds.contains_key(id) && !pinned.contains_key(id))
         .collect();
     let blamed = v::culprits(log, &candidates);
     if blamed.is_empty() {

@@ -28,6 +28,7 @@ mod local_ai_director;
 mod local_ai_page;
 mod maya_setup_ui;
 mod network_page;
+mod pinned_ui;
 mod place_ui;
 mod pointer_page;
 mod power_page;

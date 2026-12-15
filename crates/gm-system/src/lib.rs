@@ -254,6 +254,46 @@ impl Client {
         .await
     }
 
+    /// M45: pins or unpins Library apps in `apps-pinned.json`; nothing is
+    /// rebuilt and no password is asked for (the wheel rule).
+    pub async fn set_pinned(
+        &self,
+        apps: &[(String, bool)],
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let list: Vec<(String, String)> = apps
+            .iter()
+            .map(|(id, pinned)| {
+                (
+                    id.clone(),
+                    if *pinned { "pin" } else { "unpin" }.to_string(),
+                )
+            })
+            .collect();
+        self.job("SetPinned", Some((list,).to_variant()), &[], on)
+            .await
+    }
+
+    /// M45 (R4/B5): updates one pinned NixOS app, recipe or install
+    /// command to a newer package set, rebuilds and switches, and keeps it
+    /// pinned there.
+    pub async fn update_pinned(
+        &self,
+        id: &str,
+        rev: &str,
+        nar_hash: &str,
+        version: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        self.job(
+            "UpdatePinned",
+            Some((id, rev, nar_hash, version).to_variant()),
+            &[],
+            on,
+        )
+        .await
+    }
+
     /// M41: installed apps' version tracks, by id; `apply` rebuilds now,
     /// otherwise the next Gimbal OS update installs them.
     pub async fn set_channels(

@@ -184,6 +184,14 @@ pub async fn restore_choices(
                     new_files.push((name.clone(), merged.to_json()));
                 }
             }
+            "apps-pinned.json" => {
+                let (pinned, log) = gm_core::pinned::parse_checked(Some(text));
+                if let Some(line) = log {
+                    notes.push(format!("The pinned apps list couldn't be used: {line}"));
+                } else if !pinned.is_empty() {
+                    new_files.push((name.clone(), gm_core::pinned::to_json(&pinned)));
+                }
+            }
             "apps.json" => {
                 let incoming = Apps::parse(Some(text))?;
                 added = receive_apps(job, &c, &incoming, std::mem::take(&mut app_fds)).await?;
@@ -224,6 +232,9 @@ pub async fn restore_choices(
                 }
             }
             _ => {}
+        }
+        if name == "apps-pinned.json" && !new_files.iter().any(|(n, _)| n == name) {
+            continue;
         }
         let mut w = rs::choice_words(name).to_string();
         if let Some(first) = w.get_mut(0..1) {

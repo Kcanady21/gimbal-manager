@@ -4132,3 +4132,223 @@ fn the_prepare_holds_a_latest_app_and_update_now_starts_from_it() {
     );
     assert!(s.dir.join("config/apps-held.json").exists());
 }
+
+// ---- M45: pinned Library apps ---------------------------------------------
+
+fn pinned(s: &Setup) -> gm_core::pinned::Pinned {
+    gm_core::pinned::parse(
+        std::fs::read_to_string(s.dir.join("config/apps-pinned.json"))
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn pin_lock(nixpkgs: &str, unstable: &str) -> String {
+    format!(
+        r#"{{"nodes":{{"gimbal":{{"inputs":{{"nixpkgs":"nixpkgs","nixpkgs-unstable":"nixpkgs-unstable"}},"locked":{{"lastModified":1796417288,"narHash":"sha256-g","owner":"Kcanady21","repo":"gimbal-nix","rev":"aaaaaaa","type":"github"}},"original":{{"owner":"Kcanady21","ref":"stable","repo":"gimbal-nix","type":"github"}}}},"nixpkgs":{{"locked":{{"narHash":"sha256-n","rev":"{nixpkgs}","type":"github"}}}},"nixpkgs-unstable":{{"locked":{{"narHash":"sha256-u","rev":"{unstable}","type":"github"}}}},"root":{{"inputs":{{"gimbal":"gimbal"}}}}}},"root":"root","version":7}}"#
+    )
+}
+
+#[test]
+fn pinning_writes_the_pin_no_rebuild_and_beats_a_hold() {
+    const NIX: &str = "1111111111111111111111111111111111111111";
+    const UNSTABLE: &str = "2222222222222222222222222222222222222222";
+    let s = Setup::new("m45-pin");
+    std::fs::write(s.dir.join("config/flake.lock"), pin_lock(NIX, UNSTABLE)).unwrap();
+    for (attr, c) in [("localsend", Channel::Latest), ("vscode", Channel::Stable)] {
+        let o = s.with(async |cl| cl.install_nixpkgs(attr, "", c, |_| {}).await.unwrap());
+        assert!(o.ok, "{}", o.message);
+    }
+    let deb = s.deb("zoom", "1.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap())
+            .ok
+    );
+    std::fs::write(
+        s.dir.join("config/apps-held.json"),
+        r#"{"localsend":{"rev":"3333333333333333333333333333333333333333","narHash":"sha256-h","why":"x","name":"LocalSend","version":"1.19.0"}}"#,
+    )
+    .unwrap();
+    let before = rebuild_count(&s);
+    let o = s.with(async |c| {
+        c.set_pinned(
+            &[
+                ("localsend".into(), true),
+                ("vscode".into(), true),
+                ("zoom".into(), true),
+            ],
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(rebuild_count(&s), before, "pinning causes no rebuild");
+    let p = pinned(&s);
+    let l = &p["localsend"];
+    assert_eq!(
+        (l.rev.as_str(), l.nar_hash.as_str(), l.version.as_str()),
+        (UNSTABLE, "sha256-u", "1.19.0"),
+        "a latest app pins the rolling set"
+    );
+    let v = &p["vscode"];
+    assert_eq!(
+        (v.rev.as_str(), v.nar_hash.as_str(), v.version.as_str()),
+        (NIX, "sha256-n", "1.95.3"),
+        "a stable app pins Gimbal OS's nixpkgs"
+    );
+    let z = &p["zoom"];
+    assert_eq!(
+        (z.rev.as_str(), z.nar_hash.as_str(), z.version.as_str()),
+        ("", "", "1.0"),
+        "a .deb keeps a marker entry"
+    );
+    let held = std::fs::read_to_string(s.dir.join("config/apps-held.json")).unwrap_or_default();
+    assert!(!held.contains("localsend"), "a pin beats a hold: {held}");
+    // Unpinning removes only that entry.
+    let o = s.with(async |c| {
+        c.set_pinned(&[("vscode".into(), false)], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    let p = pinned(&s);
+    assert!(!p.contains_key("vscode") && p.contains_key("localsend"));
+    // An app that isn't installed is refused.
+    let o = s.with(async |c| {
+        c.set_pinned(&[("nothing".into(), true)], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+}
+
+#[test]
+fn updating_a_pinned_app_rewrites_its_entry_rebuilds_and_puts_it_back_on_failure() {
+    const UOLD: &str = "2222222222222222222222222222222222222222";
+    const UNEW: &str = "4444444444444444444444444444444444444444";
+    const HASH: &str = "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=";
+    let s = Setup::new("m45-update-pin");
+    std::fs::write(
+        s.dir.join("config/flake.lock"),
+        pin_lock("1111111111111111111111111111111111111111", UOLD),
+    )
+    .unwrap();
+    let o = s.with(async |cl| {
+        cl.install_nixpkgs("localsend", "", Channel::Latest, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok);
+    let o = s.with(async |c| {
+        c.set_pinned(&[("localsend".into(), true)], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok);
+    let before = rebuild_count(&s);
+    let o = s.with(async |c| {
+        c.update_pinned("localsend", UNEW, HASH, "2.0.0", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert!(o.message.contains("still pinned"), "{}", o.message);
+    assert_eq!(rebuild_count(&s), before + 1);
+    let p = pinned(&s);
+    assert_eq!(
+        (p["localsend"].rev.as_str(), p["localsend"].version.as_str()),
+        (UNEW, "2.0.0")
+    );
+    assert_eq!(s.apps().nix("localsend").unwrap().version, "2.0.0");
+    // A made-up revision/hash is refused before any build.
+    let o = s.with(async |c| {
+        c.update_pinned("localsend", "not-a-rev", "nope", "3.0.0", |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(!o.ok);
+    assert_eq!(rebuild_count(&s), before + 1);
+    // A failed build puts the old entry and version back.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let o = s.with(async |c| {
+        c.update_pinned(
+            "localsend",
+            "5555555555555555555555555555555555555555",
+            HASH,
+            "3.0.0",
+            |_| {},
+        )
+        .await
+        .unwrap()
+    });
+    assert!(!o.ok, "{}", o.message);
+    let p = pinned(&s);
+    assert_eq!(
+        (p["localsend"].rev.as_str(), p["localsend"].version.as_str()),
+        (UNEW, "2.0.0")
+    );
+    assert_eq!(s.apps().nix("localsend").unwrap().version, "2.0.0");
+}
+
+#[test]
+fn a_pinned_app_is_left_out_of_the_staged_merge() {
+    let s = updating("m45-staged-pinned");
+    std::fs::write(s.dir.join("state/remote-rev"), OLD).unwrap();
+    std::fs::write(s.dir.join("state/next-lock"), lock(OLD, "nixold")).unwrap();
+    let deb = s.deb("zoom", "1.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let image = s.appimage("notes", "Notes", "1.0", 2);
+    assert!(
+        s.with(async |c| c.install_appimage(&image, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let files = vec![
+        (
+            s.deb("zoom", "2.0", "amd64"),
+            "deb".to_string(),
+            "https://zoom.us/zoom.deb".to_string(),
+        ),
+        (
+            s.appimage("notes", "Notes", "1.1", 2),
+            "appimage".into(),
+            String::new(),
+        ),
+    ];
+    let out = s.with(async |c| c.stage_updates(&files, |_| {}).await.unwrap());
+    assert!(out.ok, "{}", out.message);
+    // Both pinned: nothing to prepare at all.
+    let both = r#"{"zoom":{"rev":"","narHash":"","version":"1.0"},"notes":{"rev":"","narHash":"","version":"1.0"}}"#;
+    std::fs::write(s.dir.join("config/apps-pinned.json"), both).unwrap();
+    let out = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(out.ok);
+    assert_eq!(
+        out.message,
+        "Gimbal OS is up to date; there is nothing to prepare."
+    );
+    // Only zoom pinned: the prepare builds Notes only.
+    std::fs::write(
+        s.dir.join("config/apps-pinned.json"),
+        r#"{"zoom":{"rev":"","narHash":"","version":"1.0"}}"#,
+    )
+    .unwrap();
+    let out = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(out.ok);
+    assert!(out.message.contains("Notes 1.1"), "{}", out.message);
+    let p = prepared(&s);
+    assert_eq!(
+        p.apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        ["notes"]
+    );
+    let out = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(out.ok, "{}", out.message);
+    assert_eq!(s.apps().appimage("notes").unwrap().version, "1.1");
+    assert_eq!(
+        s.apps().deb("zoom").unwrap().version,
+        "1.0",
+        "pinned zoom kept"
+    );
+}

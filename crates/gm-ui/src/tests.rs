@@ -489,10 +489,7 @@ fn the_nixos_version_is_offered_first_with_the_comparison() {
         *ui.apps.last_toast.borrow(),
         "Visual Studio Code is installed."
     );
-    assert_eq!(
-        rows(&ui.apps.list)[0].subtitle().unwrap(),
-        "NixOS version · updates with Gimbal OS"
-    );
+    assert_eq!(rows(&ui.apps.list)[0].subtitle().unwrap(), "NixOS version");
 
     // Choosing the .deb instead installs the .deb.
     let form = preview(&ui, &file);
@@ -4768,7 +4765,7 @@ fn switching_kinds_installs_first_then_removes_and_lists_one_row() {
     };
     assert_eq!(
         subtitle(Kind::Nix),
-        "Version 1.2.95 · Updates with Gimbal OS · Not open source"
+        "Version 1.2.95 · from NixOS · Not open source"
     );
     click(&ap, "install-flatpak");
     let outcome = finish(&ui);
@@ -14048,6 +14045,16 @@ esac
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// M45: M40's default for Maya is off (pinned); tests of Maya's update set
+/// its switch on first.
+fn maya_on(dir: &std::path::Path) {
+    std::fs::write(
+        dir.join("auto-update.json"),
+        r#"{"version":1,"on":["maya"],"off":[],"maya_carried":true}"#,
+    )
+    .unwrap();
+}
+
 fn maya_calls(dir: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("maya-update-calls"))
         .unwrap_or_default()
@@ -14071,6 +14078,7 @@ fn check_now(ui: &Ui) {
 fn the_library_lists_project_mayas_update_and_installs_it() {
     let (ui, _, dir) = window_with_apps_then("library-maya", "no-device\n", |dir| {
         maya_fixture(dir, MAYA_NEWER, true);
+        maya_on(dir);
     });
     settle("Maya's check", || ui.apps.maya.borrow().is_some());
     settle("the row", || {
@@ -14142,6 +14150,7 @@ fn the_library_lists_project_mayas_update_and_installs_it() {
 fn a_failed_maya_update_keeps_its_reason() {
     let (ui, _, _) = window_with_apps_then("library-maya-fails", "no-device\n", |dir| {
         maya_fixture(dir, MAYA_NEWER, true);
+        maya_on(dir);
         std::fs::write(dir.join("maya-update-fails"), "").unwrap();
     });
     settle("the row", || {
@@ -14166,6 +14175,7 @@ fn a_failed_maya_update_keeps_its_reason() {
 fn update_all_includes_project_maya() {
     let (ui, _, dir) = window_with_apps_then("library-maya-all", "no-device\n", |dir| {
         maya_fixture(dir, MAYA_NEWER, true);
+        maya_on(dir);
     });
     let file = appimage(&dir, "org.example.Zed", "Zed Tool", "1.0", 2);
     appimage_preview(&ui, &file)
@@ -14201,6 +14211,7 @@ fn no_maya_row_when_up_to_date_failing_or_not_installed() {
     ] {
         let (ui, _, dir) = window_with_apps_then(name, "no-device\n", |dir| {
             maya_fixture(dir, status, true);
+            maya_on(dir);
         });
         settle("Maya's check", || ui.apps.maya.borrow().is_some());
         assert!(find_button(ui.apps.list.upcast_ref(), "update-maya").is_none());
@@ -14210,6 +14221,7 @@ fn no_maya_row_when_up_to_date_failing_or_not_installed() {
     // status --json fails: a log line, no row.
     let (ui, _, dir) = window_with_apps_then("maya-broken", "no-device\n", |dir| {
         maya_fixture(dir, MAYA_NEWER, true);
+        maya_on(dir);
         std::fs::write(dir.join("maya-status-fails"), "").unwrap();
     });
     settle("Maya's check", || !maya_calls(&dir).is_empty());
@@ -14231,6 +14243,7 @@ fn with_ai_off_mayas_update_still_shows() {
     // person installed. Its row and its release's own words stay.
     let (ui, _, _) = window_with_apps_then("vanilla-maya", "no-device\n", |dir| {
         maya_fixture(dir, MAYA_NEWER, true);
+        maya_on(dir);
     });
     settle("the row", || {
         find_button(ui.apps.list.upcast_ref(), "update-maya").is_some()
@@ -14269,6 +14282,19 @@ fn auto_file(dir: &std::path::Path) -> gm_core::auto_update::Choices {
             .as_deref(),
     )
     .0
+}
+
+fn pinned_file(dir: &std::path::Path) -> gm_core::pinned::Pinned {
+    gm_core::pinned::parse(
+        std::fs::read_to_string(dir.join("apps-pinned.json"))
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// Answers an open AlertDialog (its `response` signal).
+fn answer_dialog(d: &adw::AlertDialog, response: &str) {
+    let _: () = glib::object::ObjectExt::emit_by_name(d, "response", &[&response]);
 }
 
 fn row_subtitle(ui: &Ui, title: &str) -> String {
@@ -14310,7 +14336,8 @@ fn a_flatpak_has_update_automatically_and_update_still_works_when_off() {
     settle("the update", || {
         row_subtitle(&ui, "LocalSend").contains("Update available")
     });
-    // The switch is on the Library row itself, on by default.
+    // The switch is on the Library row itself, on by default (M45: every
+    // Library kind has one).
     const ID: &str = "org.localsend.localsend_app";
     let switch = row_switch(&ui, ID).expect("the row's switch");
     assert!(switch.is_active(), "on by default");
@@ -14318,40 +14345,72 @@ fn a_flatpak_has_update_automatically_and_update_still_works_when_off() {
         switch.tooltip_text().as_deref(),
         Some("Update LocalSend automatically")
     );
-    assert!(
-        row_switch(&ui, "moonlight-qt").is_none(),
-        "a NixOS app has none"
-    );
+    let nix_switch = row_switch(&ui, "moonlight-qt").expect("a NixOS app's switch");
+    assert!(nix_switch.is_active());
     switch.set_active(false);
     assert_eq!(auto_file(&dir).off, [ID]);
     settle("the redraw", || {
         row_switch(&ui, ID).is_some_and(|s| !s.is_active())
     });
-    assert!(row_subtitle(&ui, "LocalSend").ends_with(" · Update available: version 1.19.0"));
-    // The app's page agrees.
+    // M45: off means pinned. The row says so and offers Check for update
+    // instead of a normal Update; the app page agrees.
+    settle("the mask", || {
+        std::fs::read_to_string(f.join("calls.log"))
+            .unwrap_or_default()
+            .contains(&format!("mask --system {ID}"))
+    });
+    settle("the pinned row", || {
+        row_subtitle(&ui, "LocalSend").contains("Pinned at 1.18.2")
+    });
+    let pinned_line = row_subtitle(&ui, "LocalSend");
+    assert!(
+        pinned_line.contains(
+            "Pinned at 1.18.2. It won't get updates, including security fixes, until you update it."
+        ),
+        "{pinned_line}"
+    );
+    assert!(!pinned_line.contains("Update available: version 1.19.0"));
+    assert!(find_button(ui.apps.list.upcast_ref(), &format!("update-flatpak-{ID}")).is_none());
+    assert!(find_button(ui.apps.list.upcast_ref(), &format!("check-update-{ID}")).is_some());
     let ap = open_installed(&ui, "LocalSend");
     let page_switch = auto_switch(&ap, "flatpak").expect("Update automatically");
     assert!(!page_switch.is_active());
     assert_eq!(page_switch.title(), "Update automatically");
     assert!(find_widget(ap.kinds.upcast_ref(), "updates-with-os").is_none());
     ui.apps.library_nav.pop();
-    // Update still installs it.
-    find_button(
-        ui.apps.list.upcast_ref(),
-        "update-flatpak-org.localsend.localsend_app",
-    )
-    .unwrap()
-    .emit_clicked();
+    // R3: Check for update asks Flathub now, and says what it found.
+    find_button(ui.apps.list.upcast_ref(), &format!("check-update-{ID}"))
+        .unwrap()
+        .emit_clicked();
+    settle("the check result", || {
+        row_subtitle(&ui, "LocalSend").contains("Update available: 1.18.2 → 1.19.0")
+    });
+    // R4: Update installs only that app (unmask, update, mask again) and
+    // it stays pinned.
+    find_button(ui.apps.list.upcast_ref(), &format!("update-{ID}"))
+        .unwrap()
+        .emit_clicked();
     let outcome = finish(&ui);
     assert!(outcome.ok, "{}", outcome.message);
-    assert!(calls(&f).contains(
+    settle("the row", || {
+        row_subtitle(&ui, "LocalSend").starts_with("Flatpak · version 1.19.0")
+    });
+    let calls_text = std::fs::read_to_string(f.join("calls.log")).unwrap_or_default();
+    assert!(
+        calls_text.contains(&format!("mask --remove --system {ID}")),
+        "{calls_text}"
+    );
+    assert!(calls_text.contains(
         "update --system --noninteractive -y app/org.localsend.localsend_app/x86_64/stable"
     ));
-    settle("the row", || {
-        row_subtitle(&ui, "LocalSend") == "Flatpak · version 1.19.0 · from Tien Do Nam"
-    });
+    assert!(
+        calls_text
+            .lines()
+            .any(|l| l == format!("mask --system {ID}"))
+    );
     assert!(!row_switch(&ui, ID).unwrap().is_active(), "still off");
-    // Back on, from the app's page this time.
+    assert!(row_subtitle(&ui, "LocalSend").contains("Pinned at 1.19.0"));
+    // Back on, from the app's page this time: unpinned, nothing installs.
     let ap = open_installed(&ui, "LocalSend");
     auto_switch(&ap, "flatpak").unwrap().set_active(true);
     assert_eq!(auto_file(&dir).on, [ID]);
@@ -14359,13 +14418,18 @@ fn a_flatpak_has_update_automatically_and_update_still_works_when_off() {
     settle("the row", || {
         row_switch(&ui, ID).is_some_and(|s| s.is_active())
     });
+    assert!(
+        std::fs::read_to_string(f.join("calls.log"))
+            .unwrap_or_default()
+            .contains(&format!("mask --remove --system {ID}"))
+    );
 
-    // The NixOS app: no switch, "Updates with Gimbal OS".
+    // Every Library kind has the switch now; no "Updates with Gimbal OS".
     ui.apps.library_nav.pop();
     let ap = open_installed(&ui, "Moonlight");
-    assert!(find_widget(ap.kinds.upcast_ref(), "updates-with-os").is_some());
-    assert!(auto_switch(&ap, "nix").is_none());
-    assert!(find_label(ap.kinds.upcast_ref(), "Updates with Gimbal OS"));
+    assert!(find_widget(ap.kinds.upcast_ref(), "updates-with-os").is_none());
+    assert!(auto_switch(&ap, "nix").is_some());
+    assert!(!find_label(ap.kinds.upcast_ref(), "Updates with Gimbal OS"));
 }
 
 #[gtk::test]
@@ -14390,8 +14454,15 @@ fn mayas_switch_starts_off_for_a_new_setup_and_turns_on() {
     settle("the Library row", || {
         row_switch(&ui, "maya").is_some_and(|s| s.is_active())
     });
-    // Update still works the same.
-    assert!(find_button(ui.apps.list.upcast_ref(), "update-maya").is_some());
+    // R5: switching on joins the next Check for updates (nothing installs
+    // at the moment of switching on). The default off was pinned, so the
+    // first check skipped it; asking now finds its update.
+    assert!(!maya_calls(&dir).iter().any(|c| c.starts_with("update")));
+    crate::apps_page::check_updates(&ui.apps, true);
+    settle("the check", || !ui.apps.checking.get());
+    settle("the row", || {
+        find_button(ui.apps.list.upcast_ref(), "update-maya").is_some()
+    });
 }
 
 #[gtk::test]
@@ -14450,10 +14521,13 @@ fn deb_updates_built_into_the_prepare_say_ready_and_update_now_is_offered() {
     );
     // Its own Update still works first.
     assert!(find_button(ui.apps.list.upcast_ref(), "update-slack-desktop").is_some());
-    // Switched off, it isn't "ready" any more.
+    // Switched off (pinned, M45), it isn't "ready" any more.
     ui.apps.auto.borrow_mut().set("slack-desktop", false);
     crate::apps_page::draw(&ui.apps);
-    assert!(deb_subtitle(&ui, "Slack").ends_with("Update available: version 4.54.1"));
+    assert!(deb_subtitle(&ui, "Slack").contains(
+        "Pinned at 4.53.292. It won't get updates, including security fixes, until you update it."
+    ));
+    assert!(!deb_subtitle(&ui, "Slack").contains("Ready:"));
     assert!(!row_switch(&ui, "slack-desktop").unwrap().is_active());
     let _ = dir;
 }
@@ -14495,8 +14569,38 @@ fn update_apps_automatically_sets_every_app() {
         "org.localsend.localsend_app",
         "com.spotify.Client",
     ];
-    // All off.
+    // All off: R8 asks first, with one confirmation that says every app
+    // will be pinned. Cancel changes nothing.
     ui.apps.auto_all.set_active(false);
+    let confirm = ui
+        .apps
+        .auto_confirm
+        .borrow()
+        .clone()
+        .expect("R8 confirmation");
+    assert!(
+        confirm
+            .heading()
+            .unwrap_or_default()
+            .contains("Turn off automatic updates")
+    );
+    assert!(confirm.body().contains("pinned at its current version"));
+    answer_dialog(&confirm, "cancel");
+    settle("the switch back on", || ui.apps.auto_all.is_active());
+    assert!(
+        ids.iter()
+            .all(|id| row_switch(&ui, id).is_some_and(|s| s.is_active()))
+    );
+    assert!(auto_file(&dir).off.is_empty());
+    assert!(pinned_file(&dir).is_empty());
+    ui.apps.auto_all.set_active(false);
+    let confirm = ui
+        .apps
+        .auto_confirm
+        .borrow()
+        .clone()
+        .expect("R8 confirmation");
+    answer_dialog(&confirm, "off");
     settle("the rows", || {
         ids.iter()
             .all(|id| row_switch(&ui, id).is_some_and(|s| !s.is_active()))
@@ -14506,6 +14610,17 @@ fn update_apps_automatically_sets_every_app() {
     let mut want: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
     want.sort();
     assert_eq!(off, want);
+    // Every system-managed app got a pin entry (the Flatpaks are masked).
+    let pinned = pinned_file(&dir);
+    for id in ["slack-desktop", "webex", "mystery-app"] {
+        assert!(pinned.contains_key(id), "no pin for {id}");
+    }
+    settle("the masks", || {
+        let calls =
+            std::fs::read_to_string(flatpak_fixture_dir(&ui).join("calls.log")).unwrap_or_default();
+        calls.contains("mask --system org.localsend.localsend_app")
+            && calls.contains("mask --system com.spotify.Client")
+    });
     // One on: not every app, so the switch for all stays off and nothing
     // else changes.
     row_switch(&ui, "com.spotify.Client")
@@ -14525,10 +14640,18 @@ fn update_apps_automatically_sets_every_app() {
     assert!(auto_file(&dir).off.is_empty());
     assert_eq!(auto_file(&dir).on.len(), ids.len());
     assert!(ui.apps.auto_all.is_active());
+    assert!(pinned_file(&dir).is_empty(), "turning all on unpins them");
+    settle("the unmask", || {
+        std::fs::read_to_string(flatpak_fixture_dir(&ui).join("calls.log"))
+            .unwrap_or_default()
+            .matches("mask --remove --system com.spotify.Client")
+            .count()
+            >= 2
+    });
 }
 
 #[gtk::test]
-fn without_apps_that_update_themselves_there_is_no_switch_for_all() {
+fn every_library_app_has_a_switch_for_all() {
     let (ui, _, _) = window_with_apps_then("auto-all-none", "no-device\n", |dir| {
         std::fs::write(
             dir.join("apps.json"),
@@ -14537,7 +14660,130 @@ fn without_apps_that_update_themselves_there_is_no_switch_for_all() {
         .unwrap();
     });
     settle("the list", || !rows(&ui.apps.list).is_empty());
-    assert!(!ui.apps.auto_all_list.is_visible());
+    assert!(
+        ui.apps.auto_all_list.is_visible(),
+        "M45: even a NixOS app has a switch"
+    );
+    assert!(row_switch(&ui, "moonlight-qt").is_some());
+}
+
+fn flatpak_fixture_dir(ui: &Ui) -> PathBuf {
+    match &ui.apps.source {
+        crate::apps_page::Source::Fake(dir) => dir.join("flatpak"),
+        crate::apps_page::Source::System => unreachable!(),
+    }
+}
+
+#[gtk::test]
+fn a_pinned_nixos_app_checks_for_updates_and_updates_staying_pinned() {
+    let (ui, _, dir) = window_with_apps_then("pinned-nix", "no-device\n", |dir| {
+        versions_fixture(dir);
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[{"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0"}]}"#,
+        )
+        .unwrap();
+        // The newest Gimbal OS's index has Moonlight 6.3.0 and names its
+        // package set.
+        std::fs::write(
+            dir.join("newest-nixpkgs-apps.json"),
+            r#"{"version":1,"flathub":{
+              "com.moonlight_stream.Moonlight":{"attr":"moonlight-qt","name":"Moonlight","version":"6.3.0","latestVersion":"6.3.0","pname":"moonlight-qt"}},
+              "inputs":{"nixpkgs":{"rev":"3333333333333333333333333333333333333333","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="}}}"#,
+        )
+        .unwrap();
+    });
+    settle("the row", || row_switch(&ui, "moonlight-qt").is_some());
+    // On by default: no pinned words and no Check for update button.
+    assert!(!row_subtitle(&ui, "Moonlight").contains("Pinned"));
+    assert!(find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt").is_none());
+    // Turn the switch off: pinned, with the pin entry at its current version.
+    row_switch(&ui, "moonlight-qt").unwrap().set_active(false);
+    settle("the pinned row", || {
+        row_subtitle(&ui, "Moonlight").contains("Pinned at 6.2.0")
+    });
+    let pinned = pinned_file(&dir);
+    let entry = pinned.get("moonlight-qt").expect("apps-pinned.json entry");
+    assert!(!entry.rev.is_empty() && entry.nar_hash.starts_with("sha256-"));
+    assert!(find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt").is_some());
+    // R3: Check for update says what the newest Gimbal OS has.
+    find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt")
+        .unwrap()
+        .emit_clicked();
+    settle("the check result", || {
+        row_subtitle(&ui, "Moonlight").contains("Update available: 6.2.0 → 6.3.0")
+    });
+    // R4: Update installs only that app and it stays pinned.
+    find_button(ui.apps.list.upcast_ref(), "update-moonlight-qt")
+        .unwrap()
+        .emit_clicked();
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    settle("the new version", || {
+        row_subtitle(&ui, "Moonlight").contains("Pinned at 6.3.0")
+    });
+    assert!(!row_switch(&ui, "moonlight-qt").unwrap().is_active());
+    assert_eq!(pinned_file(&dir)["moonlight-qt"].version, "6.3.0");
+    let apps = gm_core::apps::Apps::parse(Some(&read(dir.join("apps.json")))).unwrap();
+    assert_eq!(apps.nix("moonlight-qt").unwrap().version, "6.3.0");
+    // R3's other answer: up to date.
+    find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt")
+        .unwrap()
+        .emit_clicked();
+    settle("up to date", || {
+        row_subtitle(&ui, "Moonlight").contains("Up to date (6.3.0)")
+    });
+    // Turning the switch back on unpins: the entry goes, nothing installs.
+    row_switch(&ui, "moonlight-qt").unwrap().set_active(true);
+    settle("unpinned", || {
+        !row_subtitle(&ui, "Moonlight").contains("Pinned")
+    });
+    assert!(!pinned_file(&dir).contains_key("moonlight-qt"));
+}
+
+#[gtk::test]
+fn a_pinned_row_says_up_to_date_and_an_unpinned_row_has_no_check_button() {
+    let (ui, _, dir) = window_with_apps_then("pinned-up-to-date", "no-device\n", |dir| {
+        versions_fixture(dir);
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"nixpkgs":[
+              {"attr":"moonlight-qt","name":"Moonlight","version":"6.2.0"},
+              {"attr":"spotify","name":"Spotify","version":"1.2.95"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("auto-update.json"),
+            r#"{"version":1,"off":["spotify"],"maya_carried":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("apps-pinned.json"),
+            r#"{"spotify":{"rev":"3333333333333333333333333333333333333333","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=","version":"1.2.95"}}"#,
+        )
+        .unwrap();
+    });
+    settle("the rows", || {
+        row_switch(&ui, "spotify").is_some() && row_switch(&ui, "moonlight-qt").is_some()
+    });
+    // M40's off choice carried over as pinned (R6).
+    assert!(!row_switch(&ui, "spotify").unwrap().is_active());
+    let line = row_subtitle(&ui, "Spotify");
+    assert!(
+        line.contains(
+            "Pinned at 1.2.95. It won't get updates, including security fixes, until you update it."
+        ),
+        "{line}"
+    );
+    assert!(find_button(ui.apps.list.upcast_ref(), "check-update-spotify").is_some());
+    assert!(find_button(ui.apps.list.upcast_ref(), "check-update-moonlight-qt").is_none());
+    find_button(ui.apps.list.upcast_ref(), "check-update-spotify")
+        .unwrap()
+        .emit_clicked();
+    settle("up to date", || {
+        row_subtitle(&ui, "Spotify").contains("Up to date (1.2.95)")
+    });
+    let _ = dir;
 }
 
 // ------------------------------------------------------------ AI2 + AI3 Local AI

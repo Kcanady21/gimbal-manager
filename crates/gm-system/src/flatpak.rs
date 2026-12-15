@@ -236,6 +236,38 @@ impl Flatpak {
         .await
     }
 
+    /// M45: masks an app in its own installation, so `flatpak update`
+    /// (and the weekly window and Update all) skips it.
+    pub async fn mask(&self, app: &Installed) -> Result<(), String> {
+        self.run(&["mask", app.installation.flag(), &app.id], |_| {})
+            .await
+    }
+
+    /// M45: removes an app's mask.
+    pub async fn unmask(&self, app: &Installed) -> Result<(), String> {
+        self.run(
+            &["mask", "--remove", app.installation.flag(), &app.id],
+            |_| {},
+        )
+        .await
+    }
+
+    /// M45 (R4): updates a pinned app: unmasks it, updates just that ref,
+    /// then masks it again even if the update failed.
+    pub async fn update_pinned(
+        &self,
+        app: &Installed,
+        mut on_line: impl FnMut(&str),
+    ) -> Result<(), String> {
+        let unmasked = self.unmask(app).await;
+        let updated = self.update(Some(app), &mut on_line).await;
+        let masked = self.mask(app).await;
+        updated?;
+        unmasked?;
+        masked?;
+        Ok(())
+    }
+
     /// Updates one app (with the runtime it needs), or everything (F6).
     pub async fn update(
         &self,
@@ -428,6 +460,17 @@ case "$1" in
     echo "Uninstalling $last"
     grep -v "^$id$tab" "$d/apps.tsv" > "$d/apps.new"; mv "$d/apps.new" "$d/apps.tsv"
     changed "$where" ;;
+  mask)
+    [ -e "$d/fail-mask" ] && { echo "error: mask failed"; exit 1; }
+    mkdir -p "$d/masks-$where"
+    if echo "$*" | grep -q -- "--remove"; then
+      rm -f "$d/masks-$where/$last"
+      echo "Removed mask $last"
+    else
+      touch "$d/masks-$where/$last"
+      echo "Masked $last"
+    fi
+    changed "$where" ;;
   update)
     [ -e "$d/fail" ] && refused
     # Every app ref named (M40 updates several at once); none means all.
@@ -438,6 +481,7 @@ case "$1" in
     done
     while IFS="$tab" read -r uid uversion ubranch uarch uorigin uref; do
       if [ "$ids" != " " ]; then case "$ids" in *" $uid "*) ;; *) continue ;; esac; fi
+      if [ -e "$d/masks-$where/$uid" ]; then echo "Skipping masked $uref"; continue; fi
       echo "Updating $uref"
       awk -F'\t' -v OFS='\t' -v id="$uid" -v v="$uversion" '$1==id {$3=v} {print}' "$d/apps.tsv" > "$d/apps.new"
       mv "$d/apps.new" "$d/apps.tsv"
@@ -532,6 +576,88 @@ mod tests {
             "uninstall --system --noninteractive -y app/org.localsend.localsend_app/x86_64/stable"
         ));
         assert!(f.installed().unwrap().is_empty());
+    }
+
+    #[test]
+    fn masks_skip_updates_and_a_pinned_update_unmasks_updates_and_masks_again() {
+        let d = dir("mask");
+        let f = Flatpak::fake(&d);
+        std::fs::write(
+            d.join("apps.tsv"),
+            testing::row("org.mozilla.firefox", "Firefox", "140", "system")
+                + &testing::row("org.gimp.GIMP", "GIMP", "3.0", "system"),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("updates.tsv"),
+            "org.mozilla.firefox\t141\tstable\tx86_64\tflathub\tapp/org.mozilla.firefox/x86_64/stable\n\
+             org.gimp.GIMP\t3.1\tstable\tx86_64\tflathub\tapp/org.gimp.GIMP/x86_64/stable\n",
+        )
+        .unwrap();
+        let apps = f.installed().unwrap();
+        let firefox = apps.iter().find(|a| a.id == "org.mozilla.firefox").unwrap();
+        // Masked: even an explicit update leaves it at 140.
+        block(f.mask(firefox)).unwrap();
+        block(f.update(Some(firefox), |_| {})).unwrap();
+        let after = f.installed().unwrap();
+        let v = |id: &str| after.iter().find(|a| a.id == id).unwrap().version.clone();
+        assert_eq!(v("org.mozilla.firefox"), "140");
+        assert_eq!(v("org.gimp.GIMP"), "3.0");
+        // R4: explicit Update on a pinned app unmasks, updates, masks again.
+        let firefox = f
+            .installed()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "org.mozilla.firefox")
+            .unwrap();
+        block(f.update_pinned(&firefox, |_| {})).unwrap();
+        let after = f.installed().unwrap();
+        assert_eq!(
+            after
+                .iter()
+                .find(|a| a.id == "org.mozilla.firefox")
+                .unwrap()
+                .version,
+            "141"
+        );
+        assert!(d.join("masks-system/org.mozilla.firefox").exists());
+        let log = std::fs::read_to_string(d.join("calls.log")).unwrap();
+        let last: Vec<&str> = log
+            .lines()
+            .filter(|l| !l.starts_with("list ") && !l.starts_with("remote-ls "))
+            .rev()
+            .take(3)
+            .collect();
+        assert_eq!(
+            last,
+            [
+                "mask --system org.mozilla.firefox",
+                "update --system --noninteractive -y app/org.mozilla.firefox/x86_64/stable",
+                "mask --remove --system org.mozilla.firefox",
+            ],
+            "{log}"
+        );
+        // A failed update still puts the mask back.
+        let gimp = f
+            .installed()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "org.gimp.GIMP")
+            .unwrap();
+        block(f.mask(&gimp)).unwrap();
+        std::fs::write(d.join("fail-org.gimp.GIMP"), "").unwrap();
+        let err = block(f.update_pinned(&gimp, |_| {})).unwrap_err();
+        assert!(err.contains("Could not connect to flathub"), "{err}");
+        assert!(
+            d.join("masks-system/org.gimp.GIMP").exists(),
+            "re-masked after failure"
+        );
+        let log = std::fs::read_to_string(d.join("calls.log")).unwrap();
+        assert_eq!(
+            log.lines().next_back(),
+            Some("mask --system org.gimp.GIMP"),
+            "{log}"
+        );
     }
 
     #[test]

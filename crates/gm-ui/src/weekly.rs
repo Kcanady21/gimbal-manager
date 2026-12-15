@@ -198,15 +198,52 @@ pub fn run(args: &[String]) -> glib::ExitCode {
     let ctx = glib::MainContext::new();
     let _ = ctx.with_thread_default(|| {
         ctx.block_on(async {
-            // Every .deb: the cheap checks, then the weekly downloads.
+            use gm_core::auto_update::Switch;
+            // M45 R6: M40's saved off choices become pinned entries before
+            // the weekly run (and before any Gimbal OS update).
+            sync_pins(&apps, &choices).await;
+            for n in &apps.nixpkgs {
+                if !choices.is_on(Switch::Nix, &n.attr) {
+                    println!("{}: pinned; skipped", n.attr);
+                }
+            }
+            for r in &apps.recipes {
+                let kind = if r.id == gm_core::maya_setup::RECIPE {
+                    Switch::Maya
+                } else {
+                    Switch::Recipe
+                };
+                if kind != Switch::Maya && !choices.is_on(kind, &r.id) {
+                    println!("{}: pinned; skipped", r.id);
+                }
+            }
+            for t in &apps.translated {
+                if !choices.is_on(Switch::Translated, &t.id) {
+                    println!("{}: pinned; skipped", t.id);
+                }
+            }
+            // Every .deb: the cheap checks, then the weekly downloads. Pinned
+            // apps are skipped entirely (M45, R2/B3).
+            let debs: Vec<gm_core::apps::DebApp> = apps
+                .debs
+                .iter()
+                .filter(|d| {
+                    let on = choices.is_on(Switch::Deb, &d.id);
+                    if !on {
+                        println!("{}: pinned; skipped", d.id);
+                    }
+                    on
+                })
+                .cloned()
+                .collect();
             let mut checks = crate::apps_page::check_debs(
                 &crate::apps_page::Source::System,
-                &apps.debs,
+                &debs,
                 &index.deb_updates,
                 true,
             );
             let saved = gm_system::deb_update::read_sources(&gm_system::deb_update::sources_path());
-            for d in &apps.debs {
+            for d in &debs {
                 let Some(q) = gm_core::deb_update::query(d, &index.deb_updates, &saved) else {
                     continue;
                 };
@@ -253,13 +290,26 @@ pub fn run(args: &[String]) -> glib::ExitCode {
                     println!("{id}: update available, version {}", a.version);
                 }
             }
-            // AppImages too, so the week's results are all ready.
+            // AppImages too, so the week's results are all ready. Pinned ones
+            // aren't checked.
             use gm_system::appimage_update as u;
             let mut images = u::read_cache(&u::cache_path());
-            if !apps.appimages.is_empty() {
+            let active_images: Vec<gm_core::apps::AppImageApp> = apps
+                .appimages
+                .iter()
+                .filter(|a| {
+                    let on = choices.is_on(Switch::AppImage, &a.id);
+                    if !on {
+                        println!("{}: pinned; skipped", a.id);
+                    }
+                    on
+                })
+                .cloned()
+                .collect();
+            if !active_images.is_empty() {
                 let path = u::cache_path();
                 images = u::check_all(
-                    &apps.appimages,
+                    &active_images,
                     &images,
                     true,
                     Path::new("/nix/var/nix/gcroots/gimbal"),
@@ -279,6 +329,65 @@ pub fn run(args: &[String]) -> glib::ExitCode {
     let _ = std::fs::create_dir_all(cache_dir());
     let _ = std::fs::write(last_run_file(), now().to_string());
     glib::ExitCode::SUCCESS
+}
+
+/// Brings `apps-pinned.json` in step with the person's switches (M45 R6):
+/// an app switched off before M45 (or out of step) is pinned through
+/// gimbald, and old "off" Flatpaks are masked. Errors are logged; the
+/// checks themselves still skip pinned apps by their choices.
+async fn sync_pins(apps: &gm_core::apps::Apps, choices: &gm_core::auto_update::Choices) {
+    use gm_core::auto_update::Switch;
+    let path = Path::new(gm_core::pinned::PATH);
+    let pinned = gm_core::pinned::parse(std::fs::read_to_string(path).ok().as_deref());
+    let mut wanted: Vec<(String, bool)> = Vec::new();
+    let mut consider = |id: &str, kind: Switch| {
+        let want = !choices.is_on(kind, id);
+        if want != pinned.contains_key(id) {
+            wanted.push((id.to_string(), want));
+        }
+    };
+    for n in &apps.nixpkgs {
+        consider(&n.attr, Switch::Nix);
+    }
+    for r in &apps.recipes {
+        consider(
+            &r.id,
+            if r.id == gm_core::maya_setup::RECIPE {
+                Switch::Maya
+            } else {
+                Switch::Recipe
+            },
+        );
+    }
+    for t in &apps.translated {
+        consider(&t.id, Switch::Translated);
+    }
+    for d in &apps.debs {
+        consider(&d.id, Switch::Deb);
+    }
+    for a in &apps.appimages {
+        consider(&a.id, Switch::AppImage);
+    }
+    if !wanted.is_empty() {
+        match gm_system::Client::system().await {
+            Ok(client) => match client.set_pinned(&wanted, |_| {}).await {
+                Ok(o) if o.ok => println!("gimbal-manager: {}", o.message),
+                Ok(o) => eprintln!("gimbal-manager: couldn't pin apps: {}", o.message),
+                Err(e) => eprintln!("gimbal-manager: couldn't pin apps: {e}"),
+            },
+            Err(e) => eprintln!("gimbal-manager: couldn't pin apps: {e}"),
+        }
+    }
+    let flatpak = gm_system::flatpak::Flatpak::system();
+    if let Ok(installed) = flatpak.installed() {
+        for a in installed {
+            if !choices.is_on(Switch::Flatpak, &a.id)
+                && let Err(e) = flatpak.mask(&a).await
+            {
+                eprintln!("gimbal-manager: couldn't mask {}: {e}", a.id);
+            }
+        }
+    }
 }
 
 /// The person's automatic-update choices, after D2's Maya carry-over.
@@ -325,6 +434,10 @@ pub(crate) fn maya_auto_with(
 ) {
     use gm_core::maya_update::{self as mu, Ran};
     use gm_system::maya;
+    if !on {
+        println!("maya: pinned; skipped");
+        return;
+    }
     let mut record = maya::read_record(path);
     let status = match maya::status(program) {
         Ok(s) => s,
@@ -349,14 +462,6 @@ pub(crate) fn maya_auto_with(
         maya::write_record(path, &record);
         return;
     };
-    if !on {
-        println!(
-            "maya: {from} -> {to} is available; automatic updates are off, so it waits for Update"
-        );
-        record.waiting_week = None;
-        maya::write_record(path, &record);
-        return;
-    }
     println!("maya: {from} -> {to} is available; installing it while Maya isn't answering");
     let (code, text) = maya::update_blocking(program, true);
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -428,7 +533,7 @@ pub(crate) async fn flatpak_auto(
             if choices.is_on(Switch::Flatpak, &a.id) {
                 group.push(*a);
             } else {
-                println!("{}: automatic updates are off; it waits for Update", a.id);
+                println!("{}: pinned; skipped", a.id);
             }
         }
         if group.is_empty() {
@@ -494,7 +599,11 @@ async fn stage_auto(
     let mut throwaway: Vec<PathBuf> = Vec::new();
     for d in &apps.debs {
         // The apt bridge's apps update through their own app (M30).
-        if d.updated_by.is_some() || !choices.is_on(Switch::Deb, &d.id) {
+        if d.updated_by.is_some() {
+            continue;
+        }
+        if !choices.is_on(Switch::Deb, &d.id) {
+            println!("{}: pinned; skipped", d.id);
             continue;
         }
         let name = if d.summary.is_empty() {
@@ -556,6 +665,7 @@ async fn stage_auto(
     }
     for a in &apps.appimages {
         if !choices.is_on(Switch::AppImage, &a.id) {
+            println!("{}: pinned; skipped", a.id);
             continue;
         }
         let Some(available) = images.get(&a.id).and_then(|c| c.available.clone()) else {
@@ -640,7 +750,8 @@ fn notified_file() -> PathBuf {
 
 /// How many installed apps have an update waiting, from the checks'
 /// caches (the weekly run and Gimbal Manager keep them), and Flatpak's.
-fn apps_waiting() -> usize {
+fn apps_waiting(choices: &gm_core::auto_update::Choices) -> usize {
+    use gm_core::auto_update::Switch;
     let Ok(apps) = gm_system::installed(Path::new("/etc/nixos")) else {
         return 0;
     };
@@ -648,8 +759,10 @@ fn apps_waiting() -> usize {
     let mut n = apps
         .debs
         .iter()
-        // Apps the apt bridge's launcher updates (M30) tell you themselves.
+        // Apps the apt bridge's launcher updates (M30) tell you themselves;
+        // pinned apps aren't waiting either (M45, B6).
         .filter(|d| d.updated_by.is_none())
+        .filter(|d| choices.is_on(Switch::Deb, &d.id))
         .filter(|d| {
             debs.get(&d.id)
                 .and_then(|c| c.available.as_ref())
@@ -658,6 +771,7 @@ fn apps_waiting() -> usize {
         .count();
     // Project Maya's update, from the weekly run's and the Library's record.
     if apps.recipe(gm_core::maya_setup::RECIPE).is_some()
+        && choices.is_on(Switch::Maya, gm_core::maya_setup::RECIPE)
         && gm_system::maya::read_record(&gm_system::maya::record_path()).newer()
     {
         n += 1;
@@ -666,6 +780,7 @@ fn apps_waiting() -> usize {
     n += apps
         .appimages
         .iter()
+        .filter(|a| choices.is_on(Switch::AppImage, &a.id))
         .filter(|a| images.get(&a.id).is_some_and(|c| c.available.is_some()))
         .count();
     let flatpak = gm_system::flatpak::Flatpak::system();
@@ -676,6 +791,7 @@ fn apps_waiting() -> usize {
             .updates_cached(false)
             .unwrap_or_default()
             .iter()
+            .filter(|u| choices.is_on(Switch::Flatpak, &u.id))
             .filter(|u| {
                 installed
                     .iter()
@@ -852,7 +968,8 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
     let needs_space = newer.as_deref().is_some_and(|rev| {
         crate::library_page::needs_space(&crate::apps_page::Source::System, rev)
     });
-    let apps = apps_waiting();
+    let choices = choices();
+    let apps = apps_waiting(&choices);
     // Firmware waiting, from fwupd's hourly check (M15 AF4).
     let firmware = ctx
         .with_thread_default(|| ctx.block_on(gm_system::firmware::waiting()))
@@ -871,6 +988,7 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
     let prepared_apps: Vec<String> =
         crate::library_page::prepared_apps(&crate::apps_page::Source::System)
             .into_iter()
+            .filter(|a| !choices.off.iter().any(|o| o == &a.id))
             .map(|a| a.name)
             .collect();
     let ready = gm_core::sysupdate::ready_text(system, apps, firmware);
@@ -1070,15 +1188,17 @@ mod tests {
         let d = scratch("maya");
         let program = fake_maya(&d);
         let record = d.join("maya-update.json");
-        // Off (the default for a new setup): checked, never installed.
+        // Off (the default for a new setup) now means pinned (M45): not
+        // even checked, never installed.
         let mut week = Week::default();
         let off = Choices::default().is_on(gm_core::auto_update::Switch::Maya, MAYA);
+        assert!(!off);
         super::maya_auto_with(&program, &record, 100, off, &mut week);
         assert!(maya_calls(&d).is_empty());
         assert!(week.updated.is_empty());
         assert!(
-            gm_system::maya::read_record(&record).newer(),
-            "still listed"
+            !gm_system::maya::read_record(&record).newer(),
+            "pinned: skipped entirely"
         );
         // On, Maya answering: exit 4, kept for the hourly retry.
         std::fs::write(d.join("update-exit"), "4").unwrap();

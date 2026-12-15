@@ -29,9 +29,10 @@ pub const HISTORY_ON: &str = "history-on";
 /// each, and going back puts them back (H1, H3; `drives.json`, M3 DR7;
 /// `keyboard.json`, M6 KB4; `power.json`, M9 PW2; `users.json`, M11 UA2;
 /// `sharing.json`, M21 SR3; `firewall.json`, M26 FW3; `gaming.json`, M28 GG6).
-pub const FILES: [&str; 11] = [
+pub const FILES: [&str; 12] = [
     "flake.lock",
     "apps.json",
+    "apps-pinned.json",
     "kernel-skip.json",
     "drives.json",
     "keyboard.json",

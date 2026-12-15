@@ -69,9 +69,12 @@ in
     # password) hands an admin's app updates to gimbald for the next Gimbal
     # OS update. Nothing installs then: "Update now" still asks, and
     # gimbald takes only newer versions of apps already installed.
+    # M45: pinning and unpinning (SetPinned) only write apps-pinned.json:
+    # no rebuild, no download, so wheel members need no password.
     security.polkit.extraConfig = ''
       polkit.addRule(function (action, subject) {
-        if (action.id == "io.github.kcanady21.gimbal.stage-updates" &&
+        if ((action.id == "io.github.kcanady21.gimbal.stage-updates" ||
+             action.id == "io.github.kcanady21.gimbal.pin-apps") &&
             subject.isInGroup("wheel")) {
           return polkit.Result.YES;
         }

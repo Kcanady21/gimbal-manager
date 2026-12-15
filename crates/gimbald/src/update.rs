@@ -231,7 +231,8 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
         au::Staged::default()
     };
     let mut merged = installed.clone();
-    let ready = au::merge(&mut merged, &take);
+    let pinned_ids = crate::pinned::ids(&c);
+    let ready = au::merge(&mut merged, &take, &pinned_ids);
     if after.rev == before.rev && ready.is_empty() {
         return Ok(format!(
             "Gimbal OS is already up to date ({}, {}).",
@@ -258,10 +259,11 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
     let installed_rolling = v::rolling_rev(&before_text);
     let rolling_moved = installed_rolling != v::rolling_rev(&after_text);
     let held_before = crate::held::read(&c);
+    let pinned_set: std::collections::BTreeSet<String> = pinned_ids.iter().cloned().collect();
     let mut holds = if prepared.ok && prepared.rev == after.rev {
-        v::still_held(&prepared.held, &merged)
+        crate::held::still_held(&c, &prepared.held, &merged)
     } else {
-        crate::held::starting_holds(&held_before, &merged, rolling_moved)
+        crate::held::starting_holds(&held_before, &merged, rolling_moved, &pinned_set)
     };
     if let Err(e) = crate::held::write(&c, &holds) {
         return undo.put_back(&c, e).await;
@@ -511,19 +513,24 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
     // nothing newer.
     let newer = rev != locked.rev;
     let installed = Apps::parse(read_apps(&c)?.as_deref())?;
-    let staged = crate::staged::tidy(&c, &installed).await;
+    let pinned_ids = crate::pinned::ids(&c);
+    let pinned_set: std::collections::BTreeSet<String> = pinned_ids.iter().cloned().collect();
+    let mut staged = crate::staged::tidy(&c, &installed).await;
+    // M45: a pinned app's staged update is never built in (R2).
+    staged.debs.retain(|d| !pinned_set.contains(&d.id));
+    staged.appimages.retain(|a| !pinned_set.contains(&a.id));
     if !newer && staged.is_empty() {
         clear_prepared(&c, &rev);
         return Ok("Gimbal OS is up to date; there is nothing to prepare.".into());
     }
     let mut merged = installed.clone();
-    let mut ready = au::merge(&mut merged, &staged);
+    let mut ready = au::merge(&mut merged, &staged, &pinned_ids);
     // M41: held apps are tried without their hold when Gimbal OS moved
     // (its rolling revision may have moved with it), in a copy.
     let installed_rolling = read_optional(&lock_path(&c)).and_then(|t| v::rolling_rev(&t));
     let held_before = crate::held::read(&c);
-    let live_holds = v::still_held(&held_before, &installed);
-    let mut holds = crate::held::starting_holds(&held_before, &installed, newer);
+    let live_holds = crate::held::still_held(&c, &held_before, &installed);
+    let mut holds = crate::held::starting_holds(&held_before, &installed, newer, &pinned_set);
     let state = read_prepared(&c);
     if state.rev == rev && state.apps == ready && (state.ok || state.kernel.is_some()) {
         return Ok(if newer {

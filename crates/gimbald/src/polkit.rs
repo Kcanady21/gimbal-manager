@@ -50,6 +50,10 @@ pub const CLEANUP: &str = "io.github.kcanady21.gimbal.cleanup";
 /// (M40 Part C). Nothing installs; gimbald's module lets admins do it with
 /// no password, since the weekly run has no one to ask.
 pub const STAGE_UPDATES: &str = "io.github.kcanady21.gimbal.stage-updates";
+/// Pin or unpin a Library app (M45). Writes `apps-pinned.json` only: no
+/// rebuild and no download. The module's rule lets wheel members do it
+/// without a password; anyone else gets the usual password.
+pub const PIN_APPS: &str = "io.github.kcanady21.gimbal.pin-apps";
 
 /// `AllowUserInteraction`: polkit may show the password prompt.
 const ALLOW_USER_INTERACTION: u32 = 1;

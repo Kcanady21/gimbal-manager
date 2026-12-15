@@ -171,6 +171,17 @@ const XML: &str = r#"
       <arg type="b" name="apply" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
+    <method name="SetPinned">
+      <arg type="a(ss)" name="apps" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="UpdatePinned">
+      <arg type="s" name="id" direction="in"/>
+      <arg type="s" name="rev" direction="in"/>
+      <arg type="s" name="nar_hash" direction="in"/>
+      <arg type="s" name="version" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
     <method name="StageUpdates">
       <arg type="a(hsss)" name="files" direction="in"/>
       <arg type="u" name="job" direction="out"/>
@@ -655,6 +666,7 @@ impl Daemon {
             "RestoreChoices" => polkit::RESTORE,
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
             "StageUpdates" => polkit::STAGE_UPDATES,
+            "SetPinned" => polkit::PIN_APPS,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -736,6 +748,30 @@ impl Daemon {
                 let apply = params.child_value(1).get::<bool>().unwrap_or(true);
                 Work::SetChannels(apps, apply)
             }
+            "SetPinned" => {
+                let mut apps = Vec::new();
+                for (id, what) in params
+                    .child_value(0)
+                    .get::<Vec<(String, String)>>()
+                    .unwrap_or_default()
+                {
+                    match what.as_str() {
+                        "pin" => apps.push((id, true)),
+                        "unpin" => apps.push((id, false)),
+                        _ => {
+                            invocation.return_dbus_error(ERROR_FAILED, "Unknown pin choice.");
+                            return;
+                        }
+                    }
+                }
+                Work::SetPinned(apps)
+            }
+            "UpdatePinned" => Work::UpdatePinned(
+                params.child_value(0).str().unwrap_or_default().to_string(),
+                params.child_value(1).str().unwrap_or_default().to_string(),
+                params.child_value(2).str().unwrap_or_default().to_string(),
+                params.child_value(3).str().unwrap_or_default().to_string(),
+            ),
             // Recipes are per account: who is asking comes from the bus,
             // never from the caller's arguments. Removing a .deb or a
             // nixpkgs app doesn't need an account.
@@ -1062,6 +1098,10 @@ impl Daemon {
             Work::SetChannels(apps, apply) => {
                 crate::held::set_channels(&mut job, apps, apply).await
             }
+            Work::SetPinned(apps) => crate::pinned::set_pinned(&mut job, apps).await,
+            Work::UpdatePinned(id, rev, nar_hash, version) => {
+                crate::pinned::update_pinned(&mut job, &id, &rev, &nar_hash, &version).await
+            }
             Work::InstallTranslated(app) => install_translated(&mut job, app).await,
             Work::InstallMany(packages, files, user, updated_by) => {
                 crate::many::install_many(&mut job, packages, files, &user, &updated_by).await
@@ -1170,6 +1210,10 @@ enum Work {
     InstallRecipe(String, String, String, Channel),
     /// M41: (id, track) pairs, and whether to rebuild now.
     SetChannels(Vec<(String, Channel)>, bool),
+    /// M45: (id, pinned) pairs, written to `apps-pinned.json`; no rebuild.
+    SetPinned(Vec<(String, bool)>),
+    /// M45: a pinned app to a newer package set, then a rebuild.
+    UpdatePinned(String, String, String, String),
     /// Packages (kind, id, track), files, the calling user (M29) and the
     /// bridged app that asked (M30, or empty).
     InstallMany(
@@ -1562,6 +1606,7 @@ async fn install(job: &mut Job, fd: OwnedFd, url: &str) -> Result<String, String
     list.upsert(app.clone());
     write_apps(&config, Some(&list.to_json()))?;
     if rebuild(job).await? {
+        crate::pinned::mark_version(&config, &id, &control.version);
         return Ok(match chosen {
             Some(Mode::Fhs) => format!(
                 "Installed {label}, version {}, in compatibility mode, as you chose.",
@@ -1750,6 +1795,7 @@ async fn install_appimage(
     });
     write_apps(&config, Some(&list.to_json()))?;
     if rebuild(job).await? {
+        crate::pinned::mark_version(&config, &id, &meta.version);
         return Ok(format!(
             "Installed {}, version {}.",
             meta.name, meta.version
@@ -2091,6 +2137,7 @@ async fn remove(job: &mut Job, id: &str, user: Option<&str>) -> Result<String, S
     };
     write_apps(&config, Some(&list.to_json()))?;
     if rebuild(job).await? {
+        crate::pinned::remove_entry(&config, id);
         if is_deb {
             set_root(&config, id, None).await?;
         }

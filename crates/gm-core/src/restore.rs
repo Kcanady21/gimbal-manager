@@ -482,6 +482,7 @@ pub fn desktop_files(list: &str) -> Vec<String> {
 pub fn choice_words(file: &str) -> &'static str {
     match file {
         "apps.json" => "Your apps",
+        "apps-pinned.json" => "Your pinned apps",
         "keyboard.json" => "The keyboard layout",
         "power.json" => "Power settings",
         "computer.json" => "Language, formats, time zone and the computer's name",

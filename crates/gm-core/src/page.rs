@@ -215,7 +215,7 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
     if let Some(r) = &app.recipe {
         let mut k = row(Kind::Recipe, &r.id);
         k.title = "NixOS, set up by Gimbal".into();
-        k.subtitle = "Updates with Gimbal OS".into();
+        k.subtitle = "Set up by Gimbal".into();
         k.details = r.changes.clone();
         k.details
             .push("Gimbal does this with NixOS settings, and Remove undoes it.".into());
@@ -235,7 +235,7 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
             .filter(|v| !v.is_empty())
             .unwrap_or(n.version.clone());
         k.title = "NixOS".into();
-        k.subtitle = versioned(&k.version, "Updates with Gimbal OS");
+        k.subtitle = versioned(&k.version, "from NixOS");
         if n.unfree || record.is_some_and(|r| r.unfree) {
             k.subtitle.push_str(" · Not open source");
         }
@@ -349,7 +349,7 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
     if let Some(t) = app.translated.as_deref().and_then(|id| a.translated(id)) {
         let mut k = row(Kind::Translated, &t.id);
         k.title = "NixOS packages for an install command".into();
-        k.subtitle = format!("For {} · Updates with Gimbal OS", t.name);
+        k.subtitle = format!("For {} · from an install command", t.name);
         k.details = t.debs.clone();
         k.state = State::Installed;
         kinds.push(k);
@@ -511,7 +511,7 @@ mod tests {
             ]
         );
         let n = page.row(Kind::Nix).unwrap();
-        assert_eq!(n.subtitle, "Version 5.3.1 · Updates with Gimbal OS");
+        assert_eq!(n.subtitle, "Version 5.3.1 · from NixOS");
         assert_eq!(
             n.details,
             ["Package: krita", "Installed for everyone on this computer"]
@@ -745,7 +745,7 @@ mod tests {
         assert_eq!(page.about.website, "https://example.org");
         assert_eq!(
             page.kinds[0].subtitle,
-            "Version 2.7.1 · Updates with Gimbal OS · Not open source"
+            "Version 2.7.1 · from NixOS · Not open source"
         );
         assert_eq!(
             comparison_line("1.0", "1.0"),

@@ -99,6 +99,22 @@ pub fn refresh_flatpaks(page: &Rc<AppsPage>) {
                     .retain(|u| apps.iter().any(|a| a.id == u.id && a.version != u.version));
                 let first = !had && !apps.is_empty();
                 p.flatpaks.replace(apps);
+                // M45, R6: apps switched off in M40 (or unmasked by hand)
+                // are masked once in this session.
+                if !p.flatpak_masks_synced.get() {
+                    p.flatpak_masks_synced.set(true);
+                    let auto = p.auto.borrow().clone();
+                    for a in p.flatpaks.borrow().iter() {
+                        if !auto.is_on(gm_core::auto_update::Switch::Flatpak, &a.id) {
+                            crate::pinned_ui::set_pin_side_effect(
+                                &p,
+                                gm_core::auto_update::Switch::Flatpak,
+                                &a.id,
+                                true,
+                            );
+                        }
+                    }
+                }
                 if first {
                     apps_page::check_updates(&p, false);
                 }
@@ -121,10 +137,14 @@ pub fn read_updates(flatpak: &Flatpak, force: bool) -> Option<Vec<Update>> {
 /// day-old cache may list one that was installed since.
 pub fn pending_updates(page: &AppsPage) -> Vec<Update> {
     let apps = page.flatpaks.borrow();
+    let auto = page.auto.borrow();
     page.flatpak_updates
         .borrow()
         .iter()
-        .filter(|u| apps.iter().any(|a| a.id == u.id && a.version != u.version))
+        .filter(|u| {
+            apps.iter().any(|a| a.id == u.id && a.version != u.version)
+                && auto.is_on(gm_core::auto_update::Switch::Flatpak, &u.id)
+        })
         .cloned()
         .collect()
 }
@@ -146,7 +166,9 @@ pub fn icon(page: &AppsPage, app: Option<&CatalogApp>) -> gtk::Image {
 
 /// A Flatpak's row for "Installed by you" (F4-F6).
 pub fn row(page: &Rc<AppsPage>, a: &Installed) -> adw::ActionRow {
-    let updates = pending_updates(page);
+    use gm_core::auto_update::Switch;
+    let updates = page.flatpak_updates.borrow().clone();
+    let pinned = crate::pinned_ui::is_pinned(page, Switch::Flatpak, &a.id);
     let entry = catalog_entry(page, &a.id);
     let from = entry
         .as_ref()
@@ -163,7 +185,9 @@ pub fn row(page: &Rc<AppsPage>, a: &Installed) -> adw::ActionRow {
     let update = updates
         .iter()
         .find(|u| u.id == a.id && u.version != a.version);
-    if let Some(u) = update {
+    if let Some(u) = update
+        && !pinned
+    {
         if u.version.is_empty() {
             subtitle.push_str(" · Update available");
         } else {
@@ -172,18 +196,32 @@ pub fn row(page: &Rc<AppsPage>, a: &Installed) -> adw::ActionRow {
     }
     subtitle.push_str(&apps_page::auto_suffix(
         page,
-        gm_core::auto_update::Switch::Flatpak,
+        Switch::Flatpak,
         &a.id,
         update.map(|u| u.version.as_str()),
+    ));
+    subtitle.push_str(&crate::pinned_ui::suffix(
+        page,
+        Switch::Flatpak,
+        &a.id,
+        &a.version,
+    ));
+    subtitle.push_str(&crate::pinned_ui::result_suffix(
+        page,
+        Switch::Flatpak,
+        &a.id,
     ));
     let name = a.display_name().to_string();
     let row = adw::ActionRow::builder()
         .title(&name)
         .subtitle(subtitle)
+        .subtitle_lines(0)
         .use_markup(false)
         .build();
     row.add_prefix(&icon(page, entry.as_ref()));
-    if let Some(u) = update {
+    if let Some(u) = update
+        && !pinned
+    {
         let button = gtk::Button::builder()
             .label("Update")
             .valign(gtk::Align::Center)
@@ -199,6 +237,7 @@ pub fn row(page: &Rc<AppsPage>, a: &Installed) -> adw::ActionRow {
                     app: Some(app.clone()),
                     name: name.clone(),
                     version: version.clone(),
+                    pinned: false,
                 },
             )
         });
@@ -213,6 +252,13 @@ pub fn row(page: &Rc<AppsPage>, a: &Installed) -> adw::ActionRow {
     let app = a.clone();
     remove.connect_clicked(move |_| confirm_remove(&p, &app));
     row.add_suffix(&remove);
+    crate::pinned_ui::add_suffix_buttons(
+        page,
+        &row,
+        gm_core::auto_update::Switch::Flatpak,
+        &a.id,
+        &name,
+    );
     row.add_suffix(&apps_page::auto_toggle(
         page,
         gm_core::auto_update::Switch::Flatpak,
@@ -288,7 +334,13 @@ pub async fn run_job(
             r.branch = branch.clone();
             flatpak.install(&r, &mut line).await
         }
-        Job::UpdateFlatpak { app, .. } => flatpak.update(app.as_ref(), &mut line).await,
+        Job::UpdateFlatpak { app, pinned, .. } => {
+            if *pinned && let Some(a) = app {
+                flatpak.update_pinned(a, &mut line).await
+            } else {
+                flatpak.update(app.as_ref(), &mut line).await
+            }
+        }
         Job::RemoveFlatpak {
             app, delete_data, ..
         } => flatpak.remove(app, *delete_data, &mut line).await,

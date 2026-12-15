@@ -46,6 +46,7 @@ pub mod maya_update;
 pub mod nixindex;
 pub mod packages;
 pub mod page;
+pub mod pinned;
 pub mod place;
 pub mod pointer;
 pub mod power;

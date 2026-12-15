@@ -33,8 +33,9 @@ pub const FOLDER_START: &str = "Gimbal export – ";
 /// `configuration.nix`, `hardware-configuration.nix`, the flake files,
 /// `users.json` (other people's homes aren't brought) or `kernel-skip.json`
 /// (about this computer's kernel).
-pub const CHOICE_FILES: [&str; 8] = [
+pub const CHOICE_FILES: [&str; 9] = [
     "apps.json",
+    "apps-pinned.json",
     "keyboard.json",
     "power.json",
     "computer.json",
