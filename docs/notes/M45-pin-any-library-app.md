@@ -605,3 +605,19 @@ below uses scratch folders: `/tmp/gimbal-m45r1-f6-eval/`,
   the row's existing text and tests while fixing the squeezing. The two
   OrcaSlicer versions happen to match at 2.4.2, so the check message says
   so and shows both store paths.
+
+## Released (Dec 15, 2026)
+
+Kyle: "Release M45". Released as Gimbal Manager 0.58.0: tag `v0.58.0` at
+`f0bb067` (M45 `3d67d2b`, r1 `2c532f6`, version bump `f0bb067`). Built by
+OpenCode (DeepSeek V4.1 Flash 1214), reviewed by Claude: reviews in
+`../gimbal-manager-prompts/agent-runs/M45/REVIEW.md` and
+`agent-runs/M45-r1/REVIEW.md`. `scripts/check.sh` passed on the release
+commit (1,078 tests, private headless Mango). gimbal-nix main = stable =
+`28543b8` (Part A `1adeb0b`, r1 `9c6ea20`, input bump and What's new). Kyle's
+system built with `gimbal-manager-0.58.0` (not switched). Package cache
+gimbal-cache `0c9fcb3` (14 paths).
+
+Not tried on real data: pinning and the per-app check on Kyle's real
+Library, and masking a real system Flatpak through gimbald. "What Kyle
+checks after release" 1–8 above covers them.
