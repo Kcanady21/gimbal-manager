@@ -438,6 +438,15 @@ impl Director {
         scanner: Scanner,
     ) -> Arc<Director> {
         let settings = Settings::load(&world.dirs.settings());
+        // AI8b r1, F1: a tools.json from 9a9fb3a has no pin copy; take it
+        // once from each tool's own pin.json.
+        {
+            let tools_path = world.dirs.tools();
+            let mut cfg = crate::tools::Tools::load(&tools_path);
+            if cfg.adopt_missing_pins(&world.dirs.added_tools_root()) {
+                let _ = cfg.save(&tools_path);
+            }
+        }
         let measured = std::fs::read_to_string(world.dirs.measured())
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())

@@ -165,6 +165,7 @@ pub fn plan(dir: &Arc<Director>, params: &Value) -> Result<Value, Fail> {
         if p.kind == "url" {
             probe_sign_in(dir, &mut p);
         }
+        plan::annotate_local_notes(&mut p);
         return serde_json::to_value(p).map_err(|e| fail(e.to_string()));
     }
     let reg = params
@@ -193,6 +194,7 @@ pub fn plan(dir: &Arc<Director>, params: &Value) -> Result<Value, Fail> {
     if p.kind == "url" {
         probe_sign_in(dir, &mut p);
     }
+    plan::annotate_local_notes(&mut p);
     serde_json::to_value(p).map_err(|e| fail(e.to_string()))
 }
 
@@ -262,6 +264,18 @@ fn lines_of(message: &str) -> (String, Vec<String>) {
     (first, rest)
 }
 
+fn check_grants(dir: &Director, grants: &Grants) -> Result<(), Fail> {
+    for f in &grants.folders {
+        if tools::grant_refused(&f.path, &dir.world.dirs.runtime) {
+            return Err(fail(tools::GRANT_REFUSED_MESSAGE));
+        }
+        if !std::path::Path::new(&f.path).is_dir() {
+            return Err(fail(format!("The folder {} isn't there.", f.path)));
+        }
+    }
+    Ok(())
+}
+
 /// `tools.add {plan, values, grants}` and `tools.update {id, plan, values,
 /// grants}`: start a job, emit progress lines, then done or failed.
 pub fn add_job(dir: &Arc<Director>, params: &Value, update: bool) -> Result<Value, Fail> {
@@ -277,11 +291,7 @@ pub fn add_job(dir: &Arc<Director>, params: &Value, update: bool) -> Result<Valu
     }
     let values = values_of(params);
     let grants = grants_of(params, &plan)?;
-    for f in &grants.folders {
-        if !std::path::Path::new(&f.path).is_dir() {
-            return Err(fail(format!("The folder {} isn't there.", f.path)));
-        }
-    }
+    check_grants(dir, &grants)?;
     let cfg = dir.tools_config();
     let mut id = if update {
         params
@@ -383,8 +393,10 @@ pub fn add_job(dir: &Arc<Director>, params: &Value, update: bool) -> Result<Valu
             }
             Ok(pin) => {
                 // The installer may have found the real bin or console
-                // script; use what it recorded.
+                // script; use what it recorded. `tools.json` keeps the
+                // director's own copy of the pin (AI8b r1, F1).
                 added.version = pin.version.clone();
+                added.pin = pin.pin.clone();
                 if !pin.command.is_empty() {
                     added.command = pin.command.clone();
                 }
@@ -516,11 +528,7 @@ pub fn change(dir: &Arc<Director>, params: &Value) -> Result<Value, Fail> {
             .map_err(|_| fail("The access choices weren't readable."))?,
         _ => old.grants.clone(),
     };
-    for f in &grants.folders {
-        if !std::path::Path::new(&f.path).is_dir() {
-            return Err(fail(format!("The folder {} isn't there.", f.path)));
-        }
-    }
+    check_grants(dir, &grants)?;
     let plan = build_plan_from_pin(&old, &pin);
     let present: BTreeSet<String> = plan
         .settings
@@ -551,6 +559,7 @@ pub fn change(dir: &Arc<Director>, params: &Value) -> Result<Value, Fail> {
         &added.command,
         &added.args,
     );
+    added.pin = pin.pin.clone();
     install::save_pin(&tool_dir, &pin).map_err(fail)?;
     Tools::update(&dir.world.dirs.tools(), |t| {
         if let Some(a) = t.added.iter_mut().find(|a| a.id == id) {
@@ -746,6 +755,7 @@ pub fn update_check(dir: &Arc<Director>, params: &Value) -> Result<Value, Fail> 
                 .unwrap_or_else(|| "This tool can't be updated.".into()),
         ));
     }
+    plan::annotate_local_notes(&mut plan);
     let changes = change_list(&added, old_pin.as_ref(), &plan);
     if changes.is_empty() {
         return newest("This is the newest version.");
@@ -882,6 +892,24 @@ mod tests {
         );
         let tool_dir = d.world.dirs.added_tool("prog");
         assert!(tool_dir.join("pin.json").exists());
+        assert!(!added.pin.is_empty(), "tools.json has the director's pin");
+        let pin_json = install::load_pin(&tool_dir).unwrap().pin;
+        assert_eq!(added.pin, pin_json);
+        // A refused system folder is turned away before install.
+        for bad in ["/", "/etc", "/proc", "/run"] {
+            let err = add_job(
+                &d,
+                &json!({
+                    "plan": plan,
+                    "values": {"SECRET_TOKEN": "sekret-value"},
+                    "grants": {"folders": [{"path": bad, "write": false}],
+                               "desktop": false, "local_network": false},
+                }),
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(err.message, tools::GRANT_REFUSED_MESSAGE, "{bad}");
+        }
         // Another tool's folder stays when this one is removed.
         let other = d.world.dirs.added_tool("other");
         std::fs::create_dir_all(&other).unwrap();
@@ -895,6 +923,16 @@ mod tests {
         assert_eq!(changed["ok"], true);
         let added2 = d.tools_config().added_named("prog").cloned().unwrap();
         assert!(added2.grants.desktop && added2.grants.local_network);
+        assert_eq!(added2.pin, added.pin, "change keeps the pin copy");
+        // change refuses a system folder too.
+        let err = change(
+            &d,
+            &json!({"id": "prog",
+                    "grants": {"folders": [{"path": "/sys", "write": false}],
+                               "desktop": false, "local_network": false}}),
+        )
+        .unwrap_err();
+        assert_eq!(err.message, tools::GRANT_REFUSED_MESSAGE);
         // Update check for a program is the newest.
         let check = update_check(&d, &json!({"id": "prog"})).unwrap();
         assert_eq!(check["newest"], true);

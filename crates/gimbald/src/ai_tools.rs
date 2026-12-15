@@ -91,8 +91,16 @@ fn write_file(path: &std::path::Path, on: bool) -> Result<(), String> {
     write_struct(path, &f)
 }
 
-/// `SetAiUnsandboxed(s id, s pin, b on)`: adds or removes one exact pin
-/// from the root-owned `unsandboxed` list, keeping `local_pages` as it is.
+fn apply_unsandboxed(f: &mut AiToolsFile, id: &str, pin: &str, on: bool) {
+    f.unsandboxed.retain(|(i, _)| i != id);
+    if on {
+        f.unsandboxed.push((id.to_string(), pin.to_string()));
+    }
+}
+
+/// `SetAiUnsandboxed(s id, s pin, b on)`: on adds or replaces the id's pin
+/// in the root-owned `unsandboxed` list; off removes every entry for the
+/// id (AI8b r1, F1), keeping `local_pages` as it is.
 pub async fn set_unsandboxed(
     job: &mut Job,
     id: &str,
@@ -102,12 +110,7 @@ pub async fn set_unsandboxed(
     let path = job.config().ai_tools_file.clone();
     job.progress(0.2, "Saving the AI tool's sandbox setting");
     let mut f = read_file(&path);
-    if on {
-        f.unsandboxed.retain(|(i, _)| i != id);
-        f.unsandboxed.push((id.to_string(), pin.to_string()));
-    } else {
-        f.unsandboxed.retain(|(i, p)| !(i == id && p == pin));
-    }
+    apply_unsandboxed(&mut f, id, pin, on);
     write_struct(&path, &f)?;
     job.log(&format!(
         "ai-tools.json: unsandboxed {} {} (root-owned, 0644)",
@@ -121,7 +124,7 @@ pub async fn set_unsandboxed(
     })
 }
 
-/// `SetAiLocalPages/// `SetAiLocalPages(b on)`: writes the root-owned switch. No rebuild: the
+/// `SetAiLocalPages(b on)`: writes the root-owned switch. No rebuild: the
 /// director re-reads the file when it changes.
 pub async fn set(job: &mut Job, on: bool) -> Result<String, String> {
     let path = job.config().ai_tools_file.clone();
@@ -204,5 +207,22 @@ mod tests {
         }
         assert!(!action2.contains("auth_admin_keep"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_unsandboxed_off_removes_every_entry_for_the_id() {
+        let mut f = AiToolsFile {
+            local_pages: false,
+            unsandboxed: vec![
+                ("time".into(), "1.0:aaa".into()),
+                ("time".into(), "2.0:bbb".into()),
+                ("other".into(), "1.0:ccc".into()),
+            ],
+        };
+        apply_unsandboxed(&mut f, "time", "2.0:bbb", false);
+        assert_eq!(f.unsandboxed, [("other".into(), "1.0:ccc".into())]);
+        // on still replaces the id's entries.
+        apply_unsandboxed(&mut f, "other", "2.0:ddd", true);
+        assert_eq!(f.unsandboxed, [("other".into(), "2.0:ddd".into())]);
     }
 }

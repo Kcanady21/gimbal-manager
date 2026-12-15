@@ -53,9 +53,10 @@
           gappsWrapperArgs+=(--suffix PATH : "${lib.makeBinPath [ pkgs.cups ]}")
           gappsWrapperArgs+=(--set-default GIMBAL_CUPS_TESTPRINT "${pkgs.libcupsfilters}/share/cups/data/testprint")
         '';
-        # The apt bridge (M30) starts other apps: it isn't wrapped (below),
-        # so the wrapper's GTK settings and PATH don't reach them, and finds
-        # bubblewrap by the path built into it.
+        # Built-in paths read with option_env! by the apt bridge (M30) and
+        # gimbal-ai's sandbox (AI8b r1): a runtime GIMBAL_* variable wins,
+        # then these, then PATH, so a director started outside its unit
+        # still finds them.
         GIMBAL_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
         GIMBAL_PASTA = "${pkgs.passt}/bin/pasta";
         GIMBAL_IP = "${pkgs.iproute2}/bin/ip";

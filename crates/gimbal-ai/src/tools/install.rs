@@ -192,17 +192,7 @@ fn run_simple(
 }
 
 fn tool_program(key: &str, name: &str) -> PathBuf {
-    if let Some(p) = std::env::var_os(key).filter(|v| !v.is_empty()) {
-        return PathBuf::from(p);
-    }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    for d in std::env::split_paths(&path) {
-        let p = d.join(name);
-        if p.is_file() {
-            return p;
-        }
-    }
-    PathBuf::from(name)
+    sandbox::program_path(key, name)
 }
 
 fn docker_program() -> PathBuf {
@@ -250,6 +240,9 @@ fn install_command(
         env,
         desktop_socket: None,
         bind_program: None,
+        runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
     };
     sandbox::sandbox_command(paths, &spec)
 }

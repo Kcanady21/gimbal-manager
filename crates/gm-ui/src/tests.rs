@@ -15938,6 +15938,125 @@ fn pasting_opens_plans_and_unreadable_text_says_so() {
     }
 }
 
+/// AI8b r1 F5: the live setting note is lookup-free, uses the setting's
+/// own name/description, and never shows for ordinary values like UTC.
+#[gtk::test]
+fn typing_into_a_setting_shows_exact_local_notes_without_a_lookup() {
+    use gimbal_ai::tools::plan::{PlanSetting, ToolPlan};
+    let (ui, _, dir) = window_with_apps_then("tools-local-note", "no-device\n", |dir| {
+        let home = dir.join("ai-home");
+        std::fs::create_dir_all(home.join(".config/gimbal-ai")).unwrap();
+        std::fs::write(dir.join("agents.json"), r#"{"enabled": true}"#).unwrap();
+    });
+    let fake = fake_director(&dir);
+    let plan = ToolPlan {
+        id: "local".into(),
+        title: "Local".into(),
+        description: "Test".into(),
+        version: "1.0.0".into(),
+        kind: "program".into(),
+        source: "pasted".into(),
+        command: "/opt/local".into(),
+        program: "/opt/local".into(),
+        settings: vec![
+            PlanSetting {
+                name: "TZ".into(),
+                description: "Time zone".into(),
+                default: Some("UTC".into()),
+                target: "env".into(),
+                target_name: "TZ".into(),
+                ..Default::default()
+            },
+            PlanSetting {
+                name: "HA_URL".into(),
+                description: "Home Assistant address".into(),
+                target: "env".into(),
+                target_name: "HA_URL".into(),
+                ..Default::default()
+            },
+            PlanSetting {
+                name: "API_URL".into(),
+                description: "Server address".into(),
+                secret: true,
+                target: "env".into(),
+                target_name: "API_URL".into(),
+                ..Default::default()
+            },
+        ],
+        sandbox: true,
+        ..Default::default()
+    };
+    fake.set("plans", serde_json::json!({"pasted:/opt/local": plan}));
+    open_tools(&ui);
+    tools_button(&ui, "agent-tools-add").emit_clicked();
+    settle("the add dialog", || ui.ai.tools.dialog.borrow().is_some());
+    let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    let child = d.extra_child().unwrap();
+    let paste = find_widget(child.upcast_ref(), "agent-tools-add-paste")
+        .unwrap()
+        .downcast::<gtk::Entry>()
+        .unwrap();
+    paste.set_text("/opt/local");
+    find_widget(child.upcast_ref(), "agent-tools-add-continue")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle("the plan", || ui.ai.tools.add_plan.borrow().is_some());
+    let plan_d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    let plan_child = plan_d.extra_child().unwrap();
+    let note = |name: &str| -> String {
+        find_widget(
+            plan_child.upcast_ref(),
+            &format!("agent-tools-add-note-{name}"),
+        )
+        .unwrap()
+        .downcast::<gtk::Label>()
+        .unwrap()
+        .label()
+        .to_string()
+    };
+    assert_eq!(note("TZ"), "", "UTC is not a local address");
+    assert_eq!(note("HA_URL"), "");
+    assert_eq!(note("API_URL"), "");
+    let tz = find_widget(plan_child.upcast_ref(), "agent-tools-add-setting-TZ")
+        .unwrap()
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    tz.set_text("8080");
+    assert_eq!(note("TZ"), "");
+    tz.set_text("homeassistant");
+    assert_eq!(note("TZ"), "", "a dotless name in TZ isn't an address");
+    let ha = find_widget(plan_child.upcast_ref(), "agent-tools-add-setting-HA_URL")
+        .unwrap()
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    ha.set_text("homeassistant");
+    assert!(note("HA_URL").contains("This points at your home network"));
+    ha.set_text("192.168.1.5");
+    assert!(note("HA_URL").contains("This points at your home network"));
+    ha.set_text("config.yaml");
+    assert_eq!(note("HA_URL"), "");
+    // A secret setting is never checked.
+    let api = find_widget(plan_child.upcast_ref(), "agent-tools-add-setting-API_URL")
+        .unwrap()
+        .downcast::<adw::PasswordEntryRow>()
+        .unwrap();
+    api.set_text("http://192.168.1.5");
+    assert_eq!(note("API_URL"), "");
+    // Typing many dotted values must not block on DNS lookups.
+    let start = std::time::Instant::now();
+    for i in 0..50 {
+        ha.set_text(&format!("host{i}.example.invalid"));
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(250),
+        "typing blocked for {elapsed:?} — a lookup ran in Gimbal Manager"
+    );
+    plan_d.force_close();
+}
+
 /// AI8b: Settings and access… (settings, grants, Run without the sandbox),
 /// Check for a newer version, and Remove's dialog.
 #[gtk::test]
@@ -16603,6 +16722,7 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                                         .as_str()
                                         .unwrap_or("1.0.0")
                                         .to_string(),
+                                    pin: String::new(),
                                     kind: plan2["kind"].as_str().unwrap_or("program").to_string(),
                                     package: plan2["package"].as_str().unwrap_or("").to_string(),
                                     command: plan2["program"].as_str().unwrap_or("").to_string(),

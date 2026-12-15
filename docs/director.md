@@ -749,8 +749,10 @@ A plan (the `tools.plan` result) carries `id`, `title`, `description`,
 `args` (with `{setting}` placeholders), `url`, `settings`, `access`,
 `leaves_out`, `other_ways`, and `blocked` / `blocked_code` when it can't be
 added. `settings` are `{name, description, required, secret, secret_guessed,
-default, choices, file_path, target (env|header|arg), target_name,
-value_template, boolean}`. Decisions follow AI8b's T1–T2:
+default, choices, file_path, format, local_note, target (env|header|arg),
+target_name, value_template, boolean}`. `local_note` is set when the plan is
+made for a default that points at this computer or the home network.
+Decisions follow AI8b's T1–T2:
 
 - Registry order: npm, PyPI, Docker (when Gimbal's Docker recipe is
   installed), then a `streamable-http` remote. `sse` says it uses an older
@@ -768,10 +770,15 @@ value_template, boolean}`. Decisions follow AI8b's T1–T2:
   is `blocked_code: sign_in`: "This tool needs you to sign in, which Gimbal
   can't do yet."
 - A setting whose value is an address on this computer, the home network or
-  Tailscale (localhost, `*.local`, names without a dot, loopback, RFC1918,
-  169.254/16, 100.64/10 and fc00::/7) gets a note under it naming the
-  "Can reach programs on this computer and your home network" grant; the
-  grant is never turned on for the person.
+  Tailscale gets a note under it naming the "Can reach programs on this
+  computer and your home network" grant; the grant is never turned on for
+  the person. Only values that look like an address are checked: those with
+  `://`, an IP address or `host:port`, `localhost`, `*.localhost` or
+  `*.local`. A name without a dot counts as local only when the setting's
+  name or description says url, host, address, server or endpoint (or its
+  format is `uri`). Secret settings are never checked. The director does any
+  DNS lookup once when it makes the plan and sets `local_note` on the
+  setting; Gimbal Manager's live check while typing is lookup-free.
 - Pasted forms: `npx -y pkg`, `npx pkg@1.2.3 --flag`, `uvx pkg`,
   `uvx --from pkg cmd`, `docker run …`, a bare program path, an
   `https://…` address, Claude Desktop's `{"mcpServers": …}`, VS Code's
@@ -789,7 +796,8 @@ Schema 2 adds `added` (schema 1 loads as schema 2 with `added: []`):
  "ready": {}, "default_search": null, "default_read": null, "shared": [], "apps": {},
  "added": [{"id": "server-filesystem", "title": "Filesystem",
             "source": "registry", "registry_name": "io.github.modelcontextprotocol/server-filesystem",
-            "version": "2.4.3", "kind": "npm", "package": "@modelcontextprotocol/server-filesystem",
+            "version": "2.4.3", "pin": "2.4.3:0de95e3719353daa",
+            "kind": "npm", "package": "@modelcontextprotocol/server-filesystem",
             "command": "node", "args": ["node_modules/@modelcontextprotocol/server-filesystem/./dist/index.js", "/home/kyle/Notes"],
             "env": {}, "env_keys": [], "url": null, "headers": {}, "header_keys": [],
             "grants": {"folders": [{"path": "/home/kyle/Notes", "write": false}],
@@ -797,7 +805,10 @@ Schema 2 adds `added` (schema 1 loads as schema 2 with `added: []`):
 ```
 
 Each added tool has `~/.local/share/gimbal-ai/tools/<id>/` with the installed
-package, `home/` (the sandbox's HOME) and `pin.json`:
+package, `home/` (the sandbox's HOME) and `pin.json`. The director keeps its
+own copy of `pin` in `tools.json` (set after install, update and change; a
+schema-2 file from 9a9fb3a without it takes it once from `pin.json`), and
+binds `pin.json` read-only over the tool folder inside bubblewrap:
 
 ```json
 {"schema": 1, "id": "server-filesystem", "version": "2.4.3", "kind": "npm",
@@ -837,8 +848,9 @@ pasta -q --config-net --no-map-gw -T none -U none --dns-forward 192.0.2.3 -- sh 
 ```
 
 `ROUTE` is 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 and
-169.254.0.0/16. Pasta maps no host loopback (`--no-map-gw`) and forwards no
-ports from the host (`-T none -U none`). The sandbox gets a generated
+169.254.0.0/16. Pasta maps no host loopback (`--no-map-gw`), forwards no ports from the
+host (`-T none -U none`), and with `-t none -u none` also binds none of the
+tool's own listening ports on this computer. The sandbox gets a generated
 `/etc/resolv.conf` naming `192.0.2.3` (pasta's `--dns-forward` address),
 never the host's as it is; pasta forwards those queries to the host's own
 resolver, so Tailscale MagicDNS (`100.100.100.100`, `fd7a:115c:a1e0::53`), a
@@ -853,13 +865,23 @@ Bubblewrap gets `--die-with-parent --new-session --unshare-all --share-net
   and the generated resolv.conf; `/bin/sh`, `/usr/bin/env` and the nix-ld
   loader;
 - granted folders (`--ro-bind`, or `--bind` when write was granted);
+- an empty tmpfs over `XDG_RUNTIME_DIR` (the keyring, D-Bus and the
+  director's socket), after the grants, so a broad folder grant can't expose
+  it;
 - an empty tmpfs (or empty file) over every AI-D23 secret that exists:
   `~/.ssh`, `~/.gnupg`, `~/.local/share/keyrings`, browser profiles,
   `~/.config/gh`, `~/.claude`, `~/.claude.json`, OpenCode's and Hermes's
   data, `~/.config/gimbal-ai`, `~/.local/share/gimbal-ai` — after the
   grants and before the tool's own folder, so its folder stays visible and
   other tools' folders don't;
-- the tool's own folder read-write, with `HOME` set to `home/` inside it.
+- the tool's own folder read-write, with `HOME` set to `home/` inside it,
+  then `pin.json` read-only over itself.
+
+`tools.add` and `tools.change` refuse a folder grant that is `/`, `/proc`,
+`/sys`, `/dev`, `/run`, `/nix`, `/etc` (or inside them), or that is or
+contains `XDG_RUNTIME_DIR`: "Gimbal can't give a tool this folder: it holds
+parts of the system the sandbox keeps away from tools." The UI's folder
+choosers refuse them too.
 
 The environment is cleared by the director and has exactly `PATH`, `HOME`,
 `LANG`, `SSL_CERT_FILE`, nix-ld's `NIX_LD` and `NIX_LD_LIBRARY_PATH`, and
@@ -875,33 +897,44 @@ tools are fenced by their container and always use Docker's own network:
 
 ```text
 docker run -i --rm --init --pull never --cap-drop ALL --security-opt no-new-privileges \
-  -e NAME … -v GRANTED[:ro] IMAGE@sha256:… ARGS…
+  -e NAME … -v GRANTED[:ro] COVERS… IMAGE@sha256:… ARGS…
 ```
 
 `-e NAME` passes each setting's value through the director's environment for
 that one command, never on the command line; `-v` is only for granted
-folders; the entry's own Docker options are never used.
+folders; the entry's own Docker options are never used. For every AI-D23
+secret path that exists inside a granted folder, covers follow the grants:
+`--mount type=tmpfs,destination=PATH` for a folder and
+`-v EMPTY_FILE:PATH:ro` for a file (the empty file is in the tool's own
+folder). A Docker tool granted the home folder therefore doesn't see `~/.ssh`
+or the keyrings.
 
 **Run without the sandbox** is stored in the root-owned
 `/etc/gimbal/ai-tools.json` as `unsandboxed: [{id, pin}]`, written by gimbald
 after polkit's `io.github.kcanady21.gimbal.ai-unsandboxed-tool` (`auth_admin`,
-the password every time). The director runs outside the sandbox only when
-the id and the current pin both match; an update or a changed command/args
-changes the pin and puts it back in the sandbox. Missing or unreadable means
-every added tool is sandboxed. The warning says that without the sandbox the
-tool can read and change everything the account can, including saved
-passwords.
+the password every time). Turning it off removes every entry for that id.
+The director runs outside the sandbox only when the id and that pin both
+match the copy in `tools.json` **and** the tool folder's `pin.json` still
+holds the same pin; a tool that rewrites `pin.json` stays in the sandbox
+(and its row says "This tool's files changed since it was added. It runs in
+the sandbox."). An update or a changed command/args changes the pin and puts
+it back in the sandbox. Missing or unreadable means every added tool is
+sandboxed. The warning says that without the sandbox the tool can read and
+change everything the account can, including saved passwords.
 
 **Blocked local connections.** If a sandboxed added tool without the grant
-fails a call or exits and its text or last stderr has `ECONNREFUSED`,
-`Connection refused`, `Network is unreachable`, `No route to host`,
-`EHOSTUNREACH`, `All connection attempts failed` or `Connect call failed`,
-the director appends to the result "This tool was blocked from reaching a
-program on this computer or the home network. The person can allow it in
-Settings → AI & Agents → Tools." ("may have been" when the text names no
-address), sets the row's error to `Blocked from reaching this computer or
-your home network`, and adds `blocked=local` to the `tool` log line. With
-the grant on, or for an unsandboxed tool, nothing is added.
+fails a call or exits and its text or last stderr has one of step 0's
+recorded texts — `ECONNREFUSED`, `Connection refused`, `Network is
+unreachable`, `No route to host`, `EHOSTUNREACH`, `All connection attempts
+failed` or `Connect call failed` — the director appends to the result "This
+tool was blocked from reaching a program on this computer or the home
+network. The person can allow it in Settings → AI & Agents → Tools." It
+says "was blocked" only when the text names an IP address or host that is
+local; otherwise it says "may have been blocked". Ordinary outages such as
+"Failed to connect … Connection timed out" or a 500 add nothing. It sets
+the row's error to `Blocked from reaching this computer or your home
+network` and adds `blocked=local` to the `tool` log line. With the grant on,
+or for an unsandboxed tool, nothing is added.
 
 ### Socket methods and events (AI8b)
 

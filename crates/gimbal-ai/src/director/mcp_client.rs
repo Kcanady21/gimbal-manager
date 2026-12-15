@@ -917,18 +917,7 @@ pub struct AddedAnswer {
 }
 
 fn tool_program(key: &str, name: &str) -> String {
-    if let Some(p) = std::env::var_os(key).filter(|v| !v.is_empty()) {
-        return PathBuf::from(p).display().to_string();
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        for d in std::env::split_paths(&path) {
-            let p = d.join(name);
-            if p.is_file() {
-                return p.display().to_string();
-            }
-        }
-    }
-    name.to_string()
+    sandbox::program_path(key, name).display().to_string()
 }
 
 fn node_program() -> String {
@@ -1022,7 +1011,17 @@ pub fn start_added(dir: &Director, added: &Added) -> Result<Running, String> {
             })
             .unwrap_or_else(|| added.package.clone());
         let docker = docker_program();
-        let argv = sandbox::docker_argv(Path::new(&docker), added, &image);
+        let empty = tool_dir.join(".gimbal-empty");
+        if !empty.exists() {
+            let _ = std::fs::write(&empty, "");
+        }
+        let argv = sandbox::docker_argv(
+            Path::new(&docker),
+            added,
+            &image,
+            &dir.world.dirs.home,
+            &tool_dir,
+        );
         let mut c = Command::new(&argv[0]);
         c.args(&argv[1..]).current_dir(&tool_dir);
         for (k, v) in &env {
@@ -1079,6 +1078,7 @@ pub fn start_added(dir: &Director, added: &Added) -> Result<Running, String> {
         env,
         desktop_socket: desktop_socket(),
         bind_program: (added.kind == "program").then(|| PathBuf::from(&program)),
+        runtime_dir: Some(dir.world.dirs.runtime.clone()),
     };
     let cmd = sandbox::sandbox_command(&paths, &spec);
     let mut c = Command::new(&cmd.argv[0]);
@@ -1381,11 +1381,15 @@ pub fn added_state(dir: &Director, added: &Added) -> (bool, Option<String>) {
             .map(|s| s.contains_key(&added.id))
             .unwrap_or(false)
     };
-    let error = dir
-        .tool_errors
-        .lock()
-        .ok()
-        .and_then(|e| e.get(&added.id).cloned());
+    let tool_dir = dir.world.dirs.added_tool(&added.id);
+    let error = if sandbox::pin_changed(&tool_dir, added) {
+        Some(sandbox::PIN_CHANGED_ROW.to_string())
+    } else {
+        dir.tool_errors
+            .lock()
+            .ok()
+            .and_then(|e| e.get(&added.id).cloned())
+    };
     (running, error)
 }
 

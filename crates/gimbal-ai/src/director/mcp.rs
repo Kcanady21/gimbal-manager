@@ -1784,7 +1784,11 @@ pub fn tools_state(dir: &Arc<Director>) -> Value {
             .as_ref()
             .map(|p| p.args_template.clone())
             .unwrap_or_default();
-        let pin_s = pin.as_ref().map(|p| p.pin.clone()).unwrap_or_default();
+        let pin_s = if !added.pin.is_empty() {
+            added.pin.clone()
+        } else {
+            pin.as_ref().map(|p| p.pin.clone()).unwrap_or_default()
+        };
         rows.push(json!({
             "id": added.id, "title": added.title, "added": true, "set_up": true,
             "running": running, "error": error, "tool_count": count,

@@ -375,3 +375,173 @@ underscores, e.g. `server_time`.)
   no container of ours stayed, and every process started here (the scratch
   director on 13420, the scratch 127.0.0.1:13591 server) was stopped by PID;
   the scratch tool folders under `/tmp/gimbal-live` were deleted.
+
+## r1 (fixes after review)
+
+Brief: `gimbal-manager-prompts/AI8b-r1-fixes.md` (Dec 15, 2026), on
+`9a9fb3a`. Review: `gimbal-manager-prompts/agent-runs/AI8b/REVIEW.md`.
+
+### What changed
+
+- **F1 — the pin is out of the tool's reach.** `Added` in `tools.json`
+  carries the director's own `pin` copy; the director sets it after install,
+  update and change (a schema-2 file from `9a9fb3a` without it takes it once
+  from `pin.json` when the director loads). `sandbox::unsandboxed()` checks
+  the root entry against that copy and requires `pin.json` to match it too; a
+  changed `pin.json` keeps the tool in the sandbox and `added_state` reports
+  "This tool's files changed since it was added. It runs in the sandbox." on
+  the row. Bubblewrap binds `TOOL_DIR/pin.json` read-only over the tool's own
+  folder. gimbald's `SetAiUnsandboxed(id, _, false)` removes every entry for
+  the id; `on=true` still replaces them with one.
+- **F2 — pasta binds no tool ports.** `sandbox_command` now passes
+  `-T none -U none -t none -u none`; the argv test checks all four pairs.
+- **F3 — Docker tools get the secrets covers.** `docker_argv` takes the
+  real home and tool folder; after the grants' `-v`, every existing AI-D23
+  secrets path inside a granted folder gets `--mount
+  type=tmpfs,destination=PATH` (folder) or `-v EMPTY_FILE:PATH:ro` (file,
+  `EMPTY_FILE` = `TOOL_DIR/.gimbal-empty`).
+- **F4 — the runtime folder is always covered; broad grants are refused.**
+  Bubblewrap puts `--tmpfs` over `XDG_RUNTIME_DIR` after the grants. Folder
+  grants that are `/`, `/proc`, `/sys`, `/dev`, `/run`, `/nix`, `/etc` (or
+  inside them) or that are or contain `XDG_RUNTIME_DIR` are refused in
+  `tools.add`, `tools.change` and the UI's folder choosers (including the
+  filepath-setting choosers) with the brief's message. The UI's check uses
+  `glib::user_runtime_dir()`; the director uses `Dirs::runtime`.
+- **F5 — local-address notes are narrow and lookup-free in Gimbal Manager.**
+  `is_local_address_for_setting` only checks values that look like an address
+  (`://`, IP, `host:port`, `localhost`/`*.localhost`/`*.local`; a dotless
+  name only when the setting's name/description says url, host, address,
+  server or endpoint, or its format is `uri`), and never secret settings.
+  The director does the DNS lookup once when it makes a plan and sets
+  `local_note` on the setting; the UI's initial note uses it and the live
+  check while typing is the lookup-free part only.
+- **F6 — blocked texts and "was blocked".** `looks_blocked` keeps only step
+  0's recorded texts (dropped "host is unreachable" and "failed to connect").
+  `names_address` says "was blocked" only when the text names a local IP or
+  host; a public address (including the brief's `203.0.113.9` example) gets
+  "may have been blocked".
+- **F7 — small fixes.** The two extra "MCP" mentions in the Add dialog are
+  gone (one remains, in Paste's hint); gimbald's garbled `SetAiLocalPages`
+  doc comment is fixed; `gimbal-ai` reads `GIMBAL_BWRAP/PASTA/IP/SH/NODE/
+  NPM/UV/PYTHON` with `option_env!` as built-in fallbacks (runtime variable,
+  then built-in path, then `PATH`), like `gimbal-apt-bridge`'s bwrap; the
+  live add was redone with the final `clean_id`; the four screenshots were
+  retaken without Mango's config-error banner (scratch config without the
+  unknown keyword), and `01-added-rows.png` now shows the Added tools group
+  with a row.
+
+### Real sandbox test output
+
+Run with the store's bubblewrap, pasta, iproute2 and bash:
+
+```text
+GIMBAL_BWRAP=/nix/store/6ilvnj7fp3gpgsigkxa23bnvxnxbl0d9-bubblewrap-0.13.1/bin/bwrap
+GIMBAL_PASTA=/nix/store/6qarksjbm1id14p37mzk55zqmz0b5yvh-passt-2026_07_16.090d739/bin/pasta
+GIMBAL_IP=/nix/store/lxhhdj5dfxrmh9p0qpx3299fvnxrwrzi-iproute2-7.3.0/bin/ip
+GIMBAL_SH=/nix/store/0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20/bin/bash
+$ cargo test -p gimbal-ai --test sandbox -- --nocapture --test-threads=1
+running 9 tests
+test a_granted_folder_is_read_only_unless_granted_write ... ok
+test a_local_server_is_blocked_and_reachable_with_the_grant ... ok
+test a_private_address_fails_at_once ... ok
+test a_tool_cannot_rewrite_its_own_pin ... ok
+test a_tool_listening_inside_does_not_open_a_port_on_the_host ... ok
+test dns_and_an_outside_https_request_work ... ok
+test dns_works_with_a_resolver_in_a_blocked_range ... ok
+test secrets_stay_hidden_and_grants_work ... ok
+test the_runtime_folder_stays_hidden_even_when_granted ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.18s
+```
+
+The three new ones are F1 (`a_tool_cannot_rewrite_its_own_pin`), F2
+(`a_tool_listening_inside_does_not_open_a_port_on_the_host`, free port in
+13500–13599) and F4 (`the_runtime_folder_stays_hidden_even_when_granted`,
+with `/run/user/1000`-like runtime containing `bus` and
+`gimbal-ai/control.sock` granted read-only).
+
+### Real Docker cover check
+
+With the existing tiny `python@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170`
+image (already present; nothing pulled) and a scratch home with
+`.ssh/id_test`, `.claude.json` and `visible.txt`, a scratch tool folder with
+`.gimbal-empty`:
+
+```text
+$ docker run -i --rm --init --pull never --cap-drop ALL --security-opt no-new-privileges \
+    -v /tmp/gimbal-r1-docker/home:/tmp/gimbal-r1-docker/home:ro \
+    --mount type=tmpfs,destination=/tmp/gimbal-r1-docker/home/.ssh \
+    -v /tmp/gimbal-r1-docker/tool/.gimbal-empty:/tmp/gimbal-r1-docker/home/.claude.json:ro \
+    python@sha256:a2b82f3c... python -c '...'
+['.claude.json', '.ssh', 'visible.txt']
+visible visible
+id_test_exists False
+claude_exists True      # the empty cover file (contents hidden)
+--- without the covers:
+id_test_exists True
+```
+
+No container remained (`--rm`) and the existing image was not removed.
+
+### Redone live add (`server_time`) with the final build
+
+Scratch `/tmp/gimbal-r1-live` with `HOME`/`XDG_*` under it, a fake
+`secret-tool`, scratch `ai-tools.json` (`GIMBAL_AI_TOOLS_FILE`), the build's
+release `gimbal-ai serve --port 13420`, and store paths for bwrap/pasta/ip/
+bash/Node/npm/uv/x86_64 Python 3.14.10. Kyle's director on 13300 was never
+touched; the scratch director stopped by PID.
+
+```text
+hello: {"address":"http://127.0.0.1:13420/v1","program":"gimbal-ai","version":"0.58.0","versions":[1]}
+plan: {"id":"server_time","title":"Time","version":"2026.12.5","kind":"pypi","package":"mcp-server-time","source":"registry","command":"~/.local/share/gimbal-ai/tools/server_time/.venv/bin/mcp-server-time"}
+event: "Using CPython 3.14.10 interpreter at: /nix/store/phzh...-python3-3.14.10/bin/python3"
+event: "Resolved 31 packages in 686ms"
+event: "Installed 31 packages in 65ms"
+added row: {"id":"server_time","title":"Time","version":"2026.12.5","kind":"pypi","source":"registry","command":".venv/bin/mcp-server-time","args":[],"pin":"2026.12.5:cc3917933cd788be","sandboxed":true,"running":true,"error":null}
+tools.json added: [{"id":"server_time","title":"Time","source":"registry","registry_name":"io.github.modelcontextprotocol/server-time","version":"2026.12.5","pin":"2026.12.5:cc3917933cd788be","kind":"pypi","package":"mcp-server-time","command":".venv/bin/mcp-server-time","grants":{"folders":[],"desktop":false,"local_network":false}}]
+pin.json: {"pin":"2026.12.5:cc3917933cd788be","pypi_hashes":{"mcp_server_time-2026.12.5-py3-none-any.whl":"32a9f59b...","mcp_server_time-2026.12.5.tar.gz":"8682efad..."},"command":".venv/bin/mcp-server-time",...}
+tools.list: {"app":"other","count":3,"tools":["server_time_get_current_time","server_time_convert_time","server_time_get_time_ago"],...}
+mcp initialize protocol: 2025-11-25
+mcp tools/list: ["server_time_get_current_time","server_time_convert_time","server_time_get_time_ago"]
+mcp tools/call: {"result":{"content":[{"text":"{\n  \"timezone\": \"UTC\",\n  \"datetime\": \"2026-12-15T17:21:37+00:00\",\n  \"day_of_week\": \"Tuesday\",\n  \"is_dst\": false\n}","type":"text"}],"isError":false,"structuredContent":{"datetime":"2026-12-15T17:21:37+00:00","day_of_week":"Tuesday","is_dst":false,"timezone":"UTC"}}}
+```
+
+Decision while redoing it: the first attempt picked a 32-bit Python store
+path from the store listing and `uv` built `cffi` from source; using the
+system's x86_64 Python 3.14.10 (as the unit's `pkgs.python3`) installed the
+31 wheels in 65 ms. No code change was needed.
+
+### Screenshots
+
+Retaken on a private headless Mango with a scratch config copied from the
+fixture without `drag_tile_small=1` (the fixture itself was not changed).
+`02`–`04` use the fake director/Registry; `01` scrolls to and shows the Added
+tools group with the Time row (with a wider AdwClamp in the screenshot test
+only so the row's four buttons fit). The TZ setting in `03-plan.png` has no
+note.
+
+![Added rows](ai8b-shots/01-added-rows.png)
+![Registry search](ai8b-shots/02-search.png)
+![Plan](ai8b-shots/03-plan.png)
+![Paste](ai8b-shots/04-paste.png)
+
+### The checks (r1)
+
+- **`scripts/check.sh`**: exit 0, "all checks passed" — fmt, clippy
+  `-D warnings`, the tests on a private display (`headless.sh: private
+  headless Mango (pid ..., /run/user/1000/wayland-1)`, no
+  `gtk4-broadwayd` afterwards), the release build and `cargo deny check`.
+  1,123 passed, 0 failed, 1 ignored under `RUST_TEST_THREADS=8` with
+  `env -u OPENCODE_CONFIG` (gimbal-accents 2, gimbal-ai 170 + 9 sandbox
+  [skipped inside check.sh], portal 2, gimbald 4 + 78 session, gm-core 477,
+  gm-network 2, gm-system 75 + 1 ignored, apt_bridge 3, export_restore 4,
+  gm-ui 295, exit_node_cmd 2). Run in a `nix-shell` with pkg-config,
+  gtk4/libadwaita/glib/libpulseaudio/libxkbcommon, dpkg, squashfsTools,
+  bubblewrap, curl, wget, libsecret and cargo-deny on `PATH` and the
+  rustup 1.95.0 toolchain first.
+- **`nix build .#packages.x86_64-linux.default --no-link`**: exit 0,
+  `/nix/store/qw006adj6hb873kf9k42bd6i0jk4d759-gimbal-manager-0.58.0`.
+- No scratch listening sockets or processes left behind: Kyle's director on
+  13300 was untouched; our scratch director on 13420 stopped by PID; the
+  Docker check used the already-present image and left no container; scratch
+  folders under `/tmp/gimbal-r1-live` removed.

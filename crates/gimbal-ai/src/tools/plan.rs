@@ -31,6 +31,13 @@ pub struct PlanSetting {
     /// `format: filepath`: a folder chooser and a folder grant.
     #[serde(default)]
     pub file_path: bool,
+    /// The Registry's `format` string (`uri`, `boolean`, `filepath`, …).
+    #[serde(default)]
+    pub format: String,
+    /// Set by the director when it makes the plan: the default points at
+    /// this computer, the home network or Tailscale (AI8b r1, F5).
+    #[serde(default)]
+    pub local_note: bool,
     /// `env`, `header` or `arg`.
     #[serde(default)]
     pub target: String,
@@ -367,6 +374,7 @@ pub fn into_added(plan: &ToolPlan, id: &str, applied: Applied) -> Added {
         source: plan.source.clone(),
         registry_name: plan.registry_name.clone(),
         version: plan.version.clone(),
+        pin: String::new(),
         kind: plan.kind.clone(),
         package: plan.package.clone(),
         command: applied.command,
@@ -380,14 +388,30 @@ pub fn into_added(plan: &ToolPlan, id: &str, applied: Applied) -> Added {
     }
 }
 
-/// The folder path a filepath setting holds, or a note that the value is
-/// local (decision 5a).
+/// Sets each setting's `local_note`: the director's one lookup when it
+/// makes the plan (decision 5a, AI8b r1 F5). Secret settings are never
+/// checked.
+pub fn annotate_local_notes(plan: &mut ToolPlan) {
+    for s in &mut plan.settings {
+        s.local_note = !s.secret
+            && s.default.as_deref().is_some_and(|v| {
+                crate::tools::is_local_address_resolved(
+                    v,
+                    &s.name,
+                    &s.description,
+                    &s.format,
+                    false,
+                )
+            });
+    }
+}
+
+/// The notes under settings that point at the home network, from the
+/// plan's `local_note` flags.
 pub fn setting_notes(plan: &ToolPlan) -> BTreeMap<String, String> {
     let mut notes = BTreeMap::new();
     for s in &plan.settings {
-        if let Some(v) = &s.default
-            && crate::tools::is_local_address(v)
-        {
+        if s.local_note {
             notes.insert(
                 s.name.clone(),
                 "This points at your home network. The tool can't reach it unless you turn on Can reach programs on this computer and your home network.".into(),
@@ -488,6 +512,7 @@ mod tests {
             default: Some("https://example.com/mcp".into()),
             ..Default::default()
         });
+        annotate_local_notes(&mut plan);
         let notes = setting_notes(&plan);
         assert!(
             notes

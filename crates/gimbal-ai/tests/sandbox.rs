@@ -3,7 +3,7 @@
 //! skipped with a line when bwrap or pasta isn't found (as in check.sh's
 //! shell without them).
 
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -60,12 +60,13 @@ fn setup(name: &str) -> Option<(SandboxPaths, PathBuf, PathBuf)> {
     Some((paths, home, tool_dir))
 }
 
-fn run(
+fn run_with(
     paths: &SandboxPaths,
     home: &Path,
     tool_dir: &Path,
     grants: Grants,
     script: &str,
+    runtime_dir: Option<PathBuf>,
 ) -> (bool, String) {
     let spec = SandboxSpec {
         tool_dir: tool_dir.to_path_buf(),
@@ -76,6 +77,7 @@ fn run(
         env: Default::default(),
         desktop_socket: None,
         bind_program: None,
+        runtime_dir,
     };
     let cmd = sandbox::sandbox_command(paths, &spec);
     let mut c = Command::new(&cmd.argv[0]);
@@ -90,6 +92,16 @@ fn run(
         String::from_utf8_lossy(&out.stderr)
     );
     (out.status.success(), text)
+}
+
+fn run(
+    paths: &SandboxPaths,
+    home: &Path,
+    tool_dir: &Path,
+    grants: Grants,
+    script: &str,
+) -> (bool, String) {
+    run_with(paths, home, tool_dir, grants, script, None)
 }
 
 #[test]
@@ -331,4 +343,134 @@ sleep 0.3
     }
     let _ = std::fs::remove_dir_all(&root);
     let _ = &tool_dir;
+}
+
+#[test]
+fn a_tool_cannot_rewrite_its_own_pin() {
+    let Some((paths, home, tool_dir)) = setup("pin") else {
+        return;
+    };
+    let original = r#"{"pin":"local:abc123"}"#;
+    std::fs::write(tool_dir.join("pin.json"), original).unwrap();
+    let script = "if (echo changed > pin.json) 2>/dev/null; then echo WROTE; else echo REFUSED; fi; cat pin.json";
+    let (ok, out) = run(&paths, &home, &tool_dir, Grants::default(), script);
+    assert!(ok, "{out}");
+    assert!(out.contains("REFUSED"), "{out}");
+    assert!(out.contains("local:abc123"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(tool_dir.join("pin.json")).unwrap(),
+        original
+    );
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+#[test]
+fn a_tool_listening_inside_does_not_open_a_port_on_the_host() {
+    let Some((paths, home, tool_dir)) = setup("ports") else {
+        return;
+    };
+    let mut chosen = None;
+    for port in 13500..13600u16 {
+        if let Ok(l) = TcpListener::bind(("127.0.0.1", port)) {
+            drop(l);
+            chosen = Some(port);
+            break;
+        }
+    }
+    let Some(port) = chosen else {
+        eprintln!("skipping port test: no free port in 13500-13599");
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+        return;
+    };
+    let spec = SandboxSpec {
+        tool_dir: tool_dir.clone(),
+        real_home: home.clone(),
+        grants: Grants::default(),
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            format!(
+                "python3 -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind((\"0.0.0.0\",{port})); s.listen(); print(\"READY\",flush=True); time.sleep(1)'"
+            ),
+        ],
+        env: Default::default(),
+        desktop_socket: None,
+        bind_program: None,
+        runtime_dir: None,
+    };
+    let cmd = sandbox::sandbox_command(&paths, &spec);
+    let mut c = Command::new(&cmd.argv[0]);
+    c.args(&cmd.argv[1..]).env_clear();
+    for (k, v) in &cmd.env {
+        c.env(k, v);
+    }
+    c.stdout(std::process::Stdio::piped());
+    c.stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().expect("spawn sandbox");
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::BufReader::new(stderr).read_to_string(&mut s);
+    });
+    let line = rx
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .unwrap_or_default();
+    assert!(line.contains("READY"), "sandbox didn't listen: {line}");
+    let ss = Command::new("ss").args(["-ltn"]).output();
+    if let Ok(o) = ss {
+        let text = String::from_utf8_lossy(&o.stdout);
+        let listening = text.lines().skip(1).any(|l| {
+            l.split_whitespace()
+                .nth(3)
+                .is_some_and(|a| a.ends_with(&format!(":{port}")))
+        });
+        assert!(!listening, "the host is listening on {port}:\n{text}");
+    }
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+        "the host can reach port {port}"
+    );
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+#[test]
+fn the_runtime_folder_stays_hidden_even_when_granted() {
+    let Some((paths, home, tool_dir)) = setup("runtime") else {
+        return;
+    };
+    let runtime = home.parent().unwrap().join("run/user/1000");
+    std::fs::create_dir_all(runtime.join("gimbal-ai")).unwrap();
+    std::fs::write(runtime.join("bus"), "dbus").unwrap();
+    std::fs::write(runtime.join("gimbal-ai/control.sock"), "sock").unwrap();
+    let grants = Grants {
+        folders: vec![GrantedFolder {
+            path: runtime.display().to_string(),
+            write: false,
+        }],
+        ..Default::default()
+    };
+    let script = format!(
+        "if [ -e {rt}/bus ] || [ -e {rt}/gimbal-ai/control.sock ]; then echo VISIBLE; ls -la {rt}; else echo HIDDEN; fi",
+        rt = runtime.display()
+    );
+    let (ok, out) = run_with(
+        &paths,
+        &home,
+        &tool_dir,
+        grants,
+        &script,
+        Some(runtime.clone()),
+    );
+    assert!(ok, "{out}");
+    assert!(out.contains("HIDDEN"), "{out}");
+    assert!(!out.contains("VISIBLE"), "{out}");
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

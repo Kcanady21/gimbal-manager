@@ -311,7 +311,7 @@ pub fn build(source: Source) -> Rc<AiTools> {
 
     let added_group = adw::PreferencesGroup::builder()
         .title("Added tools")
-        .description("Tools you added from the MCP Registry or pasted in. They run in the sandbox unless you allowed otherwise.")
+        .description("Tools you added from the registry or pasted in. They run in the sandbox unless you allowed otherwise.")
         .build();
     added_group.set_widget_name("agent-tools-added");
     let added_list = boxed("agent-tools-added-list");
@@ -333,7 +333,8 @@ pub fn build(source: Source) -> Rc<AiTools> {
     found_note.set_widget_name("agent-tools-found-note");
     found_group.add(&found_list);
     let add_row = action_row("Add a tool…", "agent-tools-add-row");
-    add_row.set_subtitle("From the MCP Registry, or paste a command, an address or a tool's JSON.");
+    add_row
+        .set_subtitle("From the tool registry, or paste a command, an address or a tool's JSON.");
     let add_button = button("Add a tool…", "agent-tools-add");
     add_row.add_suffix(&add_button);
     found_group.add(&add_row);
@@ -1868,6 +1869,20 @@ fn refresh_grants_section(g: &GrantWidgets) {
     let _ = (0..folders.len()).last();
 }
 
+fn show_grant_refused(parent: Option<&gtk::Window>) {
+    let d = adw::AlertDialog::builder()
+        .heading("Gimbal can't give a tool this folder")
+        .body(tools::GRANT_REFUSED_MESSAGE)
+        .build();
+    d.set_widget_name("agent-tools-grant-refused");
+    d.add_response("close", "Close");
+    d.present(parent);
+}
+
+fn folder_refused(path: &str) -> bool {
+    tools::grant_refused(path, &glib::user_runtime_dir())
+}
+
 fn build_grants_section(
     box_: &gtk::Box,
     grants: Rc<RefCell<Grants>>,
@@ -1900,11 +1915,16 @@ fn build_grants_section(
                 .build();
             let grants = grants.clone();
             let gw3 = gw2.clone();
+            let parent_refuse = parent.clone();
             fd.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |r| {
                 if let Ok(file) = r
                     && let Some(path) = file.path()
                 {
                     let s = path.display().to_string();
+                    if folder_refused(&s) {
+                        show_grant_refused(parent_refuse.as_ref());
+                        return;
+                    }
                     let mut b = grants.borrow_mut();
                     if !b.folders.iter().any(|f| f.path == s) {
                         b.folders.push(GrantedFolder {
@@ -2366,11 +2386,16 @@ fn show_plan(page: &Rc<AiTools>, plan: ToolPlan, updating: bool, changes: Vec<St
                     let entry = entry.clone();
                     let grants2 = grants2.clone();
                     let name = name.clone();
+                    let win_refuse = win.clone();
                     fd.select_folder(win.as_ref(), gio::Cancellable::NONE, move |r| {
                         if let Ok(file) = r
                             && let Some(path) = file.path()
                         {
                             let s = path.display().to_string();
+                            if folder_refused(&s) {
+                                show_grant_refused(win_refuse.as_ref());
+                                return;
+                            }
                             entry.set_text(&s);
                             let mut b = grants2.borrow_mut();
                             if !b.folders.iter().any(|f| f.path == s) {
@@ -2393,13 +2418,31 @@ fn show_plan(page: &Rc<AiTools>, plan: ToolPlan, updating: bool, changes: Vec<St
             note_l.set_widget_name(&format!("agent-tools-add-note-{}", s.name));
             let cur = s.default.clone().unwrap_or_default();
             let local_note_text = "This points at your home network. The tool can't reach it unless you turn on Can reach programs on this computer and your home network.";
-            if gimbal_ai::tools::is_local_address(&cur) {
+            if !s.secret
+                && (s.local_note
+                    || gimbal_ai::tools::is_local_address_for_setting(
+                        &cur,
+                        &s.name,
+                        &s.description,
+                        &s.format,
+                        false,
+                    ))
+            {
                 note_l.set_text(local_note_text);
             }
-            {
+            if !s.secret {
                 let note_live = note_l.clone();
+                let name = s.name.clone();
+                let description = s.description.clone();
+                let format = s.format.clone();
                 connect_text_changed(&widget, move |t| {
-                    if gimbal_ai::tools::is_local_address(&t) {
+                    if gimbal_ai::tools::is_local_address_for_setting(
+                        &t,
+                        &name,
+                        &description,
+                        &format,
+                        false,
+                    ) {
                         note_live.set_text(local_note_text);
                     } else if note_live.text() == local_note_text {
                         note_live.set_text("");
@@ -2932,11 +2975,16 @@ fn open_settings(page: &Rc<AiTools>, added: &Added, row_state: &serde_json::Valu
                     .build();
                 let entry = entry.clone();
                 let grants2 = grants2.clone();
+                let win_refuse = win.clone();
                 fd.select_folder(win.as_ref(), gio::Cancellable::NONE, move |r| {
                     if let Ok(file) = r
                         && let Some(path) = file.path()
                     {
                         let s = path.display().to_string();
+                        if folder_refused(&s) {
+                            show_grant_refused(win_refuse.as_ref());
+                            return;
+                        }
                         entry.set_text(&s);
                         let mut b = grants2.borrow_mut();
                         if !b.folders.iter().any(|f| f.path == s) {
@@ -2969,13 +3017,31 @@ fn open_settings(page: &Rc<AiTools>, added: &Added, row_state: &serde_json::Valu
             .or_else(|| s.default.clone())
             .unwrap_or_default();
         let local_note_text = "This points at your home network. The tool can't reach it unless you turn on Can reach programs on this computer and your home network.";
-        if gimbal_ai::tools::is_local_address(&cur) {
+        if !s.secret
+            && (s.local_note
+                || gimbal_ai::tools::is_local_address_for_setting(
+                    &cur,
+                    &s.name,
+                    &s.description,
+                    &s.format,
+                    false,
+                ))
+        {
             note_l.set_text(local_note_text);
         }
-        {
+        if !s.secret {
             let note_live = note_l.clone();
+            let name = s.name.clone();
+            let description = s.description.clone();
+            let format = s.format.clone();
             connect_text_changed(&widget, move |t| {
-                if gimbal_ai::tools::is_local_address(&t) {
+                if gimbal_ai::tools::is_local_address_for_setting(
+                    &t,
+                    &name,
+                    &description,
+                    &format,
+                    false,
+                ) {
                     note_live.set_text(local_note_text);
                 } else if note_live.text() == local_note_text {
                     note_live.set_text("");

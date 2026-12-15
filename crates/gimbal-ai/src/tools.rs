@@ -95,7 +95,9 @@ pub struct Grants {
 }
 
 /// A tool added from the MCP Registry or pasted in (AI8b, tools.json schema
-/// 2). The exact installed pin lives in its folder's `pin.json`.
+/// 2). `pin` is the director's own copy of the installed pin, outside the
+/// sandbox; the tool's folder also holds `pin.json`, which the sandbox binds
+/// read-only.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Added {
     pub id: String,
@@ -105,6 +107,10 @@ pub struct Added {
     #[serde(default)]
     pub registry_name: String,
     pub version: String,
+    /// The exact installed pin, set by the director after install, update
+    /// and change, and compared against `/etc/gimbal/ai-tools.json`.
+    #[serde(default)]
+    pub pin: String,
     /// `npm`, `pypi`, `oci`, `program` or `url`.
     pub kind: String,
     #[serde(default)]
@@ -188,6 +194,27 @@ impl Tools {
                 t
             })
             .unwrap_or_default()
+    }
+
+    /// A schema-2 file saved by 9a9fb3a has no `pin` on its added entries:
+    /// take it once from each tool's own `pin.json`. Returns whether
+    /// anything changed.
+    pub fn adopt_missing_pins(&mut self, added_tools_root: &Path) -> bool {
+        let mut changed = false;
+        for a in &mut self.added {
+            if a.pin.is_empty() {
+                let text =
+                    std::fs::read_to_string(added_tools_root.join(&a.id).join("pin.json")).ok();
+                let pin = text
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .and_then(|v| v.get("pin")?.as_str().map(str::to_string));
+                if let Some(pin) = pin.filter(|p| !p.is_empty()) {
+                    a.pin = pin;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -1210,37 +1237,120 @@ pub fn check_public_url(url: &str, timeout: Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `url` (or a bare host with an optional port) points at this
-/// computer, the home network or Tailscale. Localhost, `*.local`, names
-/// without a dot and every range the address guard refuses count as local.
-pub fn is_local_address(text: &str) -> bool {
+/// Whether a setting's name, description or format says its value is an
+/// address (AI8b r1, F5).
+pub fn setting_names_address(name: &str, description: &str, format: &str) -> bool {
+    let text = format!("{name} {description}").to_ascii_lowercase();
+    ["url", "host", "address", "server", "endpoint"]
+        .iter()
+        .any(|w| text.contains(w))
+        || format.eq_ignore_ascii_case("uri")
+}
+
+fn plausible_hostname(h: &str) -> bool {
+    !h.is_empty()
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && h.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// The host of a value that looks like an address, without DNS. `None` for
+/// `UTC`, `8080`, `true`, `config.yaml` and other values that aren't
+/// addresses.
+fn address_host(text: &str, address_context: bool) -> Option<String> {
     let t = text.trim();
-    if t.is_empty() {
-        return false;
+    if t.is_empty() || t.chars().any(char::is_whitespace) {
+        return None;
     }
-    let candidate = if t.contains("://") {
-        t.to_string()
-    } else if t.contains(char::is_whitespace) {
-        return false;
-    } else {
-        format!("http://{t}")
-    };
-    let Ok((host, _port, _path)) = parse_http_url(&candidate) else {
-        // A bare host like `localhost` or `192.168.1.5` still parses with
-        // the http prefix above; anything else isn't an address.
-        return false;
-    };
-    if host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || (!host.contains('.') && host.parse::<IpAddr>().is_err())
+    if t.contains("://") {
+        let (host, _port, _path) = parse_http_url(t).ok()?;
+        return Some(host);
+    }
+    if let Ok(ip) = t.parse::<IpAddr>() {
+        return Some(ip.to_string());
+    }
+    if let Some((h, port)) = t.rsplit_once(':')
+        && !h.is_empty()
+        && !port.is_empty()
+        && port.chars().all(|c| c.is_ascii_digit())
+        && let Ok((host, _p, _path)) = parse_http_url(&format!("http://{t}"))
     {
+        return Some(host);
+    }
+    let lower = t.trim_end_matches('.').to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
+        return Some(lower);
+    }
+    if address_context && plausible_hostname(&lower) {
+        return Some(lower);
+    }
+    None
+}
+
+fn host_is_local(host: &str, address_context: bool) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") {
         return true;
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    if let Ok(ip) = h.parse::<IpAddr>() {
         return blocked_ip(ip);
     }
-    // A public-looking name is looked up briefly, like the guard does.
+    // Names without a dot count as local only for a setting that says it
+    // holds an address.
+    !h.contains('.') && address_context && plausible_hostname(&h)
+}
+
+/// The lookup-free local-address check: whether `text` looks like an
+/// address and points at this computer, the home network or Tailscale.
+/// Dotless names only count when `address_context` is set.
+pub fn is_local_address_with_context(text: &str, address_context: bool) -> bool {
+    address_host(text, address_context).is_some_and(|host| host_is_local(&host, address_context))
+}
+
+/// Whether `text` points at this computer, the home network or Tailscale,
+/// without context about the setting (no lookup, no DNS).
+pub fn is_local_address(text: &str) -> bool {
+    is_local_address_with_context(text, false)
+}
+
+/// Whether a setting's value points at this computer, the home network or
+/// Tailscale, only for addresses and only for non-secret settings.
+pub fn is_local_address_for_setting(
+    value: &str,
+    name: &str,
+    description: &str,
+    format: &str,
+    secret: bool,
+) -> bool {
+    if secret {
+        return false;
+    }
+    let context = setting_names_address(name, description, format);
+    is_local_address_with_context(value, context)
+}
+
+/// The same check for the director's plan time: a public-looking hostname
+/// is looked up once (up to 500 ms); Gimbal Manager never does this.
+pub fn is_local_address_resolved(
+    value: &str,
+    name: &str,
+    description: &str,
+    format: &str,
+    secret: bool,
+) -> bool {
+    if secret {
+        return false;
+    }
+    let context = setting_names_address(name, description, format);
+    let Some(host) = address_host(value, context) else {
+        return false;
+    };
+    if host_is_local(&host, context) {
+        return true;
+    }
+    if !host.contains('.') || host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(
@@ -1255,6 +1365,45 @@ pub fn is_local_address(text: &str) -> bool {
         return addrs.iter().any(|ip| blocked_ip(*ip));
     }
     false
+}
+
+/// The message shown when a folder grant names a system folder (or one
+/// holding the runtime folder), AI8b r1 F4.
+pub const GRANT_REFUSED_MESSAGE: &str = "Gimbal can't give a tool this folder: it holds parts of the system the sandbox keeps away from tools.";
+
+fn clean_grant_path(path: &Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return c;
+    }
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        use std::path::Component::*;
+        match c {
+            CurDir => {}
+            ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Whether a folder grant must be refused: one of the system folders, or a
+/// folder that is or contains `XDG_RUNTIME_DIR`.
+pub fn grant_refused(path: &str, runtime_dir: &Path) -> bool {
+    let p = clean_grant_path(Path::new(path));
+    let rt = clean_grant_path(runtime_dir);
+    if !p.is_absolute() {
+        return false;
+    }
+    for sys in ["/", "/proc", "/sys", "/dev", "/run", "/nix", "/etc"] {
+        let s = Path::new(sys);
+        if p == s || (sys != "/" && p.starts_with(s)) {
+            return true;
+        }
+    }
+    p == rt || rt.starts_with(&p)
 }
 
 /// A key never reaches an error message or a log.
@@ -1498,8 +1647,10 @@ mod tests {
             "http://10.0.0.5",
             "http://100.75.147.32",
             "http://notes.local:1234",
-            "http://homeserver",
             "192.168.1.2:80",
+            "localhost:8123",
+            "192.168.1.5",
+            "notes.local",
         ] {
             assert!(is_local_address(u), "{u}");
         }
@@ -1507,9 +1658,121 @@ mod tests {
             "https://example.com",
             "https://api.example.com/mcp",
             "http://8.8.8.8/",
+            "UTC",
+            "8080",
+            "true",
+            "sk-abc123",
+            "config.yaml",
+            "info",
         ] {
             assert!(!is_local_address(u), "{u}");
         }
+        // The names-without-a-dot rule only holds when the setting says it
+        // is an address.
+        assert!(is_local_address_with_context("http://homeserver", true));
+        assert!(is_local_address_for_setting(
+            "homeassistant",
+            "HA_URL",
+            "",
+            "",
+            false
+        ));
+        assert!(is_local_address_for_setting(
+            "homeassistant",
+            "NOTES",
+            "server address",
+            "",
+            false
+        ));
+        assert!(is_local_address_for_setting(
+            "homeassistant",
+            "TARGET",
+            "",
+            "uri",
+            false
+        ));
+        assert!(!is_local_address_for_setting(
+            "homeassistant",
+            "LOG_LEVEL",
+            "",
+            "",
+            false
+        ));
+        for (value, name, desc) in [
+            ("UTC", "TZ", "Time zone"),
+            ("8080", "PORT", ""),
+            ("true", "ENABLED", ""),
+            ("sk-abc123", "TOKEN", ""),
+            ("config.yaml", "CONFIG", ""),
+            ("info", "LOG_LEVEL", ""),
+        ] {
+            assert!(
+                !is_local_address_for_setting(value, name, desc, "", false),
+                "{value} ({name})"
+            );
+        }
+        // A secret is never checked.
+        assert!(!is_local_address_for_setting(
+            "http://192.168.1.5",
+            "API_URL",
+            "server address",
+            "uri",
+            true
+        ));
+        // The director's resolved check also does not treat plain values as
+        // addresses, and does not look up a secret.
+        for value in ["UTC", "8080", "true", "sk-abc123", "config.yaml"] {
+            assert!(!is_local_address_resolved(
+                value,
+                "LOG_LEVEL",
+                "",
+                "",
+                false
+            ));
+        }
+    }
+
+    #[test]
+    fn refused_folder_grants_name_system_folders_and_the_runtime_folder() {
+        let rt = Path::new("/run/user/1000");
+        for p in [
+            "/",
+            "/proc",
+            "/sys",
+            "/dev",
+            "/run",
+            "/nix",
+            "/etc",
+            "/run/user/1000",
+            "/run/user",
+            "/etc/ssl",
+            "/run/user/1000/gimbal-ai",
+        ] {
+            assert!(grant_refused(p, rt), "{p}");
+        }
+        for p in ["/home/person", "/home/person/Notes", "/tmp/work"] {
+            assert!(!grant_refused(p, rt), "{p}");
+        }
+    }
+
+    #[test]
+    fn added_pins_are_adopted_once_from_the_tool_folder() {
+        let dir = std::env::temp_dir().join(format!("gimbal-ai8b-pin-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tools_root = dir.join("tools");
+        let tool = tools_root.join("time");
+        std::fs::create_dir_all(&tool).unwrap();
+        std::fs::write(tool.join("pin.json"), r#"{"pin":"1.0:abc"}"#).unwrap();
+        let mut t = Tools::default();
+        t.added.push(Added {
+            id: "time".into(),
+            version: "1.0".into(),
+            ..Default::default()
+        });
+        assert!(t.adopt_missing_pins(&tools_root));
+        assert_eq!(t.added[0].pin, "1.0:abc");
+        assert!(!t.adopt_missing_pins(&tools_root));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

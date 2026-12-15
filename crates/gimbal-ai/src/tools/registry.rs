@@ -220,6 +220,8 @@ fn setting_from_input(
             })
             .unwrap_or_default(),
         file_path: v.get("format").and_then(Value::as_str) == Some("filepath"),
+        format: input_text(v, "format").unwrap_or_default(),
+        local_note: false,
         target: target.to_string(),
         target_name: target_name.to_string(),
         value_template: template,
