@@ -622,3 +622,25 @@ test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
   cargo-deny on `PATH` and the rustup 1.95.0 toolchain first.
 - Scratch files under `/tmp/gimbal-r2-*` removed; `/tmp/gimbal-r16` was not
   touched.
+
+## Released (Dec 15, 2026)
+
+Kyle: "Release AI8b". Released as Gimbal Manager 0.59.0: tag `v0.59.0` at
+`d29854b` (AI8b `9a9fb3a`, r1 `8e5444b`, r2 `b7c8507`, version bump
+`d29854b`). Built by OpenCode (DeepSeek V4.1 Flash 1214), reviewed by Claude:
+reviews in `../gimbal-manager-prompts/agent-runs/AI8b/REVIEW.md`,
+`agent-runs/AI8b-r1/REVIEW.md` and `agent-runs/AI8b-r2/REVIEW.md`.
+`scripts/check.sh` passed on the release commit (`RUST_TEST_THREADS=8`,
+private headless Mango). gimbal-nix main = stable = `5a70c0d` (input bump and
+What's new; no other gimbal-nix change). Kyle's system built with
+`gimbal-manager-0.59.0` (not switched); its `gimbal-ai` unit has bubblewrap,
+pasta, iproute2, Node.js 24 and uv on its path, and the polkit file carries
+`ai-unsandboxed-tool`. Package cache gimbal-cache `4bf2be0` (14 paths,
+verified).
+
+After `gimbal update`, restart the director (`systemctl --user restart
+gimbal-ai`), as after AI8, so it runs the new build.
+
+Not tried on Kyle's real setup: Add a tool… against his real director,
+Run without the sandbox with a real password, and a grant on a mounted
+drive under `/run/media`.
