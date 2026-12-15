@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -1389,17 +1389,34 @@ fn clean_grant_path(path: &Path) -> PathBuf {
     out
 }
 
-/// Whether a folder grant must be refused: one of the system folders, or a
-/// folder that is or contains `XDG_RUNTIME_DIR`.
+/// Whether a folder grant must be refused: one of the system folders, `/run`
+/// and everything inside it except drives under `/run/media/<user>/<drive>`,
+/// or a folder that is or contains `XDG_RUNTIME_DIR`.
 pub fn grant_refused(path: &str, runtime_dir: &Path) -> bool {
     let p = clean_grant_path(Path::new(path));
     let rt = clean_grant_path(runtime_dir);
     if !p.is_absolute() {
         return false;
     }
-    for sys in ["/", "/proc", "/sys", "/dev", "/run", "/nix", "/etc"] {
+    for sys in ["/", "/proc", "/sys", "/dev", "/nix", "/etc"] {
         let s = Path::new(sys);
         if p == s || (sys != "/" && p.starts_with(s)) {
+            return true;
+        }
+    }
+    let run = Path::new("/run");
+    if p == run || p.starts_with(run) {
+        // udisks mounts other drives at /run/media/<user>/<drive>; only a
+        // path at the drive level or below is a person's folder (AI8b r2, G1).
+        let comps: Vec<&std::ffi::OsStr> = p
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let drive_or_below = comps.len() >= 4 && comps[0] == "run" && comps[1] == "media";
+        if !drive_or_below {
             return true;
         }
     }
@@ -1741,16 +1758,27 @@ mod tests {
             "/sys",
             "/dev",
             "/run",
-            "/nix",
-            "/etc",
             "/run/user/1000",
             "/run/user",
+            "/run/wrappers",
+            "/run/media",
+            "/run/media/kyle",
+            "/etc",
+            "/etc/nixos",
             "/etc/ssl",
+            "/nix",
+            "/nix/store",
             "/run/user/1000/gimbal-ai",
         ] {
             assert!(grant_refused(p, rt), "{p}");
         }
-        for p in ["/home/person", "/home/person/Notes", "/tmp/work"] {
+        for p in [
+            "/home/person",
+            "/home/person/Notes",
+            "/tmp/work",
+            "/run/media/kyle/Nvme-Storage-1",
+            "/run/media/kyle/Nvme-Storage-1/Notes",
+        ] {
             assert!(!grant_refused(p, rt), "{p}");
         }
     }

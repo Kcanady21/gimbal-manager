@@ -545,3 +545,80 @@ note.
   13300 was untouched; our scratch director on 13420 stopped by PID; the
   Docker check used the already-present image and left no container; scratch
   folders under `/tmp/gimbal-r1-live` removed.
+
+## r2 (fixes after review)
+
+Brief: `gimbal-manager-prompts/AI8b-r2-fixes.md` (Dec 15, 2026), on
+`8e5444b`.
+
+- **G1 — drives under `/run/media` can be granted again.**
+  `tools::grant_refused` still refuses `/`, `/proc`, `/sys`, `/dev`, `/nix`,
+  `/etc` (and anything inside them), `/run` itself, `/run/media`,
+  `/run/media/<user>`, everything else under `/run`, and any folder that is
+  or contains `XDG_RUNTIME_DIR`. It now allows `/run/media/<user>/<drive>`
+  at the drive level or below, so `/run/media/kyle/Nvme-Storage-1` and
+  `/run/media/kyle/Nvme-Storage-1/Notes` pass in the director and in the
+  UI's folder choosers (they call the same function). No bubblewrap change
+  was needed: a grant there is bound like any other folder, and the runtime
+  and secrets covers still come after it. Unit tests cover the refused and
+  allowed lists, and `bwrap_argv` binds a `/run/media/...` grant (`--ro-bind`
+  read-only, `--bind` with write). No real sandbox run with a `/run/media`
+  scratch folder was possible here because `/run/media` doesn't exist on
+  this machine and can't be created without root.
+- **G2 — r1's scratch logs removed.**
+  Deleted only `/tmp/gimbal-r1-check.log`, `/tmp/gimbal-r1-check2.log`,
+  `/tmp/gimbal-r1-check3.log` and `/tmp/gimbal-r1-nixbuild.log`;
+  `/tmp/gimbal-r16` was left alone.
+
+### Test output (r2)
+
+Unit tests:
+
+```text
+$ cargo test -p gimbal-ai --lib refused_folder_grants -- --nocapture
+test tools::tests::refused_folder_grants_name_system_folders_and_the_runtime_folder ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 170 filtered out
+
+$ cargo test -p gimbal-ai --lib bwrap_argv_binds -- --nocapture
+test tools::sandbox::tests::bwrap_argv_binds_a_grant_on_a_drive_under_run_media ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 170 filtered out
+```
+
+Real sandbox integration tests, with the store's bubblewrap, pasta, iproute2
+and bash:
+
+```text
+GIMBAL_BWRAP=/nix/store/6ilvnj7fp3gpgsigkxa23bnvxnxbl0d9-bubblewrap-0.13.1/bin/bwrap
+GIMBAL_PASTA=/nix/store/6qarksjbm1id14p37mzk55zqmz0b5yvh-passt-2026_07_16.090d739/bin/pasta
+GIMBAL_IP=/nix/store/lxhhdj5dfxrmh9p0qpx3299fvnxrwrzi-iproute2-7.3.0/bin/ip
+GIMBAL_SH=/nix/store/0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20/bin/bash
+$ cargo test -p gimbal-ai --test sandbox -- --nocapture --test-threads=1
+running 9 tests
+test a_granted_folder_is_read_only_unless_granted_write ... ok
+test a_local_server_is_blocked_and_reachable_with_the_grant ... ok
+test a_private_address_fails_at_once ... ok
+test a_tool_cannot_rewrite_its_own_pin ... ok
+test a_tool_listening_inside_does_not_open_a_port_on_the_host ... ok
+test dns_and_an_outside_https_request_work ... ok
+test dns_works_with_a_resolver_in_a_blocked_range ... ok
+test secrets_stay_hidden_and_grants_work ... ok
+test the_runtime_folder_stays_hidden_even_when_granted ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.50s
+```
+
+### The checks (r2)
+
+- **`scripts/check.sh`**: exit 0, "all checks passed" — fmt, clippy
+  `-D warnings`, the tests on a private display (`headless.sh: private
+  headless Mango (pid ..., /run/user/1000/wayland-1)`, no
+  `gtk4-broadwayd` afterwards), the release build and `cargo deny check`.
+  1,124 passed, 0 failed, 1 ignored under `RUST_TEST_THREADS=8` with
+  `env -u OPENCODE_CONFIG` (gimbal-accents 2, gimbal-ai 171 + 9 sandbox,
+  portal 2, gimbald 4 + 78 session, gm-core 477, gm-network 2, gm-system 75
+  + 1 ignored, apt_bridge 3, export_restore 4, gm-ui 295, exit_node_cmd 2).
+  Run in a `nix-shell` with pkg-config, gtk4/libadwaita/glib/libpulseaudio/
+  libxkbcommon, dpkg, squashfsTools, bubblewrap, curl, wget, libsecret and
+  cargo-deny on `PATH` and the rustup 1.95.0 toolchain first.
+- Scratch files under `/tmp/gimbal-r2-*` removed; `/tmp/gimbal-r16` was not
+  touched.

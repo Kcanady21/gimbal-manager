@@ -1058,6 +1058,37 @@ mod tests {
     }
 
     #[test]
+    fn bwrap_argv_binds_a_grant_on_a_drive_under_run_media() {
+        let p = paths();
+        let notes = "/run/media/kyle/Nvme-Storage-1/Notes";
+        let grants = Grants {
+            folders: vec![GrantedFolder {
+                path: notes.into(),
+                write: false,
+            }],
+            ..Default::default()
+        };
+        let argv = bwrap_argv(&p, &spec(grants));
+        assert!(
+            argv.windows(3).any(|w| w == ["--ro-bind", notes, notes]),
+            "{argv:?}"
+        );
+        let drive = "/run/media/kyle/Nvme-Storage-1";
+        let grants = Grants {
+            folders: vec![GrantedFolder {
+                path: drive.into(),
+                write: true,
+            }],
+            ..Default::default()
+        };
+        let argv = bwrap_argv(&p, &spec(grants));
+        assert!(
+            argv.windows(3).any(|w| w == ["--bind", drive, drive]),
+            "{argv:?}"
+        );
+    }
+
+    #[test]
     fn docker_argv_is_gimbals_own_with_digest_and_env_names_only() {
         let added = Added {
             id: "t".into(),

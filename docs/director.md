@@ -878,10 +878,12 @@ Bubblewrap gets `--die-with-parent --new-session --unshare-all --share-net
   then `pin.json` read-only over itself.
 
 `tools.add` and `tools.change` refuse a folder grant that is `/`, `/proc`,
-`/sys`, `/dev`, `/run`, `/nix`, `/etc` (or inside them), or that is or
-contains `XDG_RUNTIME_DIR`: "Gimbal can't give a tool this folder: it holds
-parts of the system the sandbox keeps away from tools." The UI's folder
-choosers refuse them too.
+`/sys`, `/dev`, `/nix`, `/etc` (or inside them), `/run` itself and anything
+inside it except drives under `/run/media/<user>/<drive>` at the drive level
+or below (`/run/media` and `/run/media/<user>` are still refused), or that is
+or contains `XDG_RUNTIME_DIR`: "Gimbal can't give a tool this folder: it
+holds parts of the system the sandbox keeps away from tools." The UI's
+folder choosers refuse them too.
 
 The environment is cleared by the director and has exactly `PATH`, `HOME`,
 `LANG`, `SSL_CERT_FILE`, nix-ld's `NIX_LD` and `NIX_LD_LIBRARY_PATH`, and
