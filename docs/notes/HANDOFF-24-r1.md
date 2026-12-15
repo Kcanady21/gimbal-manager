@@ -68,3 +68,14 @@ All in `library_page.rs` (the Library's Gimbal OS group), plus tests:
 F1 (the job's order), F2 (the offline "newer candidate" rule), F3 (only a
 failed check records a revision) and F6 are in `checks/os-weekly/run.sh` and
 `checks/os-weekly/gimbal-os-weekly.service` in the gimbal-nix repo.
+
+## Released (Dec 15, 2026)
+
+Kyle: "Yes, release it". Released as Gimbal Manager 0.57.0: tag `v0.57.0` at
+`80e3296` (this r1 `aa9110a`, plus `a837418`: the held line ends with a
+period). `scripts/check.sh` passed on the release commit (gm-ui 278, gm-core
+470, clippy, release build, cargo deny). gimbal-nix main = stable = `e9e18f0`
+(with the job's side, `cd77aab` + `1127f32`); Kyle's system built with
+`gimbal-manager-0.57.0`. The publishing job's unit was refreshed with
+`checks/os-weekly/install.sh` (comment and description only; the timer stays
+Fridays 03:00).
