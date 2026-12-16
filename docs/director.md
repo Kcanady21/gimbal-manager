@@ -598,9 +598,9 @@ snippet}]}`; `read_page` returns `{title, url, offset, total, next_offset}`;
 - **`web_search`:** the default search tool. SearXNG when it's set up (free
   and private), else the first with a key in Tavily, Brave, Exa, Firecrawl
   order. The person's pick in the Tools section wins when it can search.
-- **`read_page`:** the default page reader, local first (self-hosted
-  Firecrawl from AI8c, then Camofox), then online Firecrawl, Tavily, Exa.
-  The person's pick wins.
+- **`read_page`:** the default page reader, local first (Firecrawl on this
+  computer or the person's own, AI8c, then Camofox), then online Firecrawl,
+  Tavily, Exa. The person's pick wins.
 - A failure is that tool's reason in plain words; the director never tries
   the next silently.
 - Time limits: 30 s for search, 90 s for reading, 60 s per browser action,
@@ -619,8 +619,10 @@ Camofox's final address after a redirect is checked too (`browser_open`,
 guard, not a promise: DNS can change between the check and the fetch.
 
 The director's own connections to tools set up in Gimbal (SearXNG on
-127.0.0.1:13301, Camofox on 127.0.0.1:13302, a self-hosted Firecrawl) are
-never checked; those addresses come from `tools.json`, not from the model.
+127.0.0.1:13301, Camofox on 127.0.0.1:13302, Firecrawl on this computer's
+socket or the person's own Firecrawl) are never checked; those addresses
+come from `tools.json`, not from the model. Where a Firecrawl page ended up
+is checked (AI8c, below).
 
 **Let tools open pages on this computer and home network** (off by default)
 skips the check. It is `/etc/gimbal/ai-tools.json` (`{"local_pages": true}`),
@@ -650,8 +652,8 @@ it, only whether one exists.
           "hermes": {"off": []}, "other": {"off": []}}}
 ```
 
-- `firecrawl.url` is for AI8c's self-hosted Firecrawl; with `on` and a
-  `url`, `read_page` may use `firecrawl-local`.
+- Firecrawl on this computer is its own entry, `firecrawl-local` (AI8c,
+  below); `firecrawl` is online Firecrawl and only ever has a key.
 - `env_keys` and `header_keys` name keyring entries for a shared server; its
   plain values stay in `env` and `headers`.
 
@@ -972,3 +974,88 @@ New log kinds, never carrying values: `tool-added`, `tool-updated`,
 `tool-removed` with `id`, `kind`, `version`, `folders`, `folders_write`,
 `desktop`, `local_network`; `tool-install-failed` with `id`, `kind`,
 `version`, `reason`. The `tool` line is unchanged except for `blocked=local`.
+
+## Firecrawl on this computer (AI8c)
+
+`read_page`'s first choice when it's set up: Firecrawl reads a page into
+clean text, running its scripts in Camoufox (the browser Camofox uses), on
+this computer. Offered at 32 GB of memory and above (AI-D21); it reads pages
+only (no search, crawl or extract).
+
+### The entry
+
+```json
+"ready": {"firecrawl-local": {"on": true,
+                              "url": "unix:/run/user/1000/gimbal-firecrawl/api.sock"},
+          "firecrawl": {"key": true}}
+```
+
+- `url` is `unix:<socket>` for Gimbal's own stack, or the `http(s)://`
+  address of the person's own Firecrawl ("Use my own Firecrawl…").
+- A `ready.firecrawl.url` from an older file moves to `firecrawl-local` on
+  load; an entry already there wins.
+- Keys: Gimbal's own takes none. The person's own may have one: keyring
+  `tool firecrawl-local`, `name FIRECRAWL_API_KEY`. Online Firecrawl's key
+  (`tool firecrawl`) is only ever sent to `api.firecrawl.dev`.
+
+### Gimbal's own stack
+
+gimbal-nix's `firecrawl` recipe (it sets up Docker for the same people) and
+`packages/firecrawl`:
+
+| | |
+| --- | --- |
+| Unit | `gimbal-firecrawl.service` (user), started with AI |
+| Marker | `~/.config/gimbal-ai/tools/firecrawl.on` |
+| Way in | `$XDG_RUNTIME_DIR/gimbal-firecrawl/api.sock`, mode 0600, owned by the person |
+| Settings | `~/.config/gimbal-ai/tools/firecrawl/env` (0600, the database password) |
+| Images | `gimbal-firecrawl/*`, loaded from the Nix store, never pulled |
+
+- Firecrawl's own images (API, NuQ PostgreSQL, Redis, RabbitMQ) are pinned
+  by digest; Firecrawl's browser service is replaced by Gimbal's Camoufox
+  stand-in, which answers the same `POST /scrape` and `GET /health`.
+- Nothing is published. A `socat` gate, running as the person, joins the
+  socket to the API. PostgreSQL, Redis, RabbitMQ and the gate are on an
+  internal Docker network; only the API and the stand-in reach the internet.
+- The stand-in sends every request Camoufox makes (the page, redirects,
+  images, scripts, websockets) through its own proxy, which resolves each
+  address and refuses this computer, the home network and Tailscale
+  (Gimbal's `blocked_ip` ranges). That holds whatever the local-pages switch
+  says: in Docker, "this computer" is the container.
+
+The director reaches it with `curl --unix-socket` (`net.rs`: an address
+`unix:<path>.sock/rest` is the socket and `http://localhost/rest`).
+
+### Reading
+
+- `POST /v2/scrape {url, formats: ["markdown"], onlyMainContent: true}`.
+- The page's address is `data.metadata.url` (where it ended up), else
+  `sourceURL`. With the local-pages switch off, a page that ended up on this
+  computer or the home network is refused: "That page moved to an address on
+  this computer or your home network, which tools may not open."
+- Firecrawl answers 200 with the page's own failure in `metadata`: a refusal
+  by the stand-in ("resolves to a private/internal address") is the address
+  guard's answer; "navigation to private/internal resource" is the moved
+  answer; a site's error with no text is "… couldn't read that page: the site
+  answered N." Firecrawl's own "couldn't read" (`SCRAPE_ALL_ENGINES_FAILED`,
+  HTTP 500) is "… couldn't read that page: the address may be wrong, or the
+  site didn't answer."; its time-out (`SCRAPE_TIMEOUT`) is "… gave up on that
+  page: it took too long to load."
+- Not running: "Firecrawl on this computer isn't running. It starts with AI;
+  check its row in Settings → AI & Agents → Tools." The person's own not
+  answering: "Your own Firecrawl didn't answer at its address."
+- With the local-pages switch on, a page on this computer or the home
+  network goes to Camofox when it's set up (the `tool` line says
+  `answered=camofox local=true`); without Camofox: "Firecrawl on this
+  computer can't open pages on this computer or your home network. Camofox
+  can: set it up in Settings → AI & Agents → Tools." The person's own
+  Firecrawl gets such a page as it is.
+
+### The socket's `tools` row
+
+`{id: "firecrawl-local", set_up, on, key, url, own, address, running,
+backs: ["read_page"]}`: `own` is false for Gimbal's stack, whose `address`
+is null (it has none to show); `running` is `GET /health/liveness`
+answering 200 within 2 seconds. `tools.test {id: "firecrawl-local"}` reads
+`https://example.com` through it; `tools.test {id: "firecrawl"}` uses online
+Firecrawl only.

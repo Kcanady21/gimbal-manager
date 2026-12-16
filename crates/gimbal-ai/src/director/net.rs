@@ -3,6 +3,9 @@
 //! The URL, headers and body all travel through the pipe; a key never appears
 //! on a command line, in a file, in an error or in a log. Only localhost and
 //! the online tool providers are called by the backends.
+//!
+//! AI8c: an address `unix:<socket>.sock[/path]` goes over that Unix socket
+//! (Gimbal's Firecrawl, reached only through its gate's 0600 socket).
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -33,6 +36,31 @@ fn quoted(s: &str) -> String {
     out
 }
 
+/// AI8c: `unix:/run/user/1000/gimbal-firecrawl/api.sock/v2/scrape` is the
+/// socket `/run/user/1000/gimbal-firecrawl/api.sock` and the request
+/// `http://localhost/v2/scrape`. The socket's path ends at its first
+/// `.sock` part; anything else isn't a socket address.
+pub fn split_unix(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("unix:")?;
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let mut end = None;
+    let mut from = 0;
+    while let Some(i) = rest[from..].find(".sock") {
+        let at = from + i + ".sock".len();
+        if at == rest.len() || rest[at..].starts_with('/') {
+            end = Some(at);
+            break;
+        }
+        from = at;
+    }
+    let end = end?;
+    let path = &rest[end..];
+    let path = if path.is_empty() { "/" } else { path };
+    Some((rest[..end].to_string(), format!("http://localhost{path}")))
+}
+
 /// One HTTP request. `body` is sent as given (the caller sets the JSON content
 /// type); `headers` are written to curl's config on stdin.
 pub fn request(
@@ -43,7 +71,14 @@ pub fn request(
     timeout: Duration,
 ) -> Result<Reply, String> {
     let mut config = String::new();
-    config.push_str(&format!("url = {}\n", quoted(url)));
+    if let Some((socket, http)) = split_unix(url) {
+        config.push_str(&format!("unix-socket = {}\n", quoted(&socket)));
+        config.push_str(&format!("url = {}\n", quoted(&http)));
+    } else if url.starts_with("unix:") {
+        return Err("No answer.".to_string());
+    } else {
+        config.push_str(&format!("url = {}\n", quoted(url)));
+    }
     config.push_str(&format!("request = {}\n", quoted(method)));
     for (k, v) in headers {
         config.push_str(&format!("header = {}\n", quoted(&format!("{k}: {v}"))));
@@ -193,6 +228,92 @@ mod tests {
         assert_eq!(v["ok"], true);
         assert!(seen.contains("Authorization: Bearer secret-key"));
         assert!(seen.contains("{\"q\":\"x\"}"));
+    }
+
+    #[test]
+    fn socket_addresses_split_at_the_sock_part() {
+        assert_eq!(
+            split_unix("unix:/run/user/1000/gimbal-firecrawl/api.sock/v2/scrape"),
+            Some((
+                "/run/user/1000/gimbal-firecrawl/api.sock".into(),
+                "http://localhost/v2/scrape".into()
+            ))
+        );
+        assert_eq!(
+            split_unix("unix:/a/b.sock"),
+            Some(("/a/b.sock".into(), "http://localhost/".into()))
+        );
+        assert_eq!(
+            split_unix("unix:/a/x.socket/b.sock/health"),
+            Some((
+                "/a/x.socket/b.sock".into(),
+                "http://localhost/health".into()
+            ))
+        );
+        assert_eq!(split_unix("unix:relative.sock"), None);
+        assert_eq!(split_unix("unix:/no/socket/here"), None);
+        assert_eq!(split_unix("http://127.0.0.1:3002/v2/scrape"), None);
+    }
+
+    #[test]
+    fn a_request_goes_over_a_unix_socket() {
+        use std::io::{BufRead, BufReader, Read};
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("gimbal-ai8c-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("api.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let t = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0u8; length];
+            reader.read_exact(&mut body).unwrap();
+            let mut out = stream;
+            write!(
+                out,
+                "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}"
+            )
+            .unwrap();
+            (first, String::from_utf8(body).unwrap())
+        });
+        let (status, v) = json(
+            "POST",
+            &format!("unix:{}/v2/scrape", sock.display()),
+            &BTreeMap::new(),
+            Some(&serde_json::json!({"url":"https://example.com"})),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let (first, body) = t.join().unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(v["ok"], true);
+        assert!(first.starts_with("POST /v2/scrape HTTP/1.1"), "{first}");
+        assert!(body.contains("example.com"));
+        assert_eq!(
+            request(
+                "GET",
+                "unix:/no/socket/here",
+                &BTreeMap::new(),
+                None,
+                Duration::from_secs(1)
+            ),
+            Err("No answer.".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

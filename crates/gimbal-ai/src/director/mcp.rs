@@ -26,6 +26,13 @@ pub const MODERN: &str = "2026-07-28";
 pub const VERSIONS: [&str; 3] = ["2026-07-28", "2025-11-25", "2025-06-18"];
 pub const LOCAL_REFUSAL: &str =
     "Gimbal's tools don't open pages on this computer or your home network.";
+/// AI8c: what the model and the Tools section are told about Firecrawl on
+/// this computer (or the person's own).
+pub const FIRECRAWL_NOT_RUNNING: &str = "Firecrawl on this computer isn't running. It starts with AI; check its row in Settings → AI & Agents → Tools.";
+pub const FIRECRAWL_OWN_NO_ANSWER: &str =
+    "Your own Firecrawl didn't answer at its address. Check it in Settings → AI & Agents → Tools.";
+pub const FIRECRAWL_LOCAL_PAGES: &str = "Firecrawl on this computer can't open pages on this computer or your home network. Camofox can: set it up in Settings → AI & Agents → Tools.";
+pub const MOVED_LOCAL: &str = "That page moved to an address on this computer or your home network, which tools may not open.";
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(90);
 const BROWSER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -844,12 +851,14 @@ async fn call_own(
             let backend = backend.to_string();
             let run_backend = backend.clone();
             // The guard's DNS lookup runs away from the async workers too.
-            let work = move || -> Result<(Page, bool), String> {
+            let work = move || -> Result<(Page, bool, String), String> {
                 let (url, local) = guard(&d, &url)?;
-                read(&d, &app, &run_backend, &url).map(|p| (p, local))
+                let (page, used) = read_routed(&d, &app, &run_backend, &url, local)?;
+                Ok((page, local, used))
             };
             Ok(match tokio::task::spawn_blocking(work).await {
-                Ok(Ok((page, local))) => {
+                Ok(Ok((page, local, used))) => {
+                    let backend = used;
                     let total = page.text.chars().count();
                     let chunk: String = page.text.chars().skip(offset).take(40_000).collect();
                     let end = offset.saturating_add(chunk.chars().count()).min(total);
@@ -1172,28 +1181,38 @@ struct Page {
     text: String,
 }
 
+/// AI8c: with the administrator's local-pages switch on, a page on this
+/// computer or the home network can't go to Gimbal's own Firecrawl (in
+/// Docker, "this computer" is the container, and its browser refuses them
+/// anyway): Camofox reads it when it's set up. The person's own Firecrawl
+/// gets it as it is. Answers the page and the backend that read it.
+fn read_routed(
+    dir: &Director,
+    app: &str,
+    backend: &str,
+    url: &str,
+    local: bool,
+) -> Result<(Page, String), String> {
+    if local && backend == tools::FIRECRAWL_LOCAL {
+        let cfg = dir.tools_config();
+        let gimbals = cfg
+            .ready(tools::FIRECRAWL_LOCAL)
+            .url
+            .is_some_and(|u| u.starts_with("unix:"));
+        if gimbals {
+            if cfg.ready("camofox").on {
+                return camofox_read(dir, app, url).map(|p| (p, "camofox".to_string()));
+            }
+            return Err(FIRECRAWL_LOCAL_PAGES.to_string());
+        }
+    }
+    read(dir, app, backend, url).map(|p| (p, backend.to_string()))
+}
+
 fn read(dir: &Director, app: &str, backend: &str, url: &str) -> Result<Page, String> {
     match backend {
         "camofox" => camofox_read(dir, app, url),
-        "firecrawl-local" => {
-            let base = dir
-                .tools_config()
-                .ready("firecrawl")
-                .url
-                .ok_or("Firecrawl on this computer isn't set up.")?;
-            let key = dir.tool_key("firecrawl", "FIRECRAWL_API_KEY");
-            let h = key
-                .as_deref()
-                .map(|k| api_headers("firecrawl", k))
-                .unwrap_or_default();
-            firecrawl_scrape(
-                &format!("{}/v2/scrape", base.trim_end_matches('/')),
-                url,
-                &h,
-                key.as_deref(),
-                "Firecrawl",
-            )
-        }
+        tools::FIRECRAWL_LOCAL => firecrawl_local_read(dir, url),
         "firecrawl" => {
             let key = key_for(dir, "firecrawl", "FIRECRAWL_API_KEY")?;
             firecrawl_scrape(
@@ -1202,6 +1221,7 @@ fn read(dir: &Director, app: &str, backend: &str, url: &str) -> Result<Page, Str
                 &api_headers("firecrawl", &key),
                 Some(&key),
                 "Firecrawl",
+                "Firecrawl didn't answer.",
             )
         }
         "tavily" => {
@@ -1282,40 +1302,120 @@ fn read(dir: &Director, app: &str, backend: &str, url: &str) -> Result<Page, Str
     }
 }
 
+/// AI8c: Firecrawl on this computer (`unix:` its gate's socket) or the
+/// person's own (an `http(s)://` address). Only an own Firecrawl gets a key,
+/// its own (`firecrawl-local`/`FIRECRAWL_API_KEY`): online Firecrawl's key
+/// never goes anywhere but Firecrawl's own servers. Where the page ended up
+/// is checked too: a second check behind the stand-in's guard, and the only
+/// one for an own Firecrawl.
+fn firecrawl_local_read(dir: &Director, url: &str) -> Result<Page, String> {
+    let base = dir
+        .tools_config()
+        .ready(tools::FIRECRAWL_LOCAL)
+        .url
+        .ok_or("Firecrawl on this computer isn't set up.")?;
+    let own = !base.starts_with("unix:");
+    let key = if own {
+        dir.tool_key(tools::FIRECRAWL_LOCAL, "FIRECRAWL_API_KEY")
+    } else {
+        None
+    };
+    let headers = key
+        .as_deref()
+        .map(|k| api_headers("firecrawl", k))
+        .unwrap_or_default();
+    let (name, no_answer) = if own {
+        ("Your Firecrawl", FIRECRAWL_OWN_NO_ANSWER)
+    } else {
+        ("Firecrawl on this computer", FIRECRAWL_NOT_RUNNING)
+    };
+    let page = firecrawl_scrape(
+        &format!("{}/v2/scrape", base.trim_end_matches('/')),
+        url,
+        &headers,
+        key.as_deref(),
+        name,
+        no_answer,
+    )?;
+    if !local_pages_allowed(dir) && is_local_address(&page.url) {
+        return Err(MOVED_LOCAL.to_string());
+    }
+    Ok(page)
+}
+
 fn firecrawl_scrape(
     endpoint: &str,
     url: &str,
     headers: &BTreeMap<String, String>,
     key: Option<&str>,
     name: &str,
+    no_answer: &str,
 ) -> Result<Page, String> {
-    let body = json!({"url":url,"formats":["markdown"]});
+    let body = json!({"url":url,"formats":["markdown"],"onlyMainContent":true});
     let (status, v) = net::json("POST", endpoint, headers, Some(&body), READ_TIMEOUT)
-        .map_err(|_| format!("{name} didn't answer."))?;
+        .map_err(|_| no_answer.to_string())?;
     if status != 200 {
-        return Err(provider_error(name, status, &v, key));
+        // Firecrawl names a page it couldn't read (not a fault of its own).
+        match v.get("code").and_then(Value::as_str) {
+            Some("SCRAPE_ALL_ENGINES_FAILED") => {
+                return Err(format!(
+                    "{name} couldn't read that page: the address may be wrong, or the site didn't answer."
+                ));
+            }
+            Some("SCRAPE_TIMEOUT") => {
+                return Err(format!(
+                    "{name} gave up on that page: it took too long to load."
+                ));
+            }
+            _ => return Err(provider_error(name, status, &v, key)),
+        }
     }
     let data = v
         .get("data")
         .ok_or_else(|| format!("{name} couldn't read that page."))?;
+    let meta = data.get("metadata");
+    let text = data
+        .get("markdown")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if text.is_empty() {
+        // Firecrawl answers 200 with the page's own failure in metadata.
+        let error = meta
+            .and_then(|m| m.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if error.contains("navigation to private/internal") {
+            return Err(MOVED_LOCAL.to_string());
+        }
+        if error.contains("private/internal") {
+            return Err(LOCAL_REFUSAL.to_string());
+        }
+        let code = meta
+            .and_then(|m| m.get("statusCode"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if code >= 400 {
+            return Err(format!(
+                "{name} couldn't read that page: the site answered {code}."
+            ));
+        }
+    }
+    // `url` is where the page ended up after redirects; `sourceURL` is only
+    // the address asked for.
+    let final_url = meta
+        .and_then(|m| m.get("url").or_else(|| m.get("sourceURL")))
+        .and_then(Value::as_str)
+        .unwrap_or(url)
+        .to_string();
     Ok(Page {
-        title: data
-            .get("metadata")
+        title: meta
             .and_then(|m| m.get("title"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        url: data
-            .get("metadata")
-            .and_then(|m| m.get("sourceURL"))
-            .and_then(Value::as_str)
-            .unwrap_or(url)
-            .to_string(),
-        text: data
-            .get("markdown")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        url: final_url,
+        text,
     })
 }
 
@@ -1677,12 +1777,20 @@ pub fn stop_all(dir: &Arc<Director>) {
 pub fn tools_state(dir: &Arc<Director>) -> Value {
     let cfg = dir.tools_config();
     let mut rows = Vec::new();
-    for id in ["searxng", "camofox", "tavily", "brave", "exa", "firecrawl"] {
+    for id in [
+        "searxng",
+        "camofox",
+        tools::FIRECRAWL_LOCAL,
+        "tavily",
+        "brave",
+        "exa",
+        "firecrawl",
+    ] {
         let r = cfg.ready(id);
         let set_up = if id == "searxng" || id == "camofox" {
             r.on
-        } else if id == "firecrawl" {
-            r.key || (r.on && r.url.is_some())
+        } else if id == tools::FIRECRAWL_LOCAL {
+            cfg.firecrawl_local_ready()
         } else {
             r.key
         };
@@ -1729,16 +1837,28 @@ pub fn tools_state(dir: &Arc<Director>) -> Value {
                     "browser_close"
                 ]);
             }
+            tools::FIRECRAWL_LOCAL => {
+                // AI8c: Gimbal's own (its gate's socket) or the person's own.
+                let url = r.url.clone().unwrap_or_default();
+                let own = !url.starts_with("unix:");
+                row["own"] = json!(own);
+                row["address"] = if own { json!(url) } else { Value::Null };
+                row["running"] = json!(
+                    net::json(
+                        "GET",
+                        &format!("{}/health/liveness", url.trim_end_matches('/')),
+                        &BTreeMap::new(),
+                        None,
+                        Duration::from_secs(2)
+                    )
+                    .is_ok_and(|(status, _)| status == 200)
+                );
+                row["backs"] = json!(["read_page"]);
+            }
             _ => {
-                let can_search = id != "firecrawl" || !r.on || r.key;
-                let mut backs = vec!["read_page"];
-                if can_search {
-                    backs.insert(0, "web_search");
-                }
-                if id == "firecrawl" && r.on && r.url.is_some() {
-                    backs = vec!["read_page"];
-                }
-                row["backs"] = json!(backs);
+                // Online tools, as before AI8c (online Firecrawl now only
+                // ever has a key, so it always searches too).
+                row["backs"] = json!(["web_search", "read_page"]);
             }
         }
         rows.push(row);
@@ -1819,9 +1939,8 @@ pub fn test(dir: &Arc<Director>, id: &str) -> Result<Value, String> {
                 .unwrap_or_else(|| "no results".into());
             json!({"ok":true,"message":format!("{} results; first: {first}", results.len())})
         }
-        "firecrawl" => {
-            let page = read(dir, "other", "firecrawl-local", "https://example.com")
-                .or_else(|_| read(dir, "other", "firecrawl", "https://example.com"))?;
+        "firecrawl" | tools::FIRECRAWL_LOCAL => {
+            let page = read(dir, "other", id, "https://example.com")?;
             let title = if page.title.is_empty() {
                 "(no title)".to_string()
             } else {
@@ -2912,6 +3031,471 @@ for line in sys.stdin:
             json!({"tab":"t1","ref":"e1"}),
         ));
         assert_eq!(v["result"]["structuredContent"]["clicked"], true);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ------------------------------------------------ AI8c: Firecrawl on this computer
+
+    /// A fake Firecrawl behind a Unix socket, like the gate's (decision 5):
+    /// answers by method and path and records each request.
+    struct FakeSock {
+        path: std::path::PathBuf,
+        seen: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Drop for FakeSock {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    impl FakeSock {
+        fn start(
+            path: std::path::PathBuf,
+            routes: Vec<(&'static str, &'static str, u16, String)>,
+        ) -> FakeSock {
+            use std::os::unix::net::UnixListener;
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (s2, st) = (seen.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !st.load(Ordering::SeqCst) {
+                    let (mut stream, _) = match listener.accept() {
+                        Ok(x) => x,
+                        Err(_) => {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                            continue;
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let end = loop {
+                        let n = stream.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break None;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(i + 4);
+                        }
+                    };
+                    let Some(end) = end else { continue };
+                    let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())?
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < end + len {
+                        let n = stream.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = String::from_utf8_lossy(&buf[end..]).to_string();
+                    s2.lock().unwrap().push(format!("{head}\n{body}"));
+                    let line = head.lines().next().unwrap_or("");
+                    let mut it = line.split_whitespace();
+                    let (method, path) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+                    let (status, reply) = routes
+                        .iter()
+                        .find(|(m, p, _, _)| *m == method && *p == path)
+                        .map(|(_, _, st, b)| (*st, b.clone()))
+                        .unwrap_or((404, "{}".into()));
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                }
+            });
+            FakeSock { path, seen, stop }
+        }
+
+        fn url(&self) -> String {
+            format!("unix:{}", self.path.display())
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    fn scraped(markdown: &str, url: &str, status: u16, error: Option<&str>) -> String {
+        let mut meta =
+            json!({"title":"A page","sourceURL":"https://8.8.8.8/","url":url,"statusCode":status});
+        if let Some(e) = error {
+            meta["error"] = json!(e);
+        }
+        json!({"success":true,"data":{"markdown":markdown,"metadata":meta}}).to_string()
+    }
+
+    fn local_firecrawl(url: &str, online_key: bool) -> Tools {
+        let mut cfg = Tools::default();
+        cfg.ready.insert(
+            tools::FIRECRAWL_LOCAL.into(),
+            crate::tools::Ready {
+                on: true,
+                url: Some(url.to_string()),
+                ..Default::default()
+            },
+        );
+        if online_key {
+            cfg.ready.insert(
+                "firecrawl".into(),
+                crate::tools::Ready {
+                    key: true,
+                    ..Default::default()
+                },
+            );
+        }
+        cfg
+    }
+
+    /// A fake keyring that writes down each lookup and answers a key.
+    fn logging_secret_script(root: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = root.join("fake-secret-tool");
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> {}\necho SECRET-KEY\n",
+                root.join("lookups").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn block<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    /// Decision 7: Gimbal's own Firecrawl is read over its socket with no
+    /// key at all (online Firecrawl's never leaves for anywhere but its own
+    /// servers), first in the order, and the page's address is where it
+    /// ended up, not where it started.
+    #[test]
+    fn gimbals_firecrawl_reads_over_its_socket_with_no_key() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8c-sock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let sock = FakeSock::start(
+            root.join("api.sock"),
+            vec![(
+                "POST",
+                "/v2/scrape",
+                200,
+                scraped("# Hello\nclean text", "https://8.8.8.8/final", 200, None),
+            )],
+        );
+        let online = FakeHttp::start(vec![("POST", "/v2/scrape", 200, "{}")]);
+        let d = dir_full(
+            &root,
+            &local_firecrawl(&sock.url(), true),
+            online.endpoints(),
+            Some(logging_secret_script(&root)),
+        );
+        let v = block(call_tool(
+            &d,
+            "read_page",
+            json!({"url":"https://8.8.8.8/"}),
+        ));
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("clean text")
+        );
+        assert_eq!(
+            v["result"]["structuredContent"]["url"],
+            "https://8.8.8.8/final"
+        );
+        let calls = sock.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].starts_with("POST /v2/scrape"), "{calls:?}");
+        assert!(calls[0].contains("\"onlyMainContent\":true"), "{calls:?}");
+        assert!(
+            !calls[0].to_ascii_lowercase().contains("authorization"),
+            "{calls:?}"
+        );
+        assert!(!calls[0].contains("SECRET-KEY"), "{calls:?}");
+        assert!(online.calls().is_empty(), "{:?}", online.calls());
+        assert!(!root.join("lookups").exists(), "no key was looked up");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Decision 8: the person's own Firecrawl (an address they typed, here on
+    /// this computer) gets its own key, never online Firecrawl's.
+    #[test]
+    fn your_own_firecrawl_gets_only_its_own_key() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8c-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let own = FakeHttp::start(vec![(
+            "POST",
+            "/v2/scrape",
+            200,
+            r#"{"success":true,"data":{"markdown":"own text","metadata":{"url":"https://8.8.8.8/","statusCode":200}}}"#,
+        )]);
+        let online = FakeHttp::start(vec![]);
+        let d = dir_full(
+            &root,
+            &local_firecrawl(&own.base, true),
+            online.endpoints(),
+            Some(logging_secret_script(&root)),
+        );
+        let v = block(call_tool(
+            &d,
+            "read_page",
+            json!({"url":"https://8.8.8.8/"}),
+        ));
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        assert!(
+            own.any("Authorization: Bearer SECRET-KEY"),
+            "{:?}",
+            own.calls()
+        );
+        let lookups = std::fs::read_to_string(root.join("lookups")).unwrap();
+        assert!(
+            lookups.contains("tool firecrawl-local name FIRECRAWL_API_KEY"),
+            "{lookups}"
+        );
+        assert!(!lookups.contains("tool firecrawl name"), "{lookups}");
+        assert!(online.calls().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The final address is checked, and Firecrawl's own refusals, a site's
+    /// error and a stack that isn't running are said in plain words.
+    #[test]
+    fn firecrawl_failures_are_plain_and_local_pages_are_refused() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8c-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cases: Vec<(String, &str)> = vec![
+            (
+                scraped("router admin", "http://192.168.1.1/", 200, None),
+                MOVED_LOCAL,
+            ),
+            (
+                scraped(
+                    "",
+                    "https://8.8.8.8/",
+                    403,
+                    Some(
+                        "Blocked insecure target URL \"https://8.8.8.8/\": navigation to private/internal resource is not allowed",
+                    ),
+                ),
+                MOVED_LOCAL,
+            ),
+            (
+                scraped(
+                    "",
+                    "http://localtest.me/",
+                    403,
+                    Some(
+                        "Blocked insecure target URL \"http://localtest.me/\": resolves to a private/internal address",
+                    ),
+                ),
+                LOCAL_REFUSAL,
+            ),
+            (
+                scraped("", "https://8.8.8.8/gone", 404, Some("Not Found")),
+                "the site answered 404",
+            ),
+        ];
+        for (i, (reply, want)) in cases.into_iter().enumerate() {
+            let sock = FakeSock::start(
+                root.join(format!("api{i}.sock")),
+                vec![("POST", "/v2/scrape", 200, reply)],
+            );
+            let d = dir(&root, &local_firecrawl(&sock.url(), false));
+            let v = block(call_tool(
+                &d,
+                "read_page",
+                json!({"url":"https://8.8.8.8/"}),
+            ));
+            assert_eq!(v["result"]["isError"], true, "{v}");
+            let text = v["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(want), "{i}: {text}");
+            assert!(!text.contains("router admin"), "{text}");
+        }
+        for (code, want) in [
+            ("SCRAPE_ALL_ENGINES_FAILED", "the address may be wrong"),
+            ("SCRAPE_TIMEOUT", "took too long"),
+        ] {
+            let reply = json!({"success":false,"code":code,"error":"x"}).to_string();
+            let sock = FakeSock::start(
+                root.join(format!("{code}.sock")),
+                vec![("POST", "/v2/scrape", 500, reply)],
+            );
+            let d = dir(&root, &local_firecrawl(&sock.url(), false));
+            let v = block(call_tool(
+                &d,
+                "read_page",
+                json!({"url":"https://8.8.8.8/"}),
+            ));
+            let text = v["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(want), "{code}: {text}");
+            assert!(text.starts_with("Firecrawl on this computer"), "{text}");
+        }
+        let d = dir(
+            &root,
+            &local_firecrawl(&format!("unix:{}/missing.sock", root.display()), false),
+        );
+        let v = block(call_tool(
+            &d,
+            "read_page",
+            json!({"url":"https://8.8.8.8/"}),
+        ));
+        assert_eq!(
+            v["result"]["content"][0]["text"], FIRECRAWL_NOT_RUNNING,
+            "{v}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// With the administrator's local-pages switch on, a page on the home
+    /// network doesn't go to Gimbal's Firecrawl: Camofox reads it, or the
+    /// model is told why not. The person's own Firecrawl gets it as it is.
+    #[test]
+    fn local_pages_go_to_camofox_not_gimbals_firecrawl() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8c-lp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("ai-tools.json"), r#"{"local_pages": true}"#).unwrap();
+        let sock = FakeSock::start(
+            root.join("api.sock"),
+            vec![(
+                "POST",
+                "/v2/scrape",
+                200,
+                scraped("from firecrawl", "http://192.168.1.1/", 200, None),
+            )],
+        );
+        let camofox = FakeHttp::start(vec![
+            (
+                "POST",
+                "/tabs",
+                200,
+                r#"{"tabId":"t1","url":"http://192.168.1.1/"}"#,
+            ),
+            (
+                "POST",
+                "/tabs/t1/evaluate",
+                200,
+                r#"{"ok":true,"result":{"title":"Router","text":"from camofox","url":"http://192.168.1.1/"}}"#,
+            ),
+            ("DELETE", "/tabs/t1", 200, "{}"),
+        ]);
+        // Camofox not set up: the model is told why.
+        let d = dir_full(
+            &root,
+            &local_firecrawl(&sock.url(), false),
+            camofox.endpoints(),
+            None,
+        );
+        let v = block(call_tool(
+            &d,
+            "read_page",
+            json!({"url":"http://192.168.1.1/"}),
+        ));
+        assert_eq!(
+            v["result"]["content"][0]["text"], FIRECRAWL_LOCAL_PAGES,
+            "{v}"
+        );
+        assert!(sock.calls().is_empty());
+        // Camofox set up: it reads the page.
+        let mut cfg = local_firecrawl(&sock.url(), false);
+        cfg.ready.insert(
+            "camofox".into(),
+            crate::tools::Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        let d = dir_full(&root, &cfg, camofox.endpoints(), None);
+        let v = block(call_tool(
+            &d,
+            "read_page",
+            json!({"url":"http://192.168.1.1/"}),
+        ));
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("from camofox")
+        );
+        assert!(sock.calls().is_empty());
+        // A public page still goes to Firecrawl.
+        let v = block(call_tool(
+            &d,
+            "read_page",
+            json!({"url":"https://8.8.8.8/"}),
+        ));
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("from firecrawl"),
+            "{v}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The Tools section's row: Gimbal's own has no address to show and is
+    /// running when its health answers; online Firecrawl is only a key.
+    #[test]
+    fn the_state_row_for_firecrawl_on_this_computer() {
+        let root = std::env::temp_dir().join(format!("gimbal-ai8c-row-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let sock = FakeSock::start(
+            root.join("api.sock"),
+            vec![("GET", "/health/liveness", 200, r#"{"status":"ok"}"#.into())],
+        );
+        let d = dir(&root, &local_firecrawl(&sock.url(), true));
+        let state = tools_state(&d);
+        let rows = state["tools"].as_array().unwrap();
+        let local = rows
+            .iter()
+            .find(|r| r["id"] == tools::FIRECRAWL_LOCAL)
+            .unwrap();
+        assert_eq!(local["set_up"], true, "{local}");
+        assert_eq!(local["running"], true, "{local}");
+        assert_eq!(local["own"], false);
+        assert!(local["address"].is_null());
+        assert_eq!(local["backs"], json!(["read_page"]));
+        let online = rows.iter().find(|r| r["id"] == "firecrawl").unwrap();
+        assert_eq!(online["backs"], json!(["web_search", "read_page"]));
+        drop(sock);
+        let state = tools_state(&d);
+        let local = state["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == tools::FIRECRAWL_LOCAL)
+            .unwrap()
+            .clone();
+        assert_eq!(local["running"], false, "{local}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

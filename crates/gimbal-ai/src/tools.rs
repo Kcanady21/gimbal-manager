@@ -28,6 +28,9 @@ pub mod plan;
 pub mod registry;
 pub mod sandbox;
 pub const SEARXNG_PORT: u16 = 13301;
+/// AI8c: Firecrawl on this computer has its own entry in `ready`, apart
+/// from online Firecrawl's `firecrawl` (which only ever has a key).
+pub const FIRECRAWL_LOCAL: &str = "firecrawl-local";
 pub const CAMOFOX_PORT: u16 = 13302;
 pub const SEARCH_ORDER: [&str; 5] = ["searxng", "tavily", "brave", "exa", "firecrawl"];
 pub const READ_ORDER: [&str; 5] = ["firecrawl-local", "camofox", "firecrawl", "tavily", "exa"];
@@ -42,7 +45,8 @@ pub struct Ready {
     /// A keyring entry exists (the value is never in this file).
     #[serde(default)]
     pub key: bool,
-    /// A self-hosted Firecrawl's address (AI8c); None for the online one.
+    /// `firecrawl-local`'s address (AI8c): `unix:<socket>` for Gimbal's own
+    /// stack, or the `http(s)://` address of the person's own Firecrawl.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
@@ -191,6 +195,7 @@ impl Tools {
             .map(|mut t| {
                 // A schema-1 file loads as schema 2 with added: [].
                 t.schema = SCHEMA;
+                t.move_firecrawl_address();
                 t
             })
             .unwrap_or_default()
@@ -245,6 +250,32 @@ impl Tools {
         saved.map(|()| (t, r))
     }
 
+    /// AI8c: a self-hosted address kept on online Firecrawl's entry (0.56.0
+    /// to 0.59.0 read it there; nothing wrote it) moves to `firecrawl-local`,
+    /// so online Firecrawl's key can never go to it.
+    fn move_firecrawl_address(&mut self) {
+        let Some(old) = self.ready.get_mut("firecrawl") else {
+            return;
+        };
+        let Some(url) = old.url.take() else {
+            return;
+        };
+        let on = std::mem::take(&mut old.on);
+        let local = self.ready.entry(FIRECRAWL_LOCAL.to_string()).or_default();
+        if local.url.is_none() {
+            local.url = Some(url);
+            local.on = on;
+        }
+    }
+
+    /// Whether Firecrawl on this computer (or the person's own) can read
+    /// pages: switched on with an address.
+    pub fn firecrawl_local_ready(&self) -> bool {
+        self.ready
+            .get(FIRECRAWL_LOCAL)
+            .is_some_and(|r| r.on && r.url.is_some())
+    }
+
     pub fn ready(&self, id: &str) -> Ready {
         self.ready.get(id).cloned().unwrap_or_default()
     }
@@ -277,14 +308,11 @@ impl Tools {
     }
 
     /// The page reader that backs `read_page`: local first (AI8c's
-    /// self-hosted Firecrawl, then Camofox), then online Firecrawl, Tavily,
-    /// Exa.
+    /// Firecrawl on this computer or the person's own, then Camofox), then
+    /// online Firecrawl, Tavily, Exa.
     pub fn read_backend(&self) -> Option<String> {
         let can = |id: &str| match id {
-            "firecrawl-local" => self
-                .ready
-                .get("firecrawl")
-                .is_some_and(|r| r.on && r.url.is_some()),
+            FIRECRAWL_LOCAL => self.firecrawl_local_ready(),
             "camofox" => self.ready("camofox").on,
             _ => self.ready(id).key,
         };
@@ -1494,6 +1522,82 @@ mod tests {
         assert_eq!(t.read_backend().as_deref(), Some("camofox"));
         t.default_read = Some("firecrawl".into());
         assert_eq!(t.read_backend().as_deref(), Some("firecrawl"));
+    }
+
+    #[test]
+    fn firecrawl_on_this_computer_reads_first_and_has_its_own_entry() {
+        let mut t = Tools::default();
+        for (id, ready) in [
+            (
+                "camofox",
+                Ready {
+                    on: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "firecrawl",
+                Ready {
+                    key: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            t.ready.insert(id.into(), ready);
+        }
+        assert_eq!(t.read_backend().as_deref(), Some("camofox"));
+        // Switched on but no address: not ready.
+        t.ready.insert(
+            FIRECRAWL_LOCAL.into(),
+            Ready {
+                on: true,
+                ..Default::default()
+            },
+        );
+        assert!(!t.firecrawl_local_ready());
+        assert_eq!(t.read_backend().as_deref(), Some("camofox"));
+        t.ready.get_mut(FIRECRAWL_LOCAL).unwrap().url =
+            Some("unix:/run/user/1000/gimbal-firecrawl/api.sock".into());
+        assert!(t.firecrawl_local_ready());
+        assert_eq!(t.read_backend().as_deref(), Some(FIRECRAWL_LOCAL));
+        // Online Firecrawl's key alone never makes the local one ready.
+        t.ready.remove(FIRECRAWL_LOCAL);
+        assert!(!t.firecrawl_local_ready());
+    }
+
+    #[test]
+    fn an_old_self_hosted_address_moves_off_online_firecrawl() {
+        let dir = std::env::temp_dir().join(format!("gimbal-ai8c-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("tools.json");
+        std::fs::write(
+            &p,
+            r#"{"schema":2,"ready":{"firecrawl":{"on":true,"key":true,"url":"http://192.168.1.5:3002"}}}"#,
+        )
+        .unwrap();
+        let t = Tools::load(&p);
+        let online = t.ready("firecrawl");
+        assert!(online.key);
+        assert!(!online.on);
+        assert_eq!(online.url, None);
+        let local = t.ready(FIRECRAWL_LOCAL);
+        assert!(local.on);
+        assert_eq!(local.url.as_deref(), Some("http://192.168.1.5:3002"));
+        assert_eq!(t.read_backend().as_deref(), Some(FIRECRAWL_LOCAL));
+        // An entry already there wins over the old address.
+        std::fs::write(
+            &p,
+            r#"{"ready":{"firecrawl":{"url":"http://old:1"},"firecrawl-local":{"on":true,"url":"unix:/s/api.sock"}}}"#,
+        )
+        .unwrap();
+        let t = Tools::load(&p);
+        assert_eq!(
+            t.ready(FIRECRAWL_LOCAL).url.as_deref(),
+            Some("unix:/s/api.sock")
+        );
+        assert_eq!(t.ready("firecrawl").url, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

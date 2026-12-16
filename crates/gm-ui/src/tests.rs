@@ -15534,6 +15534,231 @@ fn installing_searxng_writes_the_recipe_the_marker_and_starts_it() {
     );
 }
 
+// ------------------------------------------------- AI8c Firecrawl on this computer
+
+/// Answers an alert dialog the way a click does (its detailed signal).
+fn alert_respond(d: &adw::AlertDialog, response: &str) {
+    d.emit_by_name_with_details::<()>("response", glib::Quark::from_str(response), &[&response]);
+    spin();
+}
+
+/// The stand-in computer's total memory (`ai-root/proc/meminfo`).
+fn set_ram(ui: &Rc<Ui>, gib: u64) {
+    let p = tools_apps_dir(ui).join("ai-root/proc");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(
+        p.join("meminfo"),
+        format!(
+            "MemTotal: {} kB\nMemAvailable: 1048576 kB\n",
+            gib * 1024 * 1024
+        ),
+    )
+    .unwrap();
+    crate::ai_tools::refresh(&ui.ai.tools);
+    spin();
+}
+
+fn tools_json(ui: &Ui) -> String {
+    std::fs::read_to_string(tools_home(ui).join(".config/gimbal-ai/tools.json")).unwrap_or_default()
+}
+
+fn firecrawl_subtitle(ui: &Ui) -> String {
+    named_row(ui.ai.tools.root.upcast_ref(), "agent-tools-firecrawl-local")
+        .subtitle()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// AI-D21: Firecrawl on this computer is offered at 32 GB and above; below
+/// that the row says why, and a Firecrawl elsewhere can still be used.
+#[gtk::test]
+fn firecrawl_is_offered_at_32_gb_and_explained_below() {
+    let ui = tools_ui("tools-fc-ram", None);
+    open_tools(&ui);
+    set_ram(&ui, 64);
+    assert!(tools_button(&ui, "agent-tools-firecrawl-local-install").is_visible());
+    assert!(tools_button(&ui, "agent-tools-firecrawl-local-own").is_visible());
+    assert!(!tools_button(&ui, "agent-tools-firecrawl-local-test").is_visible());
+    assert_eq!(firecrawl_subtitle(&ui), crate::ai_tools::FIRECRAWL_TEXT);
+    // A "32 GB" computer reports a little under 32 GiB.
+    set_ram(&ui, 31);
+    assert!(tools_button(&ui, "agent-tools-firecrawl-local-install").is_visible());
+    set_ram(&ui, 16);
+    assert!(!tools_button(&ui, "agent-tools-firecrawl-local-install").is_visible());
+    assert!(tools_button(&ui, "agent-tools-firecrawl-local-own").is_visible());
+    assert_eq!(firecrawl_subtitle(&ui), crate::ai_tools::FIRECRAWL_SMALL);
+}
+
+/// AI8c decisions 6 and 9: Install asks first (Docker is set up too when it
+/// isn't), then turns the recipe on, points `firecrawl-local` at the gate's
+/// socket, makes the marker and starts the unit; Remove stops it, deletes
+/// its images and settings, then the recipe.
+#[gtk::test]
+fn installing_and_removing_firecrawl() {
+    let ui = tools_ui("tools-fc-install", None);
+    open_tools(&ui);
+    set_ram(&ui, 64);
+    tools_button(&ui, "agent-tools-firecrawl-local-install").emit_clicked();
+    settle("the install question", || {
+        ui.ai.tools.dialog.borrow().is_some()
+    });
+    let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    assert_eq!(
+        d.widget_name(),
+        "agent-tools-firecrawl-local-install-dialog"
+    );
+    assert!(
+        d.body().contains("Docker will be set up too"),
+        "{}",
+        d.body()
+    );
+    alert_respond(&d, "install");
+    let marker = tools_home(&ui).join(".config/gimbal-ai/tools/firecrawl.on");
+    settle("the marker", || marker.exists());
+    let apps = gm_core::apps::Apps::parse(Some(
+        std::fs::read_to_string(tools_apps_dir(&ui).join("apps.json"))
+            .unwrap()
+            .as_str(),
+    ))
+    .unwrap();
+    assert!(apps.recipe("firecrawl").is_some());
+    let installs = std::fs::read_to_string(tools_apps_dir(&ui).join("ai-tools-installs")).unwrap();
+    assert!(installs.contains("install-recipe firecrawl"), "{installs}");
+    let cfg = gimbal_ai::tools::Tools::load(&tools_home(&ui).join(".config/gimbal-ai/tools.json"));
+    let local = cfg.ready("firecrawl-local");
+    assert!(local.on);
+    let url = local.url.unwrap();
+    assert!(
+        url.starts_with("unix:") && url.ends_with("gimbal-firecrawl/api.sock"),
+        "{url}"
+    );
+    // Online Firecrawl's entry isn't touched.
+    assert!(!cfg.ready("firecrawl").on);
+    let calls = std::fs::read_to_string(tools_apps_dir(&ui).join("ai-systemctl")).unwrap();
+    assert!(calls.contains("start gimbal-firecrawl.service"), "{calls}");
+    assert!(!tools_button(&ui, "agent-tools-firecrawl-local-install").is_visible());
+    assert!(!tools_button(&ui, "agent-tools-firecrawl-local-own").is_visible());
+    assert!(tools_button(&ui, "agent-tools-firecrawl-local-test").is_visible());
+    assert!(
+        firecrawl_subtitle(&ui).contains("Installed"),
+        "{}",
+        firecrawl_subtitle(&ui)
+    );
+    // With Camofox too, the default page reader offers both, Firecrawl first.
+    tools_button(&ui, "agent-tools-install-camofox").emit_clicked();
+    settle("camofox", || ui.ai.tools.read_ids.borrow().len() >= 2);
+    assert_eq!(
+        ui.ai.tools.read_ids.borrow().first().map(String::as_str),
+        Some("firecrawl-local")
+    );
+    // Remove.
+    ui.ai.tools.dialog.borrow_mut().take();
+    tools_button(&ui, "agent-tools-firecrawl-local-remove").emit_clicked();
+    settle("the remove question", || {
+        ui.ai.tools.dialog.borrow().is_some()
+    });
+    let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    assert_eq!(d.heading().unwrap_or_default(), "Remove Firecrawl?");
+    alert_respond(&d, "remove");
+    settle("the removal", || {
+        !tools_json(&ui).contains("firecrawl-local")
+    });
+    let docker = std::fs::read_to_string(tools_apps_dir(&ui).join("ai-tools-docker")).unwrap();
+    assert!(docker.contains("rmi gimbal-firecrawl/"), "{docker}");
+    let calls = std::fs::read_to_string(tools_apps_dir(&ui).join("ai-systemctl")).unwrap();
+    assert!(calls.contains("stop gimbal-firecrawl.service"), "{calls}");
+    assert!(!marker.exists());
+    let apps = gm_core::apps::Apps::parse(Some(
+        std::fs::read_to_string(tools_apps_dir(&ui).join("apps.json"))
+            .unwrap()
+            .as_str(),
+    ))
+    .unwrap();
+    assert!(apps.recipe("firecrawl").is_none());
+    assert!(tools_button(&ui, "agent-tools-firecrawl-local-install").is_visible());
+}
+
+/// With Docker already set up, Install doesn't say it will be.
+#[gtk::test]
+fn installing_firecrawl_with_docker_already_set_up() {
+    let ui = tools_ui("tools-fc-docker", None);
+    let p = tools_apps_dir(&ui).join("apps.json");
+    let mut apps =
+        gm_core::apps::Apps::parse(std::fs::read_to_string(&p).ok().as_deref()).unwrap_or_default();
+    apps.add_recipe_user("docker", "Docker", &glib::user_name().to_string_lossy(), "");
+    std::fs::write(&p, apps.to_json()).unwrap();
+    open_tools(&ui);
+    set_ram(&ui, 64);
+    tools_button(&ui, "agent-tools-firecrawl-local-install").emit_clicked();
+    settle("the install question", || {
+        ui.ai.tools.dialog.borrow().is_some()
+    });
+    let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    assert!(!d.body().contains("Docker will be set up"), "{}", d.body());
+    alert_respond(&d, "cancel");
+    assert!(!tools_json(&ui).contains("firecrawl-local"));
+}
+
+/// AI8c decision 8: a Firecrawl elsewhere, by address, with its own key in
+/// the keyring (never in tools.json); Test runs; Remove forgets both.
+#[gtk::test]
+fn using_my_own_firecrawl() {
+    let ui = tools_ui("tools-fc-own", None);
+    open_tools(&ui);
+    set_ram(&ui, 16);
+    tools_button(&ui, "agent-tools-firecrawl-local-own").emit_clicked();
+    settle("the dialog", || ui.ai.tools.dialog.borrow().is_some());
+    let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    let child = d.extra_child().unwrap();
+    let address: adw::EntryRow =
+        find_widget(child.upcast_ref(), "agent-tools-firecrawl-own-address")
+            .unwrap()
+            .downcast()
+            .unwrap();
+    let key: adw::PasswordEntryRow =
+        find_widget(child.upcast_ref(), "agent-tools-firecrawl-own-key")
+            .unwrap()
+            .downcast()
+            .unwrap();
+    assert!(!d.is_response_enabled("save"));
+    address.set_text("not an address");
+    assert!(!d.is_response_enabled("save"));
+    address.set_text("http://192.168.1.20:3002/");
+    assert!(d.is_response_enabled("save"));
+    key.set_text("fc-own-123");
+    alert_respond(&d, "save");
+    let stored = tools_apps_dir(&ui).join("keyring/firecrawl-local-FIRECRAWL_API_KEY");
+    settle("the key", || stored.exists());
+    assert_eq!(std::fs::read_to_string(&stored).unwrap(), "fc-own-123");
+    let text = tools_json(&ui);
+    assert!(text.contains("http://192.168.1.20:3002"), "{text}");
+    assert!(!text.contains("fc-own-123"), "the key is in tools.json");
+    let tests = std::fs::read_to_string(tools_apps_dir(&ui).join("ai-tools-tests")).unwrap();
+    assert!(tests.contains("tools.test firecrawl-local"), "{tests}");
+    assert_eq!(
+        firecrawl_subtitle(&ui),
+        "Your own Firecrawl · http://192.168.1.20:3002"
+    );
+    assert!(!tools_button(&ui, "agent-tools-firecrawl-local-own").is_visible());
+    assert!(tools_button(&ui, "agent-tools-firecrawl-local-remove").is_visible());
+    ui.ai.tools.dialog.borrow_mut().take();
+    tools_button(&ui, "agent-tools-firecrawl-local-remove").emit_clicked();
+    settle("the remove question", || {
+        ui.ai.tools.dialog.borrow().is_some()
+    });
+    let d = ui.ai.tools.dialog.borrow().clone().unwrap();
+    assert_eq!(
+        d.heading().unwrap_or_default(),
+        "Stop using your own Firecrawl?"
+    );
+    alert_respond(&d, "remove");
+    settle("forgotten", || !stored.exists());
+    assert!(!tools_json(&ui).contains("192.168.1.20"));
+    assert!(tools_button(&ui, "agent-tools-firecrawl-local-own").is_visible());
+    // Nothing of Gimbal's own was touched.
+    assert!(!tools_apps_dir(&ui).join("ai-tools-docker").exists());
+}
+
 /// AI8 AI-D17: a key is saved in the keyring, never in `tools.json`, and
 /// Remove key takes it out again.
 #[gtk::test]

@@ -72,6 +72,18 @@ pub const ONLINE: [(&str, &str, &str, &str, &str); 4] = [
     ),
 ];
 
+/// AI8c: Firecrawl on this computer is the `firecrawl` recipe; its entry in
+/// `tools.json` is `firecrawl-local` (online Firecrawl is `firecrawl`).
+pub const FIRECRAWL_RECIPE: &str = "firecrawl";
+/// AI-D21: offered on computers with 32 GB of memory or more. A 32 GB
+/// computer reports a little under 32 GiB (firmware and the graphics take
+/// some), so the line is 30 GiB.
+pub const FIRECRAWL_MIN_MIB: u64 = 30 * 1024;
+/// Step 0: about 1.6 GB idle and 1.7 GB while reading a page (Dec 16, 2026).
+pub const FIRECRAWL_TEXT: &str = "Reads pages into clean text, using Camoufox. Runs in Docker on this computer only. Uses about 2 GB of memory while AI is on.";
+pub const FIRECRAWL_SMALL: &str =
+    "Firecrawl on this computer needs 32 GB of memory. Online Firecrawl works with a key.";
+
 pub const APPS: [(&str, &str); 4] = [
     ("opencode", "OpenCode"),
     ("claude-code", "Claude Code"),
@@ -86,6 +98,17 @@ pub struct LocalRow {
     test: gtk::Button,
     remove: gtk::Button,
     copy: gtk::Button,
+}
+
+/// AI8c's row: Gimbal's own Firecrawl (Install, Test, Remove) or the
+/// person's own at an address (Use my own Firecrawl…).
+#[derive(Clone)]
+pub struct FirecrawlRow {
+    row: adw::ActionRow,
+    install: gtk::Button,
+    own: gtk::Button,
+    test: gtk::Button,
+    remove: gtk::Button,
 }
 
 pub struct OnlineRow {
@@ -111,6 +134,7 @@ pub struct AiTools {
     pub local_group: adw::PreferencesGroup,
     pub searxng: LocalRow,
     pub camofox: LocalRow,
+    pub firecrawl: FirecrawlRow,
     pub online_group: adw::PreferencesGroup,
     pub online: Vec<OnlineRow>,
     pub defaults_group: adw::PreferencesGroup,
@@ -236,6 +260,29 @@ pub fn build(source: Source) -> Rc<AiTools> {
     let camofox = local_row(LOCAL[1].0, LOCAL[1].1, LOCAL[1].2, LOCAL[1].3);
     local_list.append(&searxng.row);
     local_list.append(&camofox.row);
+    let firecrawl = {
+        let row = action_row("Firecrawl", "agent-tools-firecrawl-local");
+        row.set_subtitle(FIRECRAWL_TEXT);
+        let install = button("Install", "agent-tools-firecrawl-local-install");
+        let own = button("Use my own…", "agent-tools-firecrawl-local-own");
+        own.set_tooltip_text(Some(
+            "Use a Firecrawl you run elsewhere, such as on a home server",
+        ));
+        let test = button("Test", "agent-tools-firecrawl-local-test");
+        let remove = button("Remove", "agent-tools-firecrawl-local-remove");
+        remove.add_css_class("destructive-action");
+        for b in [&install, &own, &test, &remove] {
+            row.add_suffix(b);
+        }
+        FirecrawlRow {
+            row,
+            install,
+            own,
+            test,
+            remove,
+        }
+    };
+    local_list.append(&firecrawl.row);
     local_group.add(&local_list);
     root.add(&local_group);
 
@@ -374,6 +421,7 @@ pub fn build(source: Source) -> Rc<AiTools> {
         local_group,
         searxng,
         camofox,
+        firecrawl,
         online_group,
         online,
         defaults_group,
@@ -454,6 +502,50 @@ fn recipe_installed(source: &Source, id: &str) -> bool {
     load_apps(source).recipe(id).is_some()
 }
 
+/// A recipe's entry in `tools.json` after Install or Remove. Firecrawl's is
+/// `firecrawl-local` with its gate's socket as the address (AI8c); online
+/// Firecrawl's `firecrawl` entry is never touched by it.
+fn mark_ready(t: &mut Tools, socket: &std::path::Path, id: &str, on: bool) {
+    if id == FIRECRAWL_RECIPE {
+        if on {
+            t.ready.insert(
+                tools::FIRECRAWL_LOCAL.to_string(),
+                tools::Ready {
+                    on: true,
+                    key: false,
+                    url: Some(format!("unix:{}", socket.display())),
+                },
+            );
+        } else if firecrawl_is_gimbals(t) {
+            t.ready.remove(tools::FIRECRAWL_LOCAL);
+        }
+    } else {
+        t.ready.entry(id.to_string()).or_default().on = on;
+    }
+}
+
+/// Whether `firecrawl-local` is Gimbal's own stack (its socket), not the
+/// person's own Firecrawl at an address.
+fn firecrawl_is_gimbals(cfg: &Tools) -> bool {
+    cfg.ready
+        .get(tools::FIRECRAWL_LOCAL)
+        .and_then(|r| r.url.as_deref())
+        .is_some_and(|u| u.starts_with("unix:"))
+}
+
+/// The person's own Firecrawl's address, when one is set.
+fn own_firecrawl(cfg: &Tools) -> Option<String> {
+    cfg.ready
+        .get(tools::FIRECRAWL_LOCAL)
+        .and_then(|r| r.url.clone())
+        .filter(|u| !u.starts_with("unix:"))
+}
+
+/// Total memory, from the backend's `/proc/meminfo` (a stand-in in tests).
+fn ram_total_mib(page: &AiTools) -> u64 {
+    gimbal_ai::memory::ram_total_mib(&page.backend.root())
+}
+
 fn local_ready(cfg: &Tools, id: &str) -> bool {
     cfg.ready(id).on
 }
@@ -473,12 +565,16 @@ fn search_candidates(cfg: &Tools) -> Vec<(String, String)> {
 
 fn read_candidates(cfg: &Tools) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let local_firecrawl = cfg
-        .ready
-        .get("firecrawl")
-        .is_some_and(|r| r.on && r.url.is_some());
-    if local_firecrawl {
-        out.push(("firecrawl-local".into(), "Firecrawl (this computer)".into()));
+    if cfg.firecrawl_local_ready() {
+        let own = !firecrawl_is_gimbals(cfg);
+        out.push((
+            tools::FIRECRAWL_LOCAL.into(),
+            if own {
+                "Firecrawl (your own)".into()
+            } else {
+                "Firecrawl (this computer)".into()
+            },
+        ));
     }
     if local_ready(cfg, "camofox") {
         out.push(("camofox".into(), "Camofox (this computer)".into()));
@@ -541,6 +637,11 @@ pub fn sync_units(backend: &Backend, ai_on: bool) {
     for (id, marker, unit) in [
         ("searxng", dirs.searxng_marker(), "gimbal-searxng.service"),
         ("camofox", dirs.camofox_marker(), "gimbal-camofox.service"),
+        (
+            FIRECRAWL_RECIPE,
+            dirs.firecrawl_marker(),
+            "gimbal-firecrawl.service",
+        ),
     ] {
         let installed = recipe_installed(&source, id);
         let on = ai_on && installed;
@@ -652,6 +753,18 @@ fn draw(page: &Rc<AiTools>) {
             changed = true;
         }
     }
+    // AI8c: the Firecrawl recipe installed (here or in the Store) means
+    // Gimbal's own stack; removed elsewhere, its entry goes.
+    let firecrawl_installed = apps.recipe(FIRECRAWL_RECIPE).is_some();
+    if firecrawl_installed != firecrawl_is_gimbals(&cfg) {
+        mark_ready(
+            &mut cfg,
+            &dirs.firecrawl_socket(),
+            FIRECRAWL_RECIPE,
+            firecrawl_installed,
+        );
+        changed = true;
+    }
     if changed {
         let _ = cfg.save(&dirs.tools());
     }
@@ -692,6 +805,12 @@ fn draw(page: &Rc<AiTools>) {
         row.row.set_subtitle(&subtitle);
         let _ = title;
     }
+    draw_firecrawl(
+        page,
+        &cfg,
+        firecrawl_installed,
+        running(tools::FIRECRAWL_LOCAL),
+    );
     for row in &page.online {
         let ready = cfg.ready(row.id);
         let subtitle = if ready.key {
@@ -762,6 +881,263 @@ fn draw(page: &Rc<AiTools>) {
     draw_found(page, &cfg);
     draw_added(page, &cfg, &state);
     page.drawing.set(false);
+}
+
+/// AI8c's row: Gimbal's own at 32 GB and above (Install, Test, Remove), a
+/// plain line below that, and the person's own Firecrawl at an address.
+fn draw_firecrawl(page: &Rc<AiTools>, cfg: &Tools, installed: bool, running: Option<bool>) {
+    let r = &page.firecrawl;
+    let available = recipe_available(&page.source, FIRECRAWL_RECIPE);
+    let big = ram_total_mib(page) >= FIRECRAWL_MIN_MIB;
+    let own = own_firecrawl(cfg);
+    r.row.set_visible(available || own.is_some());
+    r.install.set_visible(available && big && !installed);
+    r.own.set_visible(!installed && own.is_none());
+    r.test.set_visible(installed || own.is_some());
+    r.remove.set_visible(installed || own.is_some());
+    let subtitle = if installed {
+        let state = match running {
+            Some(true) => "Running",
+            Some(false) => "Stopped",
+            None => "On this computer only",
+        };
+        format!("Installed · {state} · Uses about 2 GB of memory while AI is on.")
+    } else if let Some(address) = &own {
+        format!("Your own Firecrawl · {address}")
+    } else if big {
+        FIRECRAWL_TEXT.to_string()
+    } else {
+        FIRECRAWL_SMALL.to_string()
+    };
+    r.row.set_subtitle(&subtitle);
+}
+
+/// Install asks first: it sets up Docker too when it isn't, and replaces the
+/// person's own Firecrawl when one is set.
+fn ask_install_firecrawl(page: &Rc<AiTools>) {
+    let cfg = Tools::load(&page.backend.dirs().tools());
+    let docker = load_apps(&page.source).recipe("docker").is_some();
+    let mut body = String::from(
+        "Firecrawl reads pages into clean text for your AI tools, using Camoufox. It runs in Docker as you, on this computer only, and uses about 2 GB of memory while AI is on.",
+    );
+    if !docker {
+        body.push_str("\n\nDocker will be set up too, and you'll be added to its group, which can act as an administrator.");
+    }
+    if let Some(address) = own_firecrawl(&cfg) {
+        body.push_str(&format!("\n\nIt replaces your own Firecrawl at {address}."));
+    }
+    let d = adw::AlertDialog::builder()
+        .heading("Install Firecrawl?")
+        .body(body)
+        .build();
+    d.set_widget_name("agent-tools-firecrawl-local-install-dialog");
+    d.add_response("cancel", "Cancel");
+    d.add_response("install", "Install");
+    d.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    let p = page.clone();
+    d.connect_response(Some("install"), move |_, _| {
+        // The own address's key isn't needed any more.
+        let _ = clear_key(&p.backend, tools::FIRECRAWL_LOCAL, "FIRECRAWL_API_KEY");
+        install(&p, FIRECRAWL_RECIPE, "Firecrawl");
+        if p.source == Source::System && !in_docker_group() {
+            note(
+                &p,
+                "Firecrawl is being installed. Sign out and back in once afterwards, so it can use Docker.",
+            );
+        }
+    });
+    page.dialog.replace(Some(d.clone()));
+    present(page, &d);
+}
+
+/// Whether this session's account is already in the docker group (a group
+/// added by a rebuild takes effect at the next sign-in).
+fn in_docker_group() -> bool {
+    let gid = std::fs::read_to_string("/etc/group").ok().and_then(|t| {
+        t.lines().find_map(|l| {
+            let mut f = l.split(':');
+            (f.next()? == "docker").then(|| f.nth(1)?.parse::<u32>().ok())?
+        })
+    });
+    let Some(gid) = gid else { return false };
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("Groups:").map(str::to_string))
+        })
+        .is_some_and(|g| g.split_whitespace().any(|x| x.parse() == Ok(gid)))
+}
+
+/// Remove: Gimbal's own stops, its images and settings go (while Docker
+/// still runs), then the recipe; the person's own is only forgotten.
+fn ask_remove_firecrawl(page: &Rc<AiTools>) {
+    let cfg = Tools::load(&page.backend.dirs().tools());
+    let gimbals = load_apps(&page.source).recipe(FIRECRAWL_RECIPE).is_some();
+    let (heading, body) = if gimbals {
+        (
+            "Remove Firecrawl?".to_string(),
+            "Firecrawl stops, and its images and settings on this computer are deleted. Docker stays set up if you installed it yourself.".to_string(),
+        )
+    } else {
+        (
+            "Stop using your own Firecrawl?".to_string(),
+            format!(
+                "Gimbal forgets its address ({}) and its key. Your Firecrawl isn't changed.",
+                own_firecrawl(&cfg).unwrap_or_default()
+            ),
+        )
+    };
+    let d = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .build();
+    d.set_widget_name("agent-tools-firecrawl-local-remove-dialog");
+    d.add_response("cancel", "Cancel");
+    d.add_response("remove", "Remove");
+    d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    let p = page.clone();
+    d.connect_response(Some("remove"), move |_, _| {
+        if gimbals {
+            remove_firecrawl(&p);
+        } else {
+            let _ = clear_key(&p.backend, tools::FIRECRAWL_LOCAL, "FIRECRAWL_API_KEY");
+            let _ = Tools::update(&p.backend.dirs().tools(), |t| {
+                t.ready.remove(tools::FIRECRAWL_LOCAL);
+            });
+            note(&p, "Gimbal no longer uses your own Firecrawl.");
+            sync_director(&p);
+            refresh(&p);
+        }
+    });
+    page.dialog.replace(Some(d.clone()));
+    present(page, &d);
+}
+
+fn remove_firecrawl(page: &Rc<AiTools>) {
+    let backend = page.backend.clone();
+    let p = page.clone();
+    note(page, "Stopping Firecrawl…");
+    glib::spawn_future_local(async move {
+        let b = backend.clone();
+        let _ = gio::spawn_blocking(move || {
+            let dirs = b.dirs();
+            let _ = std::fs::remove_file(dirs.firecrawl_marker());
+            // ExecStop takes the stack down.
+            b.systemctl(&["stop", "gimbal-firecrawl.service"]);
+            remove_firecrawl_images(&b);
+            let _ = std::fs::remove_dir_all(dirs.firecrawl_dir());
+        })
+        .await;
+        do_remove(&p, FIRECRAWL_RECIPE, "Firecrawl");
+    });
+}
+
+/// Gimbal's Firecrawl images (all named `gimbal-firecrawl/…`), each only if
+/// no container uses it: `docker rmi` refuses those. Tests write down what
+/// would run in `ai-tools-docker`.
+fn remove_firecrawl_images(backend: &Backend) {
+    if let Some(d) = &backend.fake {
+        use std::io::Write;
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(d.join("ai-tools-docker"))
+            .and_then(|mut f| writeln!(f, "rmi gimbal-firecrawl/*"));
+        return;
+    }
+    let listed = std::process::Command::new("docker")
+        .args([
+            "image",
+            "ls",
+            "--filter",
+            "reference=gimbal-firecrawl/*",
+            "--format",
+            "{{.Repository}}:{{.Tag}}",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let Ok(out) = listed else { return };
+    for image in String::from_utf8_lossy(&out.stdout).lines() {
+        if image.starts_with("gimbal-firecrawl/") {
+            let _ = std::process::Command::new("docker")
+                .args(["rmi", image])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// AI8c decision 8: the address (and key, if it needs one) of a Firecrawl
+/// the person runs elsewhere. A home-network address is allowed: the person
+/// typed it.
+fn open_own_firecrawl(page: &Rc<AiTools>) {
+    let d = adw::AlertDialog::builder()
+        .heading("Use my own Firecrawl")
+        .body("The address of a Firecrawl you run elsewhere, such as http://192.168.1.20:3002 on a home server. Gimbal's tools send it the pages they read.")
+        .build();
+    d.set_widget_name("agent-tools-firecrawl-own-dialog");
+    let list = boxed("agent-tools-firecrawl-own-list");
+    let address = adw::EntryRow::builder().title("Address").build();
+    address.set_widget_name("agent-tools-firecrawl-own-address");
+    let key = adw::PasswordEntryRow::builder()
+        .title("Key (optional)")
+        .build();
+    key.set_widget_name("agent-tools-firecrawl-own-key");
+    list.append(&address);
+    list.append(&key);
+    d.set_extra_child(Some(&list));
+    d.add_response("cancel", "Cancel");
+    d.add_response("save", "Save and test");
+    d.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    d.set_response_enabled("save", false);
+    {
+        let d = d.clone();
+        address.connect_changed(move |e| {
+            d.set_response_enabled("save", tools::clean_url(e.text().trim()).is_ok());
+        });
+    }
+    let p = page.clone();
+    d.connect_response(Some("save"), move |_, _| {
+        let Ok(url) = tools::clean_url(address.text().trim()) else {
+            note(&p, "That isn't a web address Gimbal can use.");
+            return;
+        };
+        let url = url.trim_end_matches('/').to_string();
+        let k = key.text().to_string();
+        key.set_text("");
+        let has_key = !k.trim().is_empty();
+        if has_key
+            && let Err(e) = store_key(
+                &p.backend,
+                tools::FIRECRAWL_LOCAL,
+                "FIRECRAWL_API_KEY",
+                "Gimbal AI tools: your own Firecrawl",
+                k.trim(),
+            )
+        {
+            note(&p, &e);
+            return;
+        }
+        let _ = Tools::update(&p.backend.dirs().tools(), |t| {
+            t.ready.insert(
+                tools::FIRECRAWL_LOCAL.to_string(),
+                tools::Ready {
+                    on: true,
+                    key: has_key,
+                    url: Some(url.clone()),
+                },
+            );
+        });
+        sync_director(&p);
+        refresh(&p);
+        run_test(&p, tools::FIRECRAWL_LOCAL);
+    });
+    page.dialog.replace(Some(d.clone()));
+    present(page, &d);
 }
 
 fn draw_found(page: &Rc<AiTools>, cfg: &Tools) {
@@ -1114,8 +1490,9 @@ fn install(page: &Rc<AiTools>, id: &'static str, title: &'static str) {
                 job,
                 Some(Box::new(move |_, ok| {
                     if ok {
+                        let socket = p.backend.dirs().firecrawl_socket();
                         let _ = Tools::update(&p.backend.dirs().tools(), |t| {
-                            t.ready.entry(id.to_string()).or_default().on = true;
+                            mark_ready(t, &socket, id, true);
                         });
                         note(&p, &format!("{title} is installed."));
                         sync_units(&p.backend, true);
@@ -1131,8 +1508,9 @@ fn install(page: &Rc<AiTools>, id: &'static str, title: &'static str) {
             match Client::system().await {
                 Ok(client) => match client.install_recipe(id, "", Channel::Stable, |_| {}).await {
                     Ok(done) if done.ok => {
+                        let socket = p.backend.dirs().firecrawl_socket();
                         let _ = Tools::update(&p.backend.dirs().tools(), |t| {
-                            t.ready.entry(id.to_string()).or_default().on = true;
+                            mark_ready(t, &socket, id, true);
                         });
                         note(&p, &format!("{title} is installed."));
                         sync_units(&p.backend, true);
@@ -1150,8 +1528,9 @@ fn install(page: &Rc<AiTools>, id: &'static str, title: &'static str) {
         let user = glib::user_name().to_string_lossy().to_string();
         apps.add_recipe_user(id, title, &user, "");
         save_apps(&page.source, &apps);
+        let socket = backend.dirs().firecrawl_socket();
         let _ = Tools::update(&backend.dirs().tools(), |t| {
-            t.ready.entry(id.to_string()).or_default().on = true;
+            mark_ready(t, &socket, id, true);
         });
         let _ = std::fs::OpenOptions::new()
             .create(true)
@@ -1200,8 +1579,9 @@ fn do_remove(page: &Rc<AiTools>, id: &'static str, title: &'static str) {
                 crate::apps_page::Job::Remove(id.to_string()),
                 Some(Box::new(move |_, ok| {
                     if ok {
+                        let socket = p.backend.dirs().firecrawl_socket();
                         let _ = Tools::update(&p.backend.dirs().tools(), |t| {
-                            t.ready.entry(id.to_string()).or_default().on = false;
+                            mark_ready(t, &socket, id, false);
                         });
                         note(&p, &format!("{title} is removed."));
                         sync_units(&p.backend, ai_on(&p));
@@ -1216,8 +1596,9 @@ fn do_remove(page: &Rc<AiTools>, id: &'static str, title: &'static str) {
             match Client::system().await {
                 Ok(client) => match client.remove(id, |_| {}).await {
                     Ok(done) if done.ok => {
+                        let socket = p.backend.dirs().firecrawl_socket();
                         let _ = Tools::update(&p.backend.dirs().tools(), |t| {
-                            t.ready.entry(id.to_string()).or_default().on = false;
+                            mark_ready(t, &socket, id, false);
                         });
                         note(&p, &format!("{title} is removed."));
                         sync_units(&p.backend, ai_on(&p));
@@ -1235,8 +1616,9 @@ fn do_remove(page: &Rc<AiTools>, id: &'static str, title: &'static str) {
         let user = glib::user_name().to_string_lossy().to_string();
         apps.remove_recipe_user(id, &user);
         save_apps(&page.source, &apps);
+        let socket = backend.dirs().firecrawl_socket();
         let _ = Tools::update(&backend.dirs().tools(), |t| {
-            t.ready.entry(id.to_string()).or_default().on = false;
+            mark_ready(t, &socket, id, false);
         });
         note(page, &format!("{title} is removed."));
         sync_units(&backend, ai_on(page));
@@ -1478,6 +1860,24 @@ fn connect(page: &Rc<AiTools>) {
     {
         let p = page.clone();
         page.add_button.connect_clicked(move |_| open_add(&p));
+    }
+    {
+        let p = page.clone();
+        page.firecrawl
+            .install
+            .connect_clicked(move |_| ask_install_firecrawl(&p));
+        let p = page.clone();
+        page.firecrawl
+            .own
+            .connect_clicked(move |_| open_own_firecrawl(&p));
+        let p = page.clone();
+        page.firecrawl
+            .test
+            .connect_clicked(move |_| run_test(&p, tools::FIRECRAWL_LOCAL));
+        let p = page.clone();
+        page.firecrawl
+            .remove
+            .connect_clicked(move |_| ask_remove_firecrawl(&p));
     }
     {
         let p = page.clone();

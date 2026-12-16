@@ -138,6 +138,24 @@ impl Dirs {
         self.tools_dir().join("camofox.on")
     }
 
+    /// `~/.config/gimbal-ai/tools/firecrawl.on` (AI8c): gates
+    /// `gimbal-firecrawl.service`.
+    pub fn firecrawl_marker(&self) -> PathBuf {
+        self.tools_dir().join("firecrawl.on")
+    }
+
+    /// `~/.config/gimbal-ai/tools/firecrawl/`: the stack's 0600 env file
+    /// (its database password), made by the unit's first start.
+    pub fn firecrawl_dir(&self) -> PathBuf {
+        self.tools_dir().join("firecrawl")
+    }
+
+    /// `$XDG_RUNTIME_DIR/gimbal-firecrawl/api.sock`: the gate's 0600 socket,
+    /// the only way to Gimbal's Firecrawl (AI8c decision 5).
+    pub fn firecrawl_socket(&self) -> PathBuf {
+        self.runtime.join("gimbal-firecrawl/api.sock")
+    }
+
     /// `~/.config/gimbal-ai/tools/camofox/access-key`: Camofox's own key,
     /// made on its first start (F8).
     pub fn camofox_access_key(&self) -> PathBuf {
