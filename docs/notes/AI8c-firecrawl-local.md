@@ -320,3 +320,18 @@ before committing.
   headless Mango (pid 234360, /run/user/1000/wayland-1)`, no
   `gtk4-broadwayd` afterwards), the release build and `cargo deny check`.
   1,137 passed, 0 failed, 1 ignored under `RUST_TEST_THREADS=8`.
+
+## Released (Dec 16, 2026)
+
+Kyle: "Release AI8c". Released as Gimbal Manager 0.60.0: tag `v0.60.0` at
+`5b29fe7` (AI8c `e717661`, version bump `5b29fe7`); `scripts/check.sh`
+passed on the tag (1,137 passed, 0 failed, 1 ignored, private headless
+Mango). gimbal-nix main = stable = `5d135ea` (Part A `2b92ac3`, input bump
+and What's new). Kyle's system built with it (not switched). Package cache
+gimbal-cache `5104ce9` (14 paths, verified).
+
+After `gimbal update`: restart the director (`systemctl --user restart
+gimbal-ai`), as after AI8 and AI8b. Then, to try it: AI & Agents → Tools →
+Firecrawl → Install (a rebuild; if you weren't in the docker group, sign out
+and back in once), Test, and an agent's `read_page`. "Still open" above is
+the hand-test list.
