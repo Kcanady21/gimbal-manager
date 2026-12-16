@@ -300,6 +300,12 @@ pub const SETTINGS: &[Setting] = &[
         "mirror duplicate same",
     ),
     s(
+        "displays",
+        "Screen",
+        "Custom resolutions",
+        "custom resolution mode size pixels add",
+    ),
+    s(
         "graphics",
         "Desktop",
         "Draw the desktop with",

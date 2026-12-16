@@ -5602,6 +5602,105 @@ fn mirroring_is_saved_as_its_picked() {
 }
 
 #[gtk::test]
+fn a_custom_resolution_is_added_used_kept_and_removed() {
+    use crate::displays_page::{add_custom, remove_custom};
+    let (_ui, page) = displays_window("displays-custom");
+    pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
+    assert!(page.more.is_visible());
+    // The dialog: Add stays off until the fields hold something addable.
+    page.custom_add.emit_clicked();
+    let dialog = page.custom_dialog.borrow().clone().expect("the dialog");
+    assert!(!dialog.is_response_enabled("add"));
+    dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    dialog.force_close();
+    assert!(page.custom_dialog.borrow().is_none());
+
+    // Kyle's laptop size, for the monitor only.
+    add_custom(&page, "2256", "1504", "60").unwrap();
+    assert!(
+        items(&page.resolution).contains(&"2256 × 1504 (custom)".to_string()),
+        "{:?}",
+        items(&page.resolution)
+    );
+    assert_eq!(
+        page.status.label(),
+        "Added 2256 × 1504 at 60 Hz. Pick it under Resolution, then Apply."
+    );
+    assert_eq!(page.custom_rows.borrow().len(), 1);
+    let saved = gm_system::displays::custom_resolutions(&page.paths);
+    assert_eq!(saved.resolutions.len(), 1);
+    assert_eq!(saved.resolutions[0].model, "LG ULTRAGEAR");
+    assert_eq!(
+        add_custom(&page, "2256", "1504", "60"),
+        Err("That resolution is already added.".to_string())
+    );
+    assert_eq!(
+        add_custom(&page, "1920", "1080", "60"),
+        Err("This screen already offers that resolution.".to_string())
+    );
+    assert_eq!(
+        add_custom(&page, "2256", "", "60"),
+        Err("The height must be a whole number from 200 to 8640.".to_string())
+    );
+    pick_item(&page.picker, "Built-in display");
+    assert!(
+        !items(&page.resolution)
+            .iter()
+            .any(|l| l.starts_with("2256 × 1504 (custom)")),
+        "the panel doesn't get the monitor's"
+    );
+    assert!(page.custom_rows.borrow().is_empty());
+
+    // Picked, applied and kept: the saved rule asks Mango for it.
+    pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
+    pick_item(&page.resolution, "2256 × 1504 (custom)");
+    assert_eq!(items(&page.refresh), ["60 Hz"]);
+    page.apply.emit_clicked();
+    answer_keep(&page, "keep");
+    assert_eq!(lg(&page).current, Some((2256, 1504, 60000)));
+    let conf = std::fs::read_to_string(&page.paths.monitors_conf).unwrap();
+    assert!(
+        conf.contains("width:2256,height:1504,refresh:60.000"),
+        "{conf}"
+    );
+    pick_item(&page.picker, "LG Electronics LG ULTRAGEAR");
+    assert_eq!(
+        items(&page.resolution)[page.resolution.selected() as usize],
+        "2256 × 1504 (custom)"
+    );
+
+    // Removed: off the list and the file.
+    let c = page.custom_rows.borrow()[0].0.clone();
+    remove_custom(&page, &c);
+    assert!(page.custom_rows.borrow().is_empty());
+    assert!(
+        gm_system::displays::custom_resolutions(&page.paths)
+            .resolutions
+            .is_empty()
+    );
+    assert_eq!(page.status.label(), "Removed 2256 × 1504 at 60 Hz.");
+
+    // One picked but not applied, then removed: back to the recommended.
+    add_custom(&page, "1920", "1200", "60").unwrap();
+    pick_item(&page.resolution, "1920 × 1200 (custom)");
+    let c = page.custom_rows.borrow()[0].0.clone();
+    remove_custom(&page, &c);
+    let want = page
+        .wanted
+        .borrow()
+        .iter()
+        .find(|s| s.connector == "DP-1")
+        .unwrap()
+        .current;
+    assert_eq!(want, Some((2560, 1440, 143_856)));
+    assert!(
+        !items(&page.resolution)
+            .iter()
+            .any(|l| l.starts_with("1920 × 1200"))
+    );
+}
+
+#[gtk::test]
 fn a_desktop_without_output_management_says_so() {
     let page = crate::displays_page::build(crate::displays_page::Source::Unsupported);
     let status = page.root.clone().downcast::<adw::StatusPage>().unwrap();

@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gm_core::displays::{Mirror, Mode, MonitorsFile, Screen};
+use gm_core::displays::{CustomResolutions, Mirror, Mode, MonitorsFile, Screen};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_output::Transform;
 use wayland_client::protocol::wl_registry;
@@ -543,6 +543,7 @@ impl Displays {
 pub struct Paths {
     pub monitors_conf: PathBuf,
     pub mirror_json: PathBuf,
+    pub custom_json: PathBuf,
 }
 
 impl Paths {
@@ -551,6 +552,7 @@ impl Paths {
         Paths {
             monitors_conf: config.join("mango").join("monitors.conf"),
             mirror_json: config.join("gimbal").join("mirror.json"),
+            custom_json: config.join("gimbal").join("custom-resolutions.json"),
         }
     }
 
@@ -558,6 +560,7 @@ impl Paths {
         Paths {
             monitors_conf: dir.join("mango").join("monitors.conf"),
             mirror_json: dir.join("gimbal").join("mirror.json"),
+            custom_json: dir.join("gimbal").join("custom-resolutions.json"),
         }
     }
 }
@@ -587,6 +590,24 @@ pub fn save(paths: &Paths, screens: &[Screen]) -> Result<(), String> {
     let tmp = path.with_extension("conf.tmp");
     std::fs::write(&tmp, text).map_err(|e| err("couldn't save the layout", e))?;
     std::fs::rename(&tmp, path).map_err(|e| err("couldn't save the layout", e))
+}
+
+/// The resolutions the person added (none when there's no file).
+pub fn custom_resolutions(paths: &Paths) -> CustomResolutions {
+    std::fs::read_to_string(&paths.custom_json)
+        .map(|t| CustomResolutions::parse(&t))
+        .unwrap_or_default()
+}
+
+/// Writes them whole: a temp file then a rename.
+pub fn save_custom_resolutions(paths: &Paths, c: &CustomResolutions) -> Result<(), String> {
+    let path = &paths.custom_json;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| err("couldn't save the resolution", e))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, c.text()).map_err(|e| err("couldn't save the resolution", e))?;
+    std::fs::rename(&tmp, path).map_err(|e| err("couldn't save the resolution", e))
 }
 
 /// The mirror in use, if any.

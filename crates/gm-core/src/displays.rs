@@ -539,6 +539,198 @@ impl MonitorsFile {
     }
 }
 
+// ── custom resolutions ─────────────────────────────────────────────────────
+
+/// A resolution the person added for one screen because the screen doesn't
+/// list it (Dec 16, Kyle: 2256 × 1504 to match the laptop when streaming;
+/// replaces DS5's "custom modes left out"). Kept in
+/// `~/.config/gimbal/custom-resolutions.json`, so each computer has its own.
+/// Picking one sends a custom mode; Mango keeps it from the saved rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomResolution {
+    /// The screen it's for: make, model and serial, and the connector for
+    /// screens matched by connector (twins, no make or model).
+    pub connector: String,
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    pub width: i32,
+    pub height: i32,
+    /// In millihertz, like [`Mode`].
+    pub refresh_mhz: i32,
+}
+
+impl CustomResolution {
+    /// Whether it's for this screen: the same make, model and serial, and
+    /// the same connector when the screen is told apart by its connector.
+    pub fn is_for(&self, s: &Screen, all: &[Screen]) -> bool {
+        self.make == s.make
+            && self.model == s.model
+            && self.serial == s.serial
+            && (!s.uses_connector(all) || self.connector == s.connector)
+    }
+
+    pub fn mode(&self) -> Mode {
+        Mode {
+            width: self.width,
+            height: self.height,
+            refresh_mhz: self.refresh_mhz,
+            preferred: false,
+        }
+    }
+
+    /// As listed: "2256 × 1504 at 60 Hz".
+    pub fn label(&self) -> String {
+        format!(
+            "{} × {} at {}",
+            self.width,
+            self.height,
+            hz_label(self.refresh_mhz)
+        )
+    }
+}
+
+/// The file's content: schema 1.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomResolutions {
+    pub schema: u32,
+    pub resolutions: Vec<CustomResolution>,
+}
+
+/// Why a custom resolution can't be added, in words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustomError {
+    Width,
+    Height,
+    Refresh,
+    Listed,
+    Added,
+}
+
+impl CustomError {
+    pub fn message(&self) -> &'static str {
+        match self {
+            CustomError::Width => "The width must be a whole number from 320 to 15360.",
+            CustomError::Height => "The height must be a whole number from 200 to 8640.",
+            CustomError::Refresh => "The refresh rate must be a number from 1 to 500 Hz.",
+            CustomError::Listed => "This screen already offers that resolution.",
+            CustomError::Added => "That resolution is already added.",
+        }
+    }
+}
+
+/// The three fields as typed ("2256", "1504", "60" or "59.94"), checked.
+pub fn parse_custom(width: &str, height: &str, hz: &str) -> Result<(i32, i32, i32), CustomError> {
+    let whole = |t: &str, lo: i32, hi: i32| {
+        t.trim()
+            .parse::<i32>()
+            .ok()
+            .filter(|v| (lo..=hi).contains(v))
+    };
+    let w = whole(width, 320, 15360).ok_or(CustomError::Width)?;
+    let h = whole(height, 200, 8640).ok_or(CustomError::Height)?;
+    let r = hz
+        .trim()
+        .trim_end_matches("Hz")
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && (1.0..=500.0).contains(v))
+        .ok_or(CustomError::Refresh)?;
+    Ok((w, h, (r * 1000.0).round() as i32))
+}
+
+impl CustomResolutions {
+    /// The file as read; anything unreadable is an empty list.
+    pub fn parse(text: &str) -> CustomResolutions {
+        serde_json::from_str(text).unwrap_or_default()
+    }
+
+    pub fn text(&self) -> String {
+        let mut c = self.clone();
+        c.schema = 1;
+        serde_json::to_string_pretty(&c).unwrap_or_default() + "\n"
+    }
+
+    /// The ones added for this screen, in the order they were added.
+    pub fn for_screen(&self, s: &Screen, all: &[Screen]) -> Vec<CustomResolution> {
+        self.resolutions
+            .iter()
+            .filter(|c| c.is_for(s, all))
+            .cloned()
+            .collect()
+    }
+
+    /// Adds one for this screen. `reported` is what the screen itself
+    /// lists: a resolution it already offers isn't added.
+    pub fn add(
+        &mut self,
+        s: &Screen,
+        all: &[Screen],
+        reported: &[Mode],
+        (width, height, refresh_mhz): (i32, i32, i32),
+    ) -> Result<CustomResolution, CustomError> {
+        let same =
+            |w: i32, h: i32, r: i32| w == width && h == height && (r - refresh_mhz).abs() < 10;
+        if reported
+            .iter()
+            .any(|m| same(m.width, m.height, m.refresh_mhz))
+        {
+            return Err(CustomError::Listed);
+        }
+        if self
+            .for_screen(s, all)
+            .iter()
+            .any(|c| same(c.width, c.height, c.refresh_mhz))
+        {
+            return Err(CustomError::Added);
+        }
+        let c = CustomResolution {
+            connector: s.connector.clone(),
+            make: s.make.clone(),
+            model: s.model.clone(),
+            serial: s.serial.clone(),
+            width,
+            height,
+            refresh_mhz,
+        };
+        self.resolutions.push(c.clone());
+        Ok(c)
+    }
+
+    /// Removes this screen's entry with that size and rate.
+    pub fn remove(
+        &mut self,
+        s: &Screen,
+        all: &[Screen],
+        width: i32,
+        height: i32,
+        refresh_mhz: i32,
+    ) {
+        self.resolutions.retain(|c| {
+            !(c.is_for(s, all)
+                && c.width == width
+                && c.height == height
+                && c.refresh_mhz == refresh_mhz)
+        });
+    }
+}
+
+/// The screen's own modes with its custom resolutions added, each once
+/// (a custom mode in use is also reported by the desktop).
+pub fn with_custom(modes: &[Mode], custom: &[CustomResolution]) -> Vec<Mode> {
+    let mut out = modes.to_vec();
+    for c in custom {
+        let m = c.mode();
+        if !out.iter().any(|o| {
+            o.width == m.width && o.height == m.height && (o.refresh_mhz - m.refresh_mhz).abs() < 10
+        }) {
+            out.push(m);
+        }
+    }
+    out
+}
+
 // ── mirroring ──────────────────────────────────────────────────────────────
 
 /// One screen showing another's picture (DS6), kept in
@@ -670,6 +862,82 @@ mod tests {
             s.rule_fields(std::slice::from_ref(&s)).last().unwrap(),
             &("disable".to_string(), "1".to_string())
         );
+    }
+
+    #[test]
+    fn custom_resolutions_are_checked_kept_per_screen_and_listed_once() {
+        assert_eq!(
+            parse_custom("2256", " 1504 ", "60"),
+            Ok((2256, 1504, 60000))
+        );
+        assert_eq!(
+            parse_custom("2256", "1504", "59.94 Hz"),
+            Ok((2256, 1504, 59940))
+        );
+        assert_eq!(parse_custom("22.5", "1504", "60"), Err(CustomError::Width));
+        assert_eq!(
+            parse_custom("2256", "99999", "60"),
+            Err(CustomError::Height)
+        );
+        assert_eq!(parse_custom("2256", "1504", ""), Err(CustomError::Refresh));
+        assert_eq!(
+            parse_custom("2256", "1504", "NaN"),
+            Err(CustomError::Refresh)
+        );
+
+        // Kyle's twins are told apart by connector; a lone LG by identity.
+        let a = screen(
+            "DP-5",
+            "Element Labs, Inc",
+            "S27C1QK",
+            "0x00000001",
+            2560,
+            1440,
+        );
+        let b = screen(
+            "DP-6",
+            "Element Labs, Inc",
+            "S27C1QK",
+            "0x00000001",
+            2560,
+            1440,
+        );
+        let all = vec![a.clone(), b.clone()];
+        let mut file = CustomResolutions::default();
+        let added = file.add(&a, &all, &a.modes, (2256, 1504, 60000)).unwrap();
+        assert_eq!(added.label(), "2256 × 1504 at 60 Hz");
+        assert_eq!(file.for_screen(&a, &all).len(), 1);
+        assert!(file.for_screen(&b, &all).is_empty(), "only the one twin");
+        assert_eq!(
+            file.add(&a, &all, &a.modes, (2256, 1504, 60005)),
+            Err(CustomError::Added)
+        );
+        assert_eq!(
+            file.add(&a, &all, &a.modes, (2560, 1440, 60000)),
+            Err(CustomError::Listed)
+        );
+        // Kept as written and read back.
+        let back = CustomResolutions::parse(&file.text());
+        assert_eq!(back.schema, 1);
+        assert_eq!(back.for_screen(&a, &all), std::slice::from_ref(&added));
+        assert_eq!(
+            CustomResolutions::parse("not json"),
+            CustomResolutions::default()
+        );
+
+        // Listed with the screen's own, once even when the desktop reports
+        // the custom mode in use.
+        let merged = with_custom(&a.modes, std::slice::from_ref(&added));
+        assert_eq!(
+            resolutions(&merged),
+            [(2560, 1440, true), (2256, 1504, false)]
+        );
+        let mut in_use = a.modes.clone();
+        in_use.push(added.mode());
+        assert_eq!(with_custom(&in_use, std::slice::from_ref(&added)).len(), 2);
+
+        file.remove(&a, &all, 2256, 1504, 60000);
+        assert!(file.for_screen(&a, &all).is_empty());
     }
 
     #[test]

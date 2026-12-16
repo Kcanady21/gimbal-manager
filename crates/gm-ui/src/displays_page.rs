@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Settings → Displays (M2): the arrangement (drag, snap), each screen's
-//! settings, More options (variable refresh rate, mirroring), Identify, and
+//! settings, More options (variable refresh rate, mirroring, custom
+//! resolutions), Identify, and
 //! Apply with "Keep these display settings?" that goes back by itself after
 //! 15 seconds. Only Keep saves (`~/.config/mango/monitors.conf`).
 
@@ -9,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gm_core::displays::{self, Mirror, Rect, Screen};
+use gm_core::displays::{self, CustomResolution, CustomResolutions, Mirror, Rect, Screen};
 use gm_system::displays::{Displays, Paths};
 
 /// What the page talks to.
@@ -75,6 +76,14 @@ pub struct DisplaysPage {
     pub more: adw::ExpanderRow,
     pub vrr: adw::SwitchRow,
     pub mirror: adw::ComboRow,
+    /// "Custom resolutions"' Add… button; the added ones follow its row.
+    pub custom_add: gtk::Button,
+    /// The rows for the selected screen's custom resolutions.
+    pub custom_rows: RefCell<Vec<(CustomResolution, adw::ActionRow)>>,
+    /// custom-resolutions.json as read.
+    pub custom: RefCell<CustomResolutions>,
+    /// The open "Add a custom resolution" dialog, for the tests.
+    pub custom_dialog: RefCell<Option<adw::AlertDialog>>,
     pub identify: gtk::Button,
     pub apply: gtk::Button,
     pub status: gtk::Label,
@@ -169,9 +178,23 @@ pub fn build(source: Source) -> Rc<DisplaysPage> {
         )
         .build();
     let mirror = combo("Show the same picture on");
+    let custom_add = gtk::Button::builder()
+        .label("Add…")
+        .valign(gtk::Align::Center)
+        .build();
+    custom_add.set_widget_name("displays-custom-add");
+    let custom_row = adw::ActionRow::builder()
+        .title("Custom resolutions")
+        .subtitle(
+            "Add a resolution this screen doesn't list. If the screen can't show it, it \
+             switches back in 15 seconds.",
+        )
+        .build();
+    custom_row.add_suffix(&custom_add);
     let more = adw::ExpanderRow::builder().title("More options").build();
     more.add_row(&vrr);
     more.add_row(&mirror);
+    more.add_row(&custom_row);
     let screen_group = adw::PreferencesGroup::builder().title("Screen").build();
     for r in [
         picker.upcast_ref::<gtk::Widget>(),
@@ -243,6 +266,10 @@ pub fn build(source: Source) -> Rc<DisplaysPage> {
         more,
         vrr,
         mirror,
+        custom_add,
+        custom_rows: RefCell::default(),
+        custom: RefCell::default(),
+        custom_dialog: RefCell::default(),
         identify,
         apply,
         status,
@@ -280,6 +307,13 @@ pub fn reload(page: &Rc<DisplaysPage>) {
     };
     let mut screens = d.screens();
     displays::normalize(&mut screens);
+    // The resolutions the person added are offered with the screen's own.
+    let custom = gm_system::displays::custom_resolutions(&page.paths);
+    let all = screens.clone();
+    for s in screens.iter_mut() {
+        s.modes = displays::with_custom(&s.modes, &custom.for_screen(s, &all));
+    }
+    page.custom.replace(custom);
     // Listed as they sit on the desk, left to right (screens that are off
     // last), not in the desktop's own order.
     screens.sort_by_key(|s| (!s.enabled, s.x, s.y));
@@ -361,11 +395,14 @@ fn fill(page: &Rc<DisplaysPage>) {
         // Resolution.
         let res = displays::resolutions(&s.modes);
         let (cw, ch, cr) = s.current.unwrap_or((0, 0, 0));
+        let customs = page.custom.borrow().for_screen(s, &all);
         let labels: Vec<String> = res
             .iter()
             .map(|(w, h, p)| {
                 if *p {
                     format!("{w} × {h} (recommended)")
+                } else if customs.iter().any(|c| c.width == *w && c.height == *h) {
+                    format!("{w} × {h} (custom)")
                 } else {
                     format!("{w} × {h}")
                 }
@@ -431,7 +468,8 @@ fn fill(page: &Rc<DisplaysPage>) {
             set_items(&page.mirror, &labels, mi);
             page.mirror_choices.replace(choices);
         }
-        page.more.set_visible(s.vrr_supported || mirror_on);
+        show_custom_rows(page, &customs);
+        page.more.set_visible(true);
     }
     page.filling.set(false);
     page.area.queue_draw();
@@ -683,6 +721,12 @@ fn wire(page: &Rc<DisplaysPage>) {
         }
     });
     let w = Rc::downgrade(page);
+    page.custom_add.connect_clicked(move |_| {
+        if let Some(p) = w.upgrade() {
+            ask_custom(&p);
+        }
+    });
+    let w = Rc::downgrade(page);
     page.apply.connect_clicked(move |_| {
         if let Some(p) = w.upgrade() {
             glib::spawn_future_local(apply(p));
@@ -870,6 +914,220 @@ fn identify(page: &DisplaysPage, button: &gtk::Button) {
             w.close();
         }
     });
+}
+
+// ── custom resolutions ─────────────────────────────────────────────────────
+
+/// The rows under "Custom resolutions": one per resolution added for the
+/// selected screen, each with Remove. Rebuilt only when the list changed.
+fn show_custom_rows(page: &Rc<DisplaysPage>, customs: &[CustomResolution]) {
+    let same = {
+        let rows = page.custom_rows.borrow();
+        rows.len() == customs.len() && rows.iter().zip(customs).all(|((c, _), n)| c == n)
+    };
+    if same {
+        return;
+    }
+    for (_, row) in page.custom_rows.take() {
+        page.more.remove(&row);
+    }
+    let mut rows = Vec::new();
+    for c in customs {
+        let row = adw::ActionRow::builder().title(c.label()).build();
+        let remove = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Remove")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let w = Rc::downgrade(page);
+        let which = c.clone();
+        remove.connect_clicked(move |_| {
+            if let Some(p) = w.upgrade() {
+                remove_custom(&p, &which);
+            }
+        });
+        row.add_suffix(&remove);
+        page.more.add_row(&row);
+        rows.push((c.clone(), row));
+    }
+    page.custom_rows.replace(rows);
+}
+
+/// What the desktop itself lists for a screen.
+fn reported_modes(page: &DisplaysPage, connector: &str) -> Vec<displays::Mode> {
+    page.displays
+        .as_ref()
+        .and_then(|d| d.screens().into_iter().find(|s| s.connector == connector))
+        .map(|s| s.modes)
+        .unwrap_or_default()
+}
+
+/// Adds a resolution to the selected screen, as typed in the dialog: saved
+/// at once, offered under Resolution, not used until it's picked and
+/// applied. The dialog and the tests both come here.
+pub fn add_custom(
+    page: &Rc<DisplaysPage>,
+    width: &str,
+    height: &str,
+    hz: &str,
+) -> Result<(), String> {
+    let wanted = displays::parse_custom(width, height, hz).map_err(|e| e.message().to_string())?;
+    let all = page.wanted.borrow().clone();
+    let i = selected_index(page).ok_or("No screen is picked.")?;
+    let s = &all[i];
+    let reported = reported_modes(page, &s.connector);
+    let mut custom = page.custom.borrow().clone();
+    let c = custom
+        .add(s, &all, &reported, wanted)
+        .map_err(|e| e.message().to_string())?;
+    gm_system::displays::save_custom_resolutions(&page.paths, &custom)?;
+    page.custom.replace(custom);
+    {
+        let mut w = page.wanted.borrow_mut();
+        w[i].modes = displays::with_custom(&w[i].modes, std::slice::from_ref(&c));
+    }
+    page.status.set_label(&format!(
+        "Added {}. Pick it under Resolution, then Apply.",
+        c.label()
+    ));
+    fill(page);
+    Ok(())
+}
+
+/// Removes one of the selected screen's custom resolutions. A screen using
+/// it keeps it until another resolution is applied; an unapplied pick of
+/// it goes back to the screen's recommended one.
+pub fn remove_custom(page: &Rc<DisplaysPage>, c: &CustomResolution) {
+    let all = page.wanted.borrow().clone();
+    let Some(i) = selected_index(page) else {
+        return;
+    };
+    let s = &all[i];
+    let mut custom = page.custom.borrow().clone();
+    custom.remove(s, &all, c.width, c.height, c.refresh_mhz);
+    if let Err(e) = gm_system::displays::save_custom_resolutions(&page.paths, &custom) {
+        page.status.set_label(&e);
+        return;
+    }
+    let modes = displays::with_custom(
+        &reported_modes(page, &s.connector),
+        &custom.for_screen(s, &all),
+    );
+    page.custom.replace(custom);
+    {
+        let mut w = page.wanted.borrow_mut();
+        let still = |m: &displays::Mode, (cw, ch, cr): (i32, i32, i32)| {
+            m.width == cw && m.height == ch && (m.refresh_mhz - cr).abs() < 10
+        };
+        if let Some(cur) = w[i].current
+            && !modes.iter().any(|m| still(m, cur))
+        {
+            w[i].current = modes
+                .iter()
+                .find(|m| m.preferred)
+                .or(modes.first())
+                .map(|m| (m.width, m.height, m.refresh_mhz));
+            page.dirty.set(true);
+            page.apply.set_sensitive(true);
+        }
+        w[i].modes = modes;
+        fix_layout(&mut w);
+    }
+    page.status.set_label(&format!("Removed {}.", c.label()));
+    fill(page);
+}
+
+/// "Add a custom resolution": width, height and refresh rate (60 Hz to
+/// start), checked as they're typed; Add is on only when they can be added.
+fn ask_custom(page: &Rc<DisplaysPage>) {
+    let all = page.wanted.borrow().clone();
+    let Some(s) = selected_index(page).map(|i| all[i].clone()) else {
+        return;
+    };
+    let entry = |title: &str, text: &str, name: &str| {
+        let e = adw::EntryRow::builder().title(title).text(text).build();
+        e.set_input_purpose(gtk::InputPurpose::Number);
+        e.set_widget_name(name);
+        e
+    };
+    let width = entry("Width", "", "displays-custom-width");
+    let height = entry("Height", "", "displays-custom-height");
+    let hz = entry("Refresh rate (Hz)", "60", "displays-custom-hz");
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    list.append(&width);
+    list.append(&height);
+    list.append(&hz);
+    let error = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["error"])
+        .build();
+    error.set_widget_name("displays-custom-error");
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.append(&list);
+    body.append(&error);
+    let dialog = adw::AlertDialog::builder()
+        .heading("Add a custom resolution")
+        .body(format!(
+            "For {}. Pixels across and down, like 2256 and 1504.",
+            s.name(&all)
+        ))
+        .extra_child(&body)
+        .close_response("cancel")
+        .default_response("add")
+        .build();
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("add", "Add");
+    dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("add", false);
+    let reported = reported_modes(page, &s.connector);
+    let check = {
+        let (dialog, width, height, hz, error) = (
+            dialog.clone(),
+            width.clone(),
+            height.clone(),
+            hz.clone(),
+            error.clone(),
+        );
+        let custom = page.custom.borrow().clone();
+        let (s, all) = (s.clone(), all.clone());
+        move || {
+            let typed = [width.text(), height.text(), hz.text()];
+            let result = displays::parse_custom(&typed[0], &typed[1], &typed[2])
+                .and_then(|v| custom.clone().add(&s, &all, &reported, v).map(|_| ()));
+            dialog.set_response_enabled("add", result.is_ok());
+            // Nothing to complain about until every field has something.
+            let said = match result {
+                Err(e) if typed.iter().all(|t| !t.trim().is_empty()) => e.message(),
+                _ => "",
+            };
+            error.set_label(said);
+            error.set_visible(!said.is_empty());
+        }
+    };
+    check();
+    let check = Rc::new(check);
+    for e in [&width, &height, &hz] {
+        let check = check.clone();
+        e.connect_changed(move |_| check());
+    }
+    page.custom_dialog.replace(Some(dialog.clone()));
+    let w = Rc::downgrade(page);
+    dialog.connect_response(None, move |_, response| {
+        let Some(p) = w.upgrade() else { return };
+        p.custom_dialog.replace(None);
+        if response != "add" {
+            return;
+        }
+        if let Err(e) = add_custom(&p, &width.text(), &height.text(), &hz.text()) {
+            p.status.set_label(&e);
+        }
+    });
+    dialog.present(Some(&page.root));
 }
 
 /// Apply (DS7): ask, use, then "Keep these display settings?".
