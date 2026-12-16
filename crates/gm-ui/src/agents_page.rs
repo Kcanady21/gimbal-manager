@@ -12,17 +12,27 @@
 //! Claude Code and OpenCode (P6c3b) keep their own sign-in, so they have no
 //! key or address rows. With the main switch off only the switch and one
 //! line show (AG1), and nothing agentic exists anywhere else (AG5).
+//!
+//! AI8d adds: Local AI as a provider (a model picked from the director's
+//! list), the assistant's **Tools** (a switch per tool, the `gimbal` app's
+//! switches in `tools.json`), and **Files** (AI-D23: the read-all switch,
+//! folders allowed ahead of time or answered Always / Never, the person's
+//! never-read list, and the log of what it read and changed, with Undo).
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
+use gimbal_ai::assistant::{Access, Files};
+use gimbal_ai::client::Client as DirectorClient;
 use gm_core::agents::{self, AgentSettings, Web};
 use gm_core::assistant::{Provider, Settings, Thinking};
 use gm_system::assistant::{self as asst, Keyring};
 
 use crate::apps_page::Source;
+use crate::local_ai_page::Backend;
 
 impl Source {
     /// `agents.json` (D16), and the older `assistant.json` it's moved from.
@@ -86,6 +96,20 @@ pub struct AgentsPage {
     pub key_state: adw::ActionRow,
     pub forget: gtk::Button,
     pub privacy: gtk::Label,
+    /// Local AI's models (AI8d), in place of the model field.
+    pub local_model: adw::ComboRow,
+    local_models: RefCell<Vec<String>>,
+    /// The assistant's tools (AI8d decision 4).
+    pub tools_group: adw::PreferencesGroup,
+    pub tools_rows: RefCell<Vec<(String, adw::SwitchRow)>>,
+    pub tools_line: gtk::Label,
+    /// Files (AI8d decision 9).
+    pub files_group: adw::PreferencesGroup,
+    pub read_all: adw::SwitchRow,
+    pub folders_box: gtk::ListBox,
+    pub log_group: adw::PreferencesGroup,
+    pub log_box: gtk::ListBox,
+    pub backend: Backend,
     pub source: Source,
     /// While the page sets its own rows (turning the main switch on turns
     /// every function on), their change handlers don't save.
@@ -235,7 +259,7 @@ pub fn build(source: Source) -> Rc<AgentsPage> {
     privacy.add_css_class("caption");
     let assistant_group = adw::PreferencesGroup::builder()
         .title("The assistant")
-        .description("The model that answers. Gimbal never runs what it writes: it only fills in a list of packages and settings, and Gimbal checks each one against Gimbal OS's own software.")
+        .description("The model that answers. It never runs programs. For install scripts and update sources it only fills in a list Gimbal checks; on the Ask page it reads and changes files only as Files below allows, and asks before every change.")
         .build();
     assistant_group.add(&provider);
     assistant_group.add(&model);
@@ -245,11 +269,78 @@ pub fn build(source: Source) -> Rc<AgentsPage> {
     assistant_group.add(&key_state);
     assistant_group.add(&privacy);
 
+    let local_model = adw::ComboRow::builder()
+        .title("Local AI model")
+        .model(&gtk::StringList::new(&[]))
+        .build();
+    local_model.set_widget_name("agent-assistant-local-model");
+    assistant_group.add(&local_model);
+
+    let tools_group = adw::PreferencesGroup::builder()
+        .title("Tools it may use")
+        .description("The tools set up in Tools. Web search, reading pages and the browser follow Search the web above; tools from other apps and ones you added are off until you switch them on.")
+        .build();
+    tools_group.set_widget_name("agent-assistant-tools");
+    let tools_line = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .visible(false)
+        .build();
+    tools_line.add_css_class("dim-label");
+    tools_group.add(&tools_line);
+
+    let files_group = adw::PreferencesGroup::builder()
+        .title("Files")
+        .description("What the assistant may read and change when you ask it something. It asks before every change, shows you the exact change, and keeps a copy of the old file.")
+        .build();
+    files_group.set_widget_name("agent-assistant-files");
+    let read_all = adw::SwitchRow::builder()
+        .title("Let the assistant read all my files")
+        .subtitle_lines(0)
+        .build();
+    read_all.set_widget_name("agent-assistant-read-all");
+    files_group.add(&read_all);
+    let folders_box = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .margin_top(12)
+        .build();
+    folders_box.set_widget_name("agent-assistant-folders");
+    files_group.add(&folders_box);
+    let file_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    file_buttons.set_margin_top(12);
+    let add_folder = gtk::Button::with_label("Add a folder…");
+    add_folder.set_widget_name("agent-assistant-add-folder");
+    let never = gtk::Button::with_label("Never let it read…");
+    never.set_widget_name("agent-assistant-never-read");
+    file_buttons.append(&add_folder);
+    file_buttons.append(&never);
+    files_group.add(&file_buttons);
+    let log_group = adw::PreferencesGroup::builder()
+        .title("What it read and changed")
+        .description("The newest first. Only which file and when: never what's in it.")
+        .build();
+    log_group.set_widget_name("agent-assistant-log");
+    let log_box = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    log_group.add(&log_box);
+
     let root = adw::PreferencesPage::new();
     root.add(&main_group);
     root.add(&functions_group);
     root.add(&web_group);
     root.add(&assistant_group);
+    root.add(&tools_group);
+    root.add(&files_group);
+    root.add(&log_group);
+    let backend = Backend {
+        fake: match &source {
+            Source::System => None,
+            Source::Fake(d) => Some(d.clone()),
+        },
+    };
 
     let page = Rc::new(AgentsPage {
         root,
@@ -268,6 +359,17 @@ pub fn build(source: Source) -> Rc<AgentsPage> {
         key_state,
         forget,
         privacy,
+        local_model,
+        local_models: RefCell::new(Vec::new()),
+        tools_group,
+        tools_rows: RefCell::new(Vec::new()),
+        tools_line,
+        files_group,
+        read_all,
+        folders_box,
+        log_group,
+        log_box,
+        backend,
         source,
         quiet: std::cell::Cell::new(false),
         saved: RefCell::new(saved),
@@ -324,6 +426,28 @@ pub fn build(source: Source) -> Rc<AgentsPage> {
         });
     });
     let p = page.clone();
+    page.local_model.connect_selected_notify(move |row| {
+        if p.quiet.get() {
+            return;
+        }
+        if let Some(m) = p.local_models.borrow().get(row.selected() as usize) {
+            p.model.set_text(m);
+        }
+    });
+    let p = page.clone();
+    page.read_all.connect_active_notify(move |row| {
+        if p.quiet.get() {
+            return;
+        }
+        let on = row.is_active();
+        let _ = Files::update(&p.backend.dirs().assistant_files(), |f| f.read_all = on);
+        draw_files(&p);
+    });
+    let p = page.clone();
+    add_folder.connect_clicked(move |_| choose_folder(&p, false));
+    let p = page.clone();
+    never.connect_clicked(move |_| choose_folder(&p, true));
+    let p = page.clone();
     page.forget.connect_clicked(move |_| {
         let p = p.clone();
         glib::spawn_future_local(async move {
@@ -357,7 +481,10 @@ fn refresh(page: &Rc<AgentsPage>) {
     page.web_group.set_visible(on);
     page.assistant_group.set_visible(on);
     let provider = s.assistant.provider;
-    let can_search = gm_core::assistant::can_search_web(provider);
+    let can_search = gm_core::assistant::can_search_web_with(
+        provider,
+        crate::ask_page::gimbal_search(&page.backend),
+    );
     page.web.set_sensitive(can_search);
     page.web.set_subtitle(if can_search {
         "Only searching and reading web pages: no files, no programs. Without it, the assistant answers from what it learned in training, which may be out of date."
@@ -365,6 +492,11 @@ fn refresh(page: &Rc<AgentsPage>) {
         "This provider can't search the web through Gimbal yet: it answers from what it learned in training."
     });
     page.endpoint.set_visible(provider == Provider::Compatible);
+    page.model.set_visible(provider != Provider::LocalAi);
+    page.local_model.set_visible(provider == Provider::LocalAi);
+    page.tools_group.set_visible(on);
+    page.files_group.set_visible(on);
+    page.log_group.set_visible(on);
     page.key.set_visible(provider.takes_key());
     page.key_state.set_visible(provider.takes_key());
     page.thinking.set_visible(provider.has_thinking());
@@ -392,7 +524,338 @@ fn refresh(page: &Rc<AgentsPage>) {
     if on {
         let p = page.clone();
         glib::spawn_future_local(async move { show_key_state(&p).await });
+        if provider == Provider::LocalAi {
+            load_local_models(page);
+        }
+        load_tools(page);
+        draw_files(page);
+        load_log(page);
     }
+}
+
+// ------------------------------------------------------------------ AI8d
+
+/// The tests' way to redraw the page after changing its fake director.
+#[cfg(test)]
+pub fn refresh_for_tests(page: &Rc<AgentsPage>) {
+    refresh(page);
+}
+
+fn director<F>(page: &Rc<AgentsPage>, method: &'static str, params: serde_json::Value, then: F)
+where
+    F: FnOnce(&Rc<AgentsPage>, Result<serde_json::Value, String>) + 'static,
+{
+    let socket = page.backend.socket();
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let r = gio::spawn_blocking(move || {
+            DirectorClient::connect(&socket, Some(Duration::from_secs(20)))
+                .and_then(|mut c| c.call_value(method, params))
+                .map_err(|e| e.message)
+        })
+        .await
+        .unwrap_or_else(|_| Err("It stopped unexpectedly.".into()));
+        then(&p, r);
+    });
+}
+
+/// Local AI's models from the director (the saved one kept first when the
+/// director isn't answering).
+fn load_local_models(page: &Rc<AgentsPage>) {
+    director(page, "models", serde_json::json!({}), |p, r| {
+        let saved = p.saved.borrow().assistant.model.trim().to_string();
+        let mut names: Vec<String> = r
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter(|m| !m["offline"].as_bool().unwrap_or(false))
+            .filter_map(|m| m["name"].as_str().map(str::to_string))
+            .collect();
+        if !saved.is_empty() && !names.contains(&saved) {
+            names.insert(0, saved.clone());
+        }
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        p.quiet.set(true);
+        p.local_model.set_model(Some(&gtk::StringList::new(&refs)));
+        let at = names.iter().position(|n| *n == saved);
+        p.local_model
+            .set_selected(at.map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
+        p.local_model.set_subtitle(if names.is_empty() {
+            "No model yet: install one in Local AI."
+        } else {
+            ""
+        });
+        p.local_models.replace(names.clone());
+        p.quiet.set(false);
+        // A first pick: the first model, so the assistant is ready.
+        if at.is_none()
+            && let Some(first) = names.first()
+        {
+            p.local_model.set_selected(0);
+            p.model.set_text(first);
+        }
+    });
+}
+
+/// The tools the assistant may use: every tool on the tools address, with
+/// the `gimbal` app's switch.
+fn load_tools(page: &Rc<AgentsPage>) {
+    director(
+        page,
+        "tools.list",
+        serde_json::json!({ "app": gimbal_ai::tools::ASSISTANT_APP, "all": true }),
+        |p, r| {
+            for (_, row) in p.tools_rows.take() {
+                p.tools_group.remove(&row);
+            }
+            let tools = match r {
+                Ok(v) => v["tools"].as_array().cloned().unwrap_or_default(),
+                Err(_) => {
+                    p.tools_line.set_label(
+                        "Gimbal's AI service isn't running yet: the tools show once it is.",
+                    );
+                    p.tools_line.set_visible(true);
+                    return;
+                }
+            };
+            p.tools_line
+                .set_label("Set up web search and other tools in Tools.");
+            p.tools_line.set_visible(tools.is_empty());
+            let mut rows = Vec::new();
+            for t in tools {
+                let name = t["name"].as_str().unwrap_or("").to_string();
+                let row = adw::SwitchRow::builder()
+                    .title(t["title"].as_str().unwrap_or(&name))
+                    .subtitle(&name)
+                    .active(t["enabled"].as_bool().unwrap_or(false))
+                    .build();
+                row.set_widget_name(&format!("agent-assistant-tool-{name}"));
+                let (dirs, n) = (p.backend.dirs(), name.clone());
+                row.connect_active_notify(move |r| {
+                    let on = r.is_active();
+                    let _ = gimbal_ai::tools::Tools::update(&dirs.tools(), |cfg| {
+                        cfg.set_tool(gimbal_ai::tools::ASSISTANT_APP, &n, on)
+                    });
+                });
+                p.tools_group.add(&row);
+                rows.push((name, row));
+            }
+            p.tools_rows.replace(rows);
+        },
+    );
+}
+
+fn access_words(a: Access) -> &'static str {
+    match a {
+        Access::Read => "Read only",
+        Access::Write => "Read and change",
+        Access::Never => "Never change",
+    }
+}
+
+/// The read-all switch's words, the folders and the never-read list.
+pub fn draw_files(page: &Rc<AgentsPage>) {
+    let files = Files::load(&page.backend.dirs().assistant_files());
+    let a = page.saved.borrow().assistant.clone();
+    let goes = if a.provider == Provider::LocalAi || a.is_local() {
+        "What it reads stays on this computer.".to_string()
+    } else {
+        format!("What it reads is sent to {}.", a.who())
+    };
+    page.read_all.set_subtitle(&format!(
+        "Read-only. It never reads your keys, passwords, browser data or the other secrets Gimbal keeps from it, but a secret saved in an ordinary file can still be read. {goes}"
+    ));
+    page.quiet.set(true);
+    page.read_all.set_active(files.read_all);
+    page.quiet.set(false);
+    while let Some(c) = page.folders_box.first_child() {
+        page.folders_box.remove(&c);
+    }
+    let mut any = false;
+    for f in &files.folders {
+        any = true;
+        let row = adw::ActionRow::builder()
+            .title(f.path.display().to_string())
+            .subtitle(access_words(f.access))
+            .build();
+        row.set_widget_name(&format!("agent-assistant-folder-{}", f.path.display()));
+        let remove = gtk::Button::builder()
+            .label("Remove")
+            .valign(gtk::Align::Center)
+            .build();
+        let (p, path) = (page.clone(), f.path.clone());
+        remove.connect_clicked(move |_| {
+            let _ = Files::update(&p.backend.dirs().assistant_files(), |x| {
+                x.remove_folder(&path)
+            });
+            draw_files(&p);
+        });
+        row.add_suffix(&remove);
+        page.folders_box.append(&row);
+    }
+    for n in &files.never_read {
+        any = true;
+        let row = adw::ActionRow::builder()
+            .title(n.display().to_string())
+            .subtitle("Never read")
+            .build();
+        let remove = gtk::Button::builder()
+            .label("Remove")
+            .valign(gtk::Align::Center)
+            .build();
+        let (p, path) = (page.clone(), n.clone());
+        remove.connect_clicked(move |_| {
+            let _ = Files::update(&p.backend.dirs().assistant_files(), |x| {
+                x.never_read.retain(|q| *q != path)
+            });
+            draw_files(&p);
+        });
+        row.add_suffix(&remove);
+        page.folders_box.append(&row);
+    }
+    page.folders_box.set_visible(any);
+}
+
+/// "Add a folder…" (then Read only or Read and change) and "Never let it
+/// read…".
+fn choose_folder(page: &Rc<AgentsPage>, never: bool) {
+    let dialog = gtk::FileDialog::builder()
+        .title(if never {
+            "Never let the assistant read"
+        } else {
+            "Give the assistant a folder"
+        })
+        .build();
+    let window = page.root.root().and_downcast::<gtk::Window>();
+    let p = page.clone();
+    dialog.select_folder(window.as_ref(), None::<&gio::Cancellable>, move |r| {
+        let Some(path) = r.ok().and_then(|f| f.path()) else {
+            return;
+        };
+        if never {
+            add_never_read(&p, &path);
+        } else {
+            ask_folder_access(&p, &path);
+        }
+    });
+}
+
+pub fn add_never_read(page: &Rc<AgentsPage>, path: &Path) {
+    let path = path.to_path_buf();
+    let _ = Files::update(&page.backend.dirs().assistant_files(), |f| {
+        if !f.never_read.contains(&path) {
+            f.never_read.push(path.clone());
+        }
+    });
+    draw_files(page);
+}
+
+fn ask_folder_access(page: &Rc<AgentsPage>, path: &Path) {
+    let d = adw::AlertDialog::builder()
+        .heading(format!("What may the assistant do in {}?", path.display()))
+        .body("Read and change: it still shows you every change first.")
+        .build();
+    d.set_widget_name("agent-assistant-folder-dialog");
+    d.add_response("cancel", "Cancel");
+    d.add_response("read", "Read only");
+    d.add_response("write", "Read and change");
+    d.set_response_appearance("read", adw::ResponseAppearance::Suggested);
+    let (p, path) = (page.clone(), path.to_path_buf());
+    d.connect_response(None, move |_, r| match r {
+        "read" => add_folder(&p, &path, Access::Read),
+        "write" => add_folder(&p, &path, Access::Write),
+        _ => {}
+    });
+    d.present(Some(&page.root));
+}
+
+pub fn add_folder(page: &Rc<AgentsPage>, path: &Path, access: Access) {
+    let _ = Files::update(&page.backend.dirs().assistant_files(), |f| {
+        f.set_folder(path, access)
+    });
+    draw_files(page);
+}
+
+fn log_words(l: &serde_json::Value) -> String {
+    let path = l["path"].as_str().unwrap_or("");
+    match l["kind"].as_str().unwrap_or("") {
+        "file-read" => format!("Read {path}"),
+        "file-list" => format!("Looked in {path}"),
+        "file-search" => format!("Searched {path}"),
+        "file-write" => format!("Changed {path}"),
+        "file-undo" => format!("Undid a change to {path}"),
+        "file-refused" => format!("Not allowed: {path}"),
+        _ => path.to_string(),
+    }
+}
+
+/// The last 200 file lines, newest first; a change has Undo.
+pub fn load_log(page: &Rc<AgentsPage>) {
+    director(page, "assistant.log", serde_json::json!({}), |p, r| {
+        while let Some(c) = p.log_box.first_child() {
+            p.log_box.remove(&c);
+        }
+        let lines = r
+            .ok()
+            .and_then(|v| v["lines"].as_array().cloned())
+            .unwrap_or_default();
+        p.log_group.set_description(Some(if lines.is_empty() {
+            "Nothing yet. Only which file and when: never what's in it."
+        } else {
+            "The newest first. Only which file and when: never what's in it."
+        }));
+        for l in lines {
+            let row = adw::ActionRow::builder()
+                .title(log_words(&l))
+                .subtitle(l["time"].as_str().unwrap_or(""))
+                .title_lines(0)
+                .build();
+            if l["kind"] == "file-write" && l["can_undo"].as_bool().unwrap_or(false) {
+                let undo = l["undo"].as_str().unwrap_or("").to_string();
+                let b = gtk::Button::builder()
+                    .label("Undo")
+                    .valign(gtk::Align::Center)
+                    .build();
+                b.set_widget_name(&format!("agent-assistant-undo-{undo}"));
+                let p2 = p.clone();
+                b.connect_clicked(move |_| undo_change(&p2, &undo, false));
+                row.add_suffix(&b);
+            }
+            p.log_box.append(&row);
+        }
+        p.log_box.set_visible(p.log_box.first_child().is_some());
+    });
+}
+
+/// Undo: puts the old file back. A file changed since asks first.
+pub fn undo_change(page: &Rc<AgentsPage>, undo: &str, force: bool) {
+    let u = undo.to_string();
+    director(
+        page,
+        "assistant.undo",
+        serde_json::json!({ "undo": undo, "force": force }),
+        move |p, r| match r {
+            Ok(v) if v["changed_since"].as_bool().unwrap_or(false) => {
+                let d = adw::AlertDialog::builder()
+                    .heading("The file changed since")
+                    .body(format!(
+                        "{} was changed after the assistant changed it. Undo puts back the file as it was before the assistant's change, losing the later changes.",
+                        v["path"].as_str().unwrap_or("")
+                    ))
+                    .build();
+                d.set_widget_name("agent-assistant-undo-dialog");
+                d.add_response("cancel", "Cancel");
+                d.add_response("undo", "Undo anyway");
+                d.set_response_appearance("undo", adw::ResponseAppearance::Destructive);
+                let p2 = p.clone();
+                d.connect_response(Some("undo"), move |_, _| undo_change(&p2, &u, true));
+                d.present(Some(&p.root));
+            }
+            Ok(_) => load_log(p),
+            Err(e) => p.log_group.set_description(Some(e.as_str())),
+        },
+    );
 }
 
 async fn show_key_state(page: &Rc<AgentsPage>) {

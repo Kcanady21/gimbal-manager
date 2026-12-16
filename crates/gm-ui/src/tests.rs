@@ -1402,7 +1402,12 @@ fn the_agents_page_saves_settings_and_keeps_the_key_out_of_files() {
     settle("forgotten", || !dir.join("keys/anthropic").exists());
 
     // A local server: its own model and address, and it stays here.
-    page.provider.set_selected(2);
+    page.provider.set_selected(
+        gm_core::assistant::Provider::ALL
+            .iter()
+            .position(|p| *p == gm_core::assistant::Provider::Compatible)
+            .unwrap() as u32,
+    );
     assert_eq!(page.model.text(), "");
     assert_eq!(
         page.settings().assistant.thinking,
@@ -2974,7 +2979,12 @@ fn web_search_never_asks_nothing() {
     assert!(ui.apps.web_dialog.borrow().is_none(), "never asked");
     assert_eq!(got.get(), Some(false));
     // A provider that can't search: the row says so and can't be changed.
-    ui.agents.provider.set_selected(0);
+    ui.agents.provider.set_selected(
+        gm_core::assistant::Provider::ALL
+            .iter()
+            .position(|p| *p == gm_core::assistant::Provider::Anthropic)
+            .unwrap() as u32,
+    );
     assert!(!ui.agents.web.is_sensitive());
     assert!(
         ui.agents
@@ -5255,7 +5265,8 @@ fn the_assistant_suggests_a_source_from_its_training_and_gimbal_checks_it() {
     );
     let asked = read(dir.join("assistant-fake/last-source-request.txt"));
     assert!(
-        asked.starts_with("web=false\n") && asked.contains("\"debian_package\": \"mystery-app\"")
+        asked.starts_with("web=false director=false\n")
+            && asked.contains("\"debian_package\": \"mystery-app\"")
     );
 }
 
@@ -15462,7 +15473,7 @@ fn the_ai_tab_has_assistant_and_local_ai() {
             labels.push(l.label().to_string());
         }
     }
-    assert_eq!(labels, ["Assistant", "Local AI", "Tools"]);
+    assert_eq!(labels, ["Ask", "Assistant", "Local AI", "Tools"]);
     assert_eq!(
         ui.ai.local.scans.get(),
         0,
@@ -17079,6 +17090,85 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                             });
                             serde_json::json!({ "id": id, "ok": true, "result": { "job": job, "id": tool_id } })
                         }
+                        // AI8d: a question answers with a step, then (when
+                        // `assistant_approve` is set) a change to approve,
+                        // or its answer.
+                        "assistant.ask" | "assistant.run" => {
+                            let (events, st2) = (events.clone(), st.clone());
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(80));
+                                broadcast(
+                                    &events,
+                                    &serde_json::json!({
+                                        "event": "assistant.step", "id": "a1", "job": "a1",
+                                        "line": "Read /home/p/.config/mango/config.conf"
+                                    }),
+                                );
+                                if let Some(ap) =
+                                    st2.get("assistant_approve").filter(|a| !a.is_null())
+                                {
+                                    let mut ap = ap.clone();
+                                    ap["event"] = serde_json::json!("assistant.approve");
+                                    ap["id"] = serde_json::json!("a1");
+                                    broadcast(&events, &ap);
+                                } else {
+                                    broadcast(
+                                        &events,
+                                        &serde_json::json!({
+                                            "event": "assistant.done", "id": "a1", "job": "a1",
+                                            "text": st2["assistant_text"].as_str().unwrap_or("It's in ~/.config/mango/config.conf, line 1."),
+                                            "value": st2["assistant_value"]
+                                        }),
+                                    );
+                                }
+                            });
+                            serde_json::json!({ "id": id, "ok": true, "result": { "id": "a1", "job": "a1" } })
+                        }
+                        "assistant.answer" => {
+                            let events = events.clone();
+                            let ask = params["ask"].clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(40));
+                                broadcast(
+                                    &events,
+                                    &serde_json::json!({
+                                    "event": "assistant.answered", "id": "a1", "ask": ask }),
+                                );
+                                broadcast(
+                                    &events,
+                                    &serde_json::json!({
+                                    "event": "assistant.done", "id": "a1", "text": "Done as you said." }),
+                                );
+                            });
+                            serde_json::json!({ "id": id, "ok": true, "result": { "answered": true } })
+                        }
+                        "assistant.stop" => {
+                            let events = events.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(40));
+                                broadcast(
+                                    &events,
+                                    &serde_json::json!({
+                                    "event": "assistant.failed", "id": "a1", "message": "Stopped." }),
+                                );
+                            });
+                            serde_json::json!({ "id": id, "ok": true, "result": { "stopped": true } })
+                        }
+                        "assistant.log" => {
+                            let log = st
+                                .get("assistant_log")
+                                .cloned()
+                                .filter(|v| !v.is_null())
+                                .unwrap_or_else(|| serde_json::json!({"lines": []}));
+                            serde_json::json!({ "id": id, "ok": true, "result": log })
+                        }
+                        "assistant.undo" => {
+                            let changed = st["undo_changed_since"].as_bool().unwrap_or(false)
+                                && !params["force"].as_bool().unwrap_or(false);
+                            serde_json::json!({ "id": id, "ok": true, "result":
+                                if changed { serde_json::json!({"undone": false, "changed_since": true, "path": "/home/p/x"}) }
+                                else { serde_json::json!({"undone": true, "path": "/home/p/x"}) } })
+                        }
                         "tools.test" => {
                             let id_s = params["id"].as_str().unwrap_or("");
                             let title = title_of(&dir, id_s);
@@ -18091,4 +18181,316 @@ fn not_offered_rows_and_ollamas_context_size() {
         fake.calls()
             .contains(&r#"settings.set {"models":{"gemma-4-e4b-q4":{"context":null}}}"#.to_string())
     });
+}
+
+// --------------------------------------------------------- AI8d the assistant
+
+fn ask_ui(name: &str, agents: &str) -> (Rc<Ui>, PathBuf, FakeDirector) {
+    let agents = agents.to_string();
+    let (ui, _, dir) = window_with_apps_then(name, "no-device\n", move |dir| {
+        std::fs::create_dir_all(dir.join("ai-home/.config/gimbal-ai")).unwrap();
+        std::fs::write(dir.join("agents.json"), agents).unwrap();
+    });
+    let fake = fake_director(&dir);
+    crate::window::show_ai(&ui);
+    crate::ai_tab::refresh(&ui.ai);
+    (ui, dir, fake)
+}
+
+fn open_ask(ui: &Rc<Ui>) {
+    crate::ai_tab::show_ask(&ui.ai);
+    settle("the Ask page", || ui.ai.ask.root.is_mapped());
+}
+
+fn send_question(ui: &Rc<Ui>, q: &str) {
+    ui.ai.ask.entry.set_text(q);
+    ui.ai.ask.send.emit_clicked();
+}
+
+/// AI8d decision 1: Ask is first in the AI tab while its function may run;
+/// a question gets its step lines and answer; New question clears it.
+#[gtk::test]
+fn ask_answers_with_its_steps_and_new_question_clears_it() {
+    let (ui, _dir, fake) = ask_ui("ask-basic", r#"{"enabled":true,"provider":"claude-code"}"#);
+    assert!(ui.ai.ask_row.is_visible());
+    open_ask(&ui);
+    assert_eq!(ui.ai.content.visible_child_name().as_deref(), Some("ask"));
+    assert!(ui.ai.ask.who.label().contains("Claude Code answers"));
+    assert!(ui.ai.ask.who.label().contains("can't see your files"));
+    assert!(
+        !ui.ai.ask.web_box.is_visible(),
+        "no search tool: no web switch"
+    );
+    send_question(&ui, "Where is my Mango config?");
+    assert!(ui.ai.ask.stop.is_visible() && !ui.ai.ask.send.is_visible());
+    settle("the answer", || ui.ai.ask.messages.borrow().len() == 2);
+    let answer =
+        find_named::<gtk::Label>(ui.ai.ask.root.upcast_ref(), "agent-ask-page-answer").unwrap();
+    assert_eq!(
+        answer.label(),
+        "It's in ~/.config/mango/config.conf, line 1."
+    );
+    let step =
+        find_named::<gtk::Label>(ui.ai.ask.root.upcast_ref(), "agent-ask-page-step").unwrap();
+    assert_eq!(step.label(), "· Read /home/p/.config/mango/config.conf");
+    assert!(ui.ai.ask.send.is_visible() && ui.ai.ask.job.borrow().is_none());
+    let asked = fake
+        .calls()
+        .into_iter()
+        .find(|c| c.starts_with("assistant.ask "))
+        .unwrap();
+    assert!(
+        asked.contains(r#""web":false"#) && asked.contains("Where is my Mango config?"),
+        "{asked}"
+    );
+    // A second question carries the conversation so far.
+    send_question(&ui, "And the gaps?");
+    settle("the second answer", || {
+        ui.ai.ask.messages.borrow().len() == 4
+    });
+    let second = fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("assistant.ask "))
+        .nth(1)
+        .unwrap();
+    assert!(
+        second.contains(r#""role":"assistant""#) && second.contains("And the gaps?"),
+        "{second}"
+    );
+    crate::ask_page::new_question(&ui.ai.ask);
+    assert!(ui.ai.ask.messages.borrow().is_empty());
+    assert!(ui.ai.ask.conversation.first_child().is_none());
+}
+
+/// Decision 6: the card shows the change, the folder can be widened up to
+/// home, and the answer goes to the director; the card goes when answered.
+#[gtk::test]
+fn ask_shows_a_change_and_sends_the_answer() {
+    let (ui, _dir, fake) = ask_ui(
+        "ask-approve",
+        r#"{"enabled":true,"provider":"claude-code"}"#,
+    );
+    fake.set(
+        "assistant_approve",
+        serde_json::json!({"ask": "c1", "path": "/home/p/.config/mango/config.conf",
+            "folder": "/home/p/.config/mango", "home": "/home/p", "new": false,
+            "diff": "--- /home/p/.config/mango/config.conf\n+++ /home/p/.config/mango/config.conf\n-gappih=10\n+gappih=4\n"}),
+    );
+    open_ask(&ui);
+    send_question(&ui, "Make the gaps smaller.");
+    settle("the card", || !ui.ai.ask.cards.borrow().is_empty());
+    let card = ui.ai.ask.cards.borrow()[0].1.clone();
+    let diff = find_named::<gtk::TextView>(card.upcast_ref(), "agent-ask-page-diff").unwrap();
+    let b = diff.buffer();
+    assert!(
+        b.text(&b.start_iter(), &b.end_iter(), false)
+            .contains("+gappih=4")
+    );
+    let pick = find_named::<gtk::DropDown>(card.upcast_ref(), "agent-ask-page-folder").unwrap();
+    assert_eq!(pick.model().unwrap().n_items(), 3);
+    pick.set_selected(1);
+    for name in ["once", "always", "not_now", "never"] {
+        assert!(
+            find_button(card.upcast_ref(), &format!("agent-ask-page-approve-{name}")).is_some()
+        );
+    }
+    find_button(card.upcast_ref(), "agent-ask-page-approve-always")
+        .unwrap()
+        .emit_clicked();
+    settle("the answer", || ui.ai.ask.messages.borrow().len() == 2);
+    assert!(ui.ai.ask.cards.borrow().is_empty(), "the card went");
+    let sent = fake
+        .calls()
+        .into_iter()
+        .find(|c| c.starts_with("assistant.answer "))
+        .unwrap();
+    assert!(
+        sent.contains(r#""answer":"always""#) && sent.contains(r#""folder":"/home/p/.config""#),
+        "{sent}"
+    );
+}
+
+/// Stop ends the question; the page is ready for the next one.
+#[gtk::test]
+fn ask_stop_ends_the_question() {
+    let (ui, _dir, fake) = ask_ui("ask-stop", r#"{"enabled":true,"provider":"claude-code"}"#);
+    fake.set(
+        "assistant_approve",
+        serde_json::json!({"ask": "c1", "path": "/home/p/x", "folder": "/home/p",
+                           "home": "/home/p", "new": true, "diff": "+x\n"}),
+    );
+    open_ask(&ui);
+    send_question(&ui, "Write x.");
+    settle("the card", || !ui.ai.ask.cards.borrow().is_empty());
+    ui.ai.ask.stop.emit_clicked();
+    settle("stopped", || ui.ai.ask.job.borrow().is_none());
+    let answer =
+        find_named::<gtk::Label>(ui.ai.ask.root.upcast_ref(), "agent-ask-page-answer").unwrap();
+    assert_eq!(answer.label(), "Stopped.");
+    assert!(ui.ai.ask.cards.borrow().is_empty());
+    assert!(
+        ui.ai.ask.messages.borrow().is_empty(),
+        "an unanswered question isn't kept"
+    );
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("assistant.stop "))
+    );
+}
+
+/// D16: the Ask row follows its function's switch.
+#[gtk::test]
+fn the_ask_row_follows_its_switch() {
+    let (ui, _dir, _fake) = ask_ui("ask-switch", r#"{"enabled":true,"provider":"claude-code"}"#);
+    assert!(ui.ai.ask_row.is_visible());
+    let row = ui
+        .agents
+        .functions
+        .iter()
+        .find(|(f, _)| *f == "ask")
+        .map(|(_, r)| r.clone())
+        .unwrap();
+    row.set_active(false);
+    spin();
+    assert!(!ui.ai.ask_row.is_visible());
+    row.set_active(true);
+    spin();
+    assert!(ui.ai.ask_row.is_visible());
+}
+
+/// Decisions 2, 4 and 9: Local AI's model from the director, the tool
+/// switches, and Files (read-all, folders, never-read, the log and Undo).
+#[gtk::test]
+fn the_assistant_section_local_ai_tools_and_files() {
+    let (ui, dir, fake) = ask_ui(
+        "assistant-files",
+        r#"{"enabled":true,"provider":"local-ai"}"#,
+    );
+    fake.set(
+        "models",
+        serde_json::json!([{"name": "qwen-a", "offline": false}, {"name": "gone", "offline": true},
+                           {"name": "qwen-b", "offline": false}]),
+    );
+    fake.set(
+        "tools_list",
+        serde_json::json!({"gimbal": {"app": "gimbal", "tools": [
+            {"name": "web_search", "title": "Search the web", "enabled": true},
+            {"name": "artcraft_gen", "title": "Generate a picture", "enabled": false}]}}),
+    );
+    fake.set(
+        "assistant_log",
+        serde_json::json!({"lines": [{"kind": "file-write", "path": "/home/p/x", "time": "2026-12-16T10:00:00Z",
+                                      "undo": "123-1", "can_undo": true}]}),
+    );
+    let page = ui.agents.clone();
+    crate::agents_page::refresh_for_tests(&page);
+    settle("the models", || {
+        page.local_model.model().is_some_and(|m| m.n_items() == 2)
+    });
+    assert!(page.local_model.is_visible() && !page.model.is_visible());
+    settle("the first model picked", || {
+        std::fs::read_to_string(dir.join("agents.json"))
+            .unwrap()
+            .contains("qwen-a")
+    });
+    settle("the tools", || page.tools_rows.borrow().len() == 2);
+    let art = page
+        .tools_rows
+        .borrow()
+        .iter()
+        .find(|(n, _)| n == "artcraft_gen")
+        .unwrap()
+        .1
+        .clone();
+    assert!(!art.is_active());
+    art.set_active(true);
+    let tools = gimbal_ai::tools::Tools::load(&dir.join("ai-home/.config/gimbal-ai/tools.json"));
+    assert!(tools.on_for("gimbal", "artcraft_gen"));
+    // Files.
+    let files_path = dir.join("ai-home/.config/gimbal-ai/assistant.json");
+    assert!(
+        page.read_all
+            .subtitle()
+            .unwrap()
+            .contains("stays on this computer")
+    );
+    page.read_all.set_active(true);
+    assert!(gimbal_ai::assistant::Files::load(&files_path).read_all);
+    crate::agents_page::add_folder(
+        &page,
+        std::path::Path::new("/home/p/Notes"),
+        gimbal_ai::assistant::Access::Write,
+    );
+    crate::agents_page::add_never_read(&page, std::path::Path::new("/home/p/Private"));
+    let f = gimbal_ai::assistant::Files::load(&files_path);
+    assert_eq!(f.folders.len(), 1);
+    assert_eq!(f.never_read, [PathBuf::from("/home/p/Private")]);
+    assert!(
+        find_widget(
+            page.root.upcast_ref(),
+            "agent-assistant-folder-/home/p/Notes"
+        )
+        .is_some()
+    );
+    // The log, and Undo.
+    settle("the log", || {
+        find_button(page.root.upcast_ref(), "agent-assistant-undo-123-1").is_some()
+    });
+    find_button(page.root.upcast_ref(), "agent-assistant-undo-123-1")
+        .unwrap()
+        .emit_clicked();
+    settle("undone", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("assistant.undo "))
+    });
+    // Changed since: asked first.
+    fake.set("undo_changed_since", serde_json::json!(true));
+    crate::agents_page::undo_change(&page, "123-1", false);
+    settle("the question", || {
+        let mut all = Vec::new();
+        all_widgets(ui.window.upcast_ref(), &mut all);
+        gtk::Window::list_toplevels().iter().any(|w| {
+            let mut ws = Vec::new();
+            all_widgets(w, &mut ws);
+            ws.iter()
+                .any(|x| x.widget_name() == "agent-assistant-undo-dialog")
+        }) || all
+            .iter()
+            .any(|x| x.widget_name() == "agent-assistant-undo-dialog")
+    });
+}
+
+/// Decision 4: Gimbal's search tool counts only when set up and on for the
+/// assistant.
+#[gtk::test]
+fn gimbals_search_counts_for_the_assistant_only_when_on() {
+    let (ui, dir, _fake) = ask_ui(
+        "ask-search",
+        r#"{"enabled":true,"provider":"local-ai","model":"m"}"#,
+    );
+    let backend = crate::ask_page::backend_for(&ui.apps.source);
+    assert!(!crate::ask_page::gimbal_search(&backend));
+    let p = dir.join("ai-home/.config/gimbal-ai/tools.json");
+    let mut t = gimbal_ai::tools::Tools::default();
+    t.ready.insert(
+        "searxng".into(),
+        gimbal_ai::tools::Ready {
+            on: true,
+            ..Default::default()
+        },
+    );
+    t.save(&p).unwrap();
+    assert!(crate::ask_page::gimbal_search(&backend));
+    t.set_tool("gimbal", "web_search", false);
+    t.save(&p).unwrap();
+    assert!(!crate::ask_page::gimbal_search(&backend));
+    // Ask each time with the tool on: the page offers the switch.
+    t.set_tool("gimbal", "web_search", true);
+    t.save(&p).unwrap();
+    open_ask(&ui);
+    crate::ask_page::refresh(&ui.ai.ask);
+    assert!(ui.ai.ask.web_box.is_visible());
 }

@@ -1831,14 +1831,7 @@ pub fn show_choices(page: &Rc<AiTools>, app: &'static str, title: &str) {
         sw.connect_active_notify(move |s| {
             let on = s.is_active();
             let name = name.clone();
-            let _ = Tools::update(&dirs.tools(), |cfg| {
-                let a = cfg.apps.entry(app.clone()).or_default();
-                if on {
-                    a.off.retain(|n| n != &name);
-                } else if !a.off.contains(&name) {
-                    a.off.push(name);
-                }
-            });
+            let _ = Tools::update(&dirs.tools(), |cfg| cfg.set_tool(&app, &name, on));
         });
         list_box.append(&row);
     }

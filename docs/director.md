@@ -530,7 +530,7 @@ person shares, without ever seeing a key.
 | | |
 | --- | --- |
 | `POST /mcp` | Every app, with the "Other apps" switches |
-| `POST /mcp/<app>` | `opencode`, `claude-code`, `hermes`, `other`; `gimbal` is reserved for AI8d. An unknown `/mcp/<x>` is 404 |
+| `POST /mcp/<app>` | `opencode`, `claude-code`, `hermes`, `other`; `gimbal` is the assistant's, only with a running question's token (AI8d; 401 without). An unknown `/mcp/<x>` is 404 |
 | `GET` / `DELETE` | 405: no server-to-client stream, no sessions |
 | Limits | The same Host and Origin check as `/v1` (403), the same 64 MiB body cap (413) |
 
@@ -1059,3 +1059,162 @@ is null (it has none to show); `running` is `GET /health/liveness`
 answering 200 within 2 seconds. `tools.test {id: "firecrawl-local"}` reads
 `https://example.com` through it; `tools.test {id: "firecrawl"}` uses online
 Firecrawl only.
+
+## The assistant (AI8d)
+
+The director runs Gimbal's own assistant (AI-D20, AI-D23): the Ask page's
+questions, and Gimbal's fixed jobs when they may use the web through
+Gimbal's tools. Gimbal Manager only talks to the socket and shows the
+events. The provider is read from `~/.config/gimbal/agents.json` (D16's
+file) at each question.
+
+### Socket methods and events
+
+Protocol stays version 1. A question answers `{id}` at once; everything
+after comes on the `events` stream, each event carrying `id` (and `job`):
+
+- **`assistant.ask {messages: [{role: "user"|"assistant", text}], web}`**:
+  the Ask page's conversation so far, its last message the person's new
+  question. Refused with plain words when AI is off, `ask` is switched off
+  (D16), or the provider isn't set up. `web` is the page's choice; `web` in
+  `agents.json` set to `never` always wins.
+- **`assistant.run {system, schema, user, web}`**: one fixed job (where a
+  `.deb` publishes updates), answered in `schema`'s form.
+- **`assistant.answer {id, ask, answer, folder}`**: `once`, `always`,
+  `not_now` or `never` for a change. `folder` (Always and Never) must hold
+  the file and be its own folder or a folder in the home folder.
+- **`assistant.stop {id}`**: the question ends as "Stopped."; a change
+  waiting for an answer is Not now; an agent program is killed.
+- **`assistant.log`** → `{lines: [{time, kind, path, job, answer, undo,
+  can_undo, reason}]}`: the last 200 file lines, newest first.
+- **`assistant.undo {undo, force}`** → `{undone: true, path}`, or
+  `{undone: false, changed_since: true, path}` when the file changed after
+  the assistant's change (the page asks, then sends `force`). A file the
+  assistant made is removed.
+
+Events: `assistant.step {line}` for each tool used ("Read …", "Searched the
+web: …"); `assistant.approve {ask, path, folder, home, diff, new}` before a
+change; `assistant.answered {ask}`; then `assistant.done {text}` (ask) or
+`{value}` (run), or `assistant.failed {message}`.
+
+### Providers
+
+- **Anthropic** (`/v1/messages`, `tool_use`/`tool_result`), **OpenAI**, an
+  **OpenAI-compatible server** and **Local AI** (the director's own
+  `http://127.0.0.1:13300/v1/chat/completions`; `tool_calls` and `tool`
+  messages): the director runs the loop and calls the tools in-process.
+  Keys come from the keyring where Gimbal Manager keeps them (`application
+  gimbal-manager provider <id>`), through curl's standard input; never
+  logged, put in an event or given to a tool. Thinking: `low` is
+  `effort`/`reasoning_effort` low, `off` is `none` (Claude: low).
+- **Claude Code** and **OpenCode**: the program runs once in an empty folder
+  of its own (`$XDG_RUNTIME_DIR/gimbal-ai/assistant/<id>/work`, 0700,
+  deleted after), the conversation so far as one message on standard
+  input, its own tools off, and one MCP server, `/mcp/gimbal` with the
+  question's token, in a 0600 file (never on the command line):
+  - Claude Code: `-p --tools "" --restricted --strict-mcp-config
+    --mcp-config <file> --allowedTools mcp__gimbal --disable-slash-commands
+    --permission-mode dontAsk --no-session-persistence --output-format json
+    --system-prompt …` (`--json-schema` for a fixed job, `--model`,
+    `--effort low`);
+  - OpenCode: `run --standalone --archived --agent gimbal-assistant
+    --format json` with `OPENCODE_CONFIG` naming a file whose agent's
+    permission is `{"*": "deny", "gimbal_*": "allow"}` and whose only MCP
+    server is `gimbal` (remote, with the `Authorization` header).
+  The programs are looked for on `PATH`, `~/.local/bin`, `~/.opencode/bin`,
+  `~/.claude/local`, `~/.npm-global/bin`, `~/.bun/bin`,
+  `/etc/profiles/per-user/$USER/bin` and `/run/current-system/sw/bin` (the
+  unit's own `PATH` is short).
+- **Limits:** 25 tool calls (then no tools are offered and the model
+  answers with what it has), 10 minutes a question. A tool's answer is cut
+  to 20,000 characters. When the conversation would pass 80 % of the
+  model's context (Local AI's from `models`; 200,000 tokens online; about 4
+  characters a token), the oldest tool answers are taken out, with a step
+  line saying so. A fixed job whose answer isn't in its form after using
+  tools is asked once more, with no tools, for the form.
+
+### `/mcp/gimbal`
+
+Only for a running question: `Authorization: Bearer <token>` (64 hex
+characters, made per question, gone when it ends); anything else is 401.
+`tools/list` gives the question's tools:
+
+- the `gimbal` switches' tools (`tools.json` `apps.gimbal`: the director's
+  own tools are on unless in `off`; shared and added tools are off unless
+  in `on`), the web tools (`web_search`, `read_page`, `browser_*`) only when
+  the question may use the web;
+- the file tools, when the person gave any access (read-all, or a folder to
+  read or change).
+
+Every call counts against the 25, makes a step line and is logged
+(`tool app=gimbal …` for the others, as AI8's).
+
+### The file tools
+
+`files_list {path, offset}` (500 a page; secrets left out and counted),
+`files_search {query, path, names_only, offset}` (Gimbal's own walk: names,
+or text in files under 1 MB, binary files skipped; `.git`, `node_modules`,
+`.cache`, `target`, `.npm`, `.cargo` and the Nix store not searched; at
+most 200 matches and 20 seconds), `files_read {path, offset}` (text only,
+20,000 characters a call), `files_edit {path, old, new}` (`old` exactly
+once) and `files_write {path, content}`. No delete, move or run.
+
+Every call checks, in order:
+
+1. AI is on.
+2. The path: `~` and relative paths are the home folder's; `..` taken out;
+   symlinks followed (a new file: its real folder plus its name).
+3. **Never readable**, whatever the switch: AI8b's secrets list
+   (`secrets.rs`), `~/.password-store`, `~/.config/Bitwarden`,
+   `~/.config/1Password`, Bitwarden's Flatpak data, `~/.local/share/KeePassXC`,
+   any `.env` or `.env.*` anywhere, `*.kdbx`, `/proc`, `/sys`, `/dev`, `/run`
+   but `/run/media`, and the person's `never_read`.
+4. **Never writable**: `~/.config/gimbal`, `~/.config/gimbal-ai`,
+   `~/.local/share/gimbal-ai`, `~/.local/state/gimbal-ai`.
+5. **Reading**: `read_all`, or a folder answered `read` or `write` (the
+   longest folder that holds the path decides).
+6. **Writing**: a folder answered `write` (ahead of time, or Always) writes
+   without asking; `never` refuses without asking; anything else is asked.
+7. The person's own permissions: `/etc`, `/nix`, `/usr`, `/boot`, `/var`,
+   `/opt`, `/srv`, `/root` answer "This is a system file… changes through
+   Gimbal Manager's Settings or `gimbal apply`"; elsewhere "The person's own
+   account can't change this file…".
+
+A change waits for the answer at most 10 minutes (then Not now). Before it
+is written, the old file is kept in
+`~/.local/state/gimbal-ai/assistant/undo/<time>-<n>/` (`old`, and
+`meta.json` with the path, mode, whether it existed and the new content's
+fingerprint; 0700/0600), at most 200 changes and 30 days. The file is
+written whole (a temporary file beside it, then a rename; in place when
+the folder doesn't allow a new file), keeping its mode.
+
+### `assistant.json` (schema 1)
+
+`~/.config/gimbal-ai/assistant.json`, under an `flock` on
+`assistant.json.lock`. Gimbal Manager writes it; the director only for an
+approval's Always or Never. Missing, unreadable or newer: no access.
+
+```json
+{"schema": 1, "read_all": false,
+ "folders": [{"path": "/home/kyle/Documents/Notes", "access": "read"},
+             {"path": "/home/kyle/.config/mango", "access": "write"},
+             {"path": "/home/kyle/Music", "access": "never"}],
+ "never_read": ["/home/kyle/Private"]}
+```
+
+### The log
+
+Never contents, search text or a question:
+
+```text
+…	event	file-read	job=a3	path=/home/kyle/.config/mango/config.conf
+…	event	file-search	job=a3	path=/home/kyle
+…	event	file-list	job=a3	path=/home/kyle/.config
+…	event	file-write	job=a3	path=/home/kyle/.config/mango/config.conf	answer=once	undo=1797300000-4
+…	event	file-refused	job=a3	path=/home/kyle/.ssh/id_ed25519	reason=secret
+…	event	file-undo	path=/home/kyle/.config/mango/config.conf	undo=1797300000-4
+…	event	assistant	job=a3	kind=ask	provider=local-ai	web=false	calls=3	ms=8123	ok=ok
+```
+
+`answer` is `once`, `always` or `ahead`; `reason` is `secret`,
+`never-write`, `no-access`, `never`, `not-now`, `system` or `permission`.

@@ -124,6 +124,12 @@ crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md A
                     quiet minute, giving way to requests, the reserve read every second,
                     Quick, Thorough, Maya's size put back); the adapters' test_load,
                     abort_load, tokenize_url, set_context (Ollama's own num_ctx, T6).
+                    AI8d: assistant.rs (assistant.json, the file guard: never-readable
+                    and never-writable lists, the read and write gates, the diff);
+                    director/assistant.rs (assistant.ask/run jobs, the tool loop for
+                    API providers and Local AI, Claude Code and OpenCode with only
+                    /mcp/gimbal, tokens, approvals); director/files.rs (the five
+                    file tools, undo, the file log); assistant_tests.rs.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
                     import through nmcli, a watch (M10); zones.rs: saved networks'
@@ -290,8 +296,11 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     sharing_page.rs (Settings → Sharing, M21; `--sharing`: this computer,
                     remote login and your keys, shared folders, remote desktop and pairing),
                     ai_tab.rs (the AI tab, AI1: `--ai`, `app.ai`; its sidebar, Assistant,
-                    Local AI and Tools, AI2 + AI8), agents_page.rs (AI & Agents, the AI tab's
-                    Assistant section, D16), local_ai_page.rs (Local AI: Models, Engines,
+                    Local AI and Tools, AI2 + AI8; Ask first, AI8d), ask_page.rs (AI8d: the
+                    Ask page, step lines, the change card, Stop, New question, and the
+                    fixed jobs' run through the director), agents_page.rs (AI & Agents,
+                    the AI tab's Assistant section, D16; AI8d: Local AI's model, the
+                    assistant's tools, Files and its log with Undo), local_ai_page.rs (Local AI: Models, Engines,
                     Remove, AI2 + AI3), ai_tools.rs (AI8: the Tools section: local tools,
                     online keys, defaults, Advanced's local-pages switch, found servers,
                     each app's tools and How to add it), local_ai_director.rs (AI4: the
@@ -381,7 +390,11 @@ keyboard focus.
   publishes its updates may give Claude Code its `WebSearch` and `WebFetch`
   tools and nothing else (`--restricted`, `dontAsk`, no MCP), and only after
   the user answered "Allow this time" or "Always allow" (web search Always, or Ask each time and answered;
-  `AgentSettings.web`).
+  `AgentSettings.web`). **AI8d:** as the assistant on the Ask page (and the
+  fixed jobs through the director), Claude Code and OpenCode keep every
+  built-in tool off and get one MCP server, the director's `/mcp/gimbal`,
+  with a per-question token in a 0600 file. Files only through Gimbal's own
+  file tools there (docs/director.md, The assistant).
 - **Agent settings (D16):** every agentic function must be switchable from
   the AI tab (AI & Agents) and leave no button or prompt behind when off. Off
   is a first-class choice. A new agentic function adds itself to

@@ -832,6 +832,7 @@ mod tests {
             ai_tools: root.join("ai-tools.json"),
             secret_tool: None,
             endpoints: crate::director::Endpoints::default(),
+            agent_bin_dir: None,
         };
         Director::with(
             crate::director::Config::default(),

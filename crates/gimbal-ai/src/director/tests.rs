@@ -602,6 +602,7 @@ async fn start_with(
         ai_tools: root.join("ai-tools.json"),
         secret_tool: None,
         endpoints: crate::director::Endpoints::default(),
+        agent_bin_dir: None,
     };
     let engine = Engine::start();
     let fake = Fake::new(engine.clone());
@@ -621,6 +622,8 @@ async fn start_with(
         body_limit: 64 << 20,
         quiet: Duration::from_secs(60),
         calib_poll: Duration::from_millis(20),
+        approve_wait: Duration::from_secs(10),
+        assistant_limit: Duration::from_secs(60),
     };
     cfg(&mut c);
     let own: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(Some(8192)));
@@ -1528,6 +1531,7 @@ async fn ai_off_at_the_start_exits() {
         ai_tools: root.join("ai-tools.json"),
         secret_tool: None,
         endpoints: crate::director::Endpoints::default(),
+        agent_bin_dir: None,
     };
     let cfg = Config {
         port,

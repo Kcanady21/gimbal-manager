@@ -1227,7 +1227,8 @@ fn verify(
 /// gets whether it may. Never and Always don't ask; "Always allow" sets
 /// Always; providers that can't search never ask.
 pub fn web_question(page: &Rc<AppsPage>, name: &str, then: impl Fn(bool) + 'static) {
-    if let Some(web) = page.source.agents().web_now() {
+    let search = crate::ask_page::gimbal_search(&crate::ask_page::backend_for(&page.source));
+    if let Some(web) = page.source.agents().web_now(search) {
         then(web);
         return;
     }
@@ -1268,7 +1269,30 @@ fn ask_assistant(page: &Rc<AppsPage>, _ap: &Rc<AppPage>, deb: &gm_core::apps::De
         glib::spawn_future_local(async move {
             let settings = p.source.agents().assistant;
             let message = gm_core::assistant::source_message(&d, &n);
+            let backend = crate::ask_page::backend_for(&p.source);
+            // AI8d decision 4: with the web allowed and Gimbal's search tool
+            // there, any provider but Claude Code (which has its own) goes
+            // through the director's tools.
+            let through_director = web
+                && settings.provider != gm_core::assistant::Provider::ClaudeCode
+                && crate::ask_page::gimbal_search(&backend);
             let answer = match &p.source {
+                Source::System if through_director => {
+                    let task = gm_core::assistant::source_task();
+                    let socket = backend.socket();
+                    let m = message.clone();
+                    gio::spawn_blocking(move || {
+                        crate::ask_page::run_via_director(
+                            &socket,
+                            &task.system,
+                            &task.schema,
+                            &m,
+                            true,
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("The question stopped unexpectedly.".into()))
+                }
                 Source::System => {
                     let key = p.source.keyring().load(settings.provider).await;
                     gm_system::assistant::ask_value(
@@ -1284,7 +1308,7 @@ fn ask_assistant(page: &Rc<AppsPage>, _ap: &Rc<AppPage>, deb: &gm_core::apps::De
                 Source::Fake(dir) => {
                     let _ = std::fs::write(
                         dir.join("assistant-fake/last-source-request.txt"),
-                        format!("web={web}\n{message}"),
+                        format!("web={web} director={through_director}\n{message}"),
                     );
                     std::fs::read_to_string(dir.join("assistant-fake/source.json"))
                         .map_err(|e| e.to_string())

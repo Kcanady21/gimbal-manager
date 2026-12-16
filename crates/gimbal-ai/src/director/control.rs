@@ -322,6 +322,25 @@ async fn call(dir: &Arc<Director>, req: &Request) -> Result<serde_json::Value, F
                 .await
                 .map_err(|_| Fail::new(500, "tool", "The remove stopped unexpectedly."))?
         }
+        // AI8d: Gimbal's assistant. `assistant.ask` and `assistant.run`
+        // answer {id} at once; the rest comes as events.
+        "assistant.ask" => super::assistant::start(dir, p, super::assistant::Kind::Ask),
+        "assistant.run" => super::assistant::start(dir, p, super::assistant::Kind::Run),
+        "assistant.answer" => super::assistant::answer(dir, p),
+        "assistant.stop" => super::assistant::stop(dir, p),
+        "assistant.undo" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::files::undo(&d, &p))
+                .await
+                .map_err(|_| Fail::new(500, "assistant", "The undo stopped unexpectedly."))?
+        }
+        "assistant.log" => {
+            let d = dir.clone();
+            tokio::task::spawn_blocking(move || super::files::log_lines(&d))
+                .await
+                .map_err(|_| Fail::new(500, "assistant", "The log couldn't be read."))
+        }
         "tools.test" => {
             let id = p
                 .get("id")

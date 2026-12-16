@@ -35,6 +35,8 @@ pub struct Function {
 pub const INSTALL_SCRIPTS: &str = "install-scripts";
 /// "Ask the assistant" where an imported `.deb` publishes updates (P5d).
 pub const UPDATE_SOURCES: &str = "update-sources";
+/// The Ask page (AI8d): questions about this computer.
+pub const ASK: &str = "ask";
 
 /// Every agentic function, in the order the page lists them.
 pub const FUNCTIONS: &[Function] = &[
@@ -48,6 +50,12 @@ pub const FUNCTIONS: &[Function] = &[
         id: UPDATE_SOURCES,
         title: "Find where apps publish updates",
         line: "For an imported .deb Gimbal doesn't know. Sends the app's name, package and version. Gimbal checks what it finds before you save it.",
+        uses_web: true,
+    },
+    Function {
+        id: ASK,
+        title: "Ask the assistant",
+        line: "Answers your questions about this computer. Sends your question, and with your yes the files and pages it reads, to the assistant you chose.",
         uses_web: true,
     },
 ];
@@ -152,9 +160,10 @@ impl AgentSettings {
 
     /// Whether a question to the assistant may search the web now, or
     /// should ask first (`None`). Never and a provider that can't search
-    /// give `Some(false)`.
-    pub fn web_now(&self) -> Option<bool> {
-        if !crate::assistant::can_search_web(self.assistant.provider) {
+    /// give `Some(false)`. `gimbal_search`: Gimbal's own search tool is
+    /// there for the assistant (AI8d).
+    pub fn web_now(&self, gimbal_search: bool) -> Option<bool> {
+        if !crate::assistant::can_search_web_with(self.assistant.provider, gimbal_search) {
             return Some(false);
         }
         match self.web {
@@ -169,7 +178,11 @@ impl AgentSettings {
 /// address. Keys are checked when asked (reading the keyring is the
 /// system's job, and nothing is read while off, AG8).
 pub fn provider_ready(s: &Settings) -> bool {
-    s.provider != Provider::Compatible || !s.endpoint.trim().is_empty()
+    match s.provider {
+        Provider::Compatible => !s.endpoint.trim().is_empty(),
+        Provider::LocalAi => !s.model.trim().is_empty(),
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -244,14 +257,21 @@ mod tests {
     fn web_search_never_ask_or_always() {
         let mut s = AgentSettings::default();
         s.assistant.provider = Provider::ClaudeCode;
-        assert_eq!(s.web_now(), None, "ask each time by default");
+        assert_eq!(s.web_now(false), None, "ask each time by default");
         s.web = Web::Always;
-        assert_eq!(s.web_now(), Some(true));
+        assert_eq!(s.web_now(false), Some(true));
         s.web = Web::Never;
-        assert_eq!(s.web_now(), Some(false));
+        assert_eq!(s.web_now(false), Some(false));
         s.web = Web::Always;
         s.assistant.provider = Provider::Anthropic;
-        assert_eq!(s.web_now(), Some(false), "not through Gimbal yet");
+        assert_eq!(s.web_now(false), Some(false), "no search tool for it");
+        assert_eq!(s.web_now(true), Some(true), "Gimbal's search tool (AI8d)");
+        s.web = Web::Ask;
+        assert_eq!(s.web_now(true), None);
+        s.assistant.provider = Provider::LocalAi;
+        assert!(!provider_ready(&s.assistant), "needs a model");
+        s.assistant.model = "qwen".into();
+        assert!(provider_ready(&s.assistant));
     }
 
     #[test]

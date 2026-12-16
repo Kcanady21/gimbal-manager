@@ -999,13 +999,27 @@ pub fn set_service(page: &Rc<LocalAi>, on: bool, force: bool) {
     });
 }
 
+/// AI8d: the Ask function may run (D16's settings for this source).
+fn assistant_needs_director(backend: &Backend) -> bool {
+    let (path, old) = match &backend.fake {
+        Some(d) => (d.join("agents.json"), d.join("assistant.json")),
+        None => (
+            gm_system::assistant::settings_path(),
+            gm_system::assistant::old_settings_path(),
+        ),
+    };
+    gm_system::assistant::load_agents(&path, &old).allowed(gm_core::agents::ASK)
+}
+
 /// After a scan or the AI switch: what the unit should be now.
 pub fn sync(page: &Rc<LocalAi>) {
     let on = ai_on(page);
     // AI8's local services follow AI and their recipe; the director follows
-    // AI and (at least one model or at least one tool).
+    // AI and (at least one model, at least one tool, or Gimbal's assistant
+    // able to answer: AI8d runs its questions).
     crate::ai_tools::sync_units(&page.backend, on);
-    let tools = crate::ai_tools::any_tool_set_up(&crate::ai_tools::configured_tools(&page.backend));
+    let tools = crate::ai_tools::any_tool_set_up(&crate::ai_tools::configured_tools(&page.backend))
+        || assistant_needs_director(&page.backend);
     let models = page
         .found
         .borrow()

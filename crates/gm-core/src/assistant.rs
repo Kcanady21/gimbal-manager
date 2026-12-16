@@ -36,10 +36,18 @@ pub enum Provider {
     ClaudeCode,
     /// The OpenCode program, with whatever model it's set up to use.
     Opencode,
+    /// A model from Local AI, through the director's own address (AI8d,
+    /// AI-D20): picked from the director's models, no key, no address.
+    #[serde(rename = "local-ai")]
+    LocalAi,
 }
 
+/// The director's chat address (gimbal-ai's `protocol::PORT`).
+pub const LOCAL_AI_URL: &str = "http://127.0.0.1:13300/v1/chat/completions";
+
 impl Provider {
-    pub const ALL: [Provider; 5] = [
+    pub const ALL: [Provider; 6] = [
+        Provider::LocalAi,
         Provider::Anthropic,
         Provider::Openai,
         Provider::Compatible,
@@ -54,6 +62,7 @@ impl Provider {
             Provider::Compatible => "A local or other server (OpenAI-compatible)",
             Provider::ClaudeCode => "Claude Code (your Claude sign-in)",
             Provider::Opencode => "OpenCode (its own model settings)",
+            Provider::LocalAi => "A Local AI model (this computer)",
         }
     }
 
@@ -65,6 +74,7 @@ impl Provider {
             Provider::Compatible => "compatible",
             Provider::ClaudeCode => "claude-code",
             Provider::Opencode => "opencode",
+            Provider::LocalAi => "local-ai",
         }
     }
 
@@ -72,9 +82,11 @@ impl Provider {
         match self {
             Provider::Anthropic => "claude-opus-5-5",
             // Blank: the agent program's own default.
-            Provider::Openai | Provider::Compatible | Provider::ClaudeCode | Provider::Opencode => {
-                ""
-            }
+            Provider::Openai
+            | Provider::Compatible
+            | Provider::ClaudeCode
+            | Provider::Opencode
+            | Provider::LocalAi => "",
         }
     }
 
@@ -83,7 +95,7 @@ impl Provider {
     /// seconds at "none", the same list but one line); the APIs are fast.
     pub fn default_thinking(self) -> Thinking {
         match self {
-            Provider::Compatible | Provider::Opencode => Thinking::Off,
+            Provider::Compatible | Provider::Opencode | Provider::LocalAi => Thinking::Off,
             Provider::Anthropic | Provider::Openai | Provider::ClaudeCode => Thinking::Low,
         }
     }
@@ -96,7 +108,7 @@ impl Provider {
     /// Whether Gimbal talks to the model itself (and so may keep a key for
     /// it). The agent programs keep their own sign-in.
     pub fn takes_key(self) -> bool {
-        !self.is_agent()
+        !self.is_agent() && self != Provider::LocalAi
     }
 
     /// Claude Code and OpenCode: a program Gimbal runs, not an address.
@@ -191,6 +203,7 @@ impl Settings {
             Provider::Anthropic => "https://api.anthropic.com/v1/messages".into(),
             Provider::Openai => "https://api.openai.com/v1/chat/completions".into(),
             Provider::ClaudeCode | Provider::Opencode => String::new(),
+            Provider::LocalAi => LOCAL_AI_URL.into(),
             Provider::Compatible => {
                 let base = self.endpoint.trim().trim_end_matches('/');
                 if base.ends_with("/chat/completions") {
@@ -219,6 +232,7 @@ impl Settings {
         match self.provider {
             Provider::ClaudeCode => "Claude Code".into(),
             Provider::Opencode => "OpenCode".into(),
+            Provider::LocalAi => "Local AI".into(),
             _ => self.host(),
         }
     }
@@ -242,6 +256,9 @@ impl Settings {
         }
         if self.provider == Provider::ClaudeCode {
             return None;
+        }
+        if self.provider == Provider::LocalAi && self.model().is_empty() {
+            return Some("Choose a Local AI model on the Assistant page.".into());
         }
         if self.model().is_empty() {
             return Some("Choose a model on the Assistant page in Settings.".into());
@@ -269,7 +286,9 @@ impl Settings {
             }
             _ => {}
         }
-        if self.is_local() {
+        if self.provider == Provider::LocalAi {
+            "This stays on this computer: Local AI runs here.".into()
+        } else if self.is_local() {
             "This stays on this computer: the server runs here.".into()
         } else {
             format!(
@@ -737,7 +756,11 @@ pub fn request_for(settings: &Settings, task: &Task, user: &str) -> (Vec<(String
             (headers, body)
         }
         // The agent programs don't take an HTTP request (`agent_run`).
-        Provider::Openai | Provider::Compatible | Provider::ClaudeCode | Provider::Opencode => {
+        Provider::Openai
+        | Provider::Compatible
+        | Provider::ClaudeCode
+        | Provider::Opencode
+        | Provider::LocalAi => {
             let mut body = json!({
                 "model": model,
                 "messages": [
@@ -763,7 +786,11 @@ pub fn request_for(settings: &Settings, task: &Task, user: &str) -> (Vec<(String
 pub fn key_header(provider: Provider, key: &str) -> String {
     match provider {
         Provider::Anthropic => format!("x-api-key: {key}"),
-        Provider::Openai | Provider::Compatible | Provider::ClaudeCode | Provider::Opencode => {
+        Provider::Openai
+        | Provider::Compatible
+        | Provider::ClaudeCode
+        | Provider::Opencode
+        | Provider::LocalAi => {
             format!("Authorization: Bearer {key}")
         }
     }
@@ -774,7 +801,7 @@ pub fn parse_reply(provider: Provider, body: &str) -> Result<Answer, String> {
     match provider {
         Provider::ClaudeCode => return parse_claude_code(body),
         Provider::Opencode => return parse_opencode(body),
-        Provider::Anthropic | Provider::Openai | Provider::Compatible => {}
+        Provider::Anthropic | Provider::Openai | Provider::Compatible | Provider::LocalAi => {}
     }
     parse_answer(&reply_text(provider, body)?)
 }
@@ -807,7 +834,7 @@ pub fn reply_text(provider: Provider, body: &str) -> Result<String, String> {
         }
         // Read above, by their own readers.
         Provider::ClaudeCode | Provider::Opencode => None,
-        Provider::Openai | Provider::Compatible => v
+        Provider::Openai | Provider::Compatible | Provider::LocalAi => v
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)
             .map(str::to_string),
@@ -863,7 +890,7 @@ pub fn parse_value(provider: Provider, body: &str) -> Result<Value, String> {
             }
             text.ok_or("OpenCode's reply had no answer in it.")?
         }
-        Provider::Anthropic | Provider::Openai | Provider::Compatible => {
+        Provider::Anthropic | Provider::Openai | Provider::Compatible | Provider::LocalAi => {
             reply_text(provider, body)?
         }
     };
@@ -934,6 +961,13 @@ fn prompt_with_shape(task: &Task) -> String {
 /// web tools).
 pub fn can_search_web(provider: Provider) -> bool {
     provider == Provider::ClaudeCode
+}
+
+/// AI8d (decision 4): any provider can search the web through Gimbal's own
+/// tools when the director runs and a search tool is on for the assistant;
+/// Claude Code can on its own.
+pub fn can_search_web_with(provider: Provider, gimbal_search: bool) -> bool {
+    gimbal_search || can_search_web(provider)
 }
 
 /// The command for `Provider::ClaudeCode` and `Provider::Opencode`; `None`
@@ -1036,7 +1070,7 @@ pub fn agent_run_for(settings: &Settings, task: &Task, user: &str, web: bool) ->
                 opencode_config: Some(serde_json::to_string_pretty(&config).expect("plain data")),
             })
         }
-        Provider::Anthropic | Provider::Openai | Provider::Compatible => None,
+        Provider::Anthropic | Provider::Openai | Provider::Compatible | Provider::LocalAi => None,
     }
 }
 
@@ -1389,6 +1423,40 @@ pub fn plain_attr(attr: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_ai_is_the_directors_address_with_no_key() {
+        let s = Settings {
+            provider: Provider::LocalAi,
+            ..Settings::default()
+        };
+        assert_eq!(
+            s.problem().as_deref(),
+            Some("Choose a Local AI model on the Assistant page.")
+        );
+        let s = Settings {
+            model: "qwen4-35b-a3b-q4".into(),
+            ..s
+        };
+        assert_eq!(s.problem(), None);
+        assert_eq!(s.url(), LOCAL_AI_URL);
+        assert!(s.is_local());
+        assert_eq!(s.who(), "Local AI");
+        assert!(s.privacy_line().contains("Local AI runs here"));
+        assert!(!Provider::LocalAi.takes_key() && !Provider::LocalAi.needs_key());
+        assert!(!Provider::LocalAi.is_agent());
+        assert_eq!(Provider::LocalAi.default_thinking(), Thinking::Off);
+        assert_eq!(Provider::ALL[0], Provider::LocalAi, "offered first");
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(text.contains("\"provider\":\"local-ai\""), "{text}");
+        let (_, body) = request_for(&s, &source_task(), "hi");
+        assert_eq!(body["model"], "qwen4-35b-a3b-q4");
+        assert_eq!(body["reasoning_effort"], "low");
+        assert!(agent_run(&s, "x").is_none());
+        assert!(can_search_web_with(Provider::LocalAi, true));
+        assert!(!can_search_web_with(Provider::LocalAi, false));
+        assert!(can_search_web_with(Provider::ClaudeCode, false));
+    }
+
     #[test]
     fn the_source_question_and_web_search_only_when_allowed() {
         let settings = Settings {

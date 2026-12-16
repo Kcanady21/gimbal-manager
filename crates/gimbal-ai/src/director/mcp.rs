@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use hyper::HeaderMap;
 use serde_json::{Value, json};
 
-use super::{Director, mcp_client, net};
+use super::assistant::{self, Job, ToolDef};
+use super::{Director, files, mcp_client, net};
 use crate::tools::{self, Tools};
 
 pub const MODERN: &str = "2026-07-28";
@@ -514,6 +515,19 @@ const LEGACY: &str = "2025-11-25";
 /// The MCP POST. `app` is "other" for `/mcp`, or the known app in
 /// `/mcp/<app>`; the HTTP layer has already checked Host and Origin.
 pub async fn post(dir: Arc<Director>, app: &str, headers: &HeaderMap, body: &[u8]) -> Reply {
+    post_for(dir, app, None, headers, body).await
+}
+
+/// `post`, for `/mcp/gimbal` too: `job` is the running question whose
+/// token the request carried (the HTTP layer refuses `/mcp/gimbal`
+/// without one).
+pub async fn post_for(
+    dir: Arc<Director>,
+    app: &str,
+    job: Option<Arc<Job>>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Reply {
     let v: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => {
@@ -617,6 +631,20 @@ pub async fn post(dir: Arc<Director>, app: &str, headers: &HeaderMap, body: &[u8
         "server/discover" => Reply::Json(discover(id)),
         "initialize" => Reply::Json(initialize(id, &params, &dir)),
         "ping" => Reply::Json(result(id, json!({}), matches!(era, Era::Modern))),
+        "tools/list" if job.is_some() => {
+            let job = job.clone().expect("checked");
+            let modern = matches!(era, Era::Modern);
+            let list: Vec<Value> = gimbal_tools(&dir, &job)
+                .await
+                .into_iter()
+                .map(|t| json!({"name":t.name,"description":t.description,"inputSchema":t.schema}))
+                .collect();
+            let mut r = json!({"tools": list});
+            if modern {
+                r["resultType"] = json!("complete");
+            }
+            Reply::Json(result(id, r, modern))
+        }
         "tools/list" => {
             let d = dir.clone();
             let app = app.to_string();
@@ -640,11 +668,19 @@ pub async fn post(dir: Arc<Director>, app: &str, headers: &HeaderMap, body: &[u8
                     return Reply::Json(error(id, -32602, "A tool's arguments must be an object."));
                 }
             };
+            let modern = matches!(era, Era::Modern);
+            if let Some(job) = &job {
+                let (text, is_error) = call_for_job(&dir, job, &name, args).await;
+                return Reply::Json(result(
+                    id,
+                    json!({"content":[{"type":"text","text":text}],"isError":is_error}),
+                    modern,
+                ));
+            }
             let cfg = dir.tools_config();
             if !cfg.on_for(app, &name) {
                 return Reply::Json(error(id, -32602, &format!("Unknown tool: {name}")));
             }
-            let modern = matches!(era, Era::Modern);
             match call(&dir, app, &name, args).await {
                 Ok(out) => {
                     let content = out
@@ -2032,9 +2068,94 @@ pub fn tools_for_app(dir: &Arc<Director>, app: &str, all: bool) -> Value {
            "about_tokens":chars.div_ceil(4)})
 }
 
-/// The app names `/mcp/<app>` accepts. `gimbal` is reserved for AI8d.
+/// The app names `/mcp/<app>` accepts. `gimbal` is Gimbal's assistant's
+/// (AI8d): the HTTP layer lets it in only with a running question's token.
 pub fn known_app(app: &str) -> bool {
-    matches!(app, "opencode" | "claude-code" | "hermes" | "other")
+    matches!(
+        app,
+        "opencode" | "claude-code" | "hermes" | "other" | tools::ASSISTANT_APP
+    )
+}
+
+// ------------------------------------------------------------ AI8d: gimbal
+
+/// The tools one question may use: the `gimbal` switches' tools (the web
+/// ones only when the question may use the web, decision 4), then the
+/// file tools when the person gave any access (decision 5).
+pub async fn gimbal_tools(dir: &Arc<Director>, job: &Arc<Job>) -> Vec<ToolDef> {
+    let d = dir.clone();
+    let web = job.web;
+    tokio::task::spawn_blocking(move || {
+        let mut out: Vec<ToolDef> = catalog(&d, tools::ASSISTANT_APP)
+            .into_iter()
+            .filter(|t| web || !tools::is_own_tool(&t.name))
+            .map(|t| ToolDef {
+                name: t.name,
+                description: t.description,
+                schema: t.schema,
+            })
+            .collect();
+        out.extend(files::tools(&d));
+        out
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// The Ask page's line for a tool that isn't a file tool.
+fn step_line(name: &str, args: &Value) -> String {
+    let s = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    match name {
+        "web_search" => format!("Searched the web: {}", s("query")),
+        "read_page" => format!("Read {}", s("url")),
+        "browser_open" => format!("Opened {} in the browser", s("url")),
+        n if n.starts_with("browser_") => "Used the browser".into(),
+        n => format!("Used {n}"),
+    }
+}
+
+/// One tool call for a running question, from `/mcp/gimbal` or the
+/// director's own loop: the call limit, the step line, then the tool.
+pub async fn call_for_job(
+    dir: &Arc<Director>,
+    job: &Arc<Job>,
+    name: &str,
+    args: Value,
+) -> (String, bool) {
+    if job.is_stopped() {
+        return ("Stopped.".into(), true);
+    }
+    let n = job.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    if n > assistant::MAX_CALLS {
+        return (
+            "No more tool calls for this question: answer with what you have.".into(),
+            true,
+        );
+    }
+    if files::is_file_tool(name) {
+        let (d, j, nm) = (dir.clone(), job.clone(), name.to_string());
+        let out = tokio::task::spawn_blocking(move || files::call(&d, &j, &nm, &args)).await;
+        return match out {
+            Ok(o) => {
+                assistant::step(dir, job, &o.step);
+                (o.text, o.is_error)
+            }
+            Err(_) => ("The file tool stopped unexpectedly.".into(), true),
+        };
+    }
+    if !gimbal_tools(dir, job).await.iter().any(|t| t.name == name) {
+        return (format!("Unknown tool: {name}"), true);
+    }
+    assistant::step(dir, job, &step_line(name, &args));
+    match call(dir, tools::ASSISTANT_APP, name, args).await {
+        Ok(out) => (out.text, out.is_error),
+        Err(f) => (f.message, true),
+    }
 }
 
 #[cfg(test)]
@@ -2067,6 +2188,7 @@ mod tests {
             ai_tools: root.join("ai-tools.json"),
             secret_tool,
             endpoints,
+            agent_bin_dir: None,
         };
         Director::with(
             crate::director::Config {
@@ -2102,6 +2224,7 @@ mod tests {
             "opencode".into(),
             crate::tools::AppTools {
                 off: vec!["browser_open".into()],
+                ..Default::default()
             },
         );
         let d = dir(&root, &cfg);
@@ -2322,6 +2445,8 @@ mod tests {
                 brave: self.base.clone(),
                 exa: self.base.clone(),
                 firecrawl: self.base.clone(),
+                anthropic: self.base.clone(),
+                openai: self.base.clone(),
             }
         }
 
@@ -2682,6 +2807,7 @@ for line in sys.stdin:
             ai_tools: root.join("ai-tools.json"),
             secret_tool: None,
             endpoints: crate::director::Endpoints::default(),
+            agent_bin_dir: None,
         };
         let d = Director::with(
             crate::director::Config {

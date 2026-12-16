@@ -2,6 +2,8 @@
 //! The AI tab (gimbal-manager-prompts/SCOPE-AI.md, AI1 + AI2): Gimbal
 //! Manager's fourth top-bar tab, after Settings, Store and Library (AI-D1).
 //! A sidebar of sections, like Settings':
+//! - **Ask** (AI8d): questions to Gimbal's assistant (`ask_page`), shown
+//!   only while D16's `ask` function may run;
 //! - **Assistant**: the AI & Agents page (`agents_page`, D16), with the "Use
 //!   AI and agents" switch at its top;
 //! - **Local AI**: every model and engine on the computer (`local_ai_page`,
@@ -20,6 +22,7 @@ use adw::prelude::*;
 use crate::agents_page::{self, AgentsPage};
 use crate::ai_tools::{self, AiTools};
 use crate::apps_page::Source;
+use crate::ask_page::{self, AskPage};
 use crate::local_ai_page::{self, LocalAi};
 
 /// The tab's name in the window's `ViewStack`.
@@ -35,6 +38,8 @@ pub struct AiTab {
     pub split: adw::OverlaySplitView,
     /// The sections, and what each shows.
     pub sidebar: gtk::ListBox,
+    /// The Ask page (AI8d), first, only while `ask` may run.
+    pub ask_row: gtk::ListBoxRow,
     pub assistant_row: gtk::ListBoxRow,
     pub local_row: gtk::ListBoxRow,
     pub tools_row: gtk::ListBoxRow,
@@ -45,6 +50,8 @@ pub struct AiTab {
     pub local: Rc<LocalAi>,
     /// The Tools section (AI8).
     pub tools: Rc<AiTools>,
+    /// The Ask page (AI8d).
+    pub ask: Rc<AskPage>,
 }
 
 fn sidebar_row(icon: &str, title: &str, name: &str) -> gtk::ListBoxRow {
@@ -62,15 +69,21 @@ fn sidebar_row(icon: &str, title: &str, name: &str) -> gtk::ListBoxRow {
 pub fn build(source: Source) -> Rc<AiTab> {
     let agents = agents_page::build(source.clone());
     let local = local_ai_page::build(source.clone());
+    let ask = ask_page::build(source.clone(), local.backend.clone());
     let tools = ai_tools::build(source);
     tools.local.replace(Some(local.clone()));
     let content = gtk::Stack::new();
+    content.add_named(&ask.root, Some("ask"));
     content.add_named(&agents.root, Some("assistant"));
     content.add_named(&local.root, Some("local"));
     content.add_named(&tools.root, Some("tools"));
+    // The tab opens on Assistant (Ask is first in the sidebar, not the
+    // first page shown).
+    content.set_visible_child_name("assistant");
     let sidebar = gtk::ListBox::new();
     sidebar.add_css_class("navigation-sidebar");
     sidebar.set_widget_name("agent-ai-sidebar");
+    let ask_row = sidebar_row("dialog-question-symbolic", "Ask", "agent-ask-row");
     let assistant_row = sidebar_row(
         "dialog-information-symbolic",
         "Assistant",
@@ -82,6 +95,7 @@ pub fn build(source: Source) -> Rc<AiTab> {
         "Tools",
         "agent-tools-row",
     );
+    sidebar.append(&ask_row);
     sidebar.append(&assistant_row);
     sidebar.append(&local_row);
     sidebar.append(&tools_row);
@@ -100,6 +114,7 @@ pub fn build(source: Source) -> Rc<AiTab> {
         root: split.clone().upcast(),
         split,
         sidebar,
+        ask_row,
         assistant_row,
         local_row,
         tools_row,
@@ -107,12 +122,16 @@ pub fn build(source: Source) -> Rc<AiTab> {
         agents,
         local,
         tools,
+        ask,
     });
     {
         let t = Rc::downgrade(&tab);
         tab.sidebar.connect_row_selected(move |_, row| {
             let Some(t) = t.upgrade() else { return };
-            if row == Some(&t.local_row) && on(&t) {
+            if row == Some(&t.ask_row) && ask_allowed(&t) {
+                t.content.set_visible_child_name("ask");
+                ask_page::refresh(&t.ask);
+            } else if row == Some(&t.local_row) && on(&t) {
                 t.content.set_visible_child_name("local");
                 local_ai_page::shown(&t.local);
             } else if row == Some(&t.tools_row) && on(&t) {
@@ -120,6 +139,24 @@ pub fn build(source: Source) -> Rc<AiTab> {
                 ai_tools::refresh(&t.tools);
             } else {
                 t.content.set_visible_child_name("assistant");
+            }
+        });
+    }
+    // A function switched off, or another provider: the Ask row follows.
+    for (_, row) in &tab.agents.functions {
+        let t = Rc::downgrade(&tab);
+        row.connect_active_notify(move |_| {
+            if let Some(t) = t.upgrade() {
+                refresh(&t);
+            }
+        });
+    }
+    {
+        let t = Rc::downgrade(&tab);
+        tab.agents.provider.connect_selected_notify(move |_| {
+            if let Some(t) = t.upgrade() {
+                refresh(&t);
+                ask_page::refresh(&t.ask);
             }
         });
     }
@@ -142,6 +179,16 @@ fn on(tab: &AiTab) -> bool {
     tab.agents.enabled.is_active()
 }
 
+/// D16: Ask shows only while its function may run.
+fn ask_allowed(tab: &AiTab) -> bool {
+    on(tab)
+        && tab
+            .agents
+            .source
+            .agent_allowed(gm_core::agents::ASK)
+            .is_some()
+}
+
 /// AI off: no sidebar, the Assistant page (only its switch). AI on: the
 /// sidebar.
 pub fn refresh(tab: &AiTab) {
@@ -149,9 +196,22 @@ pub fn refresh(tab: &AiTab) {
     tab.split.set_show_sidebar(on);
     tab.split.set_enable_show_gesture(on);
     tab.split.set_enable_hide_gesture(on);
+    let ask = ask_allowed(tab);
+    tab.ask_row.set_visible(ask);
+    if !ask && tab.sidebar.selected_row().as_ref() == Some(&tab.ask_row) {
+        tab.sidebar.select_row(Some(&tab.assistant_row));
+    }
     if !on {
         tab.sidebar.select_row(Some(&tab.assistant_row));
         tab.content.set_visible_child_name("assistant");
+    }
+}
+
+/// The Ask page (AI8d), for tests and links into it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn show_ask(tab: &AiTab) {
+    if ask_allowed(tab) {
+        tab.sidebar.select_row(Some(&tab.ask_row));
     }
 }
 

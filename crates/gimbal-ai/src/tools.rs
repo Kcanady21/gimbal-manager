@@ -142,6 +142,20 @@ pub struct AppTools {
     /// Tool names switched off for this app; everything else is on.
     #[serde(default)]
     pub off: Vec<String>,
+    /// AI8d: for Gimbal's assistant (`gimbal`), the shared and added tools
+    /// switched on. They start off for it: a stranger's tool talking to the
+    /// assistant is the person's choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<String>,
+}
+
+/// AI8d: Gimbal's assistant's name on the tools address (`/mcp/gimbal`).
+pub const ASSISTANT_APP: &str = "gimbal";
+
+/// The director's own tools (all of them use the web): `web_search`,
+/// `read_page` and the browser's.
+pub fn is_own_tool(name: &str) -> bool {
+    name == "web_search" || name == "read_page" || name.starts_with("browser_")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,10 +296,33 @@ impl Tools {
 
     /// Whether a tool is switched on for `app`.
     pub fn on_for(&self, app: &str, tool: &str) -> bool {
+        if app == ASSISTANT_APP && !is_own_tool(tool) {
+            return self
+                .apps
+                .get(app)
+                .is_some_and(|a| a.on.iter().any(|t| t == tool));
+        }
         !self
             .apps
             .get(app)
             .is_some_and(|a| a.off.iter().any(|t| t == tool))
+    }
+
+    /// Switches `tool` on or off for `app` (Choose tools…, and the
+    /// assistant's Tools list).
+    pub fn set_tool(&mut self, app: &str, tool: &str, on: bool) {
+        let a = self.apps.entry(app.to_string()).or_default();
+        if app == ASSISTANT_APP && !is_own_tool(tool) {
+            a.on.retain(|n| n != tool);
+            if on {
+                a.on.push(tool.to_string());
+            }
+            return;
+        }
+        a.off.retain(|n| n != tool);
+        if !on {
+            a.off.push(tool.to_string());
+        }
     }
 
     /// The search tool that backs `web_search`: the person's pick when it can
@@ -1473,6 +1510,34 @@ pub fn secret_env_values(values: &BTreeMap<String, String>) -> BTreeSet<String> 
 mod tests {
     use super::*;
     use crate::dirs::Dirs;
+
+    #[test]
+    fn the_assistant_gets_shared_and_added_tools_only_when_switched_on() {
+        let mut t = Tools::default();
+        // Other apps: everything on until switched off.
+        assert!(t.on_for("opencode", "artcraft_generate_image"));
+        t.set_tool("opencode", "artcraft_generate_image", false);
+        assert!(!t.on_for("opencode", "artcraft_generate_image"));
+        t.set_tool("opencode", "artcraft_generate_image", true);
+        assert!(t.on_for("opencode", "artcraft_generate_image"));
+        // The assistant: the director's own tools on, others off.
+        assert!(t.on_for(ASSISTANT_APP, "web_search"));
+        assert!(t.on_for(ASSISTANT_APP, "browser_open"));
+        assert!(!t.on_for(ASSISTANT_APP, "artcraft_generate_image"));
+        t.set_tool(ASSISTANT_APP, "artcraft_generate_image", true);
+        t.set_tool(ASSISTANT_APP, "web_search", false);
+        assert!(t.on_for(ASSISTANT_APP, "artcraft_generate_image"));
+        assert!(!t.on_for(ASSISTANT_APP, "web_search"));
+        let text = serde_json::to_string(&t).unwrap();
+        let back: Tools = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, t);
+        assert!(
+            !serde_json::to_string(&t.apps["opencode"])
+                .unwrap()
+                .contains("\"on\""),
+            "other apps' entries keep their old shape"
+        );
+    }
 
     #[test]
     fn default_backends_are_local_first_and_follow_the_choice() {

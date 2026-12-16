@@ -34,8 +34,10 @@ use crate::settings::{self, Settings};
 use crate::sys::{Fetch, Runner, Sys};
 
 pub mod added;
+pub mod assistant;
 pub mod calibrate;
 pub mod control;
+pub mod files;
 pub mod http;
 pub mod mcp;
 pub mod mcp_client;
@@ -51,6 +53,9 @@ pub struct Endpoints {
     pub brave: String,
     pub exa: String,
     pub firecrawl: String,
+    /// The assistant's online providers (AI8d).
+    pub anthropic: String,
+    pub openai: String,
 }
 
 impl Default for Endpoints {
@@ -62,6 +67,8 @@ impl Default for Endpoints {
             brave: "https://api.search.brave.com".into(),
             exa: "https://api.exa.ai".into(),
             firecrawl: "https://api.firecrawl.dev".into(),
+            anthropic: "https://api.anthropic.com".into(),
+            openai: "https://api.openai.com".into(),
         }
     }
 }
@@ -81,6 +88,9 @@ pub struct World {
     pub secret_tool: Option<PathBuf>,
     /// Where the tools' backends answer.
     pub endpoints: Endpoints,
+    /// Tests' folder of stand-in agent programs (`claude`, `opencode`);
+    /// None: look in the usual places (AI8d).
+    pub agent_bin_dir: Option<PathBuf>,
 }
 
 impl World {
@@ -107,6 +117,7 @@ impl World {
                 .unwrap_or_else(|| PathBuf::from("/etc/gimbal/ai-tools.json")),
             secret_tool: None,
             endpoints: Endpoints::default(),
+            agent_bin_dir: None,
         }
     }
 }
@@ -142,6 +153,10 @@ pub struct Config {
     /// How often the cards and RAM are read while calibration loads or
     /// fills (AI4b: every second).
     pub calib_poll: Duration,
+    /// AI8d: how long a change waits for the person's answer (10 minutes),
+    /// and how long one question may take (10 minutes).
+    pub approve_wait: Duration,
+    pub assistant_limit: Duration,
 }
 
 impl Default for Config {
@@ -161,6 +176,8 @@ impl Default for Config {
             body_limit: 64 << 20,
             quiet: Duration::from_secs(60),
             calib_poll: Duration::from_secs(1),
+            approve_wait: Duration::from_secs(10 * 60),
+            assistant_limit: Duration::from_secs(10 * 60),
         }
     }
 }
@@ -344,6 +361,8 @@ pub struct Director {
     pub camofox_tabs: Mutex<BTreeMap<(String, String), Instant>>,
     /// Job numbers for Add a tool…'s progress events (AI8b).
     next_tool_job: std::sync::atomic::AtomicU64,
+    /// Gimbal's assistant's running questions and waiting changes (AI8d).
+    pub assistant: assistant::State,
 }
 
 /// A model to send a request to, held while the answer is in progress:
@@ -493,6 +512,7 @@ impl Director {
             tool_errors: Mutex::new(BTreeMap::new()),
             camofox_tabs: Mutex::new(BTreeMap::new()),
             next_tool_job: std::sync::atomic::AtomicU64::new(1),
+            assistant: assistant::State::default(),
         })
     }
 
@@ -2150,5 +2170,7 @@ pub fn fit_target(root: &std::path::Path, reserve: u64) -> String {
         .join(",")
 }
 
+#[cfg(test)]
+mod assistant_tests;
 #[cfg(test)]
 mod tests;

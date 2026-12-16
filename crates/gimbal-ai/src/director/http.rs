@@ -252,11 +252,30 @@ async fn handle(
             Ok(b) => api_show(&dir, &b),
             Err(f) => error(&f),
         },
-        (&Method::POST, "/mcp") => mcp_post(dir, "other", req).await,
+        (&Method::POST, "/mcp") => mcp_post(dir, "other", None, req).await,
         (&Method::POST, p) if p.starts_with("/mcp/") => {
             let app = p.trim_start_matches("/mcp/");
-            if super::mcp::known_app(app) {
-                mcp_post(dir, app, req).await
+            if app == crate::tools::ASSISTANT_APP {
+                // AI8d: only a running question's token opens the
+                // assistant's tools (its file tools above all).
+                let token = req
+                    .headers()
+                    .get("Authorization")
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|h| h.strip_prefix("Bearer "))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                match dir.assistant.job_for_token(&token) {
+                    Some(job) => mcp_post(dir, app, Some(job), req).await,
+                    None => error(&Fail::new(
+                        401,
+                        "unauthorized",
+                        "This tools address is only for Gimbal's assistant while it answers.",
+                    )),
+                }
+            } else if super::mcp::known_app(app) {
+                mcp_post(dir, app, None, req).await
             } else {
                 error(&Fail::new(404, "not_found", "No such tools address."))
             }
@@ -276,13 +295,18 @@ async fn handle(
     Ok(r)
 }
 
-async fn mcp_post(dir: Arc<Director>, app: &str, req: Request<Incoming>) -> Response<Out> {
+async fn mcp_post(
+    dir: Arc<Director>,
+    app: &str,
+    job: Option<Arc<super::assistant::Job>>,
+    req: Request<Incoming>,
+) -> Response<Out> {
     let (parts, body) = req.into_parts();
     let body = match body_of(&dir, body).await {
         Ok(b) => b,
         Err(f) => return error(&f),
     };
-    match super::mcp::post(dir, app, &parts.headers, &body).await {
+    match super::mcp::post_for(dir, app, job, &parts.headers, &body).await {
         super::mcp::Reply::Json(v) => json(200, &v),
         super::mcp::Reply::Status(status, v) => json(status, &v),
         super::mcp::Reply::Accepted => {

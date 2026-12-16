@@ -173,6 +173,25 @@ impl Dirs {
         self.config_home.join("gimbal/agents.json")
     }
 
+    /// `~/.config/gimbal-ai/assistant.json`: what the assistant may read
+    /// and change (AI8d).
+    pub fn assistant_files(&self) -> PathBuf {
+        self.config_home.join("gimbal-ai/assistant.json")
+    }
+
+    /// `~/.local/state/gimbal-ai/assistant/undo`: the old files kept before
+    /// each change the assistant made (AI8d).
+    pub fn assistant_undo(&self) -> PathBuf {
+        self.state_home.join("gimbal-ai/assistant/undo")
+    }
+
+    /// `$XDG_RUNTIME_DIR/gimbal-ai/assistant`: each running question's
+    /// scratch folder (an agent program's empty working folder and its
+    /// config files, 0700).
+    pub fn assistant_runs(&self) -> PathBuf {
+        self.runtime.join("gimbal-ai/assistant")
+    }
+
     /// `$XDG_RUNTIME_DIR/gimbal-ai/control.sock`.
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("gimbal-ai/control.sock")
