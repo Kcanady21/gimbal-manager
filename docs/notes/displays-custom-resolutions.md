@@ -71,3 +71,12 @@ line "custom modes … are left out".
   2560 × 1440 monitors are shorter than 1504, so the monitor has to scale
   the picture itself; if it shows black, wait 15 seconds and it goes back.
   Keep, then sign out and in: it should still be 2256 × 1504.
+
+## Released
+
+Dec 16, 2026 as v0.61.0 (Kyle: "Build it yourself and release 0.61.0"):
+tag `v0.61.0` at `098e89c` (feature `a7ac1aa`), pushed with main.
+gimbal-nix main=stable=`0cb8132` (input moved to v0.61.0, only that input
+relocked, CHANGELOG 0.61.0 and "Gimbal OS 5d135ea." under 0.60.0). Kyle's
+system built without switching (`gimbal-manager-0.61.0`). Package cache
+gimbal-cache `d0940ca` (14 paths, secret not in the output, signatures verified from Pages).
