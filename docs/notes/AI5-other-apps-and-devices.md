@@ -9,6 +9,9 @@ user). Commits are local; Kyle pushes and tags releases.
 
 ## What was built
 
+*(r1's Unix socket door was replaced by the loopback port 13304 in r2; see
+the r2 section below.)*
+
 - **The director (`crates/gimbal-ai`).**
   - `src/tailnet.rs`: Tailscale's `status --json` and `serve status --json`
     read into plain data, the Serve identity/words, the conflict line, and
@@ -118,8 +121,11 @@ run, and no Kyle login or tailnet name is written here or in tests/docs
    Kyle's yes** (not run in this build; tests use stand-ins).
 3. **The CLI as the user:** `tailscale debug prefs` shows
    `"OperatorUser": "kyle"`; the user is Tailscale's operator, so
-   `tailscale serve` runs as the user without root. Step 0 item 6's live
-   test was not run (see above).
+   `tailscale serve` runs as the user without root **for a local HTTP
+   port**. Correction (r2): `--help` listed Unix socket targets
+   (`unix:/path`), but serving one needs root; the r2 live check got
+   `sending serve config: 401 Unauthorized: must be root to serve a path
+   or Unix socket`. Step 0 item 6's live test was not run (see above).
 4. **The apps' commands and scratch folders:**
    - **Claude Code 2.1.337:** `claude mcp add --scope user --transport
      http NAME URL`, `claude mcp remove --scope user NAME`, `claude mcp
@@ -408,6 +414,92 @@ saved with every `tailnet.set` and remembered while the switch is off;
 Hermes's web-tools undo always uses `config set agent.disabled_toolsets`
 with the saved JSON list (even `[]`) as the brief says.
 
+## r2 (Dec 17, 2026): G1–G2, the door becomes a local port
+
+Brief `AI5-r2-fixes.md`, built on `df71a69` (AI5 r1). G1 is the code and
+G2 the docs/notes.
+
+### The live check that led to r2 (Dec 17, with Kyle's yes)
+
+Claude ran it with a release build of `df71a69`; names and logins are left
+out here (placeholders `alice@example.com` and `desktop.example.ts.net`).
+
+- **Turning the door on failed** with Tailscale's own words:
+
+  > sending serve config: 401 Unauthorized: must be root to serve a path or
+  > Unix socket
+
+  So `tailscale serve … unix:/…/tailnet.sock` needs root. Kyle's user is
+  only Tailscale's operator, and Gimbal never runs as root for this. The
+  failure path itself worked: the problem line was shown, the switch went
+  back off, the socket was removed, and nothing was left in serve.
+- **The same check, with a probe server on a local port**
+  (`tailscale serve --bg --https=8443 http://127.0.0.1:PORT`, which the
+  operator *may* do), showed:
+  - **Who connects:** Tailscale's connection to the local port comes from a
+    socket owned by **uid 0** (tailscaled). Its owner is found in
+    `/proc/net/tcp` by the port pair: the peer's local port is our client
+    port, and its remote port is our listening port. A direct local request
+    came from uid 1000.
+  - **The identity header:** `Tailscale-User-Login` arrived with the
+    owner's login. A client-sent `Tailscale-User-Login:
+    mallory@example.com` was **replaced**, and only one copy arrived.
+    `Tailscale-User-Name` was set too, and `X-Forwarded-For` held the
+    client's Tailscale address.
+  - **Host:** it arrives as the client sent it, `NAME.ts.net:8443` on that
+    port. On 443 it is `NAME.ts.net`, which the current Host check accepts.
+  - **Removal:** `tailscale serve --https=8443 --set-path=/ off` (r1's F3
+    form) worked and left "No serve config".
+
+### What r2 built (G1)
+
+- **The door listens on `127.0.0.1:13304` while open** (loopback only,
+  never `0.0.0.0` or the Tailscale address), and stops listening when the
+  door closes. It replaces the Unix socket, both `dirs.tailnet_socket()`
+  and `tailnet.sock` are gone. If 13304 is taken, the problem line is
+  "Port 13304 on this computer is in use by another program, so other
+  devices can't be let in."; F1's rules apply (a person's turn-on goes back
+  off; a start retries).
+- **The serve rule** is `tailscale serve --bg --https=443
+  http://127.0.0.1:13304`. Ours means 443's `/` proxies to exactly
+  `http://127.0.0.1:13304` (also accepted: `127.0.0.1:13304` and
+  `http://localhost:13304`). r1's conflict problem, `--set-path=/ off`, and
+  `rule_left` are unchanged.
+- **The peer check** reads `/proc/net/tcp` and `/proc/net/tcp6` for the
+  established row whose local end is `127.0.0.1:<client port>` and whose
+  remote end is `127.0.0.1:13304`, and takes its uid. Only uid 0
+  (tailscaled) is answered; no row or any other uid gets 403 "This door is
+  only for Tailscale." `Config::peer_check` now takes the peer's
+  `SocketAddr` and our port; the real check is the `/proc/net` lookup. The
+  pure parser `tailnet::proc_tcp_uid` takes the file's text.
+- **The two doors stay apart:** `127.0.0.1:13300` stays `Conn::Local`; a
+  request there carrying `Tailscale-User-Login` is local and the header
+  means nothing. The door's listener gives `Conn::Tailnet`.
+- The address guard, routes, Host/Origin, owner and key rules, F1 retries
+  and F4 `found_tools` are unchanged.
+
+### Decisions made during r2
+
+- The doc's door description and port list say `127.0.0.1:13304`; the r1
+  history above keeps its Unix-socket wording except for the step 0 item 3
+  correction.
+- The tailnet tests take a shared async lock because they bind the one
+  fixed loopback port 13304; everything else still runs in parallel. Each
+  tailnet test waits for the listener to close before releasing the lock.
+- The real loopback test checks `tailnet::peer_uid_from_proc` finds this
+  user's uid for a live connection to the door, and that an HTTP request
+  from this process (uid not 0) gets the 403 and logs `refused=peer`.
+
+### Still untested live
+
+- A request through the door from another device of the same account.
+- A request from another account.
+- A request from a tagged device.
+
+(Claude repeats the live check on port 8443 afterwards; this build ran no
+`tailscale serve` command that changes config and no `tailscale status
+--json`.)
+
 ## The checks
 
 `scripts/check.sh` passed on the final tree: `cargo fmt --all --check`,
@@ -436,3 +528,21 @@ assistant test copies when set; with it unset the test checks no fakes
 leak), and added the store's `dpkg-deb`, `mksquashfs`, `bwrap` and
 `secret-tool` to `PATH` for the gimbald and sandbox tests. No real config
 was changed (the scratch copy created by that test was deleted).
+
+**r2 checks (Dec 17, 2026):** `scripts/check.sh` passed on the r2 tree:
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
+warnings`, the workspace tests on a private headless Mango (1,238 passed,
+0 failed, 1 ignored — the existing ignored polkit test; gm-ui 329; the new
+tests: `proc_net_tcp_finds_the_matching_established_owner`,
+`tailnet_real_loopback_peer_finds_this_users_uid_and_refuses`,
+`tailnet_port_taken_person_turn_on_goes_back_off`,
+`tailnet_port_taken_start_retries_until_free`), the release build, and
+`cargo deny check` (advisories, bans, licenses and sources ok). Environment
+matters in this shell (not code): the Nix GCC wrapper and pkg-config wrapper
+on `PATH`, `PKG_CONFIG_PATH` from the store's `lib/pkgconfig` folders,
+`LIBRARY_PATH` for `libxkbcommon` (linked directly), `LD_LIBRARY_PATH` for
+`libpulseaudio`, the store's `cargo-deny`, `dpkg`, `squashfs-tools` and
+`bubblewrap` on `PATH`, `OPENCODE_CONFIG` unset, and `RUST_TEST_THREADS=1`.
+No `tailscale serve` command that changes config and no `tailscale status
+--json` was run; nothing was left listening on `127.0.0.1:13304` after the
+tests.

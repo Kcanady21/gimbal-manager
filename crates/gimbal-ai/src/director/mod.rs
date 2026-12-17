@@ -123,10 +123,11 @@ impl World {
     }
 }
 
-/// AI5: who is at the other end of the tailnet door. The real check is
-/// SO_PEERCRED; tests pass a fixed uid (0 for tailscaled, 1000 for anyone
-/// else).
-type PeerFn = dyn Fn(&tokio::net::UnixStream) -> Option<u32> + Send + Sync;
+/// AI5: who is at the other end of the tailnet door. The real check reads
+/// the connecting socket's owner from `/proc/net/tcp`; tests pass a fixed
+/// uid (0 for tailscaled, 1000 for anyone else). The arguments are the
+/// peer's address and our listening port.
+type PeerFn = dyn Fn(std::net::SocketAddr, u16) -> Option<u32> + Send + Sync;
 
 #[derive(Clone, Default)]
 pub struct PeerCheck(pub Option<Arc<PeerFn>>);
@@ -136,7 +137,7 @@ impl std::fmt::Debug for PeerCheck {
         f.write_str(if self.0.is_some() {
             "PeerCheck(custom)"
         } else {
-            "PeerCheck(so_peercred)"
+            "PeerCheck(proc_net_tcp)"
         })
     }
 }
@@ -144,7 +145,7 @@ impl std::fmt::Debug for PeerCheck {
 impl PeerCheck {
     /// Tests: every caller has this uid.
     pub fn fixed(uid: u32) -> PeerCheck {
-        PeerCheck(Some(Arc::new(move |_| Some(uid))))
+        PeerCheck(Some(Arc::new(move |_, _| Some(uid))))
     }
 }
 
@@ -183,7 +184,7 @@ pub struct Config {
     /// and how long one question may take (10 minutes).
     pub approve_wait: Duration,
     pub assistant_limit: Duration,
-    /// AI5: the peer's uid on the tailnet door; None: SO_PEERCRED.
+    /// AI5: the peer's uid on the tailnet door; None: /proc/net/tcp.
     pub peer_check: PeerCheck,
     /// AI5: how often a failed start tries the tailnet door again (30 s).
     pub tailnet_retry: Duration,

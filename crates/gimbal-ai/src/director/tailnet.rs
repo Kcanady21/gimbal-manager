@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! AI5's tailnet door: the Unix socket only tailscaled reaches, the
+//! AI5's tailnet door: the loopback port only tailscaled reaches, the
 //! `tailscale serve` rule that points at it, who this computer is signed in
 //! as, and the optional API key's hash. The checks and words are in
 //! `crate::tailnet`; this part runs Tailscale and keeps the runtime state.
@@ -131,9 +131,8 @@ impl Director {
         let out = self.tailscale_ok(&prog, &["serve", "status", "--json"])?;
         let v: Value = serde_json::from_str(&out.stdout)
             .map_err(|_| "Tailscale said: The serve status couldn't be read.".to_string())?;
-        let socket = self.world.dirs.tailnet_socket();
         if let Some(target) = ts::serve_target_443_root(&v) {
-            if !ts::target_is_ours(&target, &socket) {
+            if !ts::target_is_ours(&target) {
                 return Err(ts::conflict_problem(&dns, &target));
             }
             return Ok((info, dns, true));
@@ -141,17 +140,16 @@ impl Director {
         Ok((info, dns, false))
     }
 
-    fn tailnet_add_rule(&self, socket: &Path) -> Result<(), String> {
+    fn tailnet_add_rule(&self) -> Result<(), String> {
         let prog = self
             .tailscale_program()
             .ok_or_else(|| ts::NOT_INSTALLED.to_string())?;
-        let target = format!("unix:{}", socket.display());
-        self.tailscale_ok(&prog, &["serve", "--bg", "--https=443", target.as_str()])
+        self.tailscale_ok(&prog, &["serve", "--bg", "--https=443", ts::TARGET])
             .map(|_| ())
     }
 
     /// Removes only our rule: runs `tailscale serve --https=443
-    /// --set-path=/ off` when 443's `/` still points at our socket, then
+    /// --set-path=/ off` when 443's `/` still points at our door, then
     /// reads the status again. Returns the problem line when the rule is
     /// still there afterwards.
     fn tailnet_remove_rule(&self) -> Option<String> {
@@ -160,8 +158,7 @@ impl Director {
             .tailscale_ok(&prog, &["serve", "status", "--json"])
             .ok()?;
         let v = serde_json::from_str::<Value>(&out.stdout).ok()?;
-        let socket = self.world.dirs.tailnet_socket();
-        if !ts::serve_has_ours(&v, &socket) {
+        if !ts::serve_has_ours(&v) {
             return None;
         }
         let _ = self.tailscale_ok(&prog, &["serve", "--https=443", "--set-path=/", "off"]);
@@ -169,7 +166,7 @@ impl Director {
             .tailscale_run(&prog, &["serve", "status", "--json"])
             .ok()
             .and_then(|out| serde_json::from_str::<Value>(&out.stdout).ok())
-            .is_some_and(|v| ts::serve_has_ours(&v, &socket));
+            .is_some_and(|v| ts::serve_has_ours(&v));
         if still {
             self.log("tailnet", &[("rule_left", "yes".into())]);
             Some(ts::RULE_LEFT.to_string())
@@ -207,7 +204,6 @@ impl Director {
             let _ = tx.send(true);
         }
         r.open = false;
-        let _ = std::fs::remove_file(self.world.dirs.tailnet_socket());
     }
 
     fn cancel_retry(&self) {
@@ -242,17 +238,20 @@ impl Director {
         }
     }
 
-    /// Checks Tailscale, binds the socket and puts our serve rule in place.
-    /// The caller holds `tailnet_op` and keeps the runtime state in step.
+    /// Checks Tailscale, binds the loopback port and puts our serve rule in
+    /// place. The caller holds `tailnet_op` and keeps the runtime state in
+    /// step.
     async fn tailnet_open_attempt(self: &Arc<Self>) -> Result<Opened, String> {
         let dir = self.clone();
         let checked = tokio::task::spawn_blocking(move || dir.tailnet_check())
             .await
             .unwrap_or_else(|_| Err("Tailscale said: the check stopped unexpectedly.".into()));
         let (info, dns, already_rule) = checked?;
-        let socket_path = self.world.dirs.tailnet_socket();
-        let listener = match super::control::bind(&socket_path) {
+        let listener = match tokio::net::TcpListener::bind(ts::BIND_ADDR).await {
             Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                return Err(ts::port_taken_problem());
+            }
             Err(e) => {
                 return Err(format!("The tailnet door couldn't be opened ({e})."));
             }
@@ -264,15 +263,13 @@ impl Director {
         }
         if !already_rule {
             let dir = self.clone();
-            let sock = socket_path.clone();
-            let added = tokio::task::spawn_blocking(move || dir.tailnet_add_rule(&sock))
+            let added = tokio::task::spawn_blocking(move || dir.tailnet_add_rule())
                 .await
                 .unwrap_or_else(
                     |_| Err("Tailscale said: the command stopped unexpectedly.".into()),
                 );
             if let Err(problem) = added {
                 let _ = stop_tx.send(true);
-                let _ = std::fs::remove_file(&socket_path);
                 return Err(problem);
             }
         }
@@ -458,7 +455,6 @@ impl Director {
         };
         if let Err(f) = self.save_tailnet(true, new_key.clone(), current_found) {
             let _ = opened.stop.send(true);
-            let _ = std::fs::remove_file(self.world.dirs.tailnet_socket());
             let dir = self.clone();
             let _ = tokio::task::spawn_blocking(move || dir.tailnet_remove_rule()).await;
             return Err(f);
@@ -468,7 +464,7 @@ impl Director {
         Ok(self.tailnet_status())
     }
 
-    /// At director start with `on`, puts the socket and the serve rule back.
+    /// At director start with `on`, puts the listener and the serve rule back.
     /// A problem keeps the settings as they are, reports it, and retries
     /// quietly until it works or the person turns the switch off.
     pub async fn tailnet_start(self: &Arc<Self>) {
@@ -510,7 +506,7 @@ impl Director {
         }
     }
 
-    /// At shutdown (AI off or the unit stopping): stops the socket and
+    /// At shutdown (AI off or the unit stopping): stops the listener and
     /// takes our serve rule out. The settings keep `on`.
     pub async fn tailnet_shutdown(self: &Arc<Self>) {
         let _guard = self.tailnet_op.lock().await;
@@ -531,7 +527,6 @@ impl Director {
             r.stop = None;
             open
         };
-        let _ = std::fs::remove_file(self.world.dirs.tailnet_socket());
         if was_open {
             let dir = self.clone();
             let left = tokio::task::spawn_blocking(move || dir.tailnet_remove_rule())
@@ -544,11 +539,12 @@ impl Director {
         }
     }
 
-    /// The peer's uid on the tailnet door: SO_PEERCRED in real life.
-    pub fn tailnet_peer_uid(&self, stream: &tokio::net::UnixStream) -> Option<u32> {
+    /// The peer's uid on the tailnet door: the `/proc/net/tcp` owner of the
+    /// connecting socket in real life, or a test's fixed one.
+    pub fn tailnet_peer_uid(&self, peer: std::net::SocketAddr, our_port: u16) -> Option<u32> {
         match &self.cfg.peer_check.0 {
-            Some(f) => f(stream),
-            None => stream.peer_cred().ok().map(|c| c.uid()),
+            Some(f) => f(peer, our_port),
+            None => ts::peer_uid_from_proc(peer, our_port),
         }
     }
 }
@@ -571,7 +567,6 @@ pub fn parse_key_change(v: Option<&Value>) -> Result<KeyChange, Fail> {
 }
 
 /// For tests and logs: the command line the serve rule uses.
-pub fn serve_command_args(socket: &Path) -> Vec<String> {
-    let target = format!("unix:{}", socket.display());
-    command_args(&["serve", "--bg", "--https=443", &target])
+pub fn serve_command_args() -> Vec<String> {
+    command_args(&["serve", "--bg", "--https=443", ts::TARGET])
 }

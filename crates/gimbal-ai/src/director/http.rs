@@ -47,7 +47,7 @@ use crate::rewrite;
 use crate::tailnet as ts;
 
 /// How a connection came in: this computer's TCP port, or the tailnet door
-/// (its peer uid from SO_PEERCRED, or a test's fixed one).
+/// (its peer uid from `/proc/net/tcp`, or a test's fixed one).
 #[derive(Clone, Copy)]
 enum Conn {
     Local(SocketAddr),
@@ -211,25 +211,30 @@ pub async fn serve(dir: Arc<Director>, listener: TcpListener) {
     }
 }
 
-/// Serves the tailnet door until the door is turned off or the director
-/// stops. Only uid 0 (tailscaled) is accepted, checked by SO_PEERCRED (or
-/// the test's peer check).
+/// Serves the tailnet door on its loopback port until the door is turned
+/// off or the director stops. Only uid 0 (tailscaled) is accepted, checked
+/// by the connecting socket's owner in `/proc/net/tcp` (or the test's peer
+/// check).
 pub async fn serve_tailnet(
     dir: Arc<Director>,
-    listener: tokio::net::UnixListener,
+    listener: TcpListener,
     mut stop: watch::Receiver<bool>,
 ) {
     let client: Upstream = Client::builder(TokioExecutor::new()).build_http();
+    let our_port = listener
+        .local_addr()
+        .map(|a| a.port())
+        .unwrap_or(crate::tailnet::PORT);
     loop {
-        let stream = tokio::select! {
+        let (stream, peer) = tokio::select! {
             a = listener.accept() => match a {
-                Ok((s, _)) => s,
+                Ok(x) => x,
                 Err(_) => continue,
             },
             _ = dir.stopped() => break,
             _ = stop.changed() => break,
         };
-        let uid = dir.tailnet_peer_uid(&stream);
+        let uid = dir.tailnet_peer_uid(peer, our_port);
         let d = dir.clone();
         let c = client.clone();
         tokio::spawn(async move {
@@ -239,7 +244,6 @@ pub async fn serve_tailnet(
                 .await;
         });
     }
-    let _ = std::fs::remove_file(dir.world.dirs.tailnet_socket());
 }
 
 fn allowed_host(dir: &Director, req: &Request<Incoming>) -> bool {

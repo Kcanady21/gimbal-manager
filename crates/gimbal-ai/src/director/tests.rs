@@ -2289,6 +2289,17 @@ async fn unload_clears_what_the_scan_saw() {
 
 // --------------------------------------------------------------- AI5 tailnet
 
+/// The tailnet door listens on one fixed loopback port (13304), so the
+/// tailnet tests take turns; everything else in the suite runs in parallel.
+static TAIL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn tail_wait_closed() {
+    until("the tailnet door to close", || {
+        TcpStream::connect(("127.0.0.1", crate::tailnet::PORT)).is_err()
+    })
+    .await;
+}
+
 fn tail_status_json(login: &str, dns: &str, certs: bool, running: bool) -> String {
     tail_status_state(
         login,
@@ -2309,39 +2320,31 @@ fn tail_status_state(login: &str, dns: &str, certs: bool, state: &str) -> String
     )
 }
 
-fn tail_serve_ours(runtime: &Path) -> String {
-    let sock = runtime.join("gimbal-ai/tailnet.sock");
-    format!(
-        r#"{{"TCP":{{"443":{{"HTTPS":true}}}},"Web":{{"desktop.example.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"unix:{}"}}}}}}}}}}"#,
-        sock.display()
-    )
+fn tail_serve_ours() -> String {
+    r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"desktop.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:13304"}}}}}"#.into()
 }
 
-fn tail_answer(rec: &crate::sys::Recorded, runtime: &Path, serve_status: &str) {
+fn tail_answer(rec: &crate::sys::Recorded, serve_status: &str) {
     rec.install("tailscale");
     rec.answer(
         "tailscale status --json",
         &tail_status_json("alice@example.com", "desktop.example.ts.net", true, true),
     );
     rec.answer("tailscale serve status --json", serve_status);
-    let target = format!("unix:{}", runtime.join("gimbal-ai/tailnet.sock").display());
-    rec.answer(&format!("tailscale serve --bg --https=443 {target}"), "");
+    rec.answer(
+        "tailscale serve --bg --https=443 http://127.0.0.1:13304",
+        "",
+    );
     rec.answer("tailscale serve --https=443 --set-path=/ off", "");
 }
 
-fn runtime_for(name: &str) -> PathBuf {
-    PathBuf::from(format!("/tmp/gai4-{name}-{}", std::process::id()))
-}
-
 async fn tail_http(
-    sock: &Path,
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
     body: &str,
 ) -> (u16, String) {
-    let (sock, method, path, headers, body) = (
-        sock.to_path_buf(),
+    let (method, path, headers, body) = (
         method.to_string(),
         path.to_string(),
         headers
@@ -2350,20 +2353,18 @@ async fn tail_http(
             .collect::<Vec<_>>(),
         body.to_string(),
     );
-    tokio::task::spawn_blocking(move || tail_http_blocking(&sock, &method, &path, &headers, &body))
+    tokio::task::spawn_blocking(move || tail_http_blocking(&method, &path, &headers, &body))
         .await
         .unwrap()
 }
 
 fn tail_http_blocking(
-    sock: &Path,
     method: &str,
     path: &str,
     headers: &[(String, String)],
     body: &str,
 ) -> (u16, String) {
-    use std::os::unix::net::UnixStream;
-    let mut s = UnixStream::connect(sock).unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", crate::tailnet::PORT)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let mut host = "desktop.example.ts.net".to_string();
     let mut extra = String::new();
@@ -2406,14 +2407,14 @@ fn tail_log(t: &T) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tailnet_door_auth_routes_host_origin_and_log() {
-    let runtime = runtime_for("tail-auth");
+    let _tail = TAIL_LOCK.lock().await;
     let t = start_with_setup(
         "tail-auth",
         Settings::default(),
         |c| c.peer_check = PeerCheck::fixed(0),
         &[],
         |root, rec| {
-            tail_answer(rec, &runtime, "{}");
+            tail_answer(rec, "{}");
             let _ = root;
         },
     )
@@ -2429,15 +2430,12 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     assert_eq!(r["address"], "https://desktop.example.ts.net/v1");
     assert_eq!(r["key"], false);
     assert!(r["problem"].is_null(), "{r}");
-    let sock = t.dir.world.dirs.tailnet_socket();
-    assert!(sock.exists(), "the tailnet socket exists");
     let owner = [("Tailscale-User-Login", "alice@example.com")];
     // Serves the model routes, the Ollama-style routes, health and /mcp.
-    let (s, b) = tail_http(&sock, "GET", "/v1/models", &owner, "").await;
+    let (s, b) = tail_http("GET", "/v1/models", &owner, "").await;
     assert_eq!(s, 200, "{b}");
     assert!(b.contains("alpha-q4"), "{b}");
     let (s, b) = tail_http(
-        &sock,
         "POST",
         "/v1/chat/completions",
         &owner,
@@ -2445,12 +2443,11 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     )
     .await;
     assert_eq!(s, 200, "{b}");
-    let (s, _) = tail_http(&sock, "GET", "/api/tags", &owner, "").await;
+    let (s, _) = tail_http("GET", "/api/tags", &owner, "").await;
     assert_eq!(s, 200);
-    let (s, _) = tail_http(&sock, "GET", "/health", &owner, "").await;
+    let (s, _) = tail_http("GET", "/health", &owner, "").await;
     assert_eq!(s, 200);
     let (s, b) = tail_http(
-        &sock,
         "POST",
         "/mcp",
         &owner,
@@ -2461,7 +2458,6 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     // Never /mcp/<app> or /mcp/gimbal.
     for p in ["/mcp/opencode", "/mcp/gimbal"] {
         let (s, b) = tail_http(
-            &sock,
             "POST",
             p,
             &owner,
@@ -2472,7 +2468,6 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     }
     // Host and Origin.
     let (s, _) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[
@@ -2484,7 +2479,6 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     .await;
     assert_eq!(s, 200);
     let (s, b) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[
@@ -2496,7 +2490,6 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     .await;
     assert_eq!(s, 403, "{b}");
     let (s, _) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[
@@ -2508,7 +2501,6 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     .await;
     assert_eq!(s, 200);
     let (s, b) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[
@@ -2520,7 +2512,6 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     .await;
     assert_eq!(s, 403, "{b}");
     let (s, _) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[
@@ -2533,7 +2524,6 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     assert_eq!(s, 403);
     // Another account, none, and a key while the key is off.
     let (s, b) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[("Tailscale-User-Login", "bob@example.com")],
@@ -2545,10 +2535,9 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
         b.contains("Only your own devices can use this computer's AI."),
         "{b}"
     );
-    let (s, b) = tail_http(&sock, "GET", "/v1/models", &[], "").await;
+    let (s, b) = tail_http("GET", "/v1/models", &[], "").await;
     assert_eq!(s, 403, "{b}");
     let (s, b) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[
@@ -2559,6 +2548,17 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     )
     .await;
     assert_eq!(s, 403, "{b}");
+    // A request on 127.0.0.1:13300 carrying the tailnet header is still a
+    // local request: the header means nothing there.
+    let (s, b) = t
+        .req(
+            "GET",
+            "/v1/models",
+            &[("Tailscale-User-Login", "bob@example.com")],
+            "",
+        )
+        .await;
+    assert_eq!(s, 200, "{b}");
     // The log: via=tailnet, login=owner or refused=...; never a login.
     let log = tail_log(&t);
     assert!(log.contains("via=tailnet\tlogin=owner"), "{log}");
@@ -2568,17 +2568,18 @@ async fn tailnet_door_auth_routes_host_origin_and_log() {
     assert!(!log.contains("alice@example.com"), "{log}");
     assert!(!log.contains("bob@example.com"), "{log}");
     t.stop().await;
+    tail_wait_closed().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tailnet_key_holders_and_peer_uid() {
-    let runtime = runtime_for("tail-key");
+    let _tail = TAIL_LOCK.lock().await;
     let t = start_with_setup(
         "tail-key",
         Settings::default(),
         |c| c.peer_check = PeerCheck::fixed(0),
         &[],
-        |_root, rec| tail_answer(rec, &runtime, "{}"),
+        |_root, rec| tail_answer(rec, "{}"),
     )
     .await;
     let key = "gai-example-key";
@@ -2588,14 +2589,12 @@ async fn tailnet_key_holders_and_peer_uid() {
         .await
         .unwrap();
     assert_eq!(r["key"], true, "{r}");
-    let sock = t.dir.world.dirs.tailnet_socket();
     let owner = [("Tailscale-User-Login", "alice@example.com")];
     // Owner still gets in without the key.
-    let (s, _) = tail_http(&sock, "GET", "/v1/models", &owner, "").await;
+    let (s, _) = tail_http("GET", "/v1/models", &owner, "").await;
     assert_eq!(s, 200);
     // Another account with the right key is answered.
     let (s, _) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[
@@ -2608,7 +2607,6 @@ async fn tailnet_key_holders_and_peer_uid() {
     assert_eq!(s, 200);
     // A tagged device (no login) with the right key too.
     let (s, _) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[("Authorization", "Bearer gai-example-key")],
@@ -2622,13 +2620,12 @@ async fn tailnet_key_holders_and_peer_uid() {
         if let Some(l) = login {
             h.push(("Tailscale-User-Login", l));
         }
-        let (s, b) = tail_http(&sock, "GET", "/v1/models", &h, "").await;
+        let (s, b) = tail_http("GET", "/v1/models", &h, "").await;
         assert_eq!(s, 403, "{b}");
         assert!(b.contains("The key is wrong."), "{b}");
     }
     // Another account without a key: the longer line.
     let (s, b) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[("Tailscale-User-Login", "bob@example.com")],
@@ -2643,13 +2640,12 @@ async fn tailnet_key_holders_and_peer_uid() {
     t.stop().await;
 
     // A uid other than 0 is refused before anything else.
-    let runtime = runtime_for("tail-peer");
     let t = start_with_setup(
         "tail-peer",
         Settings::default(),
         |c| c.peer_check = PeerCheck::fixed(1000),
         &[],
-        |_root, rec| tail_answer(rec, &runtime, "{}"),
+        |_root, rec| tail_answer(rec, "{}"),
     )
     .await;
     t.call(
@@ -2658,9 +2654,7 @@ async fn tailnet_key_holders_and_peer_uid() {
     )
     .await
     .unwrap();
-    let sock = t.dir.world.dirs.tailnet_socket();
     let (s, b) = tail_http(
-        &sock,
         "GET",
         "/v1/models",
         &[("Tailscale-User-Login", "alice@example.com")],
@@ -2671,18 +2665,19 @@ async fn tailnet_key_holders_and_peer_uid() {
     assert!(b.contains("This door is only for Tailscale."), "{b}");
     assert!(tail_log(&t).contains("refused=peer"));
     t.stop().await;
+    tail_wait_closed().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tailnet_guard_and_problems_and_rule_life() {
-    let runtime = runtime_for("tail-guard");
+    let _tail = TAIL_LOCK.lock().await;
     let t = start_with_setup(
         "tail-guard",
         Settings::default(),
         |c| c.peer_check = PeerCheck::fixed(0),
         &[],
         |root, rec| {
-            tail_answer(rec, &runtime, "{}");
+            tail_answer(rec, "{}");
             // Camofox ready so read_page exists, and the administrator's
             // local-pages switch on.
             put(
@@ -2771,19 +2766,16 @@ async fn tailnet_guard_and_problems_and_rule_life() {
         .await
         .unwrap();
     assert_eq!(r["on"], true, "{r}");
-    let target = format!("unix:{}", runtime.join("gimbal-ai/tailnet.sock").display());
     assert!(
         rec.calls()
             .iter()
-            .any(|c| c == &format!("run tailscale serve --bg --https=443 {target}")),
+            .any(|c| c == "run tailscale serve --bg --https=443 http://127.0.0.1:13304"),
         "{:?}",
         rec.calls()
     );
-    let sock = t.dir.world.dirs.tailnet_socket();
     // A tool call through the door refuses a home address even with the
     // local-pages switch on.
     let (s, b) = tail_http(
-        &sock,
         "POST",
         "/mcp",
         &[("Tailscale-User-Login", "alice@example.com")],
@@ -2796,7 +2788,7 @@ async fn tailnet_guard_and_problems_and_rule_life() {
         "{b}"
     );
     // Off: only our rule is removed, status is checked afterwards.
-    rec.answer("tailscale serve status --json", &tail_serve_ours(&runtime));
+    rec.answer("tailscale serve status --json", &tail_serve_ours());
     let before = rec.calls().len();
     let r = t
         .call(
@@ -2830,7 +2822,10 @@ async fn tailnet_guard_and_problems_and_rule_life() {
         "status checked after: {:?}",
         &calls[before..]
     );
-    assert!(!sock.exists());
+    until("the tailnet door to close", || {
+        TcpStream::connect(("127.0.0.1", crate::tailnet::PORT)).is_err()
+    })
+    .await;
     // AI going off takes the rule out too.
     rec.answer("tailscale serve status --json", "{}");
     t.call(
@@ -2839,7 +2834,7 @@ async fn tailnet_guard_and_problems_and_rule_life() {
     )
     .await
     .unwrap();
-    rec.answer("tailscale serve status --json", &tail_serve_ours(&runtime));
+    rec.answer("tailscale serve status --json", &tail_serve_ours());
     let before = rec.calls().len();
     t.dir.shutdown().await;
     let calls = rec.calls();
@@ -2857,6 +2852,7 @@ async fn tailnet_guard_and_problems_and_rule_life() {
         "{:?}",
         &calls[before..]
     );
+    tail_wait_closed().await;
     let _ = std::fs::remove_dir_all(&t.dir.world.dirs.runtime);
     let _ = std::fs::remove_dir_all(&t.root);
 }
@@ -2865,7 +2861,7 @@ async fn tailnet_guard_and_problems_and_rule_life() {
 /// back.
 #[tokio::test(flavor = "multi_thread")]
 async fn tailnet_start_puts_the_rule_back() {
-    let runtime = runtime_for("tail-start");
+    let _tail = TAIL_LOCK.lock().await;
     let mut s = Settings::default();
     s.tailnet.on = true;
     let t = start_with_setup(
@@ -2873,23 +2869,22 @@ async fn tailnet_start_puts_the_rule_back() {
         s,
         |c| c.peer_check = PeerCheck::fixed(0),
         &[],
-        |_root, rec| tail_answer(rec, &runtime, "{}"),
+        |_root, rec| tail_answer(rec, "{}"),
     )
     .await;
     let r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
     assert_eq!(r["on"], true, "{r}");
     assert_eq!(r["address"], "https://desktop.example.ts.net/v1");
     let rec = tail_rec(&t.root);
-    let target = format!("unix:{}", runtime.join("gimbal-ai/tailnet.sock").display());
     assert!(
         rec.calls()
             .iter()
-            .any(|c| c == &format!("run tailscale serve --bg --https=443 {target}")),
+            .any(|c| c == "run tailscale serve --bg --https=443 http://127.0.0.1:13304"),
         "{:?}",
         rec.calls()
     );
-    assert!(t.dir.world.dirs.tailnet_socket().exists());
     t.stop().await;
+    tail_wait_closed().await;
 }
 
 /// AI5 r1 F1: at start, Tailscale still starting is a problem that leaves
@@ -2897,7 +2892,7 @@ async fn tailnet_start_puts_the_rule_back() {
 /// quietly until it works.
 #[tokio::test(flavor = "multi_thread")]
 async fn tailnet_start_failure_keeps_settings_and_retries_until_ready() {
-    let runtime = runtime_for("tail-retry");
+    let _tail = TAIL_LOCK.lock().await;
     let key_sha = "a".repeat(64);
     let mut s = Settings::default();
     s.tailnet.on = true;
@@ -2911,7 +2906,7 @@ async fn tailnet_start_failure_keeps_settings_and_retries_until_ready() {
         },
         &[],
         |_root, rec| {
-            tail_answer(rec, &runtime, "{}");
+            tail_answer(rec, "{}");
             rec.answer(
                 "tailscale status --json",
                 &tail_status_state(
@@ -2944,7 +2939,10 @@ async fn tailnet_start_failure_keeps_settings_and_retries_until_ready() {
         "nothing was shared while starting: {:?}",
         rec.calls()
     );
-    assert!(!t.dir.world.dirs.tailnet_socket().exists());
+    until("the tailnet door to be closed", || {
+        TcpStream::connect(("127.0.0.1", crate::tailnet::PORT)).is_err()
+    })
+    .await;
 
     // Tailscale is ready: the next retry puts the rule in, clears the
     // problem and sends a settings event.
@@ -2964,11 +2962,10 @@ async fn tailnet_start_failure_keeps_settings_and_retries_until_ready() {
     assert_eq!(got["on"], true, "{got}");
     assert!(got["problem"].is_null(), "{got}");
     assert_eq!(got["address"], "https://desktop.example.ts.net/v1");
-    let target = format!("unix:{}", runtime.join("gimbal-ai/tailnet.sock").display());
     assert!(
         rec.calls()
             .iter()
-            .any(|c| c == &format!("run tailscale serve --bg --https=443 {target}")),
+            .any(|c| c == "run tailscale serve --bg --https=443 http://127.0.0.1:13304"),
         "{:?}",
         rec.calls()
     );
@@ -2985,13 +2982,14 @@ async fn tailnet_start_failure_keeps_settings_and_retries_until_ready() {
     .unwrap();
     assert_eq!(ev["event"], "settings");
     t.stop().await;
+    tail_wait_closed().await;
 }
 
 /// AI5 r1 F1: turning the switch off while a retry waits cancels it; no
 /// serve command follows even when Tailscale becomes ready.
 #[tokio::test(flavor = "multi_thread")]
 async fn tailnet_off_cancels_a_waiting_retry() {
-    let runtime = runtime_for("tail-cancel");
+    let _tail = TAIL_LOCK.lock().await;
     let mut s = Settings::default();
     s.tailnet.on = true;
     s.tailnet.key_sha256 = Some("b".repeat(64));
@@ -3004,7 +3002,7 @@ async fn tailnet_off_cancels_a_waiting_retry() {
         },
         &[],
         |_root, rec| {
-            tail_answer(rec, &runtime, "{}");
+            tail_answer(rec, "{}");
             rec.answer(
                 "tailscale status --json",
                 &tail_status_state(
@@ -3047,13 +3045,14 @@ async fn tailnet_off_cancels_a_waiting_retry() {
     assert_eq!(r["on"], false, "{r}");
     assert!(r["problem"].is_null(), "{r}");
     t.stop().await;
+    tail_wait_closed().await;
 }
 
 /// AI5 r1 F1: a conflict at start is a problem like the others: report it,
 /// keep the settings, never touch the other rule, and retry.
 #[tokio::test(flavor = "multi_thread")]
 async fn tailnet_start_conflict_keeps_settings_and_retries() {
-    let runtime = runtime_for("tail-conflict");
+    let _tail = TAIL_LOCK.lock().await;
     let key_sha = "c".repeat(64);
     let mut s = Settings::default();
     s.tailnet.on = true;
@@ -3068,7 +3067,7 @@ async fn tailnet_start_conflict_keeps_settings_and_retries() {
         },
         &[],
         |_root, rec| {
-            tail_answer(rec, &runtime, other);
+            tail_answer(rec, other);
         },
     )
     .await;
@@ -3103,36 +3102,30 @@ async fn tailnet_start_conflict_keeps_settings_and_retries() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(r["problem"].is_null(), "{r}");
-    let target = format!("unix:{}", runtime.join("gimbal-ai/tailnet.sock").display());
     assert!(
         rec.calls()
             .iter()
-            .any(|c| c == &format!("run tailscale serve --bg --https=443 {target}")),
+            .any(|c| c == "run tailscale serve --bg --https=443 http://127.0.0.1:13304"),
         "{:?}",
         rec.calls()
     );
     t.stop().await;
+    tail_wait_closed().await;
 }
 
 /// AI5 r1 F3: off removes only our `/` rule, and says so and logs it when
 /// Tailscale leaves our rule behind.
 #[tokio::test(flavor = "multi_thread")]
 async fn tailnet_off_removes_only_our_path_and_reports_a_leftover() {
-    let runtime = runtime_for("tail-left");
-    let ours_and_other = {
-        let sock = runtime.join("gimbal-ai/tailnet.sock");
-        format!(
-            r#"{{"TCP":{{"443":{{"HTTPS":true}}}},"Web":{{"desktop.example.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"unix:{}"}},"/other":{{"Proxy":"http://127.0.0.1:4000"}}}}}}}}}}"#,
-            sock.display()
-        )
-    };
+    let _tail = TAIL_LOCK.lock().await;
+    let ours_and_other = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"desktop.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:13304"},"/other":{"Proxy":"http://127.0.0.1:4000"}}}}}"#;
     let t = start_with_setup(
         "tail-left",
         Settings::default(),
         |c| c.peer_check = PeerCheck::fixed(0),
         &[],
         |_root, rec| {
-            tail_answer(rec, &runtime, &ours_and_other);
+            tail_answer(rec, ours_and_other);
         },
     )
     .await;
@@ -3173,19 +3166,20 @@ async fn tailnet_off_removes_only_our_path_and_reports_a_leftover() {
     let log = tail_log(&t);
     assert!(log.contains("event\ttailnet\trule_left=yes"), "{log}");
     t.stop().await;
+    tail_wait_closed().await;
 }
 
 /// AI5 r1 F4: found_tools is optional in tailnet.set, persists, and changing
 /// it while on touches neither the serve rule nor the key.
 #[tokio::test(flavor = "multi_thread")]
 async fn tailnet_found_tools_switch_keeps_the_rule_and_key() {
-    let runtime = runtime_for("tail-found");
+    let _tail = TAIL_LOCK.lock().await;
     let t = start_with_setup(
         "tail-found",
         Settings::default(),
         |c| c.peer_check = PeerCheck::fixed(0),
         &[],
-        |_root, rec| tail_answer(rec, &runtime, "{}"),
+        |_root, rec| tail_answer(rec, "{}"),
     )
     .await;
     let r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
@@ -3241,10 +3235,168 @@ async fn tailnet_found_tools_switch_keeps_the_rule_and_key() {
         s,
         |c| c.peer_check = PeerCheck::fixed(0),
         &[],
-        |_root, rec| tail_answer(rec, &runtime_for("tail-found2"), "{}"),
+        |_root, rec| tail_answer(rec, "{}"),
     )
     .await;
     let r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
     assert_eq!(r["found_tools"], false, "{r}");
     t.stop().await;
+    tail_wait_closed().await;
+}
+
+/// AI5 r2: the real /proc/net/tcp lookup on a live loopback connection from
+/// this test process (not uid 0) refuses it with the 403.
+#[tokio::test(flavor = "multi_thread")]
+async fn tailnet_real_loopback_peer_finds_this_users_uid_and_refuses() {
+    let _tail = TAIL_LOCK.lock().await;
+    let t = start_with_setup(
+        "tail-real-peer",
+        Settings::default(),
+        |_c| {},
+        &[],
+        |_root, rec| tail_answer(rec, "{}"),
+    )
+    .await;
+    let r = t
+        .call(
+            "tailnet.set",
+            serde_json::json!({"on": true, "key": "keep"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["on"], true, "{r}");
+    // The real /proc/net lookup finds this user's uid for a loopback
+    // connection to the door (not uid 0), so the door refuses it.
+    let self_status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let uid: u32 = self_status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|l| l.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .unwrap();
+    assert_ne!(uid, 0, "this test runs as the user, not root");
+    let conn = TcpStream::connect(("127.0.0.1", crate::tailnet::PORT)).unwrap();
+    let client_addr = conn.local_addr().unwrap();
+    assert_eq!(
+        crate::tailnet::peer_uid_from_proc(client_addr, crate::tailnet::PORT),
+        Some(uid)
+    );
+    drop(conn);
+    let (s, b) = tail_http(
+        "GET",
+        "/v1/models",
+        &[("Tailscale-User-Login", "alice@example.com")],
+        "",
+    )
+    .await;
+    assert_eq!(s, 403, "{b}");
+    assert!(b.contains("This door is only for Tailscale."), "{b}");
+    let log = tail_log(&t);
+    assert!(log.contains("via=tailnet\trefused=peer"), "{log}");
+    assert!(!log.contains("via=tailnet\tlogin=owner"), "{log}");
+    t.stop().await;
+    tail_wait_closed().await;
+}
+
+/// AI5 r2: port 13304 taken by another program: a person's turn-on goes
+/// back off with the problem line, and no serve rule is added.
+#[tokio::test(flavor = "multi_thread")]
+async fn tailnet_port_taken_person_turn_on_goes_back_off() {
+    let _tail = TAIL_LOCK.lock().await;
+    let held = TcpListener::bind(("127.0.0.1", crate::tailnet::PORT)).unwrap();
+    let t = start_with_setup(
+        "tail-port-taken",
+        Settings::default(),
+        |c| c.peer_check = PeerCheck::fixed(0),
+        &[],
+        |_root, rec| tail_answer(rec, "{}"),
+    )
+    .await;
+    let r = t
+        .call(
+            "tailnet.set",
+            serde_json::json!({"on": true, "key": "keep"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["on"], false, "{r}");
+    assert_eq!(r["address"], serde_json::Value::Null, "{r}");
+    assert_eq!(
+        r["problem"],
+        "Port 13304 on this computer is in use by another program, so other devices can't be let in."
+    );
+    let rec = tail_rec(&t.root);
+    assert!(
+        !rec.calls().iter().any(|c| c.contains("serve --bg")),
+        "nothing was shared: {:?}",
+        rec.calls()
+    );
+    drop(held);
+    t.stop().await;
+    tail_wait_closed().await;
+}
+
+/// AI5 r2 and F1: port 13304 taken at a start with `on` keeps the saved
+/// settings, reports the problem, and the retry opens the door once it is
+/// free.
+#[tokio::test(flavor = "multi_thread")]
+async fn tailnet_port_taken_start_retries_until_free() {
+    let _tail = TAIL_LOCK.lock().await;
+    let held = TcpListener::bind(("127.0.0.1", crate::tailnet::PORT)).unwrap();
+    let key_sha = "d".repeat(64);
+    let mut s = Settings::default();
+    s.tailnet.on = true;
+    s.tailnet.key_sha256 = Some(key_sha.clone());
+    let t = start_with_setup(
+        "tail-port-retry",
+        s,
+        |c| {
+            c.peer_check = PeerCheck::fixed(0);
+            c.tailnet_retry = Duration::from_millis(50);
+        },
+        &[],
+        |_root, rec| tail_answer(rec, "{}"),
+    )
+    .await;
+    let mut r = serde_json::Value::Null;
+    for _ in 0..150 {
+        r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+        if r["problem"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(r["on"], true, "{r}");
+    assert_eq!(
+        r["problem"],
+        "Port 13304 on this computer is in use by another program, so other devices can't be let in."
+    );
+    let rec = tail_rec(&t.root);
+    assert!(
+        !rec.calls().iter().any(|c| c.contains("serve --bg")),
+        "nothing was shared while the port was taken: {:?}",
+        rec.calls()
+    );
+    let saved = Settings::load(&t.dir.world.dirs.settings());
+    assert!(saved.tailnet.on);
+    assert_eq!(saved.tailnet.key_sha256.as_deref(), Some(key_sha.as_str()));
+    drop(held);
+    for _ in 0..150 {
+        r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+        if r["problem"].is_null() && r["address"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(r["problem"].is_null(), "{r}");
+    assert_eq!(r["address"], "https://desktop.example.ts.net/v1");
+    assert!(
+        rec.calls()
+            .iter()
+            .any(|c| c == "run tailscale serve --bg --https=443 http://127.0.0.1:13304"),
+        "{:?}",
+        rec.calls()
+    );
+    t.stop().await;
+    tail_wait_closed().await;
 }

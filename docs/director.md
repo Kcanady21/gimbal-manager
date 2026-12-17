@@ -18,6 +18,7 @@ Ollama's context size in AI4b (`AI4b-calibration.md`).
 | Program | `gimbal-ai serve` |
 | Chat address | `http://127.0.0.1:13300/v1` (OpenAI-compatible, streaming) |
 | Control socket | `$XDG_RUNTIME_DIR/gimbal-ai/control.sock` (folder `0700`, socket `0600`) |
+| Tailnet door | `http://127.0.0.1:13304` (loopback only; only while **Use from my other devices** is on) |
 | User unit | `gimbal-ai.service`, `WantedBy=default.target`, `ConditionPathExists=%h/.config/gimbal-ai/run` |
 | Settings | `~/.config/gimbal-ai/settings.json` (schema 2) |
 | Stable names | `~/.local/state/gimbal-ai/names.json` |
@@ -32,6 +33,9 @@ Ollama's context size in AI4b (`AI4b-calibration.md`).
   unloads what it loaded, and exits.
 - **Port 13300 taken:** it exits with an error naming the port. It never
   picks another port.
+- **Port 13304 taken** while the tailnet door turns on: the door reports
+  "Port 13304 on this computer is in use by another program, so other
+  devices can't be let in." and doesn't open; a start with `on` retries it.
 - **Stopping** (SIGTERM, as `systemctl --user stop` sends): no new requests
   (503), the answers in progress finish (at most 120 s), then what it loaded
   unloads (Project Maya only once it's idle), and it exits. The unit's
@@ -1248,22 +1252,42 @@ Never contents, search text or a question:
 
 **Use from my other devices** lets a phone or laptop reach the director
 through Tailscale only, off by default (AI-D5). It is never Funnel and never
-plain LAN. The director owns both the socket and the `tailscale serve` rule
+plain LAN. The director owns both the door and the `tailscale serve` rule
 (AI-D11), so it works without Gimbal Manager.
 
 ### The door
 
 The director keeps `127.0.0.1:13300` as it is. While the switch is on, it
-also listens on `$XDG_RUNTIME_DIR/gimbal-ai/tailnet.sock` (folder `0700`,
-socket `0600`). `tailscale serve` points at that socket:
+also listens on `127.0.0.1:13304` (loopback only, never `0.0.0.0` and never
+the Tailscale address), and stops listening when the door closes. `tailscale
+serve` points at that loopback port:
 
 ```text
-tailscale serve --bg --https=443 unix:/run/user/UID/gimbal-ai/tailnet.sock
+tailscale serve --bg --https=443 http://127.0.0.1:13304
 ```
 
-Every connection on the socket is checked with `SO_PEERCRED`: only uid 0
-(tailscaled) is accepted. Any other caller gets 403, "This door is only for
-Tailscale." (tests inject the uid through `Config::peer_check`).
+A Unix socket target needs root (`sending serve config: 401 Unauthorized:
+must be root to serve a path or Unix socket`), and Gimbal never runs as root
+for this; Tailscale's operator may serve a local HTTP port, so the door is a
+loopback port. Our rule means 443's `/` proxies to exactly
+`http://127.0.0.1:13304` (serve status may also write `127.0.0.1:13304` or
+`http://localhost:13304`).
+
+Every connection on `127.0.0.1:13304` is checked by the connecting socket's
+owner: the director reads `/proc/net/tcp` (and `/proc/net/tcp6`, for
+IPv4-mapped addresses) and finds the established row whose local address is
+`127.0.0.1:<the connection's client port>` and whose remote address is
+`127.0.0.1:13304`, then takes its `uid` column. Only uid 0 (tailscaled) is
+accepted. No row, or any other uid, gets 403, "This door is only for
+Tailscale." (`tests` inject the uid through `Config::peer_check`, which
+takes the peer's address and our port). A request on `127.0.0.1:13300`
+carrying `Tailscale-User-Login` is still this computer's local request, and
+the header means nothing there.
+
+If port 13304 is taken by another program when the door turns on, the
+problem line is "Port 13304 on this computer is in use by another program,
+so other devices can't be let in."; a person's turn-on goes back off, and a
+start with `on` retries as below.
 
 What the door serves:
 
@@ -1350,28 +1374,30 @@ Turning on from the person's switch:
    CLI works as this user, HTTPS certificates are on (`CertDomains` not
    empty), and reads `Self.DNSName`.
 2. Reads `tailscale serve status --json`. If port 443's `/` already points
-   at something other than our socket, it does not touch it: the problem is
+   at something other than our door, it does not touch it: the problem is
    "Tailscale already shares something else at https://NAME.ts.net/. Turn
    that off first, or ask for help. It shares TARGET." with the target in
    words.
-3. Binds the socket, then runs `tailscale serve --bg --https=443
-   unix:<socket>` if the rule is missing.
+3. Binds `127.0.0.1:13304` (if taken, the problem above), then runs
+   `tailscale serve --bg --https=443 http://127.0.0.1:13304` if the rule is
+   missing.
 4. Saves `tailnet.on`, the key hash and `found_tools` under the lock.
 
 A problem from the person's `tailnet.set {on: true}` switches it back off,
 clears the key hash, and returns `on: false` with the `problem` line.
 
 **At director start with `on` (r1):** a problem (Tailscale still starting
-or not signed in yet, HTTPS off, a command refused, or something else
-already on 443 `/`) never changes the saved settings: `on` and `key_sha256`
-stay. `tailnet.get` reports `on: true` with the `problem` line, the door is
-not open, and the director tries again every 30 seconds, quietly, until it
-works or the person turns the switch off. A conflict with another rule is a
-problem like the others: it is reported and retried, and the other rule is
-never touched. Once an attempt works, the problem clears and a `settings`
-event is sent. Turning the switch off while a retry waits cancels the retry;
-there is only ever one retry loop, and a second start or a `tailnet.set`
-while one runs doesn't start another or bind the socket twice.
+or not signed in yet, HTTPS off, a command refused, port 13304 taken, or
+something else already on 443 `/`) never changes the saved settings: `on`
+and `key_sha256` stay. `tailnet.get` reports `on: true` with the `problem`
+line, the door is not open, and the director tries again every 30 seconds,
+quietly, until it works or the person turns the switch off. A conflict with
+another rule is a problem like the others: it is reported and retried, and
+the other rule is never touched. Once an attempt works, the problem clears
+and a `settings` event is sent. Turning the switch off while a retry waits
+cancels the retry; there is only ever one retry loop, and a second start or
+a `tailnet.set` while one runs doesn't start another or bind the listener
+twice.
 
 The problem lines, in plain words:
 
@@ -1380,16 +1406,18 @@ The problem lines, in plain words:
   Tailscale)."
 - HTTPS certificates off: "Turn on HTTPS certificates for your tailnet in
   Tailscale's admin console (DNS page)."
+- Port 13304 taken: "Port 13304 on this computer is in use by another
+  program, so other devices can't be let in."
 - A command refused: "Tailscale said: " followed by Tailscale's own words.
 
-Turning off, or AI going off (D16), stops the socket and removes only our
+Turning off, or AI going off (D16), stops listening and removes only our
 `/` rule (r1): `tailscale serve --https=443 --set-path=/ off` runs only
-when 443's `/` still points at our socket, so other handlers such as
+when 443's `/` still points at our door, so other handlers such as
 `/other` are left alone, and the status is read again afterwards. If our
 rule is still there, the director logs `tailnet rule_left=yes` and sets
 `problem` to "Tailscale didn't remove the rule. Turn it off with: tailscale
 serve --https=443 --set-path=/ off". At each director start with `on` it
-puts the socket and the rule back if missing (retrying when Tailscale
+puts the listener and the rule back if missing (retrying when Tailscale
 isn't ready yet, above). At AI-off exit it takes the rule out; the settings
 keep `on`, so the next start restores it. Turning the switch off in the UI
 also clears the stored key.
