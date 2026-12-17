@@ -225,3 +225,16 @@ committing (the fake director's answers; paths are examples).
   it now goes through the director for every provider but Claude Code.
 - Not tried: the Anthropic and OpenAI APIs for real (no keys here; tested
   against recorded shapes only).
+
+## Released (Dec 17, 2026)
+
+Kyle: "Release AI8d". Released as Gimbal Manager 0.62.0: tag `v0.62.0` at
+`ea735e5` (AI8d `40c3764`, version bump `ea735e5`); `scripts/check.sh`
+passed on the tag (1,173 passed, 0 failed, 1 ignored, private headless
+Mango). gimbal-nix main = stable = `aa5dad8` (input bump and What's new).
+Kyle's system built with it (not switched). Package cache gimbal-cache
+`15c4151` (14 paths, verified).
+
+After `gimbal update`: restart the director (`systemctl --user restart
+gimbal-ai`), as after AI8, AI8b and AI8c. Then open AI → Ask. "Still to
+check by hand" above is the hand-test list.
