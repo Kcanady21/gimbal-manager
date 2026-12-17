@@ -135,6 +135,9 @@ pub struct Status {
     /// Models waiting to be calibrated, in order.
     #[serde(default)]
     pub calibration_waiting: Vec<String>,
+    /// AI5: the tailnet door.
+    #[serde(default)]
+    pub tailnet: TailnetStatus,
 }
 
 /// A load's step (AI8e F3): `queued` (waiting for `other`, the model in
@@ -240,6 +243,22 @@ pub struct ModelInfo {
     /// manages its own memory", "vLLM sizes its own memory".
     #[serde(default)]
     pub calibration_off: Option<String>,
+    /// AI5: has a picture reader (a projector) beside it.
+    #[serde(default)]
+    pub projector: bool,
+}
+
+/// AI5's `tailnet.get` and `tailnet.set`: the tailnet door's state. `key` is
+/// whether a key is set, never the key itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetStatus {
+    pub on: bool,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub key: bool,
+    #[serde(default)]
+    pub problem: Option<String>,
 }
 
 /// The `memory` failure's numbers (a load through `load` that doesn't

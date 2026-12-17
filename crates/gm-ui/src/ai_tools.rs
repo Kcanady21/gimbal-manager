@@ -405,7 +405,7 @@ pub fn build(source: Source) -> Rc<AiTools> {
     for (app, title) in APPS {
         let row = action_row(title, &format!("agent-tools-app-{app}"));
         let choose = button("Choose tools…", &format!("agent-tools-choose-{app}"));
-        let how = button("How to add it", &format!("agent-tools-how-{app}"));
+        let how = button("Connect…", &format!("agent-tools-how-{app}"));
         row.add_suffix(&choose);
         row.add_suffix(&how);
         apps_list.append(&row);
@@ -1756,7 +1756,7 @@ fn how_text(app: &str, port: u16) -> (String, String) {
 fn show_how(page: &Rc<AiTools>, app: &'static str, title: &str) {
     let (path, entry) = how_text(app, page.backend.dirs_socket_port());
     let d = adw::AlertDialog::builder()
-        .heading(format!("{title}: add the tools address"))
+        .heading(format!("Connect {title}"))
         .body(format!(
             "Add this MCP entry to {path}. Its address is only for this computer."
         ))
@@ -2002,7 +2002,17 @@ fn connect(page: &Rc<AiTools>) {
         };
         if let Some(b) = find(&format!("agent-tools-how-{app}")) {
             let p = p.clone();
-            b.connect_clicked(move |_| show_how(&p, app, title));
+            b.connect_clicked(move |_| {
+                if app == "other" {
+                    show_how(&p, app, title);
+                    return;
+                }
+                if let Some(local) = p.local.borrow().clone() {
+                    crate::other_devices::open_connect(&local, app);
+                } else {
+                    show_how(&p, app, title);
+                }
+            });
         }
         if let Some(b) = find(&format!("agent-tools-choose-{app}")) {
             let p = p.clone();

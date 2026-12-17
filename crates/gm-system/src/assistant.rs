@@ -101,6 +101,65 @@ impl Keyring {
         ["application", "gimbal-manager", "provider", provider.id()]
     }
 
+    /// AI5's key for other devices: `application gimbal-ai key tailnet`.
+    const TAILNET_ATTRS: [&'static str; 4] = ["application", "gimbal-ai", "key", "tailnet"];
+
+    pub async fn store_tailnet(&self, key: &str) -> Result<(), String> {
+        match self {
+            Keyring::File(dir) => {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                std::fs::write(dir.join("tailnet"), key).map_err(|e| e.to_string())
+            }
+            Keyring::SecretService => {
+                let mut argv = vec![
+                    "secret-tool",
+                    "store",
+                    "--label",
+                    "Gimbal: key for other devices",
+                ];
+                argv.extend(Self::TAILNET_ATTRS);
+                let (ok, _, err) = run(&argv, Some(key)).await?;
+                if ok {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Couldn't save the key in the keyring: {}",
+                        err.trim()
+                    ))
+                }
+            }
+        }
+    }
+
+    pub async fn load_tailnet(&self) -> Option<String> {
+        match self {
+            Keyring::File(dir) => std::fs::read_to_string(dir.join("tailnet")).ok(),
+            Keyring::SecretService => {
+                let mut argv = vec!["secret-tool", "lookup"];
+                argv.extend(Self::TAILNET_ATTRS);
+                match run(&argv, None).await {
+                    Ok((true, out, _)) if !out.is_empty() => Some(out.trim_end().to_string()),
+                    _ => None,
+                }
+            }
+        }
+        .filter(|k| !k.trim().is_empty())
+    }
+
+    pub async fn forget_tailnet(&self) -> Result<(), String> {
+        match self {
+            Keyring::File(dir) => {
+                let _ = std::fs::remove_file(dir.join("tailnet"));
+                Ok(())
+            }
+            Keyring::SecretService => {
+                let mut argv = vec!["secret-tool", "clear"];
+                argv.extend(Self::TAILNET_ATTRS);
+                run(&argv, None).await.map(|_| ())
+            }
+        }
+    }
+
     pub async fn store(&self, provider: Provider, key: &str) -> Result<(), String> {
         match self {
             Keyring::File(dir) => {

@@ -69,6 +69,16 @@ pub struct Folder {
     pub by_hand: bool,
 }
 
+/// AI5: the tailnet door. Only the key's SHA-256 is kept here; the key
+/// itself stays in the desktop keyring.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tailnet {
+    #[serde(default)]
+    pub on: bool,
+    #[serde(default)]
+    pub key_sha256: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub schema: u32,
@@ -102,6 +112,9 @@ pub struct Settings {
     /// AI-D15: engines run in `background.slice`.
     #[serde(default)]
     pub slow_when_busy: bool,
+    /// AI5: the tailnet door and the optional key.
+    #[serde(default)]
+    pub tailnet: Tailnet,
 }
 
 impl Default for Settings {
@@ -117,6 +130,7 @@ impl Default for Settings {
             idle_unload_min: None,
             reserve_mib: RESERVE_MIB,
             slow_when_busy: false,
+            tailnet: Tailnet::default(),
         }
     }
 }

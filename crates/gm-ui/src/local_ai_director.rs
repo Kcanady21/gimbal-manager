@@ -48,7 +48,6 @@ pub struct Parts {
     pub idle: adw::ComboRow,
     pub reserve: adw::SpinRow,
     pub slow: adw::SwitchRow,
-    pub address: adw::ActionRow,
     /// What the director said last.
     pub status: RefCell<Option<Status>>,
     pub infos: RefCell<Vec<ModelInfo>>,
@@ -197,15 +196,10 @@ pub fn build(backend: &Backend) -> Parts {
         .subtitle("Other work gets the processor first. Applies the next time a model loads.")
         .build();
     slow.set_widget_name("agent-local-slow");
-    let address = row("agent-local-address", "Address for apps");
-    address.set_subtitle(protocol::ADDRESS);
-    address.set_subtitle_selectable(true);
-    address.add_suffix(&copy_button("agent-local-copy-address"));
     for w in [
         idle.upcast_ref::<gtk::Widget>(),
         reserve.upcast_ref(),
         slow.upcast_ref(),
-        address.upcast_ref(),
     ] {
         advanced.add(w);
     }
@@ -224,7 +218,6 @@ pub fn build(backend: &Backend) -> Parts {
         idle,
         reserve,
         slow,
-        address,
         status: RefCell::default(),
         infos: RefCell::default(),
         up: Cell::new(false),
@@ -270,17 +263,6 @@ pub fn connect(page: &Rc<LocalAi>) {
     }
     {
         let p = page.clone();
-        d.address.activatable_widget();
-        let copy = find_child(d.address.upcast_ref(), "agent-local-copy-address");
-        if let Some(b) = copy.and_then(|w| w.downcast::<gtk::Button>().ok()) {
-            b.connect_clicked(move |b| {
-                b.clipboard().set_text(protocol::ADDRESS);
-                crate::local_ai_page::note_pub(&p, "The address is copied.");
-            });
-        }
-    }
-    {
-        let p = page.clone();
         d.idle.connect_selected_notify(move |c| {
             if p.director.drawing.get() {
                 return;
@@ -315,20 +297,6 @@ pub fn connect(page: &Rc<LocalAi>) {
         page,
         &gimbal_ai::Settings::load(&page.backend.dirs().settings()),
     );
-}
-
-fn find_child(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
-    if w.widget_name() == name {
-        return Some(w.clone());
-    }
-    let mut c = w.first_child();
-    while let Some(x) = c {
-        if let Some(f) = find_child(&x, name) {
-            return Some(f);
-        }
-        c = x.next_sibling();
-    }
-    None
 }
 
 fn ai_on(page: &LocalAi) -> bool {
@@ -379,7 +347,10 @@ pub fn refresh(page: &Rc<LocalAi>) {
             let s: Status = c.call("status", serde_json::json!({}))?;
             let m: Vec<ModelInfo> = c.call("models", serde_json::json!({}))?;
             let cal = crate::local_ai_calib::read_all(&mut c, &m);
-            Ok::<_, Failed>((s, m, cal))
+            let tailnet = c
+                .call::<protocol::TailnetStatus>("tailnet.get", serde_json::json!({}))
+                .unwrap_or_default();
+            Ok::<_, Failed>((s, m, cal, tailnet))
         })
         .await
         .unwrap_or_else(|_| {
@@ -403,7 +374,7 @@ pub fn refresh(page: &Rc<LocalAi>) {
             String::new()
         };
         match got {
-            Ok((s, m, cal)) => {
+            Ok((s, m, cal, tailnet)) => {
                 p.director.up.set(true);
                 draw_advanced(&p, &s.settings);
                 let calib_changed = p.director.status.borrow().as_ref().is_none_or(|old| {
@@ -411,6 +382,8 @@ pub fn refresh(page: &Rc<LocalAi>) {
                         || old.calibration_waiting != s.calibration_waiting
                 });
                 p.director.status.replace(Some(s));
+                let tailnet_changed = *p.devices.status.borrow() != tailnet;
+                p.devices.status.replace(tailnet);
                 let changed = *p.director.infos.borrow() != m
                     || *p.director.calibs.borrow() != cal
                     || calib_changed;
@@ -418,6 +391,9 @@ pub fn refresh(page: &Rc<LocalAi>) {
                 p.director.calibs.replace(cal);
                 if changed {
                     crate::local_ai_page::draw(&p);
+                }
+                if tailnet_changed {
+                    crate::other_devices::draw(&p);
                 }
             }
             Err(_) => {
@@ -432,6 +408,7 @@ pub fn refresh(page: &Rc<LocalAi>) {
                     p.director.infos.replace(Vec::new());
                     crate::local_ai_page::draw(&p);
                 }
+                crate::other_devices::draw(&p);
             }
         }
         draw_status(&p);

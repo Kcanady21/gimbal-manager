@@ -41,6 +41,7 @@ pub mod scan;
 pub mod secrets;
 pub mod settings;
 pub mod sys;
+pub mod tailnet;
 pub mod tools;
 
 pub use dirs::Dirs;

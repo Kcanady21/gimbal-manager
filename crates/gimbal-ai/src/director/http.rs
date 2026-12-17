@@ -39,10 +39,28 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
+use super::mcp::Access;
 use super::{Director, Fail, Ticket};
 use crate::rewrite;
+use crate::tailnet as ts;
+
+/// How a connection came in: this computer's TCP port, or the tailnet door
+/// (its peer uid from SO_PEERCRED, or a test's fixed one).
+#[derive(Clone, Copy)]
+enum Conn {
+    Local(SocketAddr),
+    Tailnet(Option<u32>),
+}
+
+/// Who may use the tailnet door right now.
+struct TailnetAccess {
+    on: bool,
+    host: String,
+    owner: Option<String>,
+    key_sha: Option<String>,
+}
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 pub type Out = UnsyncBoxBody<Bytes, BoxErr>;
@@ -80,32 +98,45 @@ fn error(f: &Fail) -> Response<Out> {
 /// One request's line in the log, written when it ends.
 struct Line {
     dir: Arc<Director>,
-    client: SocketAddr,
+    client: String,
     route: String,
     model: String,
     started: Instant,
     waited_ms: u128,
     first_ms: Option<u128>,
     status: u16,
+    tailnet: bool,
+    auth: Access,
+    refused: Option<&'static str>,
 }
 
 impl Drop for Line {
     fn drop(&mut self) {
-        self.dir.log(
-            "request",
-            &[
-                ("client", self.client.to_string()),
-                ("route", self.route.clone()),
-                ("model", self.model.clone()),
-                ("waited_ms", self.waited_ms.to_string()),
-                (
-                    "first_ms",
-                    self.first_ms.map_or("-".into(), |m| m.to_string()),
-                ),
-                ("total_ms", self.started.elapsed().as_millis().to_string()),
-                ("status", self.status.to_string()),
-            ],
-        );
+        let mut fields: Vec<(&str, String)> = vec![
+            ("client", self.client.clone()),
+            ("route", self.route.clone()),
+            ("model", self.model.clone()),
+            ("waited_ms", self.waited_ms.to_string()),
+            (
+                "first_ms",
+                self.first_ms.map_or("-".into(), |m| m.to_string()),
+            ),
+            ("total_ms", self.started.elapsed().as_millis().to_string()),
+            ("status", self.status.to_string()),
+        ];
+        if self.tailnet {
+            fields.push(("via", "tailnet".into()));
+            if let Some(reason) = self.refused {
+                fields.push(("refused", reason.to_string()));
+            } else {
+                match self.auth {
+                    Access::TailnetOwner => fields.push(("login", "owner".into())),
+                    Access::TailnetKey => fields.push(("key", "yes".into())),
+                    Access::Local => {}
+                }
+            }
+        }
+        self.dir.log("request", &fields);
     }
 }
 
@@ -172,12 +203,43 @@ pub async fn serve(dir: Arc<Director>, listener: TcpListener) {
         let d = dir.clone();
         let c = client.clone();
         tokio::spawn(async move {
-            let svc = service_fn(move |req| handle(d.clone(), c.clone(), peer, req));
+            let svc = service_fn(move |req| handle(d.clone(), c.clone(), Conn::Local(peer), req));
             let _ = http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), svc)
                 .await;
         });
     }
+}
+
+/// Serves the tailnet door until the door is turned off or the director
+/// stops. Only uid 0 (tailscaled) is accepted, checked by SO_PEERCRED (or
+/// the test's peer check).
+pub async fn serve_tailnet(
+    dir: Arc<Director>,
+    listener: tokio::net::UnixListener,
+    mut stop: watch::Receiver<bool>,
+) {
+    let client: Upstream = Client::builder(TokioExecutor::new()).build_http();
+    loop {
+        let stream = tokio::select! {
+            a = listener.accept() => match a {
+                Ok((s, _)) => s,
+                Err(_) => continue,
+            },
+            _ = dir.stopped() => break,
+            _ = stop.changed() => break,
+        };
+        let uid = dir.tailnet_peer_uid(&stream);
+        let d = dir.clone();
+        let c = client.clone();
+        tokio::spawn(async move {
+            let svc = service_fn(move |req| handle(d.clone(), c.clone(), Conn::Tailnet(uid), req));
+            let _ = http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), svc)
+                .await;
+        });
+    }
+    let _ = std::fs::remove_file(dir.world.dirs.tailnet_socket());
 }
 
 fn allowed_host(dir: &Director, req: &Request<Incoming>) -> bool {
@@ -217,27 +279,218 @@ async fn body_of(dir: &Director, b: Incoming) -> Result<Bytes, Fail> {
     }
 }
 
+fn tailnet_refuse(dir: &Arc<Director>, path: &str, reason: &'static str, f: Fail) -> Response<Out> {
+    let line = Line {
+        dir: dir.clone(),
+        client: "tailnet".into(),
+        route: path.to_string(),
+        model: "-".into(),
+        started: Instant::now(),
+        waited_ms: 0,
+        first_ms: None,
+        status: f.status,
+        tailnet: true,
+        auth: Access::Local,
+        refused: Some(reason),
+    };
+    let r = error(&f);
+    drop(line);
+    r
+}
+
+fn tailnet_state(dir: &Director) -> TailnetAccess {
+    let r = dir.tailnet.lock().unwrap();
+    TailnetAccess {
+        on: r.on,
+        host: r.host.clone().unwrap_or_default(),
+        owner: r.owner_login.clone(),
+        key_sha: r.key_sha256.clone(),
+    }
+}
+
+fn tailnet_header<'a>(req: &'a Request<Incoming>, name: &str) -> Option<&'a str> {
+    req.headers().get(name).and_then(|h| h.to_str().ok())
+}
+
+fn tailnet_auth(
+    dir: &Arc<Director>,
+    path: &str,
+    req: &Request<Incoming>,
+    st: &TailnetAccess,
+) -> Result<Access, Response<Out>> {
+    let login = tailnet_header(req, "Tailscale-User-Login").map(str::trim);
+    let owner = st
+        .owner
+        .as_deref()
+        .is_some_and(|o| login.is_some_and(|l| l == o));
+    match &st.key_sha {
+        Some(sha) => {
+            if let Some(authz) = tailnet_header(req, "Authorization") {
+                let token = authz.strip_prefix("Bearer ").map(str::trim).unwrap_or("");
+                if ts::key_matches(token, sha) {
+                    return Ok(Access::TailnetKey);
+                }
+                return Err(tailnet_refuse(
+                    dir,
+                    path,
+                    "key",
+                    Fail::new(403, "forbidden", ts::WRONG_KEY),
+                ));
+            }
+            if owner {
+                Ok(Access::TailnetOwner)
+            } else {
+                Err(tailnet_refuse(
+                    dir,
+                    path,
+                    "login",
+                    Fail::new(403, "forbidden", ts::ONLY_OWN_KEY),
+                ))
+            }
+        }
+        None => {
+            if owner {
+                Ok(Access::TailnetOwner)
+            } else {
+                Err(tailnet_refuse(
+                    dir,
+                    path,
+                    "login",
+                    Fail::new(403, "forbidden", ts::ONLY_OWN),
+                ))
+            }
+        }
+    }
+}
+
 async fn handle(
     dir: Arc<Director>,
     client: Upstream,
-    peer: SocketAddr,
+    conn: Conn,
     req: Request<Incoming>,
 ) -> Result<Response<Out>, Infallible> {
-    if !allowed_host(&dir, &req) {
-        return Ok(error(&Fail::new(
-            403,
-            "forbidden",
-            format!("This address answers only as 127.0.0.1:{}.", dir.cfg.port),
-        )));
-    }
-    if !allowed_origin(&dir, &req) {
-        return Ok(error(&Fail::new(
-            403,
-            "forbidden",
-            "Requests from web pages aren't allowed.",
-        )));
-    }
     let path = req.uri().path().to_string();
+    let access;
+    let tailnet = match conn {
+        Conn::Local(_peer) => {
+            if !allowed_host(&dir, &req) {
+                return Ok(error(&Fail::new(
+                    403,
+                    "forbidden",
+                    format!("This address answers only as 127.0.0.1:{}.", dir.cfg.port),
+                )));
+            }
+            if !allowed_origin(&dir, &req) {
+                return Ok(error(&Fail::new(
+                    403,
+                    "forbidden",
+                    "Requests from web pages aren't allowed.",
+                )));
+            }
+            access = Access::Local;
+            false
+        }
+        Conn::Tailnet(uid) => {
+            if uid != Some(0) {
+                return Ok(tailnet_refuse(
+                    &dir,
+                    &path,
+                    "peer",
+                    Fail::new(403, "forbidden", ts::DOOR_ONLY_TAILSCALE),
+                ));
+            }
+            let st = tailnet_state(&dir);
+            if !st.on {
+                return Ok(tailnet_refuse(
+                    &dir,
+                    &path,
+                    "off",
+                    Fail::new(403, "forbidden", "The tailnet door is off."),
+                ));
+            }
+            let host_ok = req
+                .headers()
+                .get(header::HOST)
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(|h| {
+                    let h = h.to_ascii_lowercase();
+                    let host = st.host.to_ascii_lowercase();
+                    h == host || h == format!("{host}:443")
+                });
+            if !host_ok {
+                return Ok(tailnet_refuse(
+                    &dir,
+                    &path,
+                    "host",
+                    Fail::new(
+                        403,
+                        "forbidden",
+                        format!("This address answers only as {}.", st.host),
+                    ),
+                ));
+            }
+            let origin_ok = match req.headers().get(header::ORIGIN) {
+                None => true,
+                Some(o) => o.to_str().is_ok_and(|o| {
+                    let o = o.to_ascii_lowercase();
+                    let host = st.host.to_ascii_lowercase();
+                    o == format!("https://{host}") || o == format!("https://{host}:443")
+                }),
+            };
+            if !origin_ok {
+                return Ok(tailnet_refuse(
+                    &dir,
+                    &path,
+                    "origin",
+                    Fail::new(403, "forbidden", "Requests from web pages aren't allowed."),
+                ));
+            }
+            match tailnet_auth(&dir, &path, &req, &st) {
+                Ok(a) => access = a,
+                Err(r) => return Ok(r),
+            }
+            // What the tailnet door serves: /v1/*, /api/tags, /api/show,
+            // /health and /mcp. Never /mcp/<app> (nor /mcp/gimbal).
+            let method = req.method().clone();
+            let allowed = (method == Method::POST && path.starts_with("/v1/"))
+                || (method == Method::GET
+                    && matches!(path.as_str(), "/v1/models" | "/api/tags" | "/health"))
+                || (method == Method::POST && matches!(path.as_str(), "/api/show" | "/mcp"))
+                || (path == "/mcp");
+            if !allowed {
+                return Ok(tailnet_refuse(
+                    &dir,
+                    &path,
+                    "route",
+                    Fail::new(
+                        403,
+                        "forbidden",
+                        "The tailnet address only serves the models and /mcp for tools.",
+                    ),
+                ));
+            }
+            true
+        }
+    };
+    // Tailnet requests that don't go through `forward` still get a request
+    // line with via=tailnet and who used it.
+    let mut tail_line = if tailnet && !(req.method() == Method::POST && path.starts_with("/v1/")) {
+        Some(Line {
+            dir: dir.clone(),
+            client: "tailnet".into(),
+            route: path.clone(),
+            model: "-".into(),
+            started: Instant::now(),
+            waited_ms: 0,
+            first_ms: None,
+            status: 0,
+            tailnet: true,
+            auth: access,
+            refused: None,
+        })
+    } else {
+        None
+    };
     let r = match (req.method(), path.as_str()) {
         (&Method::GET, "/health") => {
             let st = models_loaded(&dir);
@@ -252,8 +505,8 @@ async fn handle(
             Ok(b) => api_show(&dir, &b),
             Err(f) => error(&f),
         },
-        (&Method::POST, "/mcp") => mcp_post(dir, "other", None, req).await,
-        (&Method::POST, p) if p.starts_with("/mcp/") => {
+        (&Method::POST, "/mcp") => mcp_post(dir, "other", None, req, access).await,
+        (&Method::POST, p) if !tailnet && p.starts_with("/mcp/") => {
             let app = p.trim_start_matches("/mcp/");
             if app == crate::tools::ASSISTANT_APP {
                 // AI8d: only a running question's token opens the
@@ -267,7 +520,7 @@ async fn handle(
                     .trim()
                     .to_string();
                 match dir.assistant.job_for_token(&token) {
-                    Some(job) => mcp_post(dir, app, Some(job), req).await,
+                    Some(job) => mcp_post(dir, app, Some(job), req, access).await,
                     None => error(&Fail::new(
                         401,
                         "unauthorized",
@@ -275,23 +528,37 @@ async fn handle(
                     )),
                 }
             } else if super::mcp::known_app(app) {
-                mcp_post(dir, app, None, req).await
+                mcp_post(dir, app, None, req, access).await
             } else {
                 error(&Fail::new(404, "not_found", "No such tools address."))
             }
         }
-        (_, p) if p == "/mcp" || p.starts_with("/mcp/") => error(&Fail::new(
+        (_, p) if !tailnet && (p == "/mcp" || p.starts_with("/mcp/")) => error(&Fail::new(
             405,
             "method",
             "The tools address takes POST requests.",
         )),
-        (&Method::POST, p) if p.starts_with("/v1/") => forward(dir, client, peer, req).await,
+        (_, p) if tailnet && p == "/mcp" => error(&Fail::new(
+            405,
+            "method",
+            "The tools address takes POST requests.",
+        )),
+        (&Method::POST, p) if p.starts_with("/v1/") => {
+            let peer = match conn {
+                Conn::Local(p) => p.to_string(),
+                Conn::Tailnet(_) => "tailnet".into(),
+            };
+            forward(dir, client, peer, tailnet, access, req).await
+        }
         (m, p) => error(&Fail::new(
             404,
             "not_found",
             format!("No such route: {m} {p}."),
         )),
     };
+    if let Some(l) = tail_line.as_mut() {
+        l.status = r.status().as_u16();
+    }
     Ok(r)
 }
 
@@ -300,13 +567,14 @@ async fn mcp_post(
     app: &str,
     job: Option<Arc<super::assistant::Job>>,
     req: Request<Incoming>,
+    access: Access,
 ) -> Response<Out> {
     let (parts, body) = req.into_parts();
     let body = match body_of(&dir, body).await {
         Ok(b) => b,
         Err(f) => return error(&f),
     };
-    match super::mcp::post_for(dir, app, job, &parts.headers, &body).await {
+    match super::mcp::post_for(dir, app, job, &parts.headers, &body, access).await {
         super::mcp::Reply::Json(v) => json(200, &v),
         super::mcp::Reply::Status(status, v) => json(status, &v),
         super::mcp::Reply::Accepted => {
@@ -469,7 +737,9 @@ fn sse(data: &serde_json::Value) -> Bytes {
 async fn forward(
     dir: Arc<Director>,
     client: Upstream,
-    peer: SocketAddr,
+    peer: String,
+    tailnet: bool,
+    access: Access,
     req: Request<Incoming>,
 ) -> Response<Out> {
     let started = Instant::now();
@@ -489,6 +759,9 @@ async fn forward(
         waited_ms: 0,
         first_ms: None,
         status: 0,
+        tailnet,
+        auth: access,
+        refused: None,
     };
     let body = match body_of(&dir, b).await {
         Ok(b) => b,

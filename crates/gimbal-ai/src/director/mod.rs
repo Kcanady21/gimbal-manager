@@ -42,6 +42,7 @@ pub mod http;
 pub mod mcp;
 pub mod mcp_client;
 pub mod net;
+pub mod tailnet;
 
 /// Where the tools' backends answer. The real ones, or a test's local fake
 /// HTTP server (F5).
@@ -122,6 +123,31 @@ impl World {
     }
 }
 
+/// AI5: who is at the other end of the tailnet door. The real check is
+/// SO_PEERCRED; tests pass a fixed uid (0 for tailscaled, 1000 for anyone
+/// else).
+type PeerFn = dyn Fn(&tokio::net::UnixStream) -> Option<u32> + Send + Sync;
+
+#[derive(Clone, Default)]
+pub struct PeerCheck(pub Option<Arc<PeerFn>>);
+
+impl std::fmt::Debug for PeerCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "PeerCheck(custom)"
+        } else {
+            "PeerCheck(so_peercred)"
+        })
+    }
+}
+
+impl PeerCheck {
+    /// Tests: every caller has this uid.
+    pub fn fixed(uid: u32) -> PeerCheck {
+        PeerCheck(Some(Arc::new(move |_| Some(uid))))
+    }
+}
+
 /// The director's numbers; tests shorten the waits.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -157,6 +183,8 @@ pub struct Config {
     /// and how long one question may take (10 minutes).
     pub approve_wait: Duration,
     pub assistant_limit: Duration,
+    /// AI5: the peer's uid on the tailnet door; None: SO_PEERCRED.
+    pub peer_check: PeerCheck,
 }
 
 impl Default for Config {
@@ -178,6 +206,7 @@ impl Default for Config {
             calib_poll: Duration::from_secs(1),
             approve_wait: Duration::from_secs(10 * 60),
             assistant_limit: Duration::from_secs(10 * 60),
+            peer_check: PeerCheck::default(),
         }
     }
 }
@@ -364,6 +393,8 @@ pub struct Director {
     next_tool_job: std::sync::atomic::AtomicU64,
     /// Gimbal's assistant's running questions and waiting changes (AI8d).
     pub assistant: assistant::State,
+    /// AI5: the tailnet door's runtime state (never persisted here).
+    pub tailnet: Mutex<tailnet::Runtime>,
 }
 
 /// A model to send a request to, held while the answer is in progress:
@@ -515,6 +546,7 @@ impl Director {
             camofox_tabs: Mutex::new(BTreeMap::new()),
             next_tool_job: std::sync::atomic::AtomicU64::new(1),
             assistant: assistant::State::default(),
+            tailnet: Mutex::new(tailnet::Runtime::default()),
         })
     }
 
@@ -840,6 +872,11 @@ impl Director {
                     engines::Calib::NotOffered(w) => Some(w.to_string()),
                     _ => None,
                 }),
+                projector: m.files.iter().any(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.to_lowercase().contains("mmproj"))
+                }),
             });
         }
         out
@@ -891,6 +928,7 @@ impl Director {
             settings: i.settings.clone(),
             calibration,
             calibration_waiting,
+            tailnet: self.tailnet_status(),
         }
     }
 
@@ -1943,6 +1981,7 @@ impl Director {
         .await;
         let dir = self.clone();
         let _ = tokio::task::spawn_blocking(move || mcp::stop_all(&dir)).await;
+        self.tailnet_shutdown().await;
         let _ = self.stop_tx.send(true);
         self.wake.notify_one();
     }
@@ -2165,6 +2204,7 @@ pub(crate) async fn serve_on(
     tokio::spawn(http::serve(dir.clone(), tcp));
     tokio::spawn(control::serve(dir.clone(), unix));
     tokio::spawn(dir.clone().run());
+    dir.tailnet_start().await;
     {
         let d = dir.clone();
         tokio::spawn(async move {

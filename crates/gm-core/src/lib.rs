@@ -44,6 +44,7 @@ pub mod mango;
 pub mod maya_setup;
 pub mod maya_update;
 pub mod nixindex;
+pub mod other_apps;
 pub mod packages;
 pub mod page;
 pub mod pinned;

@@ -137,6 +137,12 @@ pub fn build(source: Source) -> Rc<AiTab> {
             } else if row == Some(&t.tools_row) && on(&t) {
                 t.content.set_visible_child_name("tools");
                 ai_tools::refresh(&t.tools);
+                // Connect… for OpenCode gives its model list; look for
+                // models if Local AI hasn't looked yet.
+                let need_scan = t.local.found.borrow().as_ref().is_none_or(|f| !f.done);
+                if need_scan {
+                    local_ai_page::scan(&t.local);
+                }
             } else {
                 t.content.set_visible_child_name("assistant");
             }

@@ -16872,6 +16872,7 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                 "settings": { "schema": 2, "reserve_mib": 3584 }
             },
             "models": [],
+            "tailnet": {"on": false, "address": null, "key": false, "problem": null},
             "tools_state": {"tools": [], "address": "http://127.0.0.1:13300/mcp",
                             "local_pages": false, "default_search": null, "default_read": null},
             "registry_pages": {},
@@ -16956,6 +16957,44 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                                     serde_json::json!({ "id": id, "ok": false, "code": "unknown", "error": "No such model." })
                                 }
                             }
+                        }
+                        "tailnet.get" => {
+                            let t = st.get("tailnet").cloned().unwrap_or_else(|| {
+                                serde_json::json!({"on": false, "address": null, "key": false, "problem": null})
+                            });
+                            serde_json::json!({ "id": id, "ok": true, "result": t })
+                        }
+                        "tailnet.set" => {
+                            let mut t = st.get("tailnet").cloned().unwrap_or_else(|| {
+                                serde_json::json!({"on": false, "address": null, "key": false, "problem": null})
+                            });
+                            let on = params["on"].as_bool().unwrap_or(false);
+                            if !on {
+                                t = serde_json::json!({"on": false, "address": null, "key": false, "problem": null});
+                            } else if t.get("problem").and_then(|p| p.as_str()).is_none()
+                                && t.get("fail_on").and_then(|p| p.as_str()).is_none()
+                            {
+                                t["on"] = serde_json::json!(true);
+                                if t.get("address").is_none_or(|a| a.is_null()) {
+                                    t["address"] =
+                                        serde_json::json!("https://desktop.example.ts.net/v1");
+                                }
+                                match params["key"].as_str().unwrap_or("keep") {
+                                    "off" => t["key"] = serde_json::json!(false),
+                                    "keep" => {}
+                                    _ => t["key"] = serde_json::json!(true),
+                                }
+                            } else {
+                                let problem = t
+                                    .get("fail_on")
+                                    .and_then(|p| p.as_str())
+                                    .or_else(|| t.get("problem").and_then(|p| p.as_str()))
+                                    .unwrap_or("Tailscale isn't installed.")
+                                    .to_string();
+                                t = serde_json::json!({"on": false, "address": null, "key": false, "problem": problem});
+                            }
+                            state.lock().unwrap()["tailnet"] = t.clone();
+                            serde_json::json!({ "id": id, "ok": true, "result": t })
                         }
                         "tools" => {
                             serde_json::json!({ "id": id, "ok": true, "result": st["tools_state"] })
@@ -17267,7 +17306,9 @@ fn infos_for(ui: &Ui) -> serde_json::Value {
             "context": m.context.unwrap_or(32768), "trained_context": m.trained_context,
             "fits_context": (m.format == gimbal_ai::Format::Gguf).then_some(98304), "need_mib": null,
             "context_fixed": null, "loaded": false, "offline": false, "default": false,
-            "settings": {}, "aliases": []
+            "settings": {}, "aliases": [],
+            "projector": m.files.iter().any(|p| p.file_name().and_then(|n| n.to_str())
+                .is_some_and(|n| n.to_lowercase().contains("mmproj")))
         }));
     }
     serde_json::Value::Array(out)
@@ -17483,7 +17524,10 @@ fn advanced_sets_idle_unload_the_reserve_and_slow_down() {
     director_up(&ui);
     let d = &ui.ai.local.director;
     assert!(d.advanced.is_mapped());
-    assert_eq!(d.address.subtitle().unwrap(), "http://127.0.0.1:13300/v1");
+    assert_eq!(
+        ui.ai.local.devices.local_address.subtitle().unwrap(),
+        "http://127.0.0.1:13300/v1"
+    );
     assert_eq!(d.reserve.value(), 3.5);
     assert!(!d.slow.is_active());
     d.reserve.set_value(4.5);
@@ -19215,4 +19259,539 @@ fn engines_from_outside_say_where_they_came_from() {
         outside_words(None, home),
         " · Installed outside Gimbal: remove it the way it was installed"
     );
+}
+
+// ------------------------------------------------- AI5 other apps & devices
+
+fn ai5_ui(name: &str) -> (Rc<Ui>, PathBuf, FakeDirector) {
+    let (ui, _, dir) = window_with_apps_then(name, "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    fake.set("models", infos_for(&ui));
+    director_up(&ui);
+    (ui, dir, fake)
+}
+
+fn tailnet_set_calls(fake: &FakeDirector, on: bool, key: Option<&str>) -> bool {
+    fake.calls().iter().any(|c| {
+        let Some(rest) = c.strip_prefix("tailnet.set ") else {
+            return false;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) else {
+            return false;
+        };
+        v["on"].as_bool() == Some(on) && key.is_none_or(|k| v["key"].as_str() == Some(k))
+    })
+}
+
+#[gtk::test]
+fn the_other_devices_group_has_its_rows() {
+    let (ui, _dir, _fake) = ai5_ui("ai5-rows");
+    let d = &ui.ai.local.devices;
+    assert_eq!(
+        d.group.title().to_string(),
+        "Use from other apps and devices"
+    );
+    assert_eq!(
+        d.local_address.subtitle().unwrap(),
+        "http://127.0.0.1:13300/v1"
+    );
+    assert_eq!(
+        d.local_tools.subtitle().unwrap(),
+        "http://127.0.0.1:13300/mcp"
+    );
+    assert_eq!(d.tailnet_switch.title(), "Use from my other devices");
+    assert_eq!(
+        d.tailnet_switch.subtitle().unwrap(),
+        crate::other_devices::TAILNET_SUBTITLE
+    );
+    assert!(!d.tailnet_address.is_visible());
+    assert!(!d.tailnet_tools.is_visible());
+    assert!(!d.let_others.is_visible());
+    assert!(!d.key_row.is_visible());
+    assert!(!d.problem.is_visible());
+    assert_eq!(d.app_rows.len(), 3);
+    for r in &d.app_rows {
+        assert!(!r.title.is_empty());
+        assert_eq!(r.row.subtitle().as_deref(), Some("Not connected"));
+        assert!(r.connect.is_visible());
+        assert!(!r.update.is_visible());
+        assert!(!r.disconnect.is_visible());
+    }
+    assert_eq!(d.other_row.title(), "Other apps and phones");
+    assert_eq!(
+        d.other_row.subtitle().unwrap(),
+        crate::other_devices::OTHER_APPS_SUBTITLE
+    );
+    // Every new widget's name is agent-… and under Local AI's agent-local-.
+    let mut ws = Vec::new();
+    all_widgets(d.group.upcast_ref(), &mut ws);
+    for w in ws.iter().filter(|w| w.widget_name().starts_with("agent-")) {
+        assert!(
+            w.widget_name().starts_with("agent-local-other"),
+            "{}",
+            w.widget_name()
+        );
+    }
+}
+
+#[gtk::test]
+fn the_other_devices_switch_and_its_problem_line() {
+    let (ui, _dir, fake) = ai5_ui("ai5-switch");
+    let d = &ui.ai.local.devices;
+    d.tailnet_switch.set_active(true);
+    settle("tailnet on", || {
+        tailnet_set_calls(&fake, true, Some("keep"))
+    });
+    settle("the address", || d.tailnet_address.is_visible());
+    assert!(d.tailnet_switch.is_active());
+    assert_eq!(
+        d.tailnet_address.subtitle().unwrap(),
+        "https://desktop.example.ts.net/v1"
+    );
+    assert_eq!(
+        d.tailnet_tools.subtitle().unwrap(),
+        "https://desktop.example.ts.net/mcp"
+    );
+    assert!(d.let_others.is_visible() && !d.let_others.is_active());
+    assert!(!d.key_row.is_visible());
+    // Show QR code: the address only, never a key.
+    d.show_qr.emit_clicked();
+    settle("the QR dialog", || d.qr_dialog.borrow().is_some());
+    assert_eq!(
+        d.qr_text.borrow().clone().as_deref(),
+        Some("https://desktop.example.ts.net/v1")
+    );
+    let dlg = d.qr_dialog.borrow().clone().unwrap();
+    let extra = dlg.extra_child().unwrap();
+    assert!(find_widget(extra.upcast_ref(), "agent-local-other-qr-image").is_some());
+    let addr = find_widget(extra.upcast_ref(), "agent-local-other-qr-address")
+        .unwrap()
+        .downcast::<gtk::Label>()
+        .unwrap();
+    assert_eq!(addr.label(), "https://desktop.example.ts.net/v1");
+    assert!(!addr.label().contains("gai-"));
+    alert_respond(&dlg, "close");
+
+    // A problem turns the switch back off and shows its line.
+    d.tailnet_switch.set_active(false);
+    settle("off", || tailnet_set_calls(&fake, false, Some("off")));
+    settle("switch off drawn", || {
+        !d.tailnet_switch.is_active() && !d.tailnet_address.is_visible()
+    });
+    fake.set(
+        "tailnet",
+        serde_json::json!({"on": false, "address": null, "key": false, "problem": null,
+            "fail_on": "Sign in to Tailscale first (Settings → Network → Tailscale)."}),
+    );
+    d.tailnet_switch.set_active(true);
+    settle("the problem", || d.problem.is_visible());
+    assert!(!d.tailnet_switch.is_active());
+    assert!(
+        d.problem.label().contains("Sign in to Tailscale first"),
+        "{}",
+        d.problem.label()
+    );
+    assert!(!d.tailnet_address.is_visible());
+}
+
+#[gtk::test]
+fn the_key_is_shown_new_and_deleted_with_the_switch() {
+    let (ui, dir, fake) = ai5_ui("ai5-key");
+    let d = &ui.ai.local.devices;
+    let key_file = dir.join("keys/tailnet");
+    d.tailnet_switch.set_active(true);
+    settle("tailnet on", || d.tailnet_address.is_visible());
+    d.let_others.set_active(true);
+    settle("the key file", || key_file.exists());
+    let key = std::fs::read_to_string(&key_file).unwrap();
+    assert!(key.starts_with("gai-"), "{key}");
+    settle("key row shown", || d.key_row.is_visible());
+    settle("key loaded", || {
+        d.key_row.subtitle().as_deref() == Some(key.as_str())
+    });
+    assert!(
+        tailnet_set_calls(&fake, true, Some(&gm_core::other_apps::sha256_hex(&key))),
+        "{:?}",
+        fake.calls()
+    );
+    // New key replaces it.
+    let n_before = fake.calls().len();
+    d.new_key.emit_clicked();
+    settle("the new key", || {
+        std::fs::read_to_string(&key_file).unwrap_or_default() != key
+    });
+    let key2 = std::fs::read_to_string(&key_file).unwrap();
+    assert_ne!(key, key2);
+    settle("key row new", || {
+        d.key_row.subtitle().as_deref() == Some(key2.as_str())
+    });
+    assert!(
+        fake.calls()[n_before..]
+            .iter()
+            .any(|c| c.contains(&gm_core::other_apps::sha256_hex(&key2))),
+        "{:?}",
+        &fake.calls()[n_before..]
+    );
+    // Turning "Also let others" off deletes it.
+    d.let_others.set_active(false);
+    settle("key deleted", || !key_file.exists());
+    settle("key row hidden", || !d.key_row.is_visible());
+    assert!(
+        tailnet_set_calls(&fake, true, Some("off")),
+        "{:?}",
+        fake.calls()
+    );
+    // And the main switch off deletes one too.
+    d.let_others.set_active(true);
+    settle("the key file again", || key_file.exists());
+    settle("key row shown again", || d.key_row.is_visible());
+    d.tailnet_switch.set_active(false);
+    settle("key deleted with off", || !key_file.exists());
+}
+
+#[gtk::test]
+fn connect_dialogs_show_each_apps_lines() {
+    let (ui, dir, _fake) = ai5_ui("ai5-connect-dialogs");
+    let home = dir.join("ai-home");
+    let oc = home.join(".config/opencode/opencode.json");
+    std::fs::create_dir_all(oc.parent().unwrap()).unwrap();
+    std::fs::write(
+        &oc,
+        "{\n  \"provider\": {\n    \"maya\": {\n      \"options\": {\n        \"baseURL\": \"http://127.0.0.1:8080/v1\"\n      }\n    }\n  }\n}\n",
+    )
+    .unwrap();
+    let claude = home.join(".claude.json");
+    std::fs::write(&claude, "{\n  \"mcpServers\": {}\n}\n").unwrap();
+    let hermes = home.join(".hermes/config.yaml");
+    std::fs::create_dir_all(hermes.parent().unwrap()).unwrap();
+    std::fs::write(&hermes, "providers: {}\n# keep me\n").unwrap();
+    let d = &ui.ai.local.devices;
+
+    // OpenCode: provider.local with its models (the projector gets attachment)
+    // plus mcp.gimbal, the path, the backup note and Maya's line.
+    d.app_rows[0].connect.emit_clicked();
+    settle("OpenCode dialog", || d.connect_dialog.borrow().is_some());
+    let dlg0 = {
+        let cd = d.connect_dialog.borrow();
+        let cd = cd.as_ref().unwrap();
+        assert_eq!(cd.app, "opencode");
+        assert_eq!(cd.base_url, "http://127.0.0.1:13300/v1");
+        assert_eq!(cd.tools_url, "http://127.0.0.1:13300/mcp/opencode");
+        assert!(!cd.models.is_empty());
+        assert!(cd.env.home.ends_with("ai-home"));
+        assert_eq!(cd.preview.lines, cd.lines.label());
+        assert!(cd.preview.lines.contains("\"local\": {"));
+        assert!(cd.preview.lines.contains("Local AI (Gimbal)"));
+        assert!(cd.preview.lines.contains("http://127.0.0.1:13300/v1"));
+        assert!(cd.preview.lines.contains("gemma-4-e4b-q4"));
+        assert!(cd.preview.lines.contains("\"attachment\": true"));
+        assert!(cd.preview.lines.contains("\"gimbal\": {"));
+        assert!(
+            cd.preview
+                .lines
+                .contains("http://127.0.0.1:13300/mcp/opencode")
+        );
+        assert!(
+            cd.preview
+                .path_text
+                .ends_with(".config/opencode/opencode.json"),
+            "{}",
+            cd.preview.path_text
+        );
+        assert!(
+            cd.preview
+                .note
+                .starts_with("A copy of the file is kept as opencode.json.gimbal-")
+        );
+        assert!(
+            cd.preview.extra_line.as_deref().unwrap().contains("maya"),
+            "{:?}",
+            cd.preview.extra_line
+        );
+        let extra = cd.dialog.extra_child().unwrap();
+        let lines = find_widget(extra.upcast_ref(), "agent-connect-lines")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert_eq!(lines.label(), cd.preview.lines);
+        assert!(find_widget(extra.upcast_ref(), "agent-connect-path").is_some());
+        cd.dialog.clone()
+    };
+    alert_respond(&dlg0, "cancel");
+    settle("dialog gone", || d.connect_dialog.borrow().is_none());
+
+    // Claude Code: tools only, and the Anthropic note.
+    d.app_rows[1].connect.emit_clicked();
+    settle("Claude dialog", || d.connect_dialog.borrow().is_some());
+    let dlg1 = {
+        let cd = d.connect_dialog.borrow();
+        let cd = cd.as_ref().unwrap();
+        assert_eq!(
+            cd.preview.lines,
+            "claude mcp add --scope user --transport http gimbal http://127.0.0.1:13300/mcp/claude-code"
+        );
+        assert!(
+            cd.preview
+                .extra_line
+                .as_deref()
+                .unwrap()
+                .contains("Anthropic's API")
+        );
+        cd.dialog.clone()
+    };
+    alert_respond(&dlg1, "cancel");
+    settle("dialog gone 2", || d.connect_dialog.borrow().is_none());
+
+    // Hermes: its commands, and the web-tools box off by default.
+    d.app_rows[2].connect.emit_clicked();
+    settle("Hermes dialog", || d.connect_dialog.borrow().is_some());
+    let dlg2 = {
+        let cd = d.connect_dialog.borrow();
+        let cd = cd.as_ref().unwrap();
+        assert!(
+            cd.preview
+                .lines
+                .contains("hermes config set providers.local.base_url http://127.0.0.1:13300/v1")
+        );
+        assert!(cd.preview.lines.contains("providers.local.name"));
+        assert!(
+            cd.preview
+                .lines
+                .contains("hermes mcp add gimbal --url http://127.0.0.1:13300/mcp/hermes")
+        );
+        assert!(!cd.preview.lines.contains("disabled_toolsets"));
+        let check = cd.web_off.clone().unwrap();
+        assert!(!check.is_active());
+        check.set_active(true);
+        settle("web off line", || {
+            cd.lines.label().contains("disabled_toolsets")
+        });
+        assert!(cd.lines.label().contains("web"));
+        cd.dialog.clone()
+    };
+    alert_respond(&dlg2, "cancel");
+}
+
+#[gtk::test]
+fn opencode_connects_updates_hand_edits_and_disconnects() {
+    let (ui, dir, fake) = ai5_ui("ai5-connect-flow");
+    let home = dir.join("ai-home");
+    let oc = home.join(".config/opencode/opencode.json");
+    std::fs::create_dir_all(oc.parent().unwrap()).unwrap();
+    let original = "{\n  \"provider\": {\n    \"maya\": {\n      \"options\": {\n        \"baseURL\": \"http://127.0.0.1:8080/v1\"\n      }\n    }\n  }\n}\n";
+    std::fs::write(&oc, original).unwrap();
+    let d = &ui.ai.local.devices;
+    d.app_rows[0].connect.emit_clicked();
+    settle("OpenCode dialog", || d.connect_dialog.borrow().is_some());
+    let dlg = d.connect_dialog.borrow().as_ref().unwrap().dialog.clone();
+    alert_respond(&dlg, "connect");
+    settle("connected file", || {
+        std::fs::read_to_string(&oc)
+            .unwrap_or_default()
+            .contains("Local AI (Gimbal)")
+    });
+    settle("row connected", || {
+        d.app_rows[0]
+            .row
+            .subtitle()
+            .unwrap_or_default()
+            .starts_with("Connected")
+    });
+    let text = std::fs::read_to_string(&oc).unwrap();
+    assert!(text.contains("http://127.0.0.1:8080/v1"));
+    assert!(
+        std::fs::read_to_string(home.join(".config/gimbal-ai/connected.json"))
+            .unwrap_or_default()
+            .contains("\"opencode\"")
+    );
+    let log_path = ui.ai.local.backend.dirs().log();
+    settle("connect logged", || {
+        std::fs::read_to_string(&log_path)
+            .unwrap_or_default()
+            .contains("\tevent\tconnect\tapp=opencode\taction=connect\tbackup=")
+    });
+    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(log.contains(".gimbal-"), "{log}");
+    assert!(d.app_rows[0].disconnect.is_visible());
+
+    // New models in the director: OpenCode's list is out of date.
+    let mut models = infos_for(&ui).as_array().unwrap().clone();
+    let mut extra = models[0].clone();
+    extra["name"] = serde_json::json!("extra-q4");
+    extra["key"] = serde_json::json!("path:/tmp/extra.gguf");
+    extra["title"] = serde_json::json!("Extra");
+    extra["context"] = serde_json::json!(4096);
+    extra["projector"] = serde_json::json!(false);
+    models.push(extra);
+    fake.set("models", serde_json::Value::Array(models));
+    director_up(&ui);
+    settle("out of date", || {
+        d.app_rows[0]
+            .row
+            .subtitle()
+            .unwrap_or_default()
+            .starts_with("OpenCode's list is out of date:")
+    });
+    assert!(d.app_rows[0].update.is_visible());
+    let sub = d.app_rows[0].row.subtitle().unwrap().to_string();
+    assert!(sub.contains("added"), "{sub}");
+    d.app_rows[0].update.emit_clicked();
+    settle("update dialog", || d.update_dialog.borrow().is_some());
+    let dlg = {
+        let ud = d.update_dialog.borrow();
+        let ud = ud.as_ref().unwrap();
+        assert_eq!(ud.base_url, "http://127.0.0.1:13300/v1");
+        assert_eq!(ud.tools_url, "http://127.0.0.1:13300/mcp/opencode");
+        assert!(!ud.models.is_empty());
+        assert!(ud.env.home.ends_with("ai-home"));
+        assert!(
+            ud.changes_line.contains("model added"),
+            "{}",
+            ud.changes_line
+        );
+        assert!(!ud.hand_edited);
+        assert!(ud.new_text.contains("extra-q4"));
+        ud.dialog.clone()
+    };
+    alert_respond(&dlg, "update");
+    settle("updated file", || {
+        std::fs::read_to_string(&oc)
+            .unwrap_or_default()
+            .contains("extra-q4")
+    });
+    let log_path = ui.ai.local.backend.dirs().log();
+    settle("update logged", || {
+        std::fs::read_to_string(&log_path)
+            .unwrap_or_default()
+            .contains("app=opencode\taction=update\tbackup=")
+    });
+
+    // A hand edit is shown with what Gimbal will write, and asked about.
+    let edited = std::fs::read_to_string(&oc)
+        .unwrap()
+        .replace("Local AI (Gimbal)", "Mine");
+    std::fs::write(&oc, edited).unwrap();
+    let mut models2 = infos_for(&ui).as_array().unwrap().clone();
+    let mut extra2 = models2[0].clone();
+    extra2["name"] = serde_json::json!("extra2-q4");
+    extra2["key"] = serde_json::json!("path:/tmp/extra2.gguf");
+    extra2["title"] = serde_json::json!("Extra 2");
+    extra2["projector"] = serde_json::json!(false);
+    models2.push(extra2);
+    fake.set("models", serde_json::Value::Array(models2));
+    director_up(&ui);
+    settle("out of date again", || d.app_rows[0].update.is_visible());
+    d.app_rows[0].update.emit_clicked();
+    settle("update hand edited", || d.update_dialog.borrow().is_some());
+    let dlg = {
+        let ud = d.update_dialog.borrow();
+        let ud = ud.as_ref().unwrap();
+        assert!(ud.hand_edited);
+        assert!(ud.current_text.as_deref().unwrap().contains("Mine"));
+        assert!(ud.new_text.contains("Local AI (Gimbal)"));
+        assert!(ud.dialog.body().contains("by hand"), "{}", ud.dialog.body());
+        assert_eq!(ud.dialog.default_response().as_deref(), Some("cancel"));
+        ud.dialog.clone()
+    };
+    alert_respond(&dlg, "update");
+    settle("hand edit replaced", || {
+        std::fs::read_to_string(&oc)
+            .unwrap_or_default()
+            .contains("Local AI (Gimbal)")
+    });
+
+    // Disconnect shows what goes and takes out only Gimbal's entries.
+    d.app_rows[0].disconnect.emit_clicked();
+    settle("disconnect dialog", || {
+        d.disconnect_dialog.borrow().is_some()
+    });
+    let dlg = {
+        let dd = d.disconnect_dialog.borrow();
+        let dd = dd.as_ref().unwrap();
+        assert_eq!(dd.app, "opencode");
+        assert!(dd.env.home.ends_with("ai-home"));
+        let extra = dd.dialog.extra_child().unwrap();
+        let lines = find_widget(extra.upcast_ref(), "agent-disconnect-lines")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(
+            lines.label().contains("Local AI (Gimbal)"),
+            "{}",
+            lines.label()
+        );
+        dd.dialog.clone()
+    };
+    alert_respond(&dlg, "disconnect");
+    settle("disconnected", || {
+        !std::fs::read_to_string(&oc)
+            .unwrap_or_default()
+            .contains("Local AI (Gimbal)")
+    });
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&oc).unwrap()).unwrap();
+    assert!(v.pointer("/provider/local").is_none());
+    assert!(v.pointer("/mcp/servers/gimbal").is_none());
+    assert_eq!(
+        v.pointer("/provider/maya/options/baseURL")
+            .and_then(|x| x.as_str()),
+        Some("http://127.0.0.1:8080/v1")
+    );
+    settle("disconnect logged", || {
+        std::fs::read_to_string(&log_path)
+            .unwrap_or_default()
+            .contains("app=opencode\taction=disconnect\tbackup=")
+    });
+    settle("row disconnected", || {
+        d.app_rows[0].row.subtitle().as_deref() == Some("Not connected")
+    });
+}
+
+#[gtk::test]
+fn opencode_fallback_shows_the_block_with_copy() {
+    let (ui, dir, _fake) = ai5_ui("ai5-fallback");
+    let home = dir.join("ai-home");
+    let oc = home.join(".config/opencode/opencode.json");
+    std::fs::create_dir_all(oc.parent().unwrap()).unwrap();
+    let commented = "{\n  // my comment\n  \"provider\": {}\n}\n";
+    std::fs::write(&oc, commented).unwrap();
+    let d = &ui.ai.local.devices;
+    d.app_rows[0].connect.emit_clicked();
+    settle("fallback dialog", || d.connect_dialog.borrow().is_some());
+    let dlg = {
+        let cd = d.connect_dialog.borrow();
+        let cd = cd.as_ref().unwrap();
+        assert!(cd.preview.fallback);
+        assert_eq!(cd.preview.note, "Nothing will be written.");
+        assert!(cd.preview.lines.contains("Local AI (Gimbal)"));
+        assert_eq!(cd.dialog.response_label("copy"), "Copy");
+        assert!(cd.dialog.has_response("close"));
+        cd.dialog.clone()
+    };
+    alert_respond(&dlg, "copy");
+    alert_respond(&dlg, "close");
+    settle("closed", || d.connect_dialog.borrow().is_none());
+    assert_eq!(std::fs::read_to_string(&oc).unwrap(), commented);
+}
+
+#[gtk::test]
+fn tools_connect_opens_the_same_dialog() {
+    let (ui, _dir, _fake) = ai5_ui("ai5-tools-connect");
+    open_tools(&ui);
+    let b = tools_button(&ui, "agent-tools-how-opencode");
+    assert_eq!(b.label().as_deref(), Some("Connect…"));
+    b.emit_clicked();
+    settle("connect dialog from Tools", || {
+        ui.ai.local.devices.connect_dialog.borrow().is_some()
+    });
+    let dlg = {
+        let cd = ui.ai.local.devices.connect_dialog.borrow();
+        assert_eq!(
+            cd.as_ref().unwrap().dialog.heading().as_deref(),
+            Some("Connect OpenCode")
+        );
+        cd.as_ref().unwrap().dialog.clone()
+    };
+    alert_respond(&dlg, "cancel");
 }

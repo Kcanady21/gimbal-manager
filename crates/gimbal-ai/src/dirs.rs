@@ -197,6 +197,12 @@ impl Dirs {
         self.runtime.join("gimbal-ai/control.sock")
     }
 
+    /// `$XDG_RUNTIME_DIR/gimbal-ai/tailnet.sock`: AI5's tailnet door, only
+    /// tailscaled reaches it.
+    pub fn tailnet_socket(&self) -> PathBuf {
+        self.runtime.join("gimbal-ai/tailnet.sock")
+    }
+
     /// Whether AI is on in `agents.json` (D16): missing or unreadable is
     /// off.
     pub fn ai_on(&self) -> bool {

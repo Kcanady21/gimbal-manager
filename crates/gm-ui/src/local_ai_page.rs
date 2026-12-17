@@ -252,6 +252,8 @@ pub struct LocalAi {
     pub engine_dialog: RefCell<Option<(adw::AlertDialog, Option<gtk::CheckButton>)>>,
     /// The director's parts (AI4).
     pub director: crate::local_ai_director::Parts,
+    /// AI5: Use from other apps and devices.
+    pub devices: crate::other_devices::Devices,
 }
 
 fn boxed_list(name: &str) -> gtk::ListBox {
@@ -303,11 +305,13 @@ pub fn build(source: Source) -> Rc<LocalAi> {
     engines_group.add(&engines_list);
 
     let director = crate::local_ai_director::build(&backend);
+    let devices = crate::other_devices::build();
     let root = adw::PreferencesPage::new();
     root.set_widget_name("agent-local");
     root.add(&director.status_group);
     root.add(&models_group);
     root.add(&engines_group);
+    root.add(&devices.group);
     root.add(&director.advanced);
 
     let page = Rc::new(LocalAi {
@@ -336,8 +340,10 @@ pub fn build(source: Source) -> Rc<LocalAi> {
         leftovers_dialog: RefCell::default(),
         engine_dialog: RefCell::default(),
         director,
+        devices,
     });
     crate::local_ai_director::connect(&page);
+    crate::other_devices::connect(&page);
     {
         let p = page.clone();
         page.add_folder
@@ -373,6 +379,22 @@ fn ai_on(page: &LocalAi) -> bool {
 
 pub fn ai_on_pub(page: &LocalAi) -> bool {
     ai_on(page)
+}
+
+impl LocalAi {
+    /// The desktop keyring (or the tests' file stand-in).
+    pub fn keyring(&self) -> gm_system::assistant::Keyring {
+        self.source.keyring()
+    }
+
+    /// The apps' real folders (or a scratch home when this is the fake
+    /// source).
+    pub fn connect_env(&self) -> gm_system::other_apps::Env {
+        match &self.source {
+            Source::Fake(_) => gm_system::other_apps::Env::scratch(&self.backend.dirs().home),
+            Source::System => gm_system::other_apps::Env::from_env(),
+        }
+    }
 }
 
 pub fn note_pub(page: &LocalAi, text: &str) {
@@ -1060,6 +1082,7 @@ pub fn draw(page: &Rc<LocalAi>) {
         erows.push((id, row));
     }
     page.engine_rows.replace(erows);
+    crate::other_devices::draw(page);
 }
 
 fn draw_folders(page: &Rc<LocalAi>, found: Option<&Found>) {

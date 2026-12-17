@@ -24,3 +24,6 @@ gtk.workspace = true
 adw.workspace = true
 gio.workspace = true
 glib.workspace = true
+# AI5: the QR code for the tailnet address (MIT, no dependencies; qrcodegen
+# is pure Rust and draws straight into GTK's cairo surface).
+qrcodegen = "=1.8.0"

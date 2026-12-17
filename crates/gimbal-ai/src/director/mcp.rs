@@ -39,6 +39,32 @@ const READ_TIMEOUT: Duration = Duration::from_secs(90);
 const BROWSER_TIMEOUT: Duration = Duration::from_secs(60);
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Who is calling the tools address: this computer, or the tailnet door
+/// (the owner's device, or with the key). Tools called through the tailnet
+/// never read pages on this computer or the home network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Local,
+    TailnetOwner,
+    TailnetKey,
+}
+
+impl Access {
+    pub fn tailnet(self) -> bool {
+        !matches!(self, Access::Local)
+    }
+    pub fn log_fields(self, fields: &mut Vec<(&'static str, String)>) {
+        if self.tailnet() {
+            fields.push(("via", "tailnet".into()));
+            match self {
+                Access::TailnetOwner => fields.push(("login", "owner".into())),
+                Access::TailnetKey => fields.push(("key", "yes".into())),
+                Access::Local => {}
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Reply {
     Json(Value),
@@ -131,7 +157,7 @@ fn is_local_address(url: &str) -> bool {
 /// Checks an address the model asked for and returns it in the form that
 /// was checked (F2), plus whether it is on this computer or the home network
 /// (for the log). With the administrator's switch on, the check is skipped.
-fn guard(dir: &Director, url: &str) -> Result<(String, bool), String> {
+fn guard(dir: &Director, url: &str, tailnet: bool) -> Result<(String, bool), String> {
     let clean = tools::clean_url(url).map_err(|e| match e.as_str() {
         "only http and https" => "Only http and https pages can be opened.".to_string(),
         "a user name or password" => {
@@ -139,7 +165,7 @@ fn guard(dir: &Director, url: &str) -> Result<(String, bool), String> {
         }
         _ => "That isn't a web address Gimbal can open.".to_string(),
     })?;
-    if local_pages_allowed(dir) {
+    if !tailnet && local_pages_allowed(dir) {
         let local = is_local_address(&clean);
         Ok((clean, local))
     } else {
@@ -151,8 +177,14 @@ fn guard(dir: &Director, url: &str) -> Result<(String, bool), String> {
 /// Checks an address Camofox reports (after a redirect, a click, Enter, a
 /// script): refused, the tab is closed and forgotten, and the refusal is the
 /// answer (F1).
-fn check_tab_address(dir: &Director, app: &str, tab: &str, url: &str) -> Result<(), String> {
-    if local_pages_allowed(dir) {
+fn check_tab_address(
+    dir: &Director,
+    app: &str,
+    tab: &str,
+    url: &str,
+    tailnet: bool,
+) -> Result<(), String> {
+    if !tailnet && local_pages_allowed(dir) {
         return Ok(());
     }
     if tools::check_public_url(url, Duration::from_secs(5)).is_ok() {
@@ -515,7 +547,7 @@ const LEGACY: &str = "2025-11-25";
 /// The MCP POST. `app` is "other" for `/mcp`, or the known app in
 /// `/mcp/<app>`; the HTTP layer has already checked Host and Origin.
 pub async fn post(dir: Arc<Director>, app: &str, headers: &HeaderMap, body: &[u8]) -> Reply {
-    post_for(dir, app, None, headers, body).await
+    post_for(dir, app, None, headers, body, Access::Local).await
 }
 
 /// `post`, for `/mcp/gimbal` too: `job` is the running question whose
@@ -527,6 +559,7 @@ pub async fn post_for(
     job: Option<Arc<Job>>,
     headers: &HeaderMap,
     body: &[u8],
+    access: Access,
 ) -> Reply {
     let v: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
@@ -681,7 +714,7 @@ pub async fn post_for(
             if !cfg.on_for(app, &name) {
                 return Reply::Json(error(id, -32602, &format!("Unknown tool: {name}")));
             }
-            match call(&dir, app, &name, args).await {
+            match call(&dir, app, &name, args, access).await {
                 Ok(out) => {
                     let content = out
                         .content
@@ -704,6 +737,7 @@ async fn call(
     app: &str,
     name: &str,
     args: Value,
+    access: Access,
 ) -> Result<ToolOutput, CallFail> {
     let cfg = dir.tools_config();
     let tool = catalog(dir, app)
@@ -801,7 +835,7 @@ async fn call(
                 Err(_) => error_output(&backend, "The tool call stopped unexpectedly.".into()),
             }
         }
-        Source::Own(kind) => call_own(dir, app, kind, &args).await?,
+        Source::Own(kind) => call_own(dir, app, kind, &args, access).await?,
     };
     let ms = started.elapsed().as_millis();
     let code = if out.is_error { "error" } else { "ok" };
@@ -818,6 +852,7 @@ async fn call(
     if out.blocked {
         fields.push(("blocked", "local".into()));
     }
+    access.log_fields(&mut fields);
     dir.log("tool", &fields);
     Ok(out)
 }
@@ -827,6 +862,7 @@ async fn call_own(
     app: &str,
     kind: &str,
     args: &Value,
+    access: Access,
 ) -> Result<ToolOutput, CallFail> {
     let (base, backend) = kind.split_once(':').unwrap_or((kind, kind));
     match base {
@@ -887,9 +923,10 @@ async fn call_own(
             let backend = backend.to_string();
             let run_backend = backend.clone();
             // The guard's DNS lookup runs away from the async workers too.
+            let tailnet = access.tailnet();
             let work = move || -> Result<(Page, bool, String), String> {
-                let (url, local) = guard(&d, &url)?;
-                let (page, used) = read_routed(&d, &app, &run_backend, &url, local)?;
+                let (url, local) = guard(&d, &url, tailnet)?;
+                let (page, used) = read_routed(&d, &app, &run_backend, &url, local, tailnet)?;
                 Ok((page, local, used))
             };
             Ok(match tokio::task::spawn_blocking(work).await {
@@ -933,15 +970,16 @@ async fn call_own(
             let d = dir.clone();
             let app = app.to_string();
             let op = base.to_string();
+            let tailnet = access.tailnet();
             let work = move || -> Result<(ToolOutput, bool), String> {
                 let mut local = false;
                 if op == "browser_open" {
                     let url = args.get("url").and_then(Value::as_str).unwrap_or("");
-                    let (clean, l) = guard(&d, url)?;
+                    let (clean, l) = guard(&d, url, tailnet)?;
                     args["url"] = json!(clean);
                     local = l;
                 }
-                browser(&d, &app, &op, &args).map(|out| (out, local))
+                browser(&d, &app, &op, &args, tailnet).map(|out| (out, local))
             };
             Ok(match tokio::task::spawn_blocking(work).await {
                 Ok(Ok((mut out, local))) => {
@@ -1228,6 +1266,7 @@ fn read_routed(
     backend: &str,
     url: &str,
     local: bool,
+    tailnet: bool,
 ) -> Result<(Page, String), String> {
     if local && backend == tools::FIRECRAWL_LOCAL {
         let cfg = dir.tools_config();
@@ -1237,18 +1276,24 @@ fn read_routed(
             .is_some_and(|u| u.starts_with("unix:"));
         if gimbals {
             if cfg.ready("camofox").on {
-                return camofox_read(dir, app, url).map(|p| (p, "camofox".to_string()));
+                return camofox_read(dir, app, url, tailnet).map(|p| (p, "camofox".to_string()));
             }
             return Err(FIRECRAWL_LOCAL_PAGES.to_string());
         }
     }
-    read(dir, app, backend, url).map(|p| (p, backend.to_string()))
+    read(dir, app, backend, url, tailnet).map(|p| (p, backend.to_string()))
 }
 
-fn read(dir: &Director, app: &str, backend: &str, url: &str) -> Result<Page, String> {
+fn read(
+    dir: &Director,
+    app: &str,
+    backend: &str,
+    url: &str,
+    tailnet: bool,
+) -> Result<Page, String> {
     match backend {
-        "camofox" => camofox_read(dir, app, url),
-        tools::FIRECRAWL_LOCAL => firecrawl_local_read(dir, url),
+        "camofox" => camofox_read(dir, app, url, tailnet),
+        tools::FIRECRAWL_LOCAL => firecrawl_local_read(dir, url, tailnet),
         "firecrawl" => {
             let key = key_for(dir, "firecrawl", "FIRECRAWL_API_KEY")?;
             firecrawl_scrape(
@@ -1344,7 +1389,7 @@ fn read(dir: &Director, app: &str, backend: &str, url: &str) -> Result<Page, Str
 /// never goes anywhere but Firecrawl's own servers. Where the page ended up
 /// is checked too: a second check behind the stand-in's guard, and the only
 /// one for an own Firecrawl.
-fn firecrawl_local_read(dir: &Director, url: &str) -> Result<Page, String> {
+fn firecrawl_local_read(dir: &Director, url: &str, tailnet: bool) -> Result<Page, String> {
     let base = dir
         .tools_config()
         .ready(tools::FIRECRAWL_LOCAL)
@@ -1373,7 +1418,7 @@ fn firecrawl_local_read(dir: &Director, url: &str) -> Result<Page, String> {
         name,
         no_answer,
     )?;
-    if !local_pages_allowed(dir) && is_local_address(&page.url) {
+    if (tailnet || !local_pages_allowed(dir)) && is_local_address(&page.url) {
         return Err(MOVED_LOCAL.to_string());
     }
     Ok(page)
@@ -1519,7 +1564,7 @@ fn camofox_close(dir: &Director, app: &str, tab: &str) {
     );
 }
 
-fn camofox_read(dir: &Director, app: &str, url: &str) -> Result<Page, String> {
+fn camofox_read(dir: &Director, app: &str, url: &str, tailnet: bool) -> Result<Page, String> {
     let user = camofox_user(app);
     let opened = camofox_request(
         dir,
@@ -1543,7 +1588,7 @@ fn camofox_read(dir: &Director, app: &str, url: &str) -> Result<Page, String> {
         .unwrap_or(url)
         .to_string();
     // `check_tab_address` closes and forgets the tab when it refuses.
-    check_tab_address(dir, app, &tab, &final_url)?;
+    check_tab_address(dir, app, &tab, &final_url, tailnet)?;
     let expression = "({title: document.title, text: document.body ? document.body.innerText : '', url: location.href})";
     let v = match camofox_request(
         dir,
@@ -1567,7 +1612,7 @@ fn camofox_read(dir: &Director, app: &str, url: &str) -> Result<Page, String> {
         .and_then(Value::as_str)
         .unwrap_or(&final_url)
         .to_string();
-    check_tab_address(dir, app, &tab, &last_url)?;
+    check_tab_address(dir, app, &tab, &last_url, tailnet)?;
     finish(Ok(Page {
         title: result
             .get("title")
@@ -1583,7 +1628,13 @@ fn camofox_read(dir: &Director, app: &str, url: &str) -> Result<Page, String> {
     }))
 }
 
-fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutput, String> {
+fn browser(
+    dir: &Director,
+    app: &str,
+    op: &str,
+    args: &Value,
+    tailnet: bool,
+) -> Result<ToolOutput, String> {
     let user = camofox_user(app);
     let tab = args.get("tab").and_then(Value::as_str).unwrap_or("");
     if op != "browser_open" && tab.is_empty() {
@@ -1612,7 +1663,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 .and_then(Value::as_str)
                 .unwrap_or(url)
                 .to_string();
-            check_tab_address(dir, app, &tab, &final_url)?;
+            check_tab_address(dir, app, &tab, &final_url, tailnet)?;
             dir.camofox_tabs
                 .lock()
                 .unwrap()
@@ -1638,7 +1689,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 BROWSER_TIMEOUT,
             )?;
             if let Some(u) = v.get("url").and_then(Value::as_str)
-                && let Err(e) = check_tab_address(dir, app, tab, u)
+                && let Err(e) = check_tab_address(dir, app, tab, u, tailnet)
             {
                 return Err(e);
             }
@@ -1671,7 +1722,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
             touch(dir, app, tab);
             let url = v.get("url").and_then(Value::as_str).map(str::to_string);
             if let Some(u) = &url
-                && let Err(e) = check_tab_address(dir, app, tab, u)
+                && let Err(e) = check_tab_address(dir, app, tab, u, tailnet)
             {
                 return Err(e);
             }
@@ -1703,7 +1754,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 BROWSER_TIMEOUT,
             )?;
             if let Some(u) = v.get("url").and_then(Value::as_str)
-                && let Err(e) = check_tab_address(dir, app, tab, u)
+                && let Err(e) = check_tab_address(dir, app, tab, u, tailnet)
             {
                 return Err(e);
             }
@@ -1726,7 +1777,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
                 BROWSER_TIMEOUT,
             )?;
             if let Some(u) = v.get("url").and_then(Value::as_str)
-                && let Err(e) = check_tab_address(dir, app, tab, u)
+                && let Err(e) = check_tab_address(dir, app, tab, u, tailnet)
             {
                 return Err(e);
             }
@@ -1744,7 +1795,7 @@ fn browser(dir: &Director, app: &str, op: &str, args: &Value) -> Result<ToolOutp
             touch(dir, app, tab);
             let url = v.get("url").and_then(Value::as_str).map(str::to_string);
             if let Some(u) = &url
-                && let Err(e) = check_tab_address(dir, app, tab, u)
+                && let Err(e) = check_tab_address(dir, app, tab, u, tailnet)
             {
                 return Err(e);
             }
@@ -1976,7 +2027,7 @@ pub fn test(dir: &Arc<Director>, id: &str) -> Result<Value, String> {
             json!({"ok":true,"message":format!("{} results; first: {first}", results.len())})
         }
         "firecrawl" | tools::FIRECRAWL_LOCAL => {
-            let page = read(dir, "other", id, "https://example.com")?;
+            let page = read(dir, "other", id, "https://example.com", false)?;
             let title = if page.title.is_empty() {
                 "(no title)".to_string()
             } else {
@@ -1990,6 +2041,7 @@ pub fn test(dir: &Arc<Director>, id: &str) -> Result<Value, String> {
                 "other",
                 "browser_open",
                 &json!({"url":"https://example.com"}),
+                false,
             )?;
             let tab = out
                 .structured
@@ -1998,8 +2050,8 @@ pub fn test(dir: &Arc<Director>, id: &str) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let snap = browser(dir, "other", "browser_snapshot", &json!({"tab":tab}))?;
-            let _ = browser(dir, "other", "browser_close", &json!({"tab":tab}));
+            let snap = browser(dir, "other", "browser_snapshot", &json!({"tab":tab}), false)?;
+            let _ = browser(dir, "other", "browser_close", &json!({"tab":tab}), false);
             let title = snap
                 .structured
                 .as_ref()
@@ -2152,7 +2204,7 @@ pub async fn call_for_job(
         return (format!("Unknown tool: {name}"), true);
     }
     assistant::step(dir, job, &step_line(name, &args));
-    match call(dir, tools::ASSISTANT_APP, name, args).await {
+    match call(dir, tools::ASSISTANT_APP, name, args, Access::Local).await {
         Ok(out) => (out.text, out.is_error),
         Err(f) => (f.message, true),
     }
@@ -2317,11 +2369,11 @@ mod tests {
         );
         let d = dir(&root, &cfg);
         assert!(!local_pages_allowed(&d));
-        assert!(guard(&d, "http://127.0.0.1:8080/").is_err());
+        assert!(guard(&d, "http://127.0.0.1:8080/", false).is_err());
         std::fs::write(&d.world.ai_tools, r#"{"local_pages":true}"#).unwrap();
         assert!(local_pages_allowed(&d));
         assert_eq!(
-            guard(&d, "http://127.0.0.1:8080/").map(|(_, local)| local),
+            guard(&d, "http://127.0.0.1:8080/", false).map(|(_, local)| local),
             Ok(true)
         );
         // The same setting in the person's tools.json is ignored.

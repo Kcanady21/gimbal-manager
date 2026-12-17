@@ -482,7 +482,8 @@ with the defaults.
             "qwen3-8b-q4": {"context": 32768, "ollama_own_ctx": null}},
  "idle_unload_min": 15,
  "reserve_mib": 3584,
- "slow_when_busy": false}
+ "slow_when_busy": false,
+ "tailnet": {"on": false, "key_sha256": null}}
 ```
 
 - `idle_unload_min`: missing = this computer's default (off on desktops; on
@@ -492,6 +493,8 @@ with the defaults.
   `CPUWeight=30` and no IO weight of its own); for Maya, its unit gets
   `CPUWeight=30 IOWeight=30` at runtime (`systemctl --user set-property
   --runtime`), else 100. Graphics-card priority isn't touched (HANDOFF-19).
+- `tailnet` (AI5): the tailnet door's switch and the optional key's SHA-256
+  (`key_sha256` null when off); see **Other devices (AI5)** below.
 
 ## The engines
 
@@ -1238,3 +1241,131 @@ Never contents, search text or a question:
 
 `answer` is `once`, `always` or `ahead`; `reason` is `secret`,
 `never-write`, `no-access`, `never`, `not-now`, `system` or `permission`.
+
+## Other devices (AI5)
+
+**Use from my other devices** lets a phone or laptop reach the director
+through Tailscale only, off by default (AI-D5). It is never Funnel and never
+plain LAN. The director owns both the socket and the `tailscale serve` rule
+(AI-D11), so it works without Gimbal Manager.
+
+### The door
+
+The director keeps `127.0.0.1:13300` as it is. While the switch is on, it
+also listens on `$XDG_RUNTIME_DIR/gimbal-ai/tailnet.sock` (folder `0700`,
+socket `0600`). `tailscale serve` points at that socket:
+
+```text
+tailscale serve --bg --https=443 unix:/run/user/UID/gimbal-ai/tailnet.sock
+```
+
+Every connection on the socket is checked with `SO_PEERCRED`: only uid 0
+(tailscaled) is accepted. Any other caller gets 403, "This door is only for
+Tailscale." (tests inject the uid through `Config::peer_check`).
+
+What the door serves:
+
+- `GET /health`, `GET /v1/models`, `POST /v1/*` (chat and the other
+  OpenAI-compatible routes);
+- the Ollama-style routes: `GET /api/tags` and `POST /api/show`;
+- `POST /mcp` (the shared tools address, the `other` app's switches).
+
+Nothing else. `/mcp/gimbal` (the assistant's) and every `/mcp/<app>` are
+refused with 403: other devices get the one shared address, `/mcp`.
+
+- **Host:** only this computer's own `NAME.TAILNET.ts.net` (from
+  `Self.DNSName` in `tailscale status --json`, without the trailing dot),
+  with or without `:443`. Anything else gets 403.
+- **Origin:** none, or `https://NAME.TAILNET.ts.net` (with or without
+  `:443`). Web pages elsewhere are refused with 403, as on `127.0.0.1`.
+- **The address guard (AI8):** tools called through the tailnet door never
+  open pages on this computer or the home network, even when
+  `/etc/gimbal/ai-tools.json` turns **Let tools open pages on this computer
+  and home network** on. That switch is for this computer only.
+
+### Who may use it
+
+Tailscale Serve sets `Tailscale-User-Login`, `Tailscale-User-Name` and
+`Tailscale-User-Profile-Pic` for a user's own devices, and strips those
+headers when a client sends them itself. Tagged devices get none. The
+director reads the owner's login once from `tailscale status --json`
+(`Self.UserID` → `User[id].LoginName`) when the switch turns on and at each
+start, and keeps it in memory only (never in settings or the log).
+
+- **Without the key (the default):** a request is answered only when
+  `Tailscale-User-Login` equals that owner account. No header, or another
+  account, gets 403: "Only your own devices can use this computer's AI.
+  Sign in to Tailscale with the same account on that device."
+- **With "Also let others use it with a key" on:** any device in the
+  tailnet that sends `Authorization: Bearer <key>` with the right key is
+  answered, whatever account it uses, tagged devices included. The owner's
+  own devices still get in without a key. A wrong key always gets 403, "The
+  key is wrong.", even from the owner's device. Another account without a
+  key gets the owner-only line with ", or use the key." added.
+- With the key off, another account is refused even if it sends a key.
+- The key is 32 random bytes, base64url, with a `gai-` prefix, made by
+  Gimbal Manager and kept in the desktop keyring (`application gimbal-ai`
+  `key tailnet`). Only its SHA-256 goes to the director (`settings.json`).
+  A new key replaces it; turning the door off deletes it from the keyring
+  and settings. The director never needs the keyring. The comparison is
+  constant time on the 32-byte digest.
+
+### `tailnet.get` and `tailnet.set`
+
+Settings schema 2 gains `"tailnet": {"on": false, "key_sha256": null}`,
+changed under the settings lock. Client keys are hashes only.
+
+- **`tailnet.get {}`** → `{"on": bool, "address": "https://NAME.ts.net/v1"
+  | null, "key": bool, "problem": "plain words" | null}`. `key` is whether
+  a key is set, never the key itself. `problem` is the line that stopped
+  the switch from turning on; turning on failed, so `on` is false.
+- **`tailnet.set {"on": bool, "key": "off" | "keep" | <64 hex SHA-256>}`**
+  → the same shape as `tailnet.get`. `"off"` removes the key, `"keep"`
+  keeps it, a 64-character lowercase hex string replaces it. Turning off
+  clears the key. Turning on while already on changes only the key.
+
+Turning on:
+
+1. Checks Tailscale is installed, signed in (`BackendState` Running), the
+   CLI works as this user, HTTPS certificates are on (`CertDomains` not
+   empty), and reads `Self.DNSName`.
+2. Reads `tailscale serve status --json`. If port 443's `/` already points
+   at something other than our socket, it does not touch it: the problem is
+   "Tailscale already shares something else at https://NAME.ts.net/. Turn
+   that off first, or ask for help. It shares TARGET." with the target in
+   words.
+3. Binds the socket, then runs `tailscale serve --bg --https=443
+   unix:<socket>` if the rule is missing.
+4. Saves `tailnet.on` and the key hash under the lock.
+
+The problem lines, in plain words:
+
+- Tailscale isn't installed: "Install Tailscale from the Store first."
+- Not signed in: "Sign in to Tailscale first (Settings → Network →
+  Tailscale)."
+- HTTPS certificates off: "Turn on HTTPS certificates for your tailnet in
+  Tailscale's admin console (DNS page)."
+- A command refused: "Tailscale said: " followed by Tailscale's own words.
+
+Turning off, or AI going off (D16), stops the socket and removes only our
+rule: `tailscale serve --https=443 off` runs only when 443's `/` still
+points at our socket, and the status is read again afterwards. Other rules
+are never removed. At each director start with `on`, it puts the socket
+and the rule back if missing. At AI-off exit it takes the rule out; the
+settings keep `on`, so the next start restores it. Turning the switch off
+in the UI also clears the stored key.
+
+### The log
+
+Every tailnet request gets the usual `request` line (client `tailnet`,
+route, model, times, status) with `via=tailnet` and either `login=owner`, or
+`key=yes` for a key holder. Other people's logins are never written. A
+refused request is logged with `via=tailnet` and `refused=<reason>` and no
+login; the reasons are `peer`, `off`, `host`, `origin`, `login`, `key`,
+and `route`. Tool calls through the door also carry `via=tailnet` and
+`login=owner` or `key=yes` on their `tool` line.
+
+Connect, Update and Disconnect (Gimbal Manager's `gm-system`) write
+`connect` lines: `TIME	event	connect	app=opencode	action=connect
+	backup=/path/to/backup` (action `update` or `disconnect`; `-` when no
+backup was needed). They never carry a key.
