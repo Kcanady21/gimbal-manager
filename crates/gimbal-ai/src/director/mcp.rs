@@ -85,6 +85,16 @@ enum Source {
     Added { id: String, tool: String },
 }
 
+impl Source {
+    fn own(&self) -> bool {
+        matches!(self, Source::Own(_))
+    }
+}
+
+fn found_tools_allowed(dir: &Director) -> bool {
+    dir.tailnet.lock().unwrap().found_tools
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Tool {
     name: String,
@@ -367,16 +377,16 @@ fn unique_name(name: &str, seen: &mut BTreeSet<String>) -> String {
 /// the app's switched-off names. A server that cannot be listed is left out
 /// (its Test shows why) rather than breaking the whole list.
 pub(crate) fn catalog(dir: &Arc<Director>, app: &str) -> Vec<Tool> {
-    catalog_inner(dir, app, false)
+    catalog_inner(dir, app, false, false)
 }
 
 /// Every tool the app could have, including ones it has switched off (the
 /// Choose tools… dialog). `all` names it explicitly.
 pub(crate) fn catalog_all(dir: &Arc<Director>, app: &str) -> Vec<Tool> {
-    catalog_inner(dir, app, true)
+    catalog_inner(dir, app, true, false)
 }
 
-fn catalog_inner(dir: &Arc<Director>, app: &str, all: bool) -> Vec<Tool> {
+fn catalog_inner(dir: &Arc<Director>, app: &str, all: bool, own_only: bool) -> Vec<Tool> {
     let cfg = dir.tools_config();
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -385,6 +395,9 @@ fn catalog_inner(dir: &Arc<Director>, app: &str, all: bool) -> Vec<Tool> {
             seen.insert(tool.name.clone());
             out.push(tool);
         }
+    }
+    if own_only {
+        return out;
     }
     for shared in &cfg.shared {
         let defs = match mcp_client::tools_for(dir, shared, Duration::from_secs(30)) {
@@ -475,8 +488,9 @@ fn catalog_inner(dir: &Arc<Director>, app: &str, all: bool) -> Vec<Tool> {
     out
 }
 
-fn tools_json(dir: &Arc<Director>, app: &str, modern: bool) -> Value {
-    let list: Vec<Value> = catalog(dir, app)
+fn tools_json(dir: &Arc<Director>, app: &str, modern: bool, access: Access) -> Value {
+    let own_only = access.tailnet() && !found_tools_allowed(dir);
+    let list: Vec<Value> = catalog_inner(dir, app, false, own_only)
         .into_iter()
         .map(|t| {
             json!({"name":t.name,"title":t.title,"description":t.description,
@@ -682,7 +696,7 @@ pub async fn post_for(
             let d = dir.clone();
             let app = app.to_string();
             let modern = matches!(era, Era::Modern);
-            let list = tokio::task::spawn_blocking(move || tools_json(&d, &app, modern))
+            let list = tokio::task::spawn_blocking(move || tools_json(&d, &app, modern, access))
                 .await
                 .unwrap_or_else(|_| json!({"tools": []}));
             Reply::Json(result(id, list, modern))
@@ -740,10 +754,32 @@ async fn call(
     access: Access,
 ) -> Result<ToolOutput, CallFail> {
     let cfg = dir.tools_config();
-    let tool = catalog(dir, app)
+    let own_only = access.tailnet() && !found_tools_allowed(dir);
+    let tool = match catalog_inner(dir, app, false, own_only)
         .into_iter()
         .find(|t| t.name == name)
-        .ok_or_else(|| CallFail::args(format!("Unknown tool: {name}")))?;
+    {
+        Some(t) => t,
+        None => {
+            if own_only
+                && catalog_inner(dir, app, false, false)
+                    .into_iter()
+                    .any(|t| t.name == name && !t.source.own())
+            {
+                let mut fields = vec![
+                    ("app", app.to_string()),
+                    ("tool", name.to_string()),
+                    ("answered", "-".to_string()),
+                    ("ms", "0".to_string()),
+                    ("ok", "error".to_string()),
+                    ("refused", "found_tools".to_string()),
+                ];
+                access.log_fields(&mut fields);
+                dir.log("tool", &fields);
+            }
+            return Err(CallFail::args(format!("Unknown tool: {name}")));
+        }
+    };
     let started = Instant::now();
     let out = match &tool.source {
         Source::Shared { id, tool } => {
@@ -3674,6 +3710,142 @@ for line in sys.stdin:
             .unwrap()
             .clone();
         assert_eq!(local["running"], false, "{local}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// AI5 r1 F4: with found_tools off, the tailnet door sees and calls only
+    /// Gimbal's own tools; this computer's /mcp is unchanged.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tailnet_door_found_tools_switch_filters_shared_and_added() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("gimbal-ai5-found-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let script = root.join("artcraft-mcp.py");
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line); i = m.get("id")
+    if m.get("method") == "server/discover":
+        print(json.dumps({"jsonrpc":"2.0","id":i,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"artcraft","version":"1"}}}), flush=True)
+    elif m.get("method") == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","id":i,"result":{"tools":[{"name":"picture","description":"p","inputSchema":{"type":"object"}}]}}), flush=True)
+    elif m.get("method") == "tools/call":
+        print(json.dumps({"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":"made"}],"isError":False}}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cfg = Tools::default();
+        cfg.shared.push(Shared {
+            id: "artcraft".into(),
+            title: "ArtCraft".into(),
+            from: "claude-code".into(),
+            command: script.display().to_string(),
+            ..Default::default()
+        });
+        cfg.added.push(crate::tools::Added {
+            id: "added".into(),
+            title: "Added".into(),
+            source: "pasted".into(),
+            version: "1.0".into(),
+            pin: "PIN1".into(),
+            kind: "program".into(),
+            command: script.display().to_string(),
+            ..Default::default()
+        });
+        let d = dir_full(&root, &cfg, crate::director::Endpoints::default(), None);
+        let tool_dir = d.world.dirs.added_tool("added");
+        std::fs::create_dir_all(&tool_dir).unwrap();
+        std::fs::write(tool_dir.join("pin.json"), r#"{"pin":"PIN1"}"#).unwrap();
+        std::fs::write(
+            &d.world.ai_tools,
+            r#"{"unsandboxed":[{"id":"added","pin":"PIN1"}]}"#,
+        )
+        .unwrap();
+        // A settings file from before found_tools existed reads as true.
+        let settings_path = d.world.dirs.settings();
+        std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings_path,
+            r#"{"schema":2,"tailnet":{"on":false,"key_sha256":null}}"#,
+        )
+        .unwrap();
+        let loaded = crate::settings::Settings::load(&settings_path);
+        assert!(loaded.tailnet.found_tools);
+        d.tailnet.lock().unwrap().found_tools = loaded.tailnet.found_tools;
+
+        let headers = HeaderMap::new();
+        let list = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
+        let call = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"artcraft_picture","arguments":{}}}"#;
+        let names = |v: &Value| -> Vec<String> {
+            v["result"]["tools"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|t| t["name"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let door = |body: &'static [u8]| {
+            let d = d.clone();
+            let headers = headers.clone();
+            async move { post_for(d, "other", None, &headers, body, Access::TailnetOwner).await }
+        };
+        let Reply::Json(v) = door(list).await else {
+            panic!()
+        };
+        let got = names(&v);
+        assert!(got.contains(&"artcraft_picture".to_string()), "{got:?}");
+        assert!(got.contains(&"added_picture".to_string()), "{got:?}");
+        let Reply::Json(v) = door(call).await else {
+            panic!()
+        };
+        assert_eq!(v["result"]["content"][0]["text"], "made", "{v}");
+
+        d.tailnet.lock().unwrap().found_tools = false;
+        let Reply::Json(v) = door(list).await else {
+            panic!()
+        };
+        let got = names(&v);
+        assert!(!got.contains(&"artcraft_picture".to_string()), "{got:?}");
+        assert!(!got.contains(&"added_picture".to_string()), "{got:?}");
+        let Reply::Json(v) = door(call).await else {
+            panic!()
+        };
+        assert_eq!(v["error"]["code"], -32602, "{v}");
+        assert_eq!(
+            v["error"]["message"], "Unknown tool: artcraft_picture",
+            "{v}"
+        );
+        let log = std::fs::read_to_string(d.world.dirs.log()).unwrap_or_default();
+        assert!(
+            log.contains("event\ttool") && log.contains("refused=found_tools"),
+            "{log}"
+        );
+        // This computer's /mcp is unchanged.
+        let Reply::Json(v) = post(d.clone(), "other", &headers, list).await else {
+            panic!()
+        };
+        let got = names(&v);
+        assert!(got.contains(&"artcraft_picture".to_string()), "{got:?}");
+        assert!(got.contains(&"added_picture".to_string()), "{got:?}");
+        let Reply::Json(v) = post(d.clone(), "other", &headers, call).await else {
+            panic!()
+        };
+        assert_eq!(v["result"]["content"][0]["text"], "made", "{v}");
+
+        d.tailnet.lock().unwrap().found_tools = true;
+        let Reply::Json(v) = door(list).await else {
+            panic!()
+        };
+        let got = names(&v);
+        assert!(got.contains(&"artcraft_picture".to_string()), "{got:?}");
+        assert!(got.contains(&"added_picture".to_string()), "{got:?}");
+        stop_all(&d);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

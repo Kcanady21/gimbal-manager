@@ -636,6 +636,7 @@ async fn start_with_setup(
         approve_wait: Duration::from_secs(10),
         assistant_limit: Duration::from_secs(60),
         peer_check: PeerCheck::default(),
+        tailnet_retry: Duration::from_secs(30),
     };
     cfg(&mut c);
     let own: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(Some(8192)));
@@ -2289,7 +2290,15 @@ async fn unload_clears_what_the_scan_saw() {
 // --------------------------------------------------------------- AI5 tailnet
 
 fn tail_status_json(login: &str, dns: &str, certs: bool, running: bool) -> String {
-    let state = if running { "Running" } else { "NeedsLogin" };
+    tail_status_state(
+        login,
+        dns,
+        certs,
+        if running { "Running" } else { "NeedsLogin" },
+    )
+}
+
+fn tail_status_state(login: &str, dns: &str, certs: bool, state: &str) -> String {
     let certs = if certs {
         format!("[\"{dns}\"]")
     } else {
@@ -2317,7 +2326,7 @@ fn tail_answer(rec: &crate::sys::Recorded, runtime: &Path, serve_status: &str) {
     rec.answer("tailscale serve status --json", serve_status);
     let target = format!("unix:{}", runtime.join("gimbal-ai/tailnet.sock").display());
     rec.answer(&format!("tailscale serve --bg --https=443 {target}"), "");
-    rec.answer("tailscale serve --https=443 off", "");
+    rec.answer("tailscale serve --https=443 --set-path=/ off", "");
 }
 
 fn runtime_for(name: &str) -> PathBuf {
@@ -2801,8 +2810,15 @@ async fn tailnet_guard_and_problems_and_rule_life() {
     assert!(
         calls[before..]
             .iter()
-            .any(|c| c == "run tailscale serve --https=443 off"),
+            .any(|c| c == "run tailscale serve --https=443 --set-path=/ off"),
         "{:?}",
+        &calls[before..]
+    );
+    assert!(
+        !calls[before..]
+            .iter()
+            .any(|c| c == "run tailscale serve --https=443 off"),
+        "never removes every handler: {:?}",
         &calls[before..]
     );
     assert!(
@@ -2829,6 +2845,13 @@ async fn tailnet_guard_and_problems_and_rule_life() {
     let calls = rec.calls();
     assert!(
         calls[before..]
+            .iter()
+            .any(|c| c == "run tailscale serve --https=443 --set-path=/ off"),
+        "{:?}",
+        &calls[before..]
+    );
+    assert!(
+        !calls[before..]
             .iter()
             .any(|c| c == "run tailscale serve --https=443 off"),
         "{:?}",
@@ -2866,5 +2889,362 @@ async fn tailnet_start_puts_the_rule_back() {
         rec.calls()
     );
     assert!(t.dir.world.dirs.tailnet_socket().exists());
+    t.stop().await;
+}
+
+/// AI5 r1 F1: at start, Tailscale still starting is a problem that leaves
+/// the saved settings and key hash alone, keeps the door closed, and retries
+/// quietly until it works.
+#[tokio::test(flavor = "multi_thread")]
+async fn tailnet_start_failure_keeps_settings_and_retries_until_ready() {
+    let runtime = runtime_for("tail-retry");
+    let key_sha = "a".repeat(64);
+    let mut s = Settings::default();
+    s.tailnet.on = true;
+    s.tailnet.key_sha256 = Some(key_sha.clone());
+    let t = start_with_setup(
+        "tail-retry",
+        s,
+        |c| {
+            c.peer_check = PeerCheck::fixed(0);
+            c.tailnet_retry = Duration::from_millis(50);
+        },
+        &[],
+        |_root, rec| {
+            tail_answer(rec, &runtime, "{}");
+            rec.answer(
+                "tailscale status --json",
+                &tail_status_state(
+                    "alice@example.com",
+                    "desktop.example.ts.net",
+                    true,
+                    "Starting",
+                ),
+            );
+        },
+    )
+    .await;
+    let mut r = serde_json::Value::Null;
+    for _ in 0..150 {
+        r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+        if r["problem"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(r["on"], true, "{r}");
+    assert_eq!(r["key"], true, "{r}");
+    assert!(r["problem"].is_string(), "{r}");
+    let saved = Settings::load(&t.dir.world.dirs.settings());
+    assert!(saved.tailnet.on);
+    assert_eq!(saved.tailnet.key_sha256.as_deref(), Some(key_sha.as_str()));
+    let rec = tail_rec(&t.root);
+    assert!(
+        !rec.calls().iter().any(|c| c.contains("serve --bg")),
+        "nothing was shared while starting: {:?}",
+        rec.calls()
+    );
+    assert!(!t.dir.world.dirs.tailnet_socket().exists());
+
+    // Tailscale is ready: the next retry puts the rule in, clears the
+    // problem and sends a settings event.
+    let mut rx = t.dir.subscribe();
+    rec.answer(
+        "tailscale status --json",
+        &tail_status_json("alice@example.com", "desktop.example.ts.net", true, true),
+    );
+    let mut got = serde_json::Value::Null;
+    for _ in 0..150 {
+        got = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+        if got["on"] == true && got["problem"].is_null() && got["address"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(got["on"], true, "{got}");
+    assert!(got["problem"].is_null(), "{got}");
+    assert_eq!(got["address"], "https://desktop.example.ts.net/v1");
+    let target = format!("unix:{}", runtime.join("gimbal-ai/tailnet.sock").display());
+    assert!(
+        rec.calls()
+            .iter()
+            .any(|c| c == &format!("run tailscale serve --bg --https=443 {target}")),
+        "{:?}",
+        rec.calls()
+    );
+    let ev = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match rx.recv().await {
+                Ok(v) if v["event"] == "settings" => break v,
+                Ok(_) => continue,
+                Err(_) => break serde_json::Value::Null,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ev["event"], "settings");
+    t.stop().await;
+}
+
+/// AI5 r1 F1: turning the switch off while a retry waits cancels it; no
+/// serve command follows even when Tailscale becomes ready.
+#[tokio::test(flavor = "multi_thread")]
+async fn tailnet_off_cancels_a_waiting_retry() {
+    let runtime = runtime_for("tail-cancel");
+    let mut s = Settings::default();
+    s.tailnet.on = true;
+    s.tailnet.key_sha256 = Some("b".repeat(64));
+    let t = start_with_setup(
+        "tail-cancel",
+        s,
+        |c| {
+            c.peer_check = PeerCheck::fixed(0);
+            c.tailnet_retry = Duration::from_millis(50);
+        },
+        &[],
+        |_root, rec| {
+            tail_answer(rec, &runtime, "{}");
+            rec.answer(
+                "tailscale status --json",
+                &tail_status_state(
+                    "alice@example.com",
+                    "desktop.example.ts.net",
+                    true,
+                    "Starting",
+                ),
+            );
+        },
+    )
+    .await;
+    for _ in 0..150 {
+        let r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+        if r["problem"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let rec = tail_rec(&t.root);
+    let r = t
+        .call(
+            "tailnet.set",
+            serde_json::json!({"on": false, "key": "off"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["on"], false, "{r}");
+    rec.answer(
+        "tailscale status --json",
+        &tail_status_json("alice@example.com", "desktop.example.ts.net", true, true),
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !rec.calls().iter().any(|c| c.contains("serve --bg")),
+        "no retry after off: {:?}",
+        rec.calls()
+    );
+    let r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+    assert_eq!(r["on"], false, "{r}");
+    assert!(r["problem"].is_null(), "{r}");
+    t.stop().await;
+}
+
+/// AI5 r1 F1: a conflict at start is a problem like the others: report it,
+/// keep the settings, never touch the other rule, and retry.
+#[tokio::test(flavor = "multi_thread")]
+async fn tailnet_start_conflict_keeps_settings_and_retries() {
+    let runtime = runtime_for("tail-conflict");
+    let key_sha = "c".repeat(64);
+    let mut s = Settings::default();
+    s.tailnet.on = true;
+    s.tailnet.key_sha256 = Some(key_sha.clone());
+    let other = r#"{"Web":{"desktop.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#;
+    let t = start_with_setup(
+        "tail-conflict",
+        s,
+        |c| {
+            c.peer_check = PeerCheck::fixed(0);
+            c.tailnet_retry = Duration::from_millis(50);
+        },
+        &[],
+        |_root, rec| {
+            tail_answer(rec, &runtime, other);
+        },
+    )
+    .await;
+    let mut r = serde_json::Value::Null;
+    for _ in 0..150 {
+        r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+        if r["problem"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(r["on"], true, "{r}");
+    let p = r["problem"].as_str().unwrap_or("");
+    assert!(p.contains("already shares something else"), "{p}");
+    let rec = tail_rec(&t.root);
+    assert!(
+        !rec.calls().iter().any(|c| c.contains("serve --bg"))
+            && !rec.calls().iter().any(|c| c.contains("serve --https=443")),
+        "never touched the other rule: {:?}",
+        rec.calls()
+    );
+    let saved = Settings::load(&t.dir.world.dirs.settings());
+    assert!(saved.tailnet.on);
+    assert_eq!(saved.tailnet.key_sha256.as_deref(), Some(key_sha.as_str()));
+    // The conflict goes away: the retry shares ours.
+    rec.answer("tailscale serve status --json", "{}");
+    for _ in 0..150 {
+        r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+        if r["problem"].is_null() && r["address"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(r["problem"].is_null(), "{r}");
+    let target = format!("unix:{}", runtime.join("gimbal-ai/tailnet.sock").display());
+    assert!(
+        rec.calls()
+            .iter()
+            .any(|c| c == &format!("run tailscale serve --bg --https=443 {target}")),
+        "{:?}",
+        rec.calls()
+    );
+    t.stop().await;
+}
+
+/// AI5 r1 F3: off removes only our `/` rule, and says so and logs it when
+/// Tailscale leaves our rule behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn tailnet_off_removes_only_our_path_and_reports_a_leftover() {
+    let runtime = runtime_for("tail-left");
+    let ours_and_other = {
+        let sock = runtime.join("gimbal-ai/tailnet.sock");
+        format!(
+            r#"{{"TCP":{{"443":{{"HTTPS":true}}}},"Web":{{"desktop.example.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"unix:{}"}},"/other":{{"Proxy":"http://127.0.0.1:4000"}}}}}}}}}}"#,
+            sock.display()
+        )
+    };
+    let t = start_with_setup(
+        "tail-left",
+        Settings::default(),
+        |c| c.peer_check = PeerCheck::fixed(0),
+        &[],
+        |_root, rec| {
+            tail_answer(rec, &runtime, &ours_and_other);
+        },
+    )
+    .await;
+    let r = t
+        .call(
+            "tailnet.set",
+            serde_json::json!({"on": true, "key": "keep"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["on"], true, "{r}");
+    let rec = tail_rec(&t.root);
+    let before = rec.calls().len();
+    let r = t
+        .call(
+            "tailnet.set",
+            serde_json::json!({"on": false, "key": "off"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["on"], false, "{r}");
+    assert_eq!(r["problem"], crate::tailnet::RULE_LEFT);
+    let calls = rec.calls();
+    assert!(
+        calls[before..]
+            .iter()
+            .any(|c| c == "run tailscale serve --https=443 --set-path=/ off"),
+        "{:?}",
+        &calls[before..]
+    );
+    assert!(
+        !calls[before..]
+            .iter()
+            .any(|c| c == "run tailscale serve --https=443 off"),
+        "never removes every handler on 443: {:?}",
+        &calls[before..]
+    );
+    let log = tail_log(&t);
+    assert!(log.contains("event\ttailnet\trule_left=yes"), "{log}");
+    t.stop().await;
+}
+
+/// AI5 r1 F4: found_tools is optional in tailnet.set, persists, and changing
+/// it while on touches neither the serve rule nor the key.
+#[tokio::test(flavor = "multi_thread")]
+async fn tailnet_found_tools_switch_keeps_the_rule_and_key() {
+    let runtime = runtime_for("tail-found");
+    let t = start_with_setup(
+        "tail-found",
+        Settings::default(),
+        |c| c.peer_check = PeerCheck::fixed(0),
+        &[],
+        |_root, rec| tail_answer(rec, &runtime, "{}"),
+    )
+    .await;
+    let r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+    assert_eq!(r["found_tools"], true, "{r}");
+    let key = "gai-example-key";
+    let sha = crate::tailnet::sha256_hex(key);
+    let r = t
+        .call("tailnet.set", serde_json::json!({"on": true, "key": sha}))
+        .await
+        .unwrap();
+    assert_eq!(r["found_tools"], true, "{r}");
+    assert_eq!(r["key"], true, "{r}");
+    let rec = tail_rec(&t.root);
+    let before = rec.calls();
+    let before_len = before.len();
+    let r = t
+        .call(
+            "tailnet.set",
+            serde_json::json!({"on": true, "key": "keep", "found_tools": false}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["on"], true, "{r}");
+    assert_eq!(r["key"], true, "{r}");
+    assert_eq!(r["found_tools"], false, "{r}");
+    assert_eq!(
+        rec.calls().len(),
+        before_len,
+        "no serve command or bind: {:?}",
+        &rec.calls()[before_len..]
+    );
+    let saved = Settings::load(&t.dir.world.dirs.settings());
+    assert!(saved.tailnet.on);
+    assert_eq!(saved.tailnet.key_sha256.as_deref(), Some(sha.as_str()));
+    assert!(!saved.tailnet.found_tools);
+    // Absent leaves it unchanged.
+    let r = t
+        .call(
+            "tailnet.set",
+            serde_json::json!({"on": true, "key": "keep"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["found_tools"], false, "{r}");
+    t.stop().await;
+
+    // A start with found_tools off in the settings reports it.
+    let mut s = Settings::default();
+    s.tailnet.on = false;
+    s.tailnet.found_tools = false;
+    let t = start_with_setup(
+        "tail-found-start",
+        s,
+        |c| c.peer_check = PeerCheck::fixed(0),
+        &[],
+        |_root, rec| tail_answer(rec, &runtime_for("tail-found2"), "{}"),
+    )
+    .await;
+    let r = t.call("tailnet.get", serde_json::json!({})).await.unwrap();
+    assert_eq!(r["found_tools"], false, "{r}");
     t.stop().await;
 }

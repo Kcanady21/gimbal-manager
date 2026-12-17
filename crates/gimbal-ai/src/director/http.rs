@@ -301,7 +301,7 @@ fn tailnet_refuse(dir: &Arc<Director>, path: &str, reason: &'static str, f: Fail
 fn tailnet_state(dir: &Director) -> TailnetAccess {
     let r = dir.tailnet.lock().unwrap();
     TailnetAccess {
-        on: r.on,
+        on: r.open,
         host: r.host.clone().unwrap_or_default(),
         owner: r.owner_login.clone(),
         key_sha: r.key_sha256.clone(),

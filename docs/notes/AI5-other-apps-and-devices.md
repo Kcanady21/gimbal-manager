@@ -309,6 +309,105 @@ before committing):
   beyond OpenCode, Claude Code and Hermes remain out of scope.
 
 
+## r1 (Dec 17, 2026): F1–F4
+
+Brief `AI5-r1-fixes.md`, built on `606dc5e` (AI5).
+
+- **F1: a failed start doesn't turn sharing off.**
+  - `tailnet.set {on: true}` from the person keeps the old behaviour: a
+    problem saves `on: false` with `key_sha256: null` and reports the
+    `problem` line.
+  - At director start with `on`, a problem leaves the saved `on` and
+    `key_sha256` alone. `tailnet.get` reports `on: true` with the `problem`
+    line and no address, the socket is not open, and a single retry loop
+    tries again every 30 s (`Config::tailnet_retry`, 30 s by default; tests
+    shorten it), quietly. On success it opens the door, clears the problem
+    and sends a `settings` event. A 443 `/` conflict is treated the same
+    and the other rule is never touched.
+  - Turning off cancels the retry. A `tailnet_op` async mutex serializes
+    check/open/off/retry, so a second start or a `tailnet.set` while one
+    attempt runs can't start another loop or bind the socket twice.
+    `tailnet.get`/`tailnet.set` wait for the first start attempt to finish
+    (and `tailnet.get` never reads half-updated state).
+  - Tests: `tailnet_start_failure_keeps_settings_and_retries_until_ready`
+    (settings and key hash kept, `on: true` + problem, no serve command;
+    then Running -> serve recorded, problem clears, settings event),
+    `tailnet_off_cancels_a_waiting_retry`, and
+    `tailnet_start_conflict_keeps_settings_and_retries`. The existing
+    person's-turn-on refusal tests still pass.
+- **F2: no copying a backup back over an app's live file.**
+  - Claude Code's `connect` and `disconnect` no longer call `restore` on a
+    refused `claude mcp …` command; the failure is reported as before and
+    the backup is kept.
+  - Hermes's Connect undo runs only the steps that succeeded, with Hermes's
+    own commands in the brief's order: `hermes mcp remove gimbal` (with
+    `y`), `hermes config unset providers.local`, and for the web check box
+    `hermes config set agent.disabled_toolsets` back to the list read
+    before Connect. Disconnect uses the same undo-only-what-succeeded
+    pattern with the reverse commands from its saved record. Neither
+    copies the backup back or deletes it. If an undo step fails, the error
+    says "Hermes's settings may be half changed; a copy is at PATH."
+    (the copy's path). OpenCode's atomic JSON edit keeps `restore`.
+  - Tests: `claude_refusal_keeps_another_writers_change_and_the_backup`,
+    `hermes_refusal_undoes_only_the_succeeded_steps_and_keeps_the_backup`
+    (commands end with `config unset providers.local`, config has no
+    `providers.local`, backup kept),
+    `hermes_refusal_with_a_failed_undo_says_the_settings_may_be_half_changed`,
+    `hermes_web_checkbox_undo_puts_the_toolsets_back`, and the existing
+    Hermes refusal test now also checks the backup stays.
+- **F3: turning off removes only our `/` rule.**
+  - `tailnet_remove_rule` runs `tailscale serve --https=443
+    --set-path=/ off` only when 443 `/` still points at our socket (never
+    `--https=443 off`), then reads `tailscale serve status --json` again.
+    If our rule is still there it logs `tailnet rule_left=yes` and sets
+    the problem line "Tailscale didn't remove the rule. Turn it off with:
+    tailscale serve --https=443 --set-path=/ off".
+  - Tests: `tailnet_off_removes_only_our_path_and_reports_a_leftover` (the
+    status has our `/` and `/other`; only `--set-path=/ off` is run; a
+    leftover logs `rule_left=yes` and shows the problem), and the existing
+    rule-life tests assert the new command and never the old one.
+  - **`tailscale serve --help` finding (1.106.4, read-only):** it lists
+    `--https value`, `--bg`, `--set-path value` ("Appends the specified
+    path to the base URL for accessing the underlying service") and Unix
+    socket targets (`unix:/path`), plus `serve status [--json]` and the
+    subcommands `status`, `reset`, `drain`, `clear`, `advertise`,
+    `get-config`, `set-config`. The `off` form isn't printed in `--help`
+    (it was already the CLI's documented removal form); no command that
+    changes serve config was run in this build. `tailscale serve status
+    --json` was `{}`.
+- **F4: a switch for found tools on other devices.**
+  - Settings `tailnet.found_tools` defaults to true, and a missing field in
+    old settings reads as true. `tailnet.get` includes `found_tools`;
+    `tailnet.set` accepts optional `found_tools` and leaves it unchanged
+    when absent. Changing it while on touches neither the serve rule nor
+    the key.
+  - The tailnet door's `/mcp` with `found_tools` off lists only Gimbal's
+    own tools (`Source::Own`); `tools/call` for a found/added tool gets
+    the same `-32602 Unknown tool: NAME`, and its `tool` log line carries
+    `refused=found_tools`. This computer's `127.0.0.1 /mcp` and `/mcp/<app>`
+    are unchanged.
+  - Gimbal Manager's **Use from other apps and devices** has
+    `agent-local-other-found-tools`, title **Share tools found on this
+    computer**, the exact subtitle, below the tools address for other
+    devices and visible only while **Use from my other devices** is on.
+    Toggling sends `tailnet.set` with `found_tools`; it is hidden with AI
+    off.
+  - Tests: `tailnet_found_tools_defaults_to_true`,
+    `tailnet_door_found_tools_switch_filters_shared_and_added` (shared and
+    added stand-ins, both door and local `/mcp`, log refused, missing-field
+    settings reads true), `tailnet_found_tools_switch_keeps_the_rule_and_key`
+    (optional field, persistence, no serve command), gm-ui's
+    `the_found_tools_switch_shows_with_the_door_and_sends_found_tools`,
+    `the_found_tools_switch_does_not_show_with_ai_off`, and updated rows /
+    other-devices checks.
+
+Decisions made during r1: the retry loop waits one interval before its first
+retry (the initial attempt already ran at start); a failed start reports
+`on: true` with `address: null` until the door opens; `found_tools` is
+saved with every `tailnet.set` and remembered while the switch is off;
+Hermes's web-tools undo always uses `config set agent.disabled_toolsets`
+with the saved JSON list (even `[]`) as the brief says.
+
 ## The checks
 
 `scripts/check.sh` passed on the final tree: `cargo fmt --all --check`,
@@ -326,3 +425,14 @@ parallel test threads (it passed alone and at 10 s), so this run used
 `PATH` (`cargo deny` isn't installed as a cargo subcommand in this
 shell). On a normal `nix-shell` with the project's dev inputs those are
 environment matters, not code matters.
+
+**r1 checks (Dec 17, 2026):** `scripts/check.sh` passed on the r1 tree:
+fmt, clippy `-D warnings`, the workspace tests on a private headless Mango
+(1,234 passed, 0 failed, 1 ignored — the existing ignored polkit test;
+gm-ui 329), the release build, and `cargo deny check` (advisories, bans,
+licenses and sources ok). The shell had to unset the inherited
+`OPENCODE_CONFIG` (it pointed at a real config, which one existing
+assistant test copies when set; with it unset the test checks no fakes
+leak), and added the store's `dpkg-deb`, `mksquashfs`, `bwrap` and
+`secret-tool` to `PATH` for the gimbald and sandbox tests. No real config
+was changed (the scratch copy created by that test was deleted).

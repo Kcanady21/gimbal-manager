@@ -483,7 +483,7 @@ with the defaults.
  "idle_unload_min": 15,
  "reserve_mib": 3584,
  "slow_when_busy": false,
- "tailnet": {"on": false, "key_sha256": null}}
+ "tailnet": {"on": false, "key_sha256": null, "found_tools": true}}
 ```
 
 - `idle_unload_min`: missing = this computer's default (off on desktops; on
@@ -493,8 +493,10 @@ with the defaults.
   `CPUWeight=30` and no IO weight of its own); for Maya, its unit gets
   `CPUWeight=30 IOWeight=30` at runtime (`systemctl --user set-property
   --runtime`), else 100. Graphics-card priority isn't touched (HANDOFF-19).
-- `tailnet` (AI5): the tailnet door's switch and the optional key's SHA-256
-  (`key_sha256` null when off); see **Other devices (AI5)** below.
+- `tailnet` (AI5): the tailnet door's switch, the optional key's SHA-256
+  (`key_sha256` null when off), and `found_tools` (r1: share tools found on
+  this computer or added by hand with the other devices too; default true,
+  and a missing field reads as true); see **Other devices (AI5)** below.
 
 ## The engines
 
@@ -1273,6 +1275,17 @@ What the door serves:
 Nothing else. `/mcp/gimbal` (the assistant's) and every `/mcp/<app>` are
 refused with 403: other devices get the one shared address, `/mcp`.
 
+With `found_tools` on (the default), the door's `/mcp` serves every tool
+switched on for `other`, including servers found on this computer or added by
+hand (`Source::Shared` and `Source::Added`, such as ArtCraft). With it off,
+the door's `tools/list` leaves those out and `tools/call` for one gets the
+same "Unknown tool" error as a switched-off tool; it may see and call only
+Gimbal's own tools (`Source::Own`). A refused found tool through the door
+logs `refused=found_tools` on its `tool` line. `127.0.0.1`'s `/mcp` and
+`/mcp/<app>` are unchanged either way. Gimbal Manager shows the switch as
+**Share tools found on this computer** below the tools address for other
+devices, only while **Use from my other devices** is on.
+
 - **Host:** only this computer's own `NAME.TAILNET.ts.net` (from
   `Self.DNSName` in `tailscale status --json`, without the trailing dot),
   with or without `:443`. Anything else gets 403.
@@ -1312,19 +1325,26 @@ start, and keeps it in memory only (never in settings or the log).
 
 ### `tailnet.get` and `tailnet.set`
 
-Settings schema 2 gains `"tailnet": {"on": false, "key_sha256": null}`,
-changed under the settings lock. Client keys are hashes only.
+Settings schema 2 gains `"tailnet": {"on": false, "key_sha256": null,
+"found_tools": true}`, changed under the settings lock. Client keys are
+hashes only.
 
 - **`tailnet.get {}`** → `{"on": bool, "address": "https://NAME.ts.net/v1"
-  | null, "key": bool, "problem": "plain words" | null}`. `key` is whether
-  a key is set, never the key itself. `problem` is the line that stopped
-  the switch from turning on; turning on failed, so `on` is false.
-- **`tailnet.set {"on": bool, "key": "off" | "keep" | <64 hex SHA-256>}`**
-  → the same shape as `tailnet.get`. `"off"` removes the key, `"keep"`
-  keeps it, a 64-character lowercase hex string replaces it. Turning off
-  clears the key. Turning on while already on changes only the key.
+  | null, "key": bool, "problem": "plain words" | null, "found_tools": bool}`.
+  `key` is whether a key is set, never the key itself. `problem` is the line
+  that stopped the switch from turning on (or the line left when a retry at
+  start hasn't worked yet); after a person's `tailnet.set {on: true}` failed,
+  turning on failed, so `on` is false. At start with `on` the problem keeps
+  `on: true` and the door isn't open.
+- **`tailnet.set {"on": bool, "key": "off" | "keep" | <64 hex SHA-256>,
+  "found_tools": bool (optional)}`** → the same shape as `tailnet.get`.
+  `"off"` removes the key, `"keep"` keeps it, a 64-character lowercase hex
+  string replaces it. `found_tools` absent leaves it unchanged. Turning off
+  clears the key. Turning on while already on changes only the key and
+  `found_tools`; changing `found_tools` alone while on touches neither the
+  serve rule nor the key.
 
-Turning on:
+Turning on from the person's switch:
 
 1. Checks Tailscale is installed, signed in (`BackendState` Running), the
    CLI works as this user, HTTPS certificates are on (`CertDomains` not
@@ -1336,7 +1356,22 @@ Turning on:
    words.
 3. Binds the socket, then runs `tailscale serve --bg --https=443
    unix:<socket>` if the rule is missing.
-4. Saves `tailnet.on` and the key hash under the lock.
+4. Saves `tailnet.on`, the key hash and `found_tools` under the lock.
+
+A problem from the person's `tailnet.set {on: true}` switches it back off,
+clears the key hash, and returns `on: false` with the `problem` line.
+
+**At director start with `on` (r1):** a problem (Tailscale still starting
+or not signed in yet, HTTPS off, a command refused, or something else
+already on 443 `/`) never changes the saved settings: `on` and `key_sha256`
+stay. `tailnet.get` reports `on: true` with the `problem` line, the door is
+not open, and the director tries again every 30 seconds, quietly, until it
+works or the person turns the switch off. A conflict with another rule is a
+problem like the others: it is reported and retried, and the other rule is
+never touched. Once an attempt works, the problem clears and a `settings`
+event is sent. Turning the switch off while a retry waits cancels the retry;
+there is only ever one retry loop, and a second start or a `tailnet.set`
+while one runs doesn't start another or bind the socket twice.
 
 The problem lines, in plain words:
 
@@ -1348,12 +1383,16 @@ The problem lines, in plain words:
 - A command refused: "Tailscale said: " followed by Tailscale's own words.
 
 Turning off, or AI going off (D16), stops the socket and removes only our
-rule: `tailscale serve --https=443 off` runs only when 443's `/` still
-points at our socket, and the status is read again afterwards. Other rules
-are never removed. At each director start with `on`, it puts the socket
-and the rule back if missing. At AI-off exit it takes the rule out; the
-settings keep `on`, so the next start restores it. Turning the switch off
-in the UI also clears the stored key.
+`/` rule (r1): `tailscale serve --https=443 --set-path=/ off` runs only
+when 443's `/` still points at our socket, so other handlers such as
+`/other` are left alone, and the status is read again afterwards. If our
+rule is still there, the director logs `tailnet rule_left=yes` and sets
+`problem` to "Tailscale didn't remove the rule. Turn it off with: tailscale
+serve --https=443 --set-path=/ off". At each director start with `on` it
+puts the socket and the rule back if missing (retrying when Tailscale
+isn't ready yet, above). At AI-off exit it takes the rule out; the settings
+keep `on`, so the next start restores it. Turning the switch off in the UI
+also clears the stored key.
 
 ### The log
 
@@ -1363,7 +1402,10 @@ route, model, times, status) with `via=tailnet` and either `login=owner`, or
 refused request is logged with `via=tailnet` and `refused=<reason>` and no
 login; the reasons are `peer`, `off`, `host`, `origin`, `login`, `key`,
 and `route`. Tool calls through the door also carry `via=tailnet` and
-`login=owner` or `key=yes` on their `tool` line.
+`login=owner` or `key=yes` on their `tool` line; a found or added tool
+refused because `found_tools` is off carries `refused=found_tools`. When
+turning the door off leaves our serve rule behind, the `tailnet` line has
+`rule_left=yes`.
 
 Connect, Update and Disconnect (Gimbal Manager's `gm-system`) write
 `connect` lines: `TIME	event	connect	app=opencode	action=connect

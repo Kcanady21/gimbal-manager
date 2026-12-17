@@ -149,6 +149,18 @@ fn to_value(v: impl serde::Serialize) -> serde_json::Value {
     serde_json::to_value(v).unwrap_or_default()
 }
 
+async fn wait_tailnet_started(dir: &Director) {
+    if *dir.tailnet_started.borrow() {
+        return;
+    }
+    let mut rx = dir.tailnet_started.subscribe();
+    while !*rx.borrow() {
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
 async fn call(dir: &Arc<Director>, req: &Request) -> Result<serde_json::Value, Fail> {
     let p = &req.params;
     let name_param = || p.get("name").and_then(|n| n.as_str()).map(str::to_string);
@@ -201,14 +213,25 @@ async fn call(dir: &Arc<Director>, req: &Request) -> Result<serde_json::Value, F
         "settings.get" => Ok(to_value(dir.inner.lock().unwrap().settings.clone())),
         "settings.set" => dir.set_settings(p).map(to_value),
         // AI5: the tailnet door and its key's hash.
-        "tailnet.get" => Ok(to_value(dir.tailnet_status())),
+        "tailnet.get" => {
+            wait_tailnet_started(dir).await;
+            Ok(to_value(dir.tailnet_status()))
+        }
         "tailnet.set" => {
+            wait_tailnet_started(dir).await;
             let on = p
                 .get("on")
                 .and_then(|v| v.as_bool())
                 .ok_or_else(|| Fail::new(400, "bad", "tailnet.set needs on (true or false)."))?;
             let key = super::tailnet::parse_key_change(p.get("key"))?;
-            let status = dir.tailnet_set(on, key).await?;
+            let found_tools = match p.get("found_tools") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) if v.is_boolean() => v.as_bool(),
+                Some(_) => {
+                    return Err(Fail::new(400, "bad", "found_tools must be true or false."));
+                }
+            };
+            let status = dir.tailnet_set(on, key, found_tools).await?;
             Ok(to_value(status))
         }
         "calibrate" => {

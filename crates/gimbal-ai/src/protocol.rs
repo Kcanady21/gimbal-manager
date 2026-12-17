@@ -248,9 +248,13 @@ pub struct ModelInfo {
     pub projector: bool,
 }
 
+fn tailnet_found_tools_default() -> bool {
+    true
+}
+
 /// AI5's `tailnet.get` and `tailnet.set`: the tailnet door's state. `key` is
 /// whether a key is set, never the key itself.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TailnetStatus {
     pub on: bool,
     #[serde(default)]
@@ -259,6 +263,22 @@ pub struct TailnetStatus {
     pub key: bool,
     #[serde(default)]
     pub problem: Option<String>,
+    /// Share tools found on this computer or added by hand with the other
+    /// devices too.
+    #[serde(default = "tailnet_found_tools_default")]
+    pub found_tools: bool,
+}
+
+impl Default for TailnetStatus {
+    fn default() -> Self {
+        TailnetStatus {
+            on: false,
+            address: None,
+            key: false,
+            problem: None,
+            found_tools: true,
+        }
+    }
 }
 
 /// The `memory` failure's numbers (a load through `load` that doesn't

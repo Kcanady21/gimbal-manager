@@ -23,6 +23,7 @@ pub const TAILNET_SUBTITLE: &str =
 pub const LET_OTHERS_SUBTITLE: &str = "Anyone in your tailnet with the key can use this computer's AI, as well as your own devices. New key stops the old one working.";
 pub const OTHER_APPS_SUBTITLE: &str =
     "They only need the address. Once added, they list every model themselves.";
+pub const FOUND_TOOLS_SUBTITLE: &str = "Tools from other apps here, like ArtCraft, for your other devices and anyone with the key. Off: only Gimbal's own web tools.";
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub struct DeviceRow {
@@ -80,6 +81,7 @@ pub struct Devices {
     pub show_qr: gtk::Button,
     pub tailnet_tools: adw::ActionRow,
     pub copy_tailnet_tools: gtk::Button,
+    pub found_tools: adw::SwitchRow,
     pub let_others: adw::SwitchRow,
     pub key_row: adw::ActionRow,
     pub copy_key: gtk::Button,
@@ -92,7 +94,7 @@ pub struct Devices {
     loading_key: Cell<bool>,
     key_tried: Cell<bool>,
     drawing: Cell<bool>,
-    busy: Cell<bool>,
+    pub busy: Cell<bool>,
     pub qr_dialog: RefCell<Option<adw::AlertDialog>>,
     pub qr_text: RefCell<Option<String>>,
     pub connect_dialog: RefCell<Option<ConnectDialog>>,
@@ -203,6 +205,14 @@ pub fn build() -> Devices {
     tailnet_tools.add_suffix(&copy_tailnet_tools);
     list.append(&tailnet_tools);
 
+    let found_tools = adw::SwitchRow::builder()
+        .title("Share tools found on this computer")
+        .subtitle(FOUND_TOOLS_SUBTITLE)
+        .build();
+    found_tools.set_widget_name("agent-local-other-found-tools");
+    found_tools.set_visible(false);
+    list.append(&found_tools);
+
     let let_others = adw::SwitchRow::builder()
         .title("Also let others use it with a key")
         .subtitle(LET_OTHERS_SUBTITLE)
@@ -281,6 +291,7 @@ pub fn build() -> Devices {
         show_qr,
         tailnet_tools,
         copy_tailnet_tools,
+        found_tools,
         let_others,
         key_row,
         copy_key,
@@ -326,6 +337,15 @@ pub fn connect(page: &Rc<LocalAi>) {
                 return;
             }
             set_tailnet(&p, s.is_active());
+        });
+    }
+    {
+        let p = page.clone();
+        page.devices.found_tools.connect_active_notify(move |s| {
+            if p.devices.drawing.get() || !crate::local_ai_page::ai_on_pub(&p) {
+                return;
+            }
+            set_found_tools(&p, s.is_active());
         });
     }
     {
@@ -472,6 +492,8 @@ pub fn draw(page: &Rc<LocalAi>) {
     });
     d.tailnet_address.set_visible(on);
     d.tailnet_tools.set_visible(on);
+    d.found_tools.set_visible(on);
+    d.found_tools.set_active(on && st.found_tools);
     d.let_others.set_visible(on);
     d.let_others.set_active(on && st.key);
     let show_key = on && st.key;
@@ -596,6 +618,34 @@ fn set_tailnet(page: &Rc<LocalAi>, on: bool) {
                 p.devices.status.replace(st);
             }
             Err(e) => note(&p, &format!("The tailnet door didn't answer: {e}")),
+        }
+        p.devices.busy.set(false);
+        draw(&p);
+    });
+}
+
+fn set_found_tools(page: &Rc<LocalAi>, on: bool) {
+    if !ai_on(page) || page.devices.busy.get() {
+        return;
+    }
+    page.devices.busy.set(true);
+    let backend = page.backend.clone();
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let res = gio::spawn_blocking(move || {
+            director_call(
+                &backend,
+                "tailnet.set",
+                serde_json::json!({ "on": true, "key": "keep", "found_tools": on }),
+            )
+        })
+        .await
+        .unwrap_or_else(|_| Err("It stopped.".into()));
+        match res {
+            Ok(st) => {
+                p.devices.status.replace(st);
+            }
+            Err(e) => note(&p, &format!("The found-tools switch didn't answer: {e}")),
         }
         p.devices.busy.set(false);
         draw(&p);

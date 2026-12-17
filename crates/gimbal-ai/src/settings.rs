@@ -69,14 +69,32 @@ pub struct Folder {
     pub by_hand: bool,
 }
 
+fn enabled() -> bool {
+    true
+}
+
 /// AI5: the tailnet door. Only the key's SHA-256 is kept here; the key
 /// itself stays in the desktop keyring.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tailnet {
     #[serde(default)]
     pub on: bool,
     #[serde(default)]
     pub key_sha256: Option<String>,
+    /// Share tools found on this computer or added by hand with the other
+    /// devices too (missing in old settings reads as true).
+    #[serde(default = "enabled")]
+    pub found_tools: bool,
+}
+
+impl Default for Tailnet {
+    fn default() -> Self {
+        Tailnet {
+            on: false,
+            key_sha256: None,
+            found_tools: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +306,35 @@ mod tests {
         assert_eq!(s.reserve_mib, RESERVE_MIB);
         assert_eq!(s.default_model, None);
         assert!(!s.slow_when_busy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AI5 r1 F4: tailnet's found_tools defaults to true, including in a
+    /// settings file that was written before the field existed.
+    #[test]
+    fn tailnet_found_tools_defaults_to_true() {
+        let dir =
+            std::env::temp_dir().join(format!("gimbal-ai-settings-tailnet-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"schema": 2, "tailnet": {"on": true, "key_sha256": null}}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&path);
+        assert!(s.tailnet.on);
+        assert!(s.tailnet.found_tools);
+        let mut off = Settings::default();
+        off.tailnet.found_tools = false;
+        off.save(&path).unwrap();
+        assert!(!Settings::load(&path).tailnet.found_tools);
+        std::fs::write(
+            &path,
+            r#"{"schema": 2, "tailnet": {"on": false, "key_sha256": null}}"#,
+        )
+        .unwrap();
+        assert!(Settings::load(&path).tailnet.found_tools);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

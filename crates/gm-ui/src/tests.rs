@@ -16872,7 +16872,7 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                 "settings": { "schema": 2, "reserve_mib": 3584 }
             },
             "models": [],
-            "tailnet": {"on": false, "address": null, "key": false, "problem": null},
+            "tailnet": {"on": false, "address": null, "key": false, "problem": null, "found_tools": true},
             "tools_state": {"tools": [], "address": "http://127.0.0.1:13300/mcp",
                             "local_pages": false, "default_search": null, "default_read": null},
             "registry_pages": {},
@@ -16960,21 +16960,27 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                         }
                         "tailnet.get" => {
                             let t = st.get("tailnet").cloned().unwrap_or_else(|| {
-                                serde_json::json!({"on": false, "address": null, "key": false, "problem": null})
+                                serde_json::json!({"on": false, "address": null, "key": false, "problem": null, "found_tools": true})
                             });
                             serde_json::json!({ "id": id, "ok": true, "result": t })
                         }
                         "tailnet.set" => {
                             let mut t = st.get("tailnet").cloned().unwrap_or_else(|| {
-                                serde_json::json!({"on": false, "address": null, "key": false, "problem": null})
+                                serde_json::json!({"on": false, "address": null, "key": false, "problem": null, "found_tools": true})
                             });
                             let on = params["on"].as_bool().unwrap_or(false);
+                            let found = params
+                                .get("found_tools")
+                                .and_then(|v| v.as_bool())
+                                .or_else(|| t.get("found_tools").and_then(|v| v.as_bool()))
+                                .unwrap_or(true);
                             if !on {
-                                t = serde_json::json!({"on": false, "address": null, "key": false, "problem": null});
+                                t = serde_json::json!({"on": false, "address": null, "key": false, "problem": null, "found_tools": found});
                             } else if t.get("problem").and_then(|p| p.as_str()).is_none()
                                 && t.get("fail_on").and_then(|p| p.as_str()).is_none()
                             {
                                 t["on"] = serde_json::json!(true);
+                                t["found_tools"] = serde_json::json!(found);
                                 if t.get("address").is_none_or(|a| a.is_null()) {
                                     t["address"] =
                                         serde_json::json!("https://desktop.example.ts.net/v1");
@@ -16991,7 +16997,7 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                                     .or_else(|| t.get("problem").and_then(|p| p.as_str()))
                                     .unwrap_or("Tailscale isn't installed.")
                                     .to_string();
-                                t = serde_json::json!({"on": false, "address": null, "key": false, "problem": problem});
+                                t = serde_json::json!({"on": false, "address": null, "key": false, "problem": problem, "found_tools": found});
                             }
                             state.lock().unwrap()["tailnet"] = t.clone();
                             serde_json::json!({ "id": id, "ok": true, "result": t })
@@ -19284,6 +19290,18 @@ fn tailnet_set_calls(fake: &FakeDirector, on: bool, key: Option<&str>) -> bool {
     })
 }
 
+fn tailnet_set_found_calls(fake: &FakeDirector, on: bool, found_tools: bool) -> bool {
+    fake.calls().iter().any(|c| {
+        let Some(rest) = c.strip_prefix("tailnet.set ") else {
+            return false;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) else {
+            return false;
+        };
+        v["on"].as_bool() == Some(on) && v["found_tools"].as_bool() == Some(found_tools)
+    })
+}
+
 #[gtk::test]
 fn the_other_devices_group_has_its_rows() {
     let (ui, _dir, _fake) = ai5_ui("ai5-rows");
@@ -19307,6 +19325,12 @@ fn the_other_devices_group_has_its_rows() {
     );
     assert!(!d.tailnet_address.is_visible());
     assert!(!d.tailnet_tools.is_visible());
+    assert!(!d.found_tools.is_visible());
+    assert_eq!(d.found_tools.title(), "Share tools found on this computer");
+    assert_eq!(
+        d.found_tools.subtitle().unwrap(),
+        crate::other_devices::FOUND_TOOLS_SUBTITLE
+    );
     assert!(!d.let_others.is_visible());
     assert!(!d.key_row.is_visible());
     assert!(!d.problem.is_visible());
@@ -19354,6 +19378,7 @@ fn the_other_devices_switch_and_its_problem_line() {
         "https://desktop.example.ts.net/mcp"
     );
     assert!(d.let_others.is_visible() && !d.let_others.is_active());
+    assert!(d.found_tools.is_visible() && d.found_tools.is_active());
     assert!(!d.key_row.is_visible());
     // Show QR code: the address only, never a key.
     d.show_qr.emit_clicked();
@@ -19393,6 +19418,39 @@ fn the_other_devices_switch_and_its_problem_line() {
         d.problem.label()
     );
     assert!(!d.tailnet_address.is_visible());
+}
+
+#[gtk::test]
+fn the_found_tools_switch_shows_with_the_door_and_sends_found_tools() {
+    let (ui, _dir, fake) = ai5_ui("ai5-found-tools");
+    let d = &ui.ai.local.devices;
+    assert!(!d.found_tools.is_visible());
+    d.tailnet_switch.set_active(true);
+    settle("tailnet on", || d.tailnet_address.is_visible());
+    settle("found tools shown", || d.found_tools.is_visible());
+    assert!(d.found_tools.is_active());
+    d.found_tools.set_active(false);
+    settle("found tools off sent", || {
+        tailnet_set_found_calls(&fake, true, false) && !d.busy.get()
+    });
+    assert!(d.found_tools.is_visible());
+    assert!(!d.found_tools.is_active());
+    d.found_tools.set_active(true);
+    settle("found tools on sent", || {
+        tailnet_set_found_calls(&fake, true, true) && !d.busy.get()
+    });
+    assert!(d.found_tools.is_active());
+    d.tailnet_switch.set_active(false);
+    settle("door off", || !d.tailnet_address.is_visible());
+    assert!(!d.found_tools.is_visible());
+}
+
+#[gtk::test]
+fn the_found_tools_switch_does_not_show_with_ai_off() {
+    let (ui, _, _) = window_with_apps("ai5-found-off", "no-device\n");
+    let d = &ui.ai.local.devices;
+    assert!(!d.found_tools.is_visible());
+    assert!(!d.found_tools.is_mapped());
 }
 
 #[gtk::test]

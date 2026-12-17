@@ -607,6 +607,83 @@ fn command_failed(display: &str, o: &CmdOut) -> String {
     format!("{display} refused: {}", reason(o))
 }
 
+/// One step to undo with Hermes's own commands after a failed Connect or
+/// Disconnect.
+enum HermesUndo {
+    RemoveGimbal,
+    UnsetProvider,
+    RestoreDisabled(Vec<String>),
+    AddGimbal(String),
+    SetProvider { base_url: String, name: String },
+}
+
+fn hermes_undo_commands(step: &HermesUndo) -> Vec<(Vec<String>, Option<&'static str>)> {
+    match step {
+        HermesUndo::RemoveGimbal => vec![(core::hermes_mcp_remove_args(), Some("y\n"))],
+        HermesUndo::UnsetProvider => vec![(core::hermes_provider_unset_args(), None)],
+        HermesUndo::RestoreDisabled(list) => {
+            let value = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
+            vec![(
+                vec![
+                    "config".into(),
+                    "set".into(),
+                    "agent.disabled_toolsets".into(),
+                    value,
+                ],
+                None,
+            )]
+        }
+        HermesUndo::AddGimbal(url) => {
+            vec![(core::hermes_mcp_add_args(url), Some("n\ny\ny\ny\n"))]
+        }
+        HermesUndo::SetProvider { base_url, name } => vec![
+            (
+                vec![
+                    "config".into(),
+                    "set".into(),
+                    "providers.local.base_url".into(),
+                    base_url.clone(),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    "config".into(),
+                    "set".into(),
+                    "providers.local.name".into(),
+                    name.clone(),
+                ],
+                None,
+            ),
+        ],
+    }
+}
+
+/// Runs a failed action's undo steps in the order given. True when every
+/// step Hermes accepted.
+fn hermes_undo(env: &Env, undo: &[HermesUndo]) -> bool {
+    let mut all_ok = true;
+    for step in undo {
+        for (args, stdin) in hermes_undo_commands(step) {
+            match run_app(env, "hermes", &args, stdin, "Hermes") {
+                Ok(out) if out.ok => {}
+                _ => all_ok = false,
+            }
+        }
+    }
+    all_ok
+}
+
+fn hermes_half_changed(error: String, backup: Option<&Path>) -> String {
+    match backup {
+        Some(b) => format!(
+            "{error} Hermes's settings may be half changed; a copy is at {}.",
+            b.display()
+        ),
+        None => format!("{error} Hermes's settings may be half changed."),
+    }
+}
+
 fn record_app(
     env: &Env,
     app: &str,
@@ -679,7 +756,6 @@ pub fn connect(
         }
         core::CLAUDE_CODE => {
             let path = env.claude_path();
-            let existed = path.exists();
             let conflicts = claude_conflicts(&path, rec);
             if !conflicts.is_empty() && !replace_untracked {
                 return Err(
@@ -690,7 +766,6 @@ pub fn connect(
             let backup = make_backup(&path)?;
             let out = run_app(env, "claude", &args, None, "Claude Code")?;
             if !out.ok {
-                restore(&path, backup.as_deref(), existed);
                 return Err(command_failed("Claude Code", &out));
             }
             let block = serde_json::json!({"mcp":{"gimbal":{"type":"http","url":tools_url}}});
@@ -700,7 +775,6 @@ pub fn connect(
         }
         core::HERMES => {
             let path = env.hermes_path();
-            let existed = path.exists();
             let text = std::fs::read_to_string(&path).ok();
             let conflicts = hermes_conflicts(text.as_deref(), rec);
             if !conflicts.is_empty() && !replace_untracked {
@@ -737,6 +811,7 @@ pub fn connect(
                     }
                 }
             }
+            let previous_disabled = disabled.clone();
             if !disabled.iter().any(|x| x == "web") {
                 disabled.push("web".into());
             }
@@ -762,6 +837,7 @@ pub fn connect(
                     commands.push(cmd);
                     Ok(())
                 };
+            let mut undo: Vec<HermesUndo> = Vec::new();
             let result = (|| -> Result<(), String> {
                 // Replace an old gimbal MCP entry cleanly if one is there.
                 let has_gimbal = text
@@ -776,19 +852,24 @@ pub fn connect(
                         "Hermes",
                     );
                 }
-                for cmd in &base_cmds {
+                for (i, cmd) in base_cmds.iter().enumerate() {
                     run(cmd, None, "Hermes")?;
+                    if web_off && i == base_cmds.len() - 1 {
+                        undo.push(HermesUndo::RestoreDisabled(previous_disabled.clone()));
+                    } else if !undo.iter().any(|u| matches!(u, HermesUndo::UnsetProvider)) {
+                        undo.push(HermesUndo::UnsetProvider);
+                    }
                 }
                 let add = core::hermes_mcp_add_args(tools_url);
                 run(&add, Some("n\ny\ny\ny\n"), "Hermes")?;
+                undo.insert(0, HermesUndo::RemoveGimbal);
                 Ok(())
             })();
             if let Err(e) = result {
-                restore(&path, backup.as_deref(), existed);
-                if let Some(b) = &backup {
-                    let _ = std::fs::remove_file(b);
+                if hermes_undo(env, &undo) {
+                    return Err(e);
                 }
-                return Err(e);
+                return Err(hermes_half_changed(e, backup.as_deref()));
             }
             let mut block = serde_json::json!({
                 "provider": {"local": {"base_url": base_url, "name": core::LOCAL_DISPLAY}},
@@ -886,7 +967,6 @@ pub fn disconnect(env: &Env, app: &str) -> Result<Option<PathBuf>, String> {
         }
         core::CLAUDE_CODE => {
             let path = env.claude_path();
-            let existed = path.exists();
             let backup = make_backup(&path)?;
             let out = run_app(
                 env,
@@ -896,7 +976,6 @@ pub fn disconnect(env: &Env, app: &str) -> Result<Option<PathBuf>, String> {
                 "Claude Code",
             )?;
             if !out.ok {
-                restore(&path, backup.as_deref(), existed);
                 return Err(command_failed("Claude Code", &out));
             }
             remove_record(env, app)?;
@@ -904,7 +983,6 @@ pub fn disconnect(env: &Env, app: &str) -> Result<Option<PathBuf>, String> {
         }
         core::HERMES => {
             let path = env.hermes_path();
-            let existed = path.exists();
             let backup = make_backup(&path)?;
             let web_off = rec.as_ref().and_then(|r| r.web_off).unwrap_or_else(|| {
                 rec.as_ref()
@@ -913,6 +991,24 @@ pub fn disconnect(env: &Env, app: &str) -> Result<Option<PathBuf>, String> {
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false)
             });
+            let block = rec.as_ref().and_then(|r| r.block.as_ref());
+            let old_url = block
+                .and_then(|b| b.pointer("/mcp/gimbal/url"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let old_provider = block
+                .and_then(|b| b.pointer("/provider/local/base_url"))
+                .and_then(serde_json::Value::as_str)
+                .map(|base_url| {
+                    let name = block
+                        .and_then(|b| b.pointer("/provider/local/name"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(core::LOCAL_DISPLAY)
+                        .to_string();
+                    (base_url.to_string(), name)
+                });
+            let mut undo: Vec<HermesUndo> = Vec::new();
+            let mut undo_missing = false;
             let result = (|| -> Result<(), String> {
                 let out = run_app(
                     env,
@@ -924,6 +1020,10 @@ pub fn disconnect(env: &Env, app: &str) -> Result<Option<PathBuf>, String> {
                 if !out.ok {
                     return Err(command_failed("Hermes", &out));
                 }
+                match &old_url {
+                    Some(url) => undo.push(HermesUndo::AddGimbal(url.clone())),
+                    None => undo_missing = true,
+                }
                 let out = run_app(
                     env,
                     "hermes",
@@ -934,8 +1034,16 @@ pub fn disconnect(env: &Env, app: &str) -> Result<Option<PathBuf>, String> {
                 if !out.ok {
                     return Err(command_failed("Hermes", &out));
                 }
+                match &old_provider {
+                    Some((base_url, name)) => undo.push(HermesUndo::SetProvider {
+                        base_url: base_url.clone(),
+                        name: name.clone(),
+                    }),
+                    None => undo_missing = true,
+                }
                 if web_off {
                     let mut remaining: Vec<String> = Vec::new();
+                    let mut before: Vec<String> = Vec::new();
                     let args = vec![
                         "config".to_string(),
                         "get".to_string(),
@@ -947,12 +1055,14 @@ pub fn disconnect(env: &Env, app: &str) -> Result<Option<PathBuf>, String> {
                         let text = o.out.trim();
                         if text.starts_with('[') {
                             if let Ok(list) = serde_json::from_str::<Vec<String>>(text) {
+                                before = list.clone();
                                 remaining = list.into_iter().filter(|x| x != "web").collect();
                             }
                         } else {
                             for line in o.out.lines() {
                                 if let Some(item) = line.trim().strip_prefix("- ") {
                                     let item = item.trim().trim_matches('"');
+                                    before.push(item.to_string());
                                     if item != "web" {
                                         remaining.push(item.to_string());
                                     }
@@ -970,15 +1080,16 @@ pub fn disconnect(env: &Env, app: &str) -> Result<Option<PathBuf>, String> {
                     if !out.ok {
                         return Err(command_failed("Hermes", &out));
                     }
+                    undo.push(HermesUndo::RestoreDisabled(before));
                 }
                 Ok(())
             })();
             if let Err(e) = result {
-                restore(&path, backup.as_deref(), existed);
-                if let Some(b) = &backup {
-                    let _ = std::fs::remove_file(b);
+                undo.reverse();
+                if !undo_missing && hermes_undo(env, &undo) {
+                    return Err(e);
                 }
-                return Err(e);
+                return Err(hermes_half_changed(e, backup.as_deref()));
             }
             remove_record(env, app)?;
             backup
@@ -1186,11 +1297,192 @@ exit 0"#,
         let calls = std::fs::read_to_string(&log).unwrap();
         assert!(calls.contains("mcp remove gimbal"));
         assert!(calls.contains("config unset providers.local"));
-        // A refusing stand-in leaves the file exactly as it was.
+        // A refusing stand-in leaves the file exactly as it was, and the
+        // backup is kept.
         std::fs::write(&path, original).unwrap();
+        let before = backups(&path).len();
         stand_in(&env, "hermes", "echo nope >&2\nexit 1");
         assert!(connect(&env, core::HERMES, base, tools, &models(), false, true).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(backups(&path).len(), before + 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn claude_refusal_keeps_another_writers_change_and_the_backup() {
+        let (root, env) = scratch("claude-refuse");
+        let path = env.claude_path();
+        std::fs::write(&path, "{\n  \"mcpServers\": {}\n}\n").unwrap();
+        stand_in(
+            &env,
+            "claude",
+            "printf '%s' 'other-writer' >> \"$CLAUDE_CONFIG_DIR/.claude.json\"\necho nope >&2\nexit 1",
+        );
+        let tools = "http://127.0.0.1:13300/mcp/claude-code";
+        let err = connect(
+            &env,
+            core::CLAUDE_CODE,
+            "http://127.0.0.1:13300/v1",
+            tools,
+            &models(),
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("Claude Code refused: nope"), "{err}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("other-writer"),
+            "the other writer's change stays: {text}"
+        );
+        assert_eq!(backups(&path).len(), 1, "the backup is kept");
+        assert!(
+            std::fs::read_to_string(&backups(&path)[0])
+                .unwrap()
+                .contains("{\n  \"mcpServers\": {}\n}\n")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hermes_refusal_undoes_only_the_succeeded_steps_and_keeps_the_backup() {
+        let (root, env) = scratch("hermes-undo");
+        let path = env.hermes_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = "providers:\n  other:\n    base_url: x\n# keep me\n";
+        std::fs::write(&path, original).unwrap();
+        let log = root.join("hermes-calls");
+        let body = format!(
+            r#"echo "$@" >> {log}
+case "$1 $2" in
+  "config set")
+    printf '%s: %s\n' "$3" "$4" >> "$HERMES_HOME/config.yaml"
+    exit 0
+    ;;
+  "config unset")
+    if grep -q '^providers\.local' "$HERMES_HOME/config.yaml"; then
+      grep -v '^providers\.local' "$HERMES_HOME/config.yaml" > "$HERMES_HOME/config.tmp"
+      mv "$HERMES_HOME/config.tmp" "$HERMES_HOME/config.yaml"
+    fi
+    exit 0
+    ;;
+  "mcp add")
+    echo "no mcp add" >&2
+    exit 1
+    ;;
+esac
+exit 0"#,
+            log = log.display()
+        );
+        stand_in(&env, "hermes", &body);
+        let base = "http://127.0.0.1:13300/v1";
+        let tools = "http://127.0.0.1:13300/mcp/hermes";
+        let err = connect(&env, core::HERMES, base, tools, &models(), false, true).unwrap_err();
+        assert!(err.contains("no mcp add"), "{err}");
+        let calls: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some("config unset providers.local"),
+            "{calls:?}"
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("providers.local"), "{text}");
+        assert!(text.contains("# keep me"), "{text}");
+        assert_eq!(backups(&path).len(), 1, "the backup is kept");
+        assert_eq!(
+            std::fs::read_to_string(&backups(&path)[0]).unwrap(),
+            original
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hermes_refusal_with_a_failed_undo_says_the_settings_may_be_half_changed() {
+        let (root, env) = scratch("hermes-undo-fail");
+        let path = env.hermes_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "providers:\n  other:\n    base_url: x\n").unwrap();
+        let body = r#"case "$1 $2" in
+  "config set")
+    printf '%s: %s\n' "$3" "$4" >> "$HERMES_HOME/config.yaml"
+    exit 0
+    ;;
+  "config unset")
+    echo "unset refused" >&2
+    exit 1
+    ;;
+  "mcp add")
+    echo "no mcp add" >&2
+    exit 1
+    ;;
+esac
+exit 0"#;
+        stand_in(&env, "hermes", body);
+        let base = "http://127.0.0.1:13300/v1";
+        let tools = "http://127.0.0.1:13300/mcp/hermes";
+        let err = connect(&env, core::HERMES, base, tools, &models(), false, true).unwrap_err();
+        assert!(
+            err.contains("Hermes's settings may be half changed"),
+            "{err}"
+        );
+        let backup = backups(&path);
+        assert_eq!(backup.len(), 1);
+        assert!(
+            err.contains(&backup[0].display().to_string()),
+            "says where the copy is: {err}"
+        );
+        assert_eq!(backups(&path).len(), 1, "the backup is kept");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hermes_web_checkbox_undo_puts_the_toolsets_back() {
+        let (root, env) = scratch("hermes-web-undo");
+        let path = env.hermes_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = "providers:\n  other:\n    base_url: x\n";
+        std::fs::write(&path, original).unwrap();
+        let log = root.join("hermes-calls");
+        let body = format!(
+            r#"echo "$@" >> {log}
+case "$1 $2" in
+  "config get")
+    printf '%s' '["browser","web"]'
+    exit 0
+    ;;
+  "config set")
+    printf '%s: %s\n' "$3" "$4" >> "$HERMES_HOME/config.yaml"
+    exit 0
+    ;;
+  "config unset")
+    exit 0
+    ;;
+  "mcp add")
+    echo "no mcp add" >&2
+    exit 1
+    ;;
+esac
+exit 0"#,
+            log = log.display()
+        );
+        stand_in(&env, "hermes", &body);
+        let base = "http://127.0.0.1:13300/v1";
+        let tools = "http://127.0.0.1:13300/mcp/hermes";
+        assert!(connect(&env, core::HERMES, base, tools, &models(), true, true).is_err());
+        let calls: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some("config set agent.disabled_toolsets [\"browser\",\"web\"]"),
+            "{calls:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

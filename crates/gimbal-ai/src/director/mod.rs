@@ -185,6 +185,8 @@ pub struct Config {
     pub assistant_limit: Duration,
     /// AI5: the peer's uid on the tailnet door; None: SO_PEERCRED.
     pub peer_check: PeerCheck,
+    /// AI5: how often a failed start tries the tailnet door again (30 s).
+    pub tailnet_retry: Duration,
 }
 
 impl Default for Config {
@@ -207,6 +209,7 @@ impl Default for Config {
             approve_wait: Duration::from_secs(10 * 60),
             assistant_limit: Duration::from_secs(10 * 60),
             peer_check: PeerCheck::default(),
+            tailnet_retry: Duration::from_secs(30),
         }
     }
 }
@@ -395,6 +398,12 @@ pub struct Director {
     pub assistant: assistant::State,
     /// AI5: the tailnet door's runtime state (never persisted here).
     pub tailnet: Mutex<tailnet::Runtime>,
+    /// AI5: serializes the door's check/open/off operations, so a retry and
+    /// a person's switch never bind the socket twice.
+    pub tailnet_op: tokio::sync::Mutex<()>,
+    /// AI5: false while the first tailnet start attempt runs; tailnet.get
+    /// waits for it so the state is never half read.
+    pub tailnet_started: watch::Sender<bool>,
 }
 
 /// A model to send a request to, held while the answer is in progress:
@@ -547,6 +556,8 @@ impl Director {
             next_tool_job: std::sync::atomic::AtomicU64::new(1),
             assistant: assistant::State::default(),
             tailnet: Mutex::new(tailnet::Runtime::default()),
+            tailnet_op: tokio::sync::Mutex::new(()),
+            tailnet_started: watch::channel(true).0,
         })
     }
 
@@ -2201,10 +2212,12 @@ pub(crate) async fn serve_on(
         "start",
         &[("address", format!("http://127.0.0.1:{port}/v1"))],
     );
+    let _ = dir.tailnet_started.send(false);
     tokio::spawn(http::serve(dir.clone(), tcp));
     tokio::spawn(control::serve(dir.clone(), unix));
     tokio::spawn(dir.clone().run());
     dir.tailnet_start().await;
+    let _ = dir.tailnet_started.send(true);
     {
         let d = dir.clone();
         tokio::spawn(async move {

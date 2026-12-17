@@ -15,6 +15,7 @@ pub const ONLY_OWN: &str = "Only your own devices can use this computer's AI. Si
 pub const ONLY_OWN_KEY: &str = "Only your own devices can use this computer's AI. Sign in to Tailscale with the same account on that device, or use the key.";
 pub const WRONG_KEY: &str = "The key is wrong.";
 pub const DOOR_ONLY_TAILSCALE: &str = "This door is only for Tailscale.";
+pub const RULE_LEFT: &str = "Tailscale didn't remove the rule. Turn it off with: tailscale serve --https=443 --set-path=/ off";
 
 /// The pieces of `tailscale status --json` the door needs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
