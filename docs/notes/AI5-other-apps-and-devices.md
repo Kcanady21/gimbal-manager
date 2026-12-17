@@ -546,3 +546,33 @@ on `PATH`, `PKG_CONFIG_PATH` from the store's `lib/pkgconfig` folders,
 No `tailscale serve` command that changes config and no `tailscale status
 --json` was run; nothing was left listening on `127.0.0.1:13304` after the
 tests.
+
+## Live check of r2 (Claude, Dec 17, with Kyle's yes)
+
+A release build of `9c1dab5` ran as a scratch director: its own port (13399), scratch `XDG_*` folders, and AI on in a scratch `agents.json`. A stand-in `tailscale` on its `PATH` passed every command to the real Tailscale 1.106.4, except that it turned `--https=443` into `--https=8443` and read `:8443` back as `:443`, so Kyle's port 443 was never touched. The requests were sent from this desktop to its own `https://NAME.ts.net:8443/`: the laptop has no SSH key on this desktop. Names are left out here.
+
+- `tailnet.set {on: true}` ran `serve status --json`, then `serve --bg --https=8443 http://127.0.0.1:13304`. `tailscale serve status` showed `/ proxy http://127.0.0.1:13304`, tailnet only, and the director listened on `127.0.0.1:13304`.
+- **Through Tailscale** (with `Host: NAME.ts.net`, as on 443):
+  - `/health`, `/v1/models` and `/mcp` `tools/list` gave 200;
+  - a forged `Tailscale-User-Login: mallory@example.com` still gave 200 as the owner, because Tailscale replaces it;
+  - `/mcp/gimbal` and `/mcp/opencode` gave 403 "The tailnet address only serves the models and /mcp for tools.";
+  - `Host: NAME.ts.net:8443` gave 403 "This address answers only as NAME.ts.net." (expected on this test port only);
+  - an `Origin` of another site gave 403 "Requests from web pages aren't allowed."
+- **Directly on `127.0.0.1:13304`** as this user (uid 1000), with or without a forged login header: 403 "This door is only for Tailscale."
+- **The key** (a throwaway `gai-…` key, its SHA-256 sent with `tailnet.set`):
+  - the owner without a key, and the owner with the right key: 200;
+  - a wrong key, or `Basic` auth: 403 "The key is wrong.";
+  - with the key off again, the owner sending a key: 200.
+- **`found_tools: false`:** accepted, and reported by `tailnet.get`. The scratch director had no found tools, so the list was empty either way.
+- **The log:** each request had a `via=tailnet` line, with `login=owner`, `key=yes`, or `refused=route|host|origin|peer|key`. The owner's login appears nowhere in the log.
+- **Off:** it ran `serve --https=8443 --set-path=/ off`. `tailscale serve status` was "No serve config" (`{}`), and 13304 was closed.
+- **Stop and start:**
+  - stopping the director (SIGTERM) with sharing on took the rule out, and the settings kept `on: true`;
+  - starting it again put the rule back;
+  - turning it off and stopping it left "No serve config".
+
+Not checked live:
+- a request from another device of the same account (only this desktop's own requests went through Serve);
+- another account;
+- a tagged device;
+- a found tool hidden by `found_tools` over the real door (the unit tests cover it).
