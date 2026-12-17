@@ -270,3 +270,15 @@ Restart the director first: `systemctl --user restart gimbal-ai`.
    direction lines.
 6. **F6.** Local AI → Engines: Project Maya and Ollama have Remove…. Open
    the dialog and **Cancel**.
+
+## Released (Dec 17, 2026)
+
+Kyle: "Release AI8e". Released as Gimbal Manager 0.63.0: tag `v0.63.0` at
+`e114bab` (AI8e `2a860e9`, version bump `e114bab`); `scripts/check.sh`
+passed on the tag (1,193 passed, 0 failed, 1 ignored, private headless
+Mango). gimbal-nix main = stable = `126e185` (gimbal-maya `9ae08f2`, input
+bump and What's new). Kyle's system built with it (not switched), with the
+new gimbal-maya. Package cache gimbal-cache `3bfcb43` (14 paths, verified).
+
+After `gimbal update`: restart the director (`systemctl --user restart
+gimbal-ai`). "Still to check by hand" above is the hand-test list.
