@@ -117,6 +117,10 @@ pub struct Status {
     /// The model loading now, and its engine's progress when it says.
     #[serde(default)]
     pub loading: Option<String>,
+    /// What a load is doing now (AI8e F3), also sent as `loading` events'
+    /// `step` and `other`.
+    #[serde(default)]
+    pub load_step: Option<LoadStep>,
     #[serde(default)]
     pub queue: Vec<Waiting>,
     #[serde(default)]
@@ -131,6 +135,17 @@ pub struct Status {
     /// Models waiting to be calibrated, in order.
     #[serde(default)]
     pub calibration_waiting: Vec<String>,
+}
+
+/// A load's step (AI8e F3): `queued` (waiting for `other`, the model in
+/// use, to finish its answer), `memory` (the memory check), `unloading`
+/// (`other` goes first), `starting` (the engine starts the model).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadStep {
+    pub model: String,
+    pub step: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
 }
 
 /// A calibration in progress (AI4b): the `calibrating` event's fields.

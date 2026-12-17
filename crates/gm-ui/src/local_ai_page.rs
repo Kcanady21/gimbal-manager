@@ -53,7 +53,7 @@ impl Backend {
         crate::place_ui::ai_dirs(self.fake.as_deref())
     }
 
-    fn apps_json(&self) -> PathBuf {
+    pub fn apps_json(&self) -> PathBuf {
         match &self.fake {
             Some(d) => d.join("apps.json"),
             None => PathBuf::from("/etc/nixos/apps.json"),
@@ -243,6 +243,13 @@ pub struct LocalAi {
     pub remove_dialog: RefCell<Option<(adw::AlertDialog, Plan)>>,
     /// What the last action said (tests read it; the person sees a toast).
     pub last_note: RefCell<String>,
+    /// Maya's downloads no model runs from (AI8e F5), when its
+    /// gimbal-maya can say; the dialog while it's open (tests).
+    pub maya_leftovers: RefCell<Vec<gimbal_ai::engines::maya::Leftover>>,
+    pub leftovers_dialog: RefCell<Option<adw::AlertDialog>>,
+    /// An engine's Remove dialog while it's open, with Maya's "Also
+    /// delete its models" box (AI8e F6; tests).
+    pub engine_dialog: RefCell<Option<(adw::AlertDialog, Option<gtk::CheckButton>)>>,
     /// The director's parts (AI4).
     pub director: crate::local_ai_director::Parts,
 }
@@ -325,6 +332,9 @@ pub fn build(source: Source) -> Rc<LocalAi> {
         tabs: RefCell::default(),
         remove_dialog: RefCell::default(),
         last_note: RefCell::default(),
+        maya_leftovers: RefCell::default(),
+        leftovers_dialog: RefCell::default(),
+        engine_dialog: RefCell::default(),
         director,
     });
     crate::local_ai_director::connect(&page);
@@ -441,6 +451,7 @@ pub fn scan(page: &Rc<LocalAi>) {
         }
         p.scanning.set(false);
         draw(&p);
+        check_leftovers(&p);
         // The director's unit follows "AI on and at least one model", and
         // it looks again too (Add a folder…, Remove, an install).
         crate::local_ai_director::sync(&p);
@@ -460,6 +471,366 @@ pub fn scan(page: &Rc<LocalAi>) {
             scan(&p);
         }
     });
+}
+
+// ------------------------------------------------ AI8e F6: Remove an engine
+
+/// An installed engine Gimbal didn't install, in words: where it came
+/// from, and that it's removed there.
+pub fn outside_words(place: Option<&Path>, home: &Path) -> String {
+    match place {
+        Some(at)
+            if ["/run/current-system/", "/nix/store/", "/etc/profiles/"]
+                .iter()
+                .any(|p| at.starts_with(p)) =>
+        {
+            " · Installed in the system's own settings, not through Gimbal: remove it there"
+                .to_string()
+        }
+        Some(at) => format!(
+            " · Installed outside Gimbal ({}): remove it the way it was installed",
+            place::shown(at, home)
+        ),
+        None => " · Installed outside Gimbal: remove it the way it was installed".to_string(),
+    }
+}
+
+/// What removing `id` means, in words (tests read them too): the
+/// heading, the body, and Maya's box's label when it has models.
+pub fn engine_dialog_lines(page: &LocalAi, id: EngineId) -> (String, String, Option<String>) {
+    let name = id.name();
+    let mut body =
+        vec!["It's taken out of the system at the next rebuild, which starts now.".to_string()];
+    let infos = page.director.infos.borrow().clone();
+    let ours: Vec<&gimbal_ai::protocol::ModelInfo> = infos
+        .iter()
+        .filter(|i| i.engine.as_deref() == Some(id.id()))
+        .collect();
+    let loaded: Vec<&str> = ours
+        .iter()
+        .filter(|i| i.loaded)
+        .map(|i| i.name.as_str())
+        .collect();
+    if !loaded.is_empty() {
+        body.push(format!(
+            "{} {} loaded now: {} unloaded first.",
+            loaded.join(" and "),
+            if loaded.len() == 1 { "is" } else { "are" },
+            if loaded.len() == 1 { "it's" } else { "they're" }
+        ));
+    }
+    let models = engine_models(page, id);
+    let bytes: u64 = models.iter().map(|m| m.size).sum();
+    let size = gimbal_ai::quant::size_words(bytes);
+    let one = models.len() == 1;
+    let mut boxed = None;
+    if !models.is_empty() {
+        let (them, n) = if one {
+            ("it", format!("model ({size})"))
+        } else {
+            ("them", format!("{} models ({size})", models.len()))
+        };
+        let stay = if one { "stays" } else { "stay" };
+        if id == EngineId::Maya {
+            body.push(format!(
+                "Its {n} {stay} on the drive unless you choose to delete {them} below. Maya's models can be deleted only while Maya is installed."
+            ));
+            boxed = Some(format!("Also delete its {n}"));
+        } else {
+            body.push(format!(
+                "Its {n} {stay} on the drive. {} under Models, where you can delete {them}.",
+                if one { "It's" } else { "They're" }
+            ));
+        }
+    }
+    if let Some(d) = ours.iter().find(|i| i.default) {
+        body.push(format!(
+            "{} is your default: choose another after this.",
+            d.name
+        ));
+    }
+    (format!("Remove {name}?"), body.join(" "), boxed)
+}
+
+/// The models `id` keeps for itself (registered with it), on this computer.
+fn engine_models(page: &LocalAi, id: EngineId) -> Vec<Model> {
+    page.found
+        .borrow()
+        .as_ref()
+        .map(|f| {
+            f.models
+                .iter()
+                .filter(|m| !m.offline && m.registered_with(id).is_some())
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn engine_dialog(page: &Rc<LocalAi>, id: EngineId, entry: &str) {
+    let (heading, body, boxed) = engine_dialog_lines(page, id);
+    let d = adw::AlertDialog::builder()
+        .heading(&heading)
+        .body(&body)
+        .default_response("cancel")
+        .close_response("cancel")
+        .build();
+    d.set_widget_name("agent-local-engine-remove-dialog");
+    d.add_response("cancel", "Cancel");
+    d.add_response("remove", "Remove");
+    d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    let check = boxed.map(|label| {
+        let c = gtk::CheckButton::with_label(&label);
+        c.set_widget_name("agent-local-remove-engine-models");
+        d.set_extra_child(Some(&c));
+        c
+    });
+    let (p, entry, c) = (page.clone(), entry.to_string(), check.clone());
+    d.connect_response(None, move |_, r| {
+        p.engine_dialog.replace(None);
+        if r == "remove" {
+            remove_engine(&p, id, &entry, c.as_ref().is_some_and(|c| c.is_active()));
+        }
+    });
+    page.engine_dialog.replace(Some((d.clone(), check)));
+    present(page, &d);
+}
+
+/// Unloads its loaded models through the director, deletes Maya's models
+/// first when asked (all of them, or the engine stays), then removes the
+/// engine through the Library's own Remove; then looks again.
+fn remove_engine(page: &Rc<LocalAi>, id: EngineId, entry: &str, delete_models: bool) {
+    let Some(apps) = page.apps.borrow().clone() else {
+        return;
+    };
+    let name = id.name();
+    let loaded: Vec<String> = page
+        .director
+        .infos
+        .borrow()
+        .iter()
+        .filter(|i| i.engine.as_deref() == Some(id.id()) && i.loaded)
+        .map(|i| i.name.clone())
+        .collect();
+    let was_default = page
+        .director
+        .infos
+        .borrow()
+        .iter()
+        .any(|i| i.engine.as_deref() == Some(id.id()) && i.default);
+    let models = if delete_models {
+        engine_models(page, id)
+    } else {
+        Vec::new()
+    };
+    let st = page
+        .found
+        .borrow()
+        .as_ref()
+        .and_then(|f| f.engine(id).cloned())
+        .unwrap_or_else(|| EngineState::missing(id));
+    let (backend, connects) = (page.backend.clone(), page.director.connects.clone());
+    note(page, &format!("Getting {name} ready to remove…"));
+    let (p, entry) = (page.clone(), entry.to_string());
+    glib::spawn_future_local(async move {
+        let first = gio::spawn_blocking(move || {
+            for n in &loaded {
+                connects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                gimbal_ai::client::Client::connect(&backend.socket(), None)
+                    .and_then(|mut c| c.call_value("unload", serde_json::json!({ "name": n })))
+                    .map_err(|e| format!("{n} couldn't be unloaded: {}", e.message))?;
+            }
+            let dirs = backend.dirs();
+            backend.with_sys(|sys| {
+                let a = engines::adapter(id);
+                for m in &models {
+                    let plan = a
+                        .plan(sys, &st, m)
+                        .unwrap_or_else(|| Err("It has no plan to delete it.".into()))
+                        .map_err(|e| format!("{} wasn't deleted: {e}", m.name))?;
+                    let done = a
+                        .remove(sys, &st, m, &plan)
+                        .map_err(|e| format!("{} wasn't deleted: {e}", m.name))?;
+                    remove::log(&dirs.log(), &m.name, &done);
+                }
+                Ok::<(), String>(())
+            })
+        })
+        .await
+        .unwrap_or_else(|_| Err("It stopped unexpectedly.".into()));
+        if let Err(why) = first {
+            note(&p, &format!("{why} {name} stays installed."));
+            scan(&p);
+            return;
+        }
+        note(&p, &format!("Removing {name}…"));
+        let pp = p.clone();
+        crate::apps_page::run_then(
+            &apps,
+            crate::apps_page::Job::Remove(entry),
+            Some(Box::new(move |_, ok| {
+                if ok {
+                    if was_default {
+                        crate::local_ai_director::set(
+                            &pp,
+                            serde_json::json!({ "default_model": null }),
+                        );
+                    }
+                    note(&pp, &format!("{name} is removed."));
+                } else {
+                    note(&pp, &format!("{name} wasn't removed."));
+                }
+                scan(&pp);
+            })),
+        );
+    });
+}
+
+// ------------------------------------------------- AI8e F5: Maya leftovers
+
+/// Asks Maya (through gimbal-maya) for downloads no model runs from; the
+/// Maya row offers them when there are some.
+pub fn check_leftovers(page: &Rc<LocalAi>) {
+    let Some(st) = page
+        .found
+        .borrow()
+        .as_ref()
+        .and_then(|f| f.engine(EngineId::Maya).cloned())
+        .filter(|s| s.installed)
+    else {
+        return;
+    };
+    let backend = page.backend.clone();
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let got = gio::spawn_blocking(move || {
+            backend.with_sys(|sys| gimbal_ai::engines::maya::leftovers(sys, &st))
+        })
+        .await
+        .ok()
+        .flatten()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        let changed = *p.maya_leftovers.borrow() != got;
+        p.maya_leftovers.replace(got);
+        if changed {
+            draw(&p);
+        }
+    });
+}
+
+/// Small sizes in words too ("9 KB", not "0 MB").
+fn size_words(b: u64) -> String {
+    match b {
+        0..1000 => format!("{b} bytes"),
+        1000..1_000_000 => format!("{} KB", (b as f64 / 1e3).round() as u64),
+        _ => gimbal_ai::quant::size_words(b),
+    }
+}
+
+fn leftovers_dialog(page: &Rc<LocalAi>) {
+    let items = page.maya_leftovers.borrow().clone();
+    let home = page.backend.dirs().home;
+    let d = adw::AlertDialog::builder()
+        .heading("Files no Maya model uses")
+        .body("These are in Maya's models folders, but none of your Maya models runs from them. They may be left from an earlier download or setup.")
+        .close_response("close")
+        .default_response("close")
+        .build();
+    d.set_widget_name("agent-local-leftovers-dialog");
+    d.add_response("close", "Close");
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    list.add_css_class("boxed-list");
+    for (i, it) in items.iter().enumerate() {
+        let row = adw::ActionRow::builder()
+            .title(place::shown(&it.path, &home))
+            .subtitle(format!("{}, {}", it.words(), size_words(it.bytes)))
+            .use_markup(false)
+            .build();
+        let b = gtk::Button::with_label("Delete");
+        b.set_widget_name(&format!("agent-local-leftover-delete-{i}"));
+        b.set_valign(gtk::Align::Center);
+        b.add_css_class("destructive-action");
+        let (p, it, dlg) = (page.clone(), it.clone(), d.clone());
+        b.connect_clicked(move |_| confirm_leftover(&p, &it, &dlg));
+        row.add_suffix(&b);
+        list.append(&row);
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .child(&list)
+        .build();
+    d.set_extra_child(Some(&scroll));
+    let p = page.clone();
+    d.connect_response(None, move |_, _| {
+        p.leftovers_dialog.replace(None);
+    });
+    page.leftovers_dialog.replace(Some(d.clone()));
+    present(page, &d);
+}
+
+fn confirm_leftover(
+    page: &Rc<LocalAi>,
+    it: &gimbal_ai::engines::maya::Leftover,
+    list: &adw::AlertDialog,
+) {
+    let name = if it.name.is_empty() {
+        it.path.display().to_string()
+    } else {
+        it.name.clone()
+    };
+    let d = adw::AlertDialog::builder()
+        .heading(format!("Delete {name}?"))
+        .body(format!(
+            "{}, {}. This deletes it for good. It can't be undone.",
+            it.words(),
+            size_words(it.bytes)
+        ))
+        .default_response("cancel")
+        .close_response("cancel")
+        .build();
+    d.set_widget_name("agent-local-leftover-confirm");
+    page.leftovers_dialog.replace(Some(d.clone()));
+    d.add_response("cancel", "Cancel");
+    d.add_response("delete", "Delete");
+    d.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    let (p, it, list) = (page.clone(), it.clone(), list.clone());
+    d.connect_response(None, move |_, r| {
+        if r != "delete" {
+            return;
+        }
+        list.close();
+        let Some(st) = p
+            .found
+            .borrow()
+            .as_ref()
+            .and_then(|f| f.engine(EngineId::Maya).cloned())
+        else {
+            return;
+        };
+        let (backend, path, name) = (p.backend.clone(), it.path.clone(), name.clone());
+        let p = p.clone();
+        glib::spawn_future_local(async move {
+            let r = gio::spawn_blocking(move || {
+                backend.with_sys(|sys| gimbal_ai::engines::maya::delete_leftover(sys, &st, &path))
+            })
+            .await
+            .unwrap_or_else(|_| Err("It stopped.".into()));
+            match r {
+                Ok(freed) => note(
+                    &p,
+                    &format!("{name} is deleted: {} freed.", size_words(freed)),
+                ),
+                Err(e) => note(&p, &format!("{name} wasn't deleted: {e}")),
+            }
+            check_leftovers(&p);
+        });
+    });
+    present(page, &d);
 }
 
 /// The section was opened.
@@ -502,6 +873,18 @@ fn model_line(m: &Model) -> String {
     parts.join(" · ")
 }
 
+/// Whether `m` is loaded now (AI8e F4): the director's answer while it
+/// runs (it follows loads and unloads, its own and outside ones); the
+/// page's own scan only when it doesn't, or doesn't know the model.
+pub fn loaded_now(page: &LocalAi, m: &Model) -> bool {
+    if page.director.up.get()
+        && let Some(i) = page.director.infos.borrow().iter().find(|x| x.key == m.key)
+    {
+        return i.loaded;
+    }
+    m.loaded
+}
+
 fn model_row(page: &Rc<LocalAi>, i: usize, m: &Model) -> adw::ExpanderRow {
     let home = page.backend.dirs().home;
     let shown_home = if page.backend.fake.is_some() {
@@ -516,15 +899,7 @@ fn model_row(page: &Rc<LocalAi>, i: usize, m: &Model) -> adw::ExpanderRow {
         .use_markup(false)
         .build();
     row.set_widget_name(&format!("agent-local-model-{i}"));
-    // Loaded by its engine (AI2's scan) or through the director (AI4).
-    let through = page.director.up.get()
-        && page
-            .director
-            .infos
-            .borrow()
-            .iter()
-            .any(|x| x.key == m.key && x.loaded);
-    if m.loaded || through {
+    if loaded_now(page, m) {
         let l = gtk::Label::new(Some("Loaded"));
         l.add_css_class("accent");
         l.add_css_class("caption-heading");
@@ -625,6 +1000,12 @@ pub fn draw(page: &Rc<LocalAi>) {
 
     page.engines_list.remove_all();
     let gpus = page.gpus.borrow().clone().unwrap_or_default();
+    let installed_apps = gm_core::apps::Apps::parse(
+        std::fs::read_to_string(page.backend.apps_json())
+            .ok()
+            .as_deref(),
+    )
+    .unwrap_or_default();
     let mut erows = Vec::new();
     for id in EngineId::ALL {
         let state = found.as_ref().and_then(|f| f.engine(id).cloned());
@@ -636,8 +1017,35 @@ pub fn draw(page: &Rc<LocalAi>) {
         match &state {
             None => row.set_subtitle("Looking…"),
             Some(st) => {
-                let (line, install) = engine_line(st, &gpus);
+                let (mut line, install) = engine_line(st, &gpus);
+                // AI8e F6: Remove… for an engine Gimbal installed; one it
+                // didn't is removed the way it was installed.
+                if st.installed {
+                    match la::library_entry(id.id(), &installed_apps) {
+                        Some(entry) => {
+                            let b = gtk::Button::with_label("Remove…");
+                            b.set_widget_name(&format!("agent-local-remove-engine-{}", id.id()));
+                            b.set_valign(gtk::Align::Center);
+                            let p = page.clone();
+                            b.connect_clicked(move |_| engine_dialog(&p, id, &entry));
+                            row.add_suffix(&b);
+                        }
+                        None => line.push_str(&outside_words(
+                            st.place.as_deref(),
+                            &page.backend.dirs().home,
+                        )),
+                    }
+                }
                 row.set_subtitle(&line);
+                if id == EngineId::Maya && st.installed && !page.maya_leftovers.borrow().is_empty()
+                {
+                    let b = gtk::Button::with_label("Files no model uses…");
+                    b.set_widget_name("agent-local-maya-leftovers");
+                    b.set_valign(gtk::Align::Center);
+                    let p = page.clone();
+                    b.connect_clicked(move |_| leftovers_dialog(&p));
+                    row.add_suffix(&b);
+                }
                 if let Some(i) = install {
                     let b = gtk::Button::with_label("Install");
                     b.set_widget_name(&format!("agent-local-install-{}", id.id()));
@@ -873,7 +1281,11 @@ pub fn dialog_lines(m: &Model, plan: &Plan) -> (String, String) {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "this computer".into())
     };
-    let heading = format!("Delete {}?", m.name);
+    let heading = if plan.whole {
+        format!("Delete {} and everything downloaded with it?", m.name)
+    } else {
+        format!("Delete {}?", m.name)
+    };
     let mut body = format!("{} on {drive}.", plan.count_line());
     if m.loaded {
         body.push_str(" It's loaded now: its engine unloads it first.");
@@ -881,8 +1293,35 @@ pub fn dialog_lines(m: &Model, plan: &Plan) -> (String, String) {
     (heading, body)
 }
 
+/// The dialog's list (AI8e F5): each item (with its words, such as "its
+/// log"), what a folder holds indented under it, then what else goes.
+pub fn item_lines(plan: &Plan, home: &Path) -> Vec<String> {
+    // Small files too: "9 KB", not "0 MB".
+    let words = |b: u64| match b {
+        0..1000 => format!("{b} bytes"),
+        1000..1_000_000 => format!("{} KB", (b as f64 / 1e3).round() as u64),
+        _ => gimbal_ai::quant::size_words(b),
+    };
+    let mut out = Vec::new();
+    for it in &plan.items {
+        let shown = place::shown(&it.path, home);
+        let size = words(it.bytes);
+        match plan.item_words.iter().find(|(p, _)| *p == it.path) {
+            Some((_, w)) => out.push(format!("{w}: {shown}  ({size})")),
+            None => out.push(format!("{shown}  ({size})")),
+        }
+        for part in plan.parts.iter().filter(|p| p.under == it.path) {
+            out.push(format!("    {}, {}", part.words, words(part.bytes)));
+        }
+    }
+    out.extend(plan.also.iter().cloned());
+    out
+}
+
 fn remove_dialog(page: &Rc<LocalAi>, m: &Model, plan: Plan, home: &Path) {
-    let (heading, body) = dialog_lines(m, &plan);
+    let mut now = m.clone();
+    now.loaded = loaded_now(page, m);
+    let (heading, body) = dialog_lines(&now, &plan);
     let d = adw::AlertDialog::builder()
         .heading(&heading)
         .body(&body)
@@ -903,16 +1342,15 @@ fn remove_dialog(page: &Rc<LocalAi>, m: &Model, plan: Plan, home: &Path) {
     column.append(&goes);
     let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
     list.set_widget_name("agent-local-remove-list");
-    for it in &plan.items {
-        let l = gtk::Label::new(Some(&format!(
-            "{}  ({})",
-            place::shown(&it.path, home),
-            gimbal_ai::quant::size_words(it.bytes)
-        )));
+    for line in item_lines(&plan, home) {
+        let l = gtk::Label::new(Some(&line));
         l.set_xalign(0.0);
         l.set_wrap(true);
         l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         l.set_selectable(true);
+        if line.starts_with("    ") {
+            l.add_css_class("dim-label");
+        }
         list.append(&l);
     }
     let scroll = gtk::ScrolledWindow::builder()
@@ -975,6 +1413,7 @@ fn delete(page: &Rc<LocalAi>, m: &Model, plan: &Plan) {
                 .map(|i| i.name.clone())
         })
         .flatten();
+    let loaded = loaded_now(page, m);
     let connects = page.director.connects.clone();
     let (m, plan) = (m.clone(), plan.clone());
     let p = page.clone();
@@ -993,7 +1432,7 @@ fn delete(page: &Rc<LocalAi>, m: &Model, plan: &Plan) {
                 }
                 // Loaded: its engine unloads it first; if it can't, nothing
                 // is deleted.
-                if m.loaded && through.is_none() {
+                if loaded && through.is_none() {
                     for id in &m.engines {
                         let st = found
                             .engine(*id)

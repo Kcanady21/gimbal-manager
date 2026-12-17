@@ -594,6 +594,126 @@ fn provider_key(dir: &Director, provider: &str) -> Option<String> {
     (!k.is_empty()).then_some(k)
 }
 
+/// `assistant.models {provider, endpoint}` (AI8e F2): the models a
+/// provider offers, for the Assistant page's drop-down. A compatible
+/// server is asked at its address as typed, then with `/v1` added; the
+/// key (if one is saved) goes in a header through curl's standard input.
+/// Answers `{"models": [...], "listed": bool, "endpoint": "..."}`.
+pub fn models(dir: &Director, params: &Value) -> Result<Value, Fail> {
+    let provider = params["provider"].as_str().unwrap_or("");
+    let limit = Duration::from_secs(10);
+    let mut headers = BTreeMap::new();
+    let tries: Vec<(String, String)> = match provider {
+        "compatible" => {
+            let typed = params["endpoint"].as_str().unwrap_or("").trim();
+            if typed.is_empty() {
+                return Err(Fail::new(
+                    400,
+                    "assistant",
+                    "Type the server's address first.",
+                ));
+            }
+            let mut base = typed.trim_end_matches('/').to_string();
+            for tail in ["/chat/completions", "/models"] {
+                if let Some(b) = base.strip_suffix(tail) {
+                    base = b.to_string();
+                }
+            }
+            if !base.contains("://") {
+                base = format!("http://{base}");
+            }
+            if let Some(k) = provider_key(dir, "compatible") {
+                headers.insert("Authorization".to_string(), format!("Bearer {k}"));
+            }
+            let mut t = vec![(format!("{base}/models"), base.clone())];
+            if !base.ends_with("/v1") {
+                t.push((format!("{base}/v1/models"), format!("{base}/v1")));
+            }
+            t
+        }
+        "openai" => {
+            let k = provider_key(dir, "openai")
+                .ok_or_else(|| Fail::new(400, "assistant", "Save an OpenAI API key first."))?;
+            headers.insert("Authorization".to_string(), format!("Bearer {k}"));
+            let base = dir.world.endpoints.openai.clone();
+            vec![(format!("{base}/v1/models"), String::new())]
+        }
+        "anthropic" => {
+            let k = provider_key(dir, "anthropic")
+                .ok_or_else(|| Fail::new(400, "assistant", "Save an Anthropic API key first."))?;
+            headers.insert("x-api-key".to_string(), k);
+            headers.insert(
+                "anthropic-version".to_string(),
+                ANTHROPIC_VERSION.to_string(),
+            );
+            let base = dir.world.endpoints.anthropic.clone();
+            vec![(format!("{base}/v1/models?limit=1000"), String::new())]
+        }
+        _ => {
+            return Err(Fail::new(
+                400,
+                "assistant",
+                "This provider has no list of models to read.",
+            ));
+        }
+    };
+    let host = |url: &str| -> String {
+        let rest = url.split_once("://").map_or(url, |(_, r)| r);
+        rest.split('/').next().unwrap_or(rest).to_string()
+    };
+    let mut last: Option<(u16, String)> = None;
+    for (url, endpoint) in &tries {
+        let reply = net::request("GET", url, &headers, None, limit)
+            .map_err(|_| Fail::new(502, "assistant", format!("Couldn't reach {}.", host(url))))?;
+        match reply.status {
+            200 => {
+                let v: Value = serde_json::from_str(&reply.body).unwrap_or_default();
+                let list = v
+                    .get("data")
+                    .or_else(|| v.get("models"))
+                    .and_then(Value::as_array);
+                let mut ids: Vec<String> = list
+                    .map(|l| {
+                        l.iter()
+                            .filter_map(|m| {
+                                m.get("id")
+                                    .or_else(|| m.get("name"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ids.sort();
+                ids.dedup();
+                return Ok(json!({
+                    "models": ids,
+                    "listed": list.is_some(),
+                    "endpoint": endpoint,
+                }));
+            }
+            401 | 403 => {
+                return Err(Fail::new(502, "assistant", "The server refused the key."));
+            }
+            code => last = Some((code, reply.body)),
+        }
+    }
+    let (code, _) = last.unwrap_or((0, String::new()));
+    if code == 404 {
+        // A server that answers but has no list.
+        let endpoint = tries.first().map(|(_, e)| e.clone()).unwrap_or_default();
+        return Ok(json!({ "models": [], "listed": false, "endpoint": endpoint }));
+    }
+    Err(Fail::new(
+        502,
+        "assistant",
+        format!(
+            "{} answered with an error ({code}).",
+            tries.first().map_or(String::new(), |(u, _)| host(u))
+        ),
+    ))
+}
+
 fn service_error(status: u16, body: &str, key: Option<&str>) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or_default();
     let detail = v

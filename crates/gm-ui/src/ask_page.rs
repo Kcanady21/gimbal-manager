@@ -18,6 +18,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gimbal_ai::client::Client as DirectorClient;
 use gm_core::agents::{self, Web};
+use gm_core::assistant::Provider;
 
 use crate::apps_page::Source;
 use crate::local_ai_page::Backend;
@@ -298,6 +299,11 @@ fn watch(page: &Rc<AskPage>, id: String, generation: u64) {
         if let Ok(c) = DirectorClient::connect(&sock, None) {
             let _ = c.events(|v| {
                 let ev = v.get("event").and_then(|e| e.as_str()).unwrap_or("");
+                // A Local AI model getting ready for the question (AI8e F3).
+                if ev == "loading" || ev == "loaded" {
+                    let _ = tx.send_blocking(v);
+                    return true;
+                }
                 if !ev.starts_with("assistant.")
                     || v.get("id").and_then(|x| x.as_str()) != Some(want.as_str())
                 {
@@ -333,6 +339,7 @@ pub fn on_event(page: &Rc<AskPage>, v: &serde_json::Value) {
                 steps.append(&l);
             }
         }
+        "loading" | "loaded" => getting_ready(page, v),
         "assistant.approve" => approval_card(page, v),
         "assistant.answered" => {
             let ask = v["ask"].as_str().unwrap_or("");
@@ -353,6 +360,45 @@ pub fn on_event(page: &Rc<AskPage>, v: &serde_json::Value) {
         _ => {}
     }
     scroll_down(page);
+}
+
+/// "Getting <model> ready…" while the Local AI model this question uses
+/// loads (AI8e F3): one line, updated with the load's step.
+fn getting_ready(page: &Rc<AskPage>, v: &serde_json::Value) {
+    let a = page.source.agents().assistant;
+    let model = v["model"].as_str().unwrap_or("");
+    if a.provider != Provider::LocalAi || a.model != model {
+        return;
+    }
+    let Some((steps, _)) = page.turn.borrow().clone() else {
+        return;
+    };
+    let text = if v["event"] == "loaded" {
+        format!("· {model} is ready")
+    } else {
+        let step: Option<gimbal_ai::protocol::LoadStep> = v
+            .get("step")
+            .is_some()
+            .then(|| serde_json::from_value(v.clone()).ok())
+            .flatten();
+        match step.map(|s| crate::local_ai_director::step_words(&s)) {
+            Some(w) if !w.is_empty() => format!("· Getting {model} ready… {w}"),
+            _ => format!("· Getting {model} ready…"),
+        }
+    };
+    let mut child = steps.first_child();
+    while let Some(c) = child {
+        if c.widget_name() == "agent-ask-page-ready"
+            && let Ok(l) = c.clone().downcast::<gtk::Label>()
+        {
+            l.set_label(&text);
+            return;
+        }
+        child = c.next_sibling();
+    }
+    let l = label(&text, &["dim-label", "caption"]);
+    l.set_widget_name("agent-ask-page-ready");
+    steps.append(&l);
 }
 
 fn finish(page: &Rc<AskPage>, result: Result<String, String>) {

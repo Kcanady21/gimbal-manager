@@ -16549,14 +16549,23 @@ fn local_ai_lists_every_model_and_engine() {
     assert!(s.maya_folder_added);
     assert!(s.folders.iter().any(|f| f.path.ends_with("Maya-models")));
     use gimbal_ai::EngineId as E;
-    assert_eq!(
-        engine_subtitle(&ui, E::Maya),
-        "Version 1.2.11 · Not running · 1 model · Updates with Gimbal OS"
-    );
-    assert_eq!(
-        engine_subtitle(&ui, E::LlamaCpp),
-        "Version 7001 · Not running · 1 model · Updates with Gimbal OS"
-    );
+    // AI8e F6: no Library entry here, so each says it came from outside.
+    for (e, start) in [
+        (
+            E::Maya,
+            "Version 1.2.11 · Not running · 1 model · Updates with Gimbal OS · ",
+        ),
+        (
+            E::LlamaCpp,
+            "Version 7001 · Not running · 1 model · Updates with Gimbal OS · ",
+        ),
+    ] {
+        let line = engine_subtitle(&ui, e);
+        assert!(
+            line.starts_with(start) && line.ends_with(": remove it the way it was installed"),
+            "{line}"
+        );
+    }
     assert_eq!(engine_subtitle(&ui, E::Ollama), "Not installed");
     assert_eq!(
         engine_subtitle(&ui, E::LmStudio),
@@ -16681,7 +16690,10 @@ fn removing_a_maya_model_shows_mayas_own_plan() {
         ui.ai.local.remove_dialog.borrow().is_some()
     });
     let (d, plan) = ui.ai.local.remove_dialog.borrow().clone().unwrap();
-    assert_eq!(d.heading().unwrap(), "Delete Qwen4-35B-A3B?");
+    assert_eq!(
+        d.heading().unwrap(),
+        "Delete Qwen4-35B-A3B and everything downloaded with it?"
+    );
     assert!(
         d.body().starts_with("1 file or folder, 31 GB"),
         "{}",
@@ -17196,6 +17208,28 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                         }
                         "tools.update.check" => {
                             serde_json::json!({ "id": id, "ok": true, "result": st["update_check"] })
+                        }
+                        // AI8e F2: a provider's models.
+                        "assistant.models" => match st.get("assistant_models_error") {
+                            Some(e) if e.is_string() => serde_json::json!({ "id": id, "ok": false,
+                                "code": "assistant", "error": e }),
+                            _ => serde_json::json!({ "id": id, "ok": true, "result":
+                                st.get("assistant_models").cloned().unwrap_or_else(
+                                    || serde_json::json!({"models": [], "listed": false, "endpoint": ""})) }),
+                        },
+                        // AI8e F3: a slow load, and a load that fails.
+                        "load" if st["load_fail"].is_string() => {
+                            std::thread::sleep(Duration::from_millis(
+                                st["load_delay_ms"].as_u64().unwrap_or(0),
+                            ));
+                            serde_json::json!({ "id": id, "ok": false, "code": "engine",
+                                "error": st["load_fail"] })
+                        }
+                        "load" if st["load_delay_ms"].is_u64() => {
+                            std::thread::sleep(Duration::from_millis(
+                                st["load_delay_ms"].as_u64().unwrap_or(0),
+                            ));
+                            serde_json::json!({ "id": id, "ok": true, "result": { "name": params["name"] } })
                         }
                         "load"
                             if !params["anyway"].as_bool().unwrap_or(false)
@@ -18493,4 +18527,692 @@ fn gimbals_search_counts_for_the_assistant_only_when_on() {
     open_ask(&ui);
     crate::ask_page::refresh(&ui.ai.ask);
     assert!(ui.ai.ask.web_box.is_visible());
+}
+
+/// AI8e F4: after Unload the row's Loaded label and button change without
+/// the page being shown again; the page's own scan saying "loaded" doesn't
+/// win over the director.
+#[gtk::test]
+fn unload_redraws_the_row_and_the_scan_doesnt_win() {
+    let (ui, _, dir) = window_with_apps_then("ai8e-unload", "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    let mut infos = infos_for(&ui);
+    for m in infos.as_array_mut().unwrap() {
+        if m["name"] == "gemma-4-e4b-q4" {
+            m["loaded"] = serde_json::json!(true);
+        }
+    }
+    fake.set("models", infos);
+    director_up(&ui);
+    settle("the infos", || {
+        !ui.ai.local.director.infos.borrow().is_empty()
+    });
+    spin();
+    // The page's own scan also saw it loaded (an engine said so).
+    if let Some(f) = ui.ai.local.found.borrow_mut().as_mut() {
+        for m in f.models.iter_mut() {
+            if m.name == "Gemma 4 E4B" {
+                m.loaded = true;
+            }
+        }
+    }
+    crate::local_ai_page::draw(&ui.ai.local);
+    let row = model_row(&ui, "Gemma 4 E4B");
+    assert!(find_widget(row.upcast_ref(), "agent-local-loaded").is_some());
+    row.set_expanded(true);
+    let unload = find_button(row.upcast_ref(), "agent-local-unload").expect("Unload");
+    // The director unloads it; its list says so from now on.
+    fake.set("models", infos_for(&ui));
+    unload.emit_clicked();
+    settle("the row redrawn", || {
+        let row = model_row(&ui, "Gemma 4 E4B");
+        find_widget(row.upcast_ref(), "agent-local-loaded").is_none()
+            && find_button(row.upcast_ref(), "agent-local-load").is_some()
+    });
+    assert!(
+        fake.calls()
+            .contains(&r#"unload {"name":"gemma-4-e4b-q4"}"#.to_string())
+    );
+}
+
+fn pick_provider(ui: &Rc<Ui>, p: gm_core::assistant::Provider) {
+    let at = gm_core::assistant::Provider::ALL
+        .iter()
+        .position(|x| *x == p)
+        .unwrap();
+    ui.agents.provider.set_selected(at as u32);
+    spin();
+}
+
+/// AI8e F1: choosing Local AI shows Ask once the director's model list
+/// arrives, with nothing else done; each provider keeps its own model.
+#[gtk::test]
+fn local_ai_shows_ask_once_its_model_arrives() {
+    use gm_core::assistant::Provider;
+    let (ui, dir, fake) = ask_ui(
+        "ai8e-ask-local",
+        r#"{"enabled":true,"provider":"claude-code","model":"haiku"}"#,
+    );
+    fake.set(
+        "models",
+        serde_json::json!([{"name": "qwen-a", "offline": false}, {"name": "gone", "offline": true}]),
+    );
+    assert!(ui.ai.ask_row.is_visible());
+    pick_provider(&ui, Provider::LocalAi);
+    settle("Ask back with Local AI's first model", || {
+        ui.ai.ask_row.is_visible()
+            && std::fs::read_to_string(dir.join("agents.json"))
+                .unwrap()
+                .contains(r#""model": "qwen-a""#)
+    });
+    let saved = std::fs::read_to_string(dir.join("agents.json")).unwrap();
+    assert!(saved.contains(r#""claude-code": "haiku""#), "{saved}");
+    assert_eq!(
+        ui.agents.local_model.model().unwrap().n_items(),
+        1,
+        "haiku isn't one of Local AI's models"
+    );
+    // Back to Claude Code: its own model.
+    pick_provider(&ui, Provider::ClaudeCode);
+    assert_eq!(ui.agents.model.text(), "haiku");
+    pick_provider(&ui, Provider::LocalAi);
+    settle("Local AI's own model again", || {
+        ui.agents.model.text() == "qwen-a"
+    });
+}
+
+/// AI8e F1: a 0.62.0 file whose Local AI model is another provider's name
+/// gets the first real model; an offline one it has stays, marked.
+#[gtk::test]
+fn local_ai_keeps_only_models_it_has() {
+    let (ui, dir, fake) = ask_ui(
+        "ai8e-local-names",
+        r#"{"enabled":true,"provider":"local-ai","model":"gone"}"#,
+    );
+    fake.set(
+        "models",
+        serde_json::json!([{"name": "qwen-a", "offline": false}, {"name": "gone", "offline": true}]),
+    );
+    let page = ui.agents.clone();
+    crate::agents_page::refresh_for_tests(&page);
+    settle("the list", || {
+        page.local_model.model().is_some_and(|m| m.n_items() == 2)
+    });
+    let list = page
+        .local_model
+        .model()
+        .unwrap()
+        .downcast::<gtk::StringList>()
+        .unwrap();
+    assert_eq!(list.string(0).unwrap(), "gone (not connected)");
+    assert_eq!(page.local_model.selected(), 0);
+    assert!(!page.open_local.is_visible());
+    // Another provider's name is dropped.
+    std::fs::write(
+        dir.join("agents.json"),
+        r#"{"enabled":true,"provider":"local-ai","model":"haiku"}"#,
+    )
+    .unwrap();
+    page.saved_for_tests(ui.agents.source.agents());
+    crate::agents_page::refresh_for_tests(&page);
+    settle("the first model instead", || {
+        std::fs::read_to_string(dir.join("agents.json"))
+            .unwrap()
+            .contains(r#""model": "qwen-a""#)
+    });
+    assert!(ui.ai.ask_row.is_visible());
+}
+
+/// AI8e F1: Local AI not running: the row says so, Ask stays hidden, and
+/// Open Local AI opens it.
+#[gtk::test]
+fn local_ai_down_offers_open_local_ai() {
+    let (ui, _dir, fake) = ask_ui(
+        "ai8e-local-down",
+        r#"{"enabled":true,"provider":"local-ai"}"#,
+    );
+    fake.stop();
+    let page = ui.agents.clone();
+    crate::agents_page::refresh_for_tests(&page);
+    settle("Open Local AI", || page.open_local.is_visible());
+    assert_eq!(
+        page.local_model.subtitle().unwrap(),
+        "Local AI isn't running. Open Local AI to start it."
+    );
+    assert!(!ui.ai.ask_row.is_visible());
+    page.open_local.emit_clicked();
+    spin();
+    assert_eq!(
+        ui.ai.sidebar.selected_row().as_ref(),
+        Some(&ui.ai.local_row)
+    );
+}
+
+/// AI8e F3: Load now changes the page at once (before any event): the
+/// button reads "Loading…" and can't be clicked again, the status says
+/// "Loading <name>…"; a failed load puts the button back.
+#[gtk::test]
+fn load_now_shows_at_once_and_a_failure_puts_it_back() {
+    let (ui, _, dir) = window_with_apps_then("ai8e-loading", "no-device\n", local_ai_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    fake.set("models", infos_for(&ui));
+    fake.set("load_delay_ms", serde_json::json!(4000));
+    fake.memory_first
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    director_up(&ui);
+    settle("the infos", || {
+        !ui.ai.local.director.infos.borrow().is_empty()
+    });
+    spin();
+    let row = model_row(&ui, "Gemma 4 E4B");
+    row.set_expanded(true);
+    find_button(row.upcast_ref(), "agent-local-load")
+        .expect("Load now")
+        .emit_clicked();
+    // No event has come and the call hasn't answered: the page says so
+    // anyway.
+    let d = &ui.ai.local.director;
+    assert_eq!(d.loaded_row.title(), "Loading gemma-4-e4b-q4…");
+    let row = model_row(&ui, "Gemma 4 E4B");
+    let b = find_button(row.upcast_ref(), "agent-local-load").unwrap();
+    assert!(!b.is_sensitive());
+    assert!(find_label(b.upcast_ref(), "Loading…"));
+    assert!(row.is_expanded(), "the open row stays open");
+    // The director's step, in words.
+    fake.status(
+        "load_step",
+        serde_json::json!({"model": "gemma-4-e4b-q4", "step": "unloading", "other": "qwen-b"}),
+    );
+    crate::local_ai_director::refresh(&ui.ai.local);
+    settle("the step", || {
+        d.loaded_row
+            .subtitle()
+            .is_some_and(|s| s == "Unloading qwen-b first")
+    });
+    settle("the seconds", || d.loaded_row.title().ends_with(" s"));
+    settle("answered", || d.pending.borrow().is_none());
+    fake.status("load_step", serde_json::Value::Null);
+    // A load that fails: the alert, and the button is back.
+    fake.set(
+        "load_fail",
+        serde_json::json!("llama.cpp couldn't load it: out of memory"),
+    );
+    fake.set("load_delay_ms", serde_json::json!(300));
+    let row = model_row(&ui, "Gemma 4 E4B");
+    row.set_expanded(true);
+    find_button(row.upcast_ref(), "agent-local-load")
+        .unwrap()
+        .emit_clicked();
+    assert!(d.pending.borrow().is_some());
+    settle("the failure", || d.pending.borrow().is_none());
+    spin();
+    let row = model_row(&ui, "Gemma 4 E4B");
+    let b = find_button(row.upcast_ref(), "agent-local-load").unwrap();
+    assert!(b.is_sensitive());
+    assert_eq!(b.label().unwrap(), "Load now");
+    assert_ne!(d.loaded_row.title(), "Loading gemma-4-e4b-q4…");
+}
+
+/// AI8e F3: the load steps in words.
+#[test]
+fn load_steps_in_words() {
+    let st = |step: &str, other: Option<&str>| gimbal_ai::protocol::LoadStep {
+        model: "m".into(),
+        step: step.into(),
+        other: other.map(str::to_string),
+    };
+    use crate::local_ai_director::step_words;
+    assert_eq!(
+        step_words(&st("queued", Some("qwen"))),
+        "Waiting for qwen to finish an answer"
+    );
+    assert_eq!(
+        step_words(&st("unloading", Some("qwen"))),
+        "Unloading qwen first"
+    );
+    assert_eq!(step_words(&st("memory", None)), "Checking memory…");
+    assert_eq!(step_words(&st("starting", None)), "Starting it…");
+    assert_eq!(step_words(&st("later", None)), "");
+}
+
+/// AI8e F3: a question to a Local AI model that has to load says so.
+#[gtk::test]
+fn ask_says_local_ai_is_getting_ready() {
+    let (ui, _dir, fake) = ask_ui(
+        "ai8e-ask-ready",
+        r#"{"enabled":true,"provider":"local-ai","model":"qwen-a"}"#,
+    );
+    fake.set(
+        "models",
+        serde_json::json!([{"name": "qwen-a", "offline": false}]),
+    );
+    fake.set("assistant_text", serde_json::json!("Fine."));
+    open_ask(&ui);
+    send_question(&ui, "hello");
+    // The turn is drawn at once; the fake answers 80 ms later.
+    crate::ask_page::on_event(
+        &ui.ai.ask,
+        &serde_json::json!({"event": "loading", "model": "qwen-a", "step": "memory"}),
+    );
+    let ready = || {
+        find_widget(ui.ai.ask.conversation.upcast_ref(), "agent-ask-page-ready")
+            .and_then(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.label().to_string())
+    };
+    assert_eq!(ready().unwrap(), "· Getting qwen-a ready… Checking memory…");
+    crate::ask_page::on_event(
+        &ui.ai.ask,
+        &serde_json::json!({"event": "loaded", "model": "qwen-a"}),
+    );
+    assert_eq!(ready().unwrap(), "· qwen-a is ready");
+    // Another model's load isn't this question's.
+    crate::ask_page::on_event(
+        &ui.ai.ask,
+        &serde_json::json!({"event": "loading", "model": "other", "step": "memory"}),
+    );
+    assert_eq!(ready().unwrap(), "· qwen-a is ready");
+}
+
+fn strings(row: &adw::ComboRow) -> Vec<String> {
+    let m = row.model().unwrap().downcast::<gtk::StringList>().unwrap();
+    (0..m.n_items())
+        .map(|i| m.string(i).unwrap().to_string())
+        .collect()
+}
+
+/// AI8e F2: a local or other server: Connect reads its models into a
+/// drop-down (Other… last), a pick is saved, the address that answered
+/// is kept; a model the server dropped is marked; Other… shows the typed
+/// row; a server with no list says so.
+#[gtk::test]
+fn connect_lists_a_servers_models() {
+    let (ui, dir, fake) = ask_ui(
+        "ai8e-connect",
+        r#"{"enabled":true,"provider":"compatible","endpoint":"","model":""}"#,
+    );
+    fake.set(
+        "assistant_models",
+        serde_json::json!({"models": ["deepseek-v4.1-flash:cloud", "qwen-b"], "listed": true,
+                           "endpoint": "http://127.0.0.1:11434/v1"}),
+    );
+    let page = ui.agents.clone();
+    assert!(page.endpoint.is_visible() && page.connect.is_visible());
+    assert!(!page.model_list.is_visible() && page.model.is_visible());
+    page.endpoint.set_text("127.0.0.1:11434");
+    spin();
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("assistant.models")),
+        "typing doesn't connect"
+    );
+    page.connect.emit_clicked();
+    settle("the list", || page.model_list.is_visible());
+    // No model saved yet: the first one is picked.
+    settle("the first model", || {
+        page.model.text() == "deepseek-v4.1-flash:cloud"
+    });
+    assert!(
+        fake.calls().contains(
+            &r#"assistant.models {"endpoint":"127.0.0.1:11434","provider":"compatible"}"#
+                .to_string()
+        ),
+        "{:?}",
+        fake.calls()
+    );
+    assert_eq!(
+        strings(&page.model_list),
+        ["deepseek-v4.1-flash:cloud", "qwen-b", "Other…"]
+    );
+    assert!(!page.model.is_visible());
+    assert_eq!(page.connect_line.label(), "Connected: 2 models.");
+    assert_eq!(page.endpoint.text(), "http://127.0.0.1:11434/v1");
+    page.model_list.set_selected(1);
+    spin();
+    let saved = std::fs::read_to_string(dir.join("agents.json")).unwrap();
+    assert!(saved.contains(r#""model": "qwen-b""#), "{saved}");
+    assert!(
+        saved.contains(r#""endpoint": "http://127.0.0.1:11434/v1""#),
+        "{saved}"
+    );
+    // Other…: the typed row.
+    page.model_list.set_selected(2);
+    spin();
+    assert!(page.model.is_visible());
+    // The server drops the saved model: it's marked.
+    fake.set(
+        "assistant_models",
+        serde_json::json!({"models": ["deepseek-v4.1-flash:cloud"], "listed": true, "endpoint": ""}),
+    );
+    page.model.set_text("qwen-b");
+    page.model_list.set_selected(0);
+    spin();
+    page.connect.emit_clicked();
+    settle("the new list", || strings(&page.model_list).len() == 2);
+    page.model.set_text("qwen-b");
+    spin();
+    assert_eq!(
+        strings(&page.model_list),
+        [
+            "qwen-b (not on the server)",
+            "deepseek-v4.1-flash:cloud",
+            "Other…"
+        ]
+    );
+    // A server that lists nothing: the typed row and a line.
+    fake.set(
+        "assistant_models",
+        serde_json::json!({"models": [], "listed": false, "endpoint": "http://127.0.0.1:9/v1"}),
+    );
+    page.connect.emit_clicked();
+    settle("no list", || !page.model_list.is_visible());
+    assert!(page.model.is_visible());
+    assert_eq!(
+        page.connect_line.label(),
+        "The server answered, but didn't list its models. Type the model's name below."
+    );
+    // Unreachable.
+    fake.set(
+        "assistant_models_error",
+        serde_json::json!("Couldn't reach 127.0.0.1:9."),
+    );
+    page.connect.emit_clicked();
+    settle("the error", || {
+        page.connect_line.label() == "Couldn't reach 127.0.0.1:9."
+    });
+}
+
+/// AI8e F2: a saved model the server no longer has is marked, and
+/// OpenAI's list comes once its provider is chosen.
+#[gtk::test]
+fn a_dropped_model_is_marked_and_online_providers_list_too() {
+    let (ui, _dir, fake) = ask_ui(
+        "ai8e-dropped",
+        r#"{"enabled":true,"provider":"compatible","endpoint":"http://127.0.0.1:11434/v1","model":"old-model"}"#,
+    );
+    fake.set(
+        "assistant_models",
+        serde_json::json!({"models": ["qwen-b"], "listed": true, "endpoint": "http://127.0.0.1:11434/v1"}),
+    );
+    let page = ui.agents.clone();
+    crate::agents_page::list_models(&page, true);
+    settle("the list", || page.model_list.is_visible());
+    assert_eq!(
+        strings(&page.model_list),
+        ["old-model (not on the server)", "qwen-b", "Other…"]
+    );
+    assert_eq!(page.model_list.selected(), 0);
+    fake.set(
+        "assistant_models",
+        serde_json::json!({"models": ["gpt-5", "gpt-6"], "listed": true, "endpoint": ""}),
+    );
+    pick_provider(&ui, gm_core::assistant::Provider::Openai);
+    settle("OpenAI's list", || {
+        page.model_list.is_visible() && strings(&page.model_list).contains(&"gpt-6".to_string())
+    });
+    assert!(!page.endpoint.is_visible());
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("assistant.models") && c.contains(r#""provider":"openai""#))
+    );
+}
+
+/// Kyle's real Maya plan (Dec 17, read with `gimbal-maya delete-plan`,
+/// nothing deleted).
+const KYLES_MAYA_PLAN: &str = r#"{"ok": true, "why": null, "items": [{"path": "/home/kyle/Maya-models/Qwen4-35B-A3B", "what": "folder", "bytes": 31097163746, "linked": 0}, {"path": "/home/kyle/.local/share/gimbal-maya/project-maya/maya-qwen4-fitq-4.0bpw.log", "what": "log", "bytes": 4356104, "linked": 0}, {"path": "/home/kyle/Maya-models/refusal-directions/Qwen4-35B-A3B-refusal-direction.gguf", "what": "refusal-direction", "bytes": 8640, "linked": 0}], "bytes": 31101528490, "folder": "/home/kyle/Maya-models/Qwen4-35B-A3B", "gguf": 1, "pack": true, "vision": true, "drafter": null, "drafter_users": [], "shared": [], "linked": 0, "kept": []}"#;
+
+/// AI8e F5: Maya's dialog says what the model's folder holds, names the
+/// log and the refusal-direction file, and that Maya's settings go too.
+#[test]
+fn the_maya_dialog_says_what_goes() {
+    let root = std::env::temp_dir().join(format!("gm-ai8e-parts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let home = root.join("home/kyle");
+    let put = |p: &str, n: usize| {
+        let f = home.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, vec![0u8; n]).unwrap();
+    };
+    put(
+        "Maya-models/Qwen4-35B-A3B/Qwen4-35B-A3B-FITQ-4.0bpw/model.fitq",
+        3_000_000,
+    );
+    put(
+        "Maya-models/Qwen4-35B-A3B/maya-qwen4moe/tokenizer/t",
+        120_000,
+    );
+    put("Maya-models/Qwen4-35B-A3B/mmproj-F16.gguf", 900_000);
+    put("Maya-models/Qwen4-35B-A3B/.maya-verified.json", 83);
+    let json = KYLES_MAYA_PLAN.replace("/home/kyle", &home.display().to_string());
+    let plan = gimbal_ai::engines::maya::plan_from("Qwen4-35B-A3B", &json).unwrap();
+    let lines = crate::local_ai_page::item_lines(&plan, &home);
+    assert_eq!(
+        lines,
+        [
+            "~/Maya-models/Qwen4-35B-A3B  (31 GB)",
+            "    the model (Qwen4-35B-A3B-FITQ-4.0bpw), 3 MB",
+            "    its picture reader, 900 KB",
+            "    Maya's prepared copy of it, 120 KB",
+            "    other files, 83 bytes",
+            "its log: ~/.local/share/gimbal-maya/project-maya/maya-qwen4-fitq-4.0bpw.log  (4 MB)",
+            "its refusal-direction file: ~/Maya-models/refusal-directions/Qwen4-35B-A3B-refusal-direction.gguf  (9 KB)",
+            "Maya's settings for it and its start script",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// AI8e F5: Maya's downloads no model runs from: the Maya row offers
+/// them, each with Delete (and a second question); an older gimbal-maya
+/// without the list shows no button.
+#[gtk::test]
+fn maya_files_no_model_uses() {
+    let (ui, _, dir) = window_with_apps_then("ai8e-leftovers", "no-device\n", |dir| {
+        local_ai_fixture(dir);
+        let rec = gimbal_ai::sys::Recorded::new(&dir.join("ai-rec"));
+        rec.answer(
+            "gimbal-maya leftovers",
+            r#"{"folders": ["/m"], "items": [{"path": "/m/GLM-5.3", "name": "GLM-5.3", "bytes": 264000000000,
+                "folder": true, "pack": true, "hub": true, "modified": 1}], "bytes": 264000000000}"#,
+        );
+        rec.answer(
+            "gimbal-maya delete-leftover /m/GLM-5.3",
+            r#"{"deleted": "/m/GLM-5.3", "freed": 264000000000}"#,
+        );
+    });
+    open_local(&ui);
+    let button = || {
+        find_button(
+            ui.ai.local.engines_list.upcast_ref(),
+            "agent-local-maya-leftovers",
+        )
+    };
+    settle("the button", || button().is_some());
+    button().unwrap().emit_clicked();
+    let d = ui.ai.local.leftovers_dialog.borrow().clone().unwrap();
+    assert_eq!(d.heading().unwrap(), "Files no Maya model uses");
+    let mut ws = Vec::new();
+    all_widgets(d.extra_child().unwrap().upcast_ref(), &mut ws);
+    let rows: Vec<String> = ws
+        .iter()
+        .filter_map(|w| w.downcast_ref::<adw::ActionRow>())
+        .map(|r| format!("{} | {}", r.title(), r.subtitle().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        rows,
+        ["/m/GLM-5.3 | A folder, with a copy Maya prepared, downloaded from Hugging Face, 264 GB"]
+    );
+    find_button(
+        d.extra_child().unwrap().upcast_ref(),
+        "agent-local-leftover-delete-0",
+    )
+    .unwrap()
+    .emit_clicked();
+    let c = ui.ai.local.leftovers_dialog.borrow().clone().unwrap();
+    assert_eq!(c.heading().unwrap(), "Delete GLM-5.3?");
+    // The answer changes: nothing is left.
+    let rec = gimbal_ai::sys::Recorded::new(&dir.join("ai-rec"));
+    rec.answer(
+        "gimbal-maya leftovers",
+        r#"{"folders": ["/m"], "items": [], "bytes": 0}"#,
+    );
+    c.emit_by_name::<()>("response", &[&"delete"]);
+    settle("deleted", || {
+        ui.ai.local.last_note.borrow().as_str() == "GLM-5.3 is deleted: 264 GB freed."
+    });
+    assert!(
+        rec.calls()
+            .contains(&"run gimbal-maya delete-leftover /m/GLM-5.3".to_string())
+    );
+    settle("no button now", || button().is_none());
+}
+
+fn engines_fixture(dir: &std::path::Path) {
+    local_ai_fixture(dir);
+    std::fs::write(
+        dir.join("apps.json"),
+        serde_json::json!({"version": 1, "recipes": [{"id": "maya", "name": "Project Maya",
+            "users": [crate::apps_page::fake_user()]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let rec = gimbal_ai::sys::Recorded::new(&dir.join("ai-rec"));
+    rec.answer(
+        "gimbal-maya delete maya-qwen4-fitq-4.0bpw",
+        r#"{"deleted": "maya-qwen4-fitq-4.0bpw.json", "freed": 31097182226, "files": true}"#,
+    );
+}
+
+fn engine_row(ui: &Ui, id: gimbal_ai::EngineId) -> adw::ActionRow {
+    ui.ai
+        .local
+        .engine_rows
+        .borrow()
+        .iter()
+        .find(|(e, _)| *e == id)
+        .map(|(_, r)| r.clone())
+        .unwrap()
+}
+
+/// AI8e F6: Remove… on an engine Gimbal installed (an apps.json entry),
+/// none on one it didn't; the dialog says what's loaded, what stays, the
+/// default, and offers Maya's models; Remove unloads, deletes Maya's
+/// models when ticked, removes it through the Library's Remove, clears
+/// the default and looks again.
+#[gtk::test]
+fn engines_gimbal_installed_can_be_removed() {
+    use gimbal_ai::EngineId;
+    let (ui, _, dir) = window_with_apps_then("ai8e-engines", "no-device\n", engines_fixture);
+    let fake = fake_director(&dir);
+    open_local(&ui);
+    let maya = engine_row(&ui, EngineId::Maya);
+    assert!(find_button(maya.upcast_ref(), "agent-local-remove-engine-maya").is_some());
+    let llama = engine_row(&ui, EngineId::LlamaCpp);
+    assert!(find_button(llama.upcast_ref(), "agent-local-remove-engine-llama-cpp").is_none());
+    assert!(
+        llama
+            .subtitle()
+            .unwrap()
+            .contains("Installed outside Gimbal"),
+        "{}",
+        llama.subtitle().unwrap()
+    );
+    // The director knows Maya's model: loaded, and the default.
+    let key = ui
+        .ai
+        .local
+        .found
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .models
+        .iter()
+        .find(|m| m.registered_with(EngineId::Maya).is_some())
+        .unwrap()
+        .key
+        .clone();
+    fake.set(
+        "models",
+        serde_json::json!([{"name": "qwen4-35b-a3b-q4", "key": key, "title": "Qwen4-35B-A3B",
+            "engine": "maya", "context": 1048576, "trained_context": 1048576, "fits_context": null,
+            "need_mib": null, "context_fixed": null, "loaded": true, "offline": false, "default": true,
+            "settings": {}, "aliases": []}]),
+    );
+    director_up(&ui);
+    settle("the infos", || {
+        !ui.ai.local.director.infos.borrow().is_empty()
+    });
+    spin();
+    let (heading, body, boxed) =
+        crate::local_ai_page::engine_dialog_lines(&ui.ai.local, EngineId::Maya);
+    assert_eq!(heading, "Remove Project Maya?");
+    assert_eq!(
+        body,
+        "It's taken out of the system at the next rebuild, which starts now. \
+         qwen4-35b-a3b-q4 is loaded now: it's unloaded first. \
+         Its model (31 GB) stays on the drive unless you choose to delete it below. \
+         Maya's models can be deleted only while Maya is installed. \
+         qwen4-35b-a3b-q4 is your default: choose another after this."
+    );
+    assert_eq!(boxed.as_deref(), Some("Also delete its model (31 GB)"));
+    let maya = engine_row(&ui, EngineId::Maya);
+    find_button(maya.upcast_ref(), "agent-local-remove-engine-maya")
+        .unwrap()
+        .emit_clicked();
+    let (d, check) = ui.ai.local.engine_dialog.borrow().clone().unwrap();
+    let check = check.expect("Maya's box");
+    assert!(!check.is_active(), "off by default");
+    check.set_active(true);
+    d.emit_by_name::<()>("response", &[&"remove"]);
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{outcome:?}");
+    settle("removed", || {
+        ui.ai.local.last_note.borrow().as_str() == "Project Maya is removed."
+    });
+    let rec = gimbal_ai::sys::Recorded::new(&dir.join("ai-rec"));
+    let calls = rec.calls();
+    assert!(
+        calls.contains(&"run gimbal-maya delete maya-qwen4-fitq-4.0bpw".to_string()),
+        "{calls:?}"
+    );
+    assert!(gm_system::installed(&dir).unwrap().recipes.is_empty());
+    let dcalls = fake.calls();
+    assert!(
+        dcalls.contains(&r#"unload {"name":"qwen4-35b-a3b-q4"}"#.to_string()),
+        "{dcalls:?}"
+    );
+    settle("the default cleared", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("settings.set") && c.contains(r#""default_model":null"#))
+    });
+}
+
+/// AI8e F6: where an engine Gimbal didn't install came from, in words.
+#[test]
+fn engines_from_outside_say_where_they_came_from() {
+    use crate::local_ai_page::outside_words;
+    let home = std::path::Path::new("/home/p");
+    assert_eq!(
+        outside_words(
+            Some(std::path::Path::new("/run/current-system/sw/bin/ollama")),
+            home
+        ),
+        " · Installed in the system's own settings, not through Gimbal: remove it there"
+    );
+    assert_eq!(
+        outside_words(
+            Some(std::path::Path::new("/home/p/.local/bin/ollama")),
+            home
+        ),
+        " · Installed outside Gimbal (~/.local/bin/ollama): remove it the way it was installed"
+    );
+    assert_eq!(
+        outside_words(None, home),
+        " · Installed outside Gimbal: remove it the way it was installed"
+    );
 }

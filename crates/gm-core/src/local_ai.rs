@@ -123,6 +123,37 @@ fn vllm_install(gpus: &[Gpu]) -> Install {
     }
 }
 
+/// The Library's entry Gimbal installed `engine` as (AI8e F6): its id in
+/// `apps.json`, which the Library's Remove takes. `None`: Gimbal didn't
+/// install it (removed the way it was installed).
+pub fn library_entry(engine: &str, apps: &crate::apps::Apps) -> Option<String> {
+    let recipe = |id: &str| {
+        apps.recipes
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.id.clone())
+    };
+    let nix = |attrs: &[&str]| {
+        apps.nixpkgs
+            .iter()
+            .find(|n| attrs.contains(&n.attr.as_str()))
+            .map(|n| n.attr.clone())
+    };
+    match engine {
+        MAYA => recipe("maya"),
+        OLLAMA => recipe("ollama"),
+        LLAMA_CPP => nix(&["llama-cpp", "llama-cpp-rocm", "llama-cpp-vulkan"]),
+        LM_STUDIO => nix(&["lmstudio"]),
+        VLLM => nix(&["vllm"]),
+        STRATA => apps
+            .appimages
+            .iter()
+            .find(|a| a.id.eq_ignore_ascii_case("strata") || a.name.eq_ignore_ascii_case("strata"))
+            .map(|a| a.id.clone()),
+        _ => None,
+    }
+}
+
 /// What an installed engine's row says about updates.
 pub fn updates_line(engine: &str) -> &'static str {
     match engine {
@@ -134,6 +165,28 @@ pub fn updates_line(engine: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engines_gimbal_installed_have_a_library_entry() {
+        let apps = crate::apps::Apps::parse(Some(
+            r#"{"version": 1, "nixpkgs": [{"attr": "llama-cpp-rocm", "name": "llama.cpp"}],
+                "recipes": [{"id": "maya", "name": "Project Maya", "users": ["kyle"]},
+                            {"id": "ollama", "name": "Ollama", "users": ["kyle"]}],
+                "appimages": [{"id": "Strata", "name": "Strata", "version": "1", "publisher": "",
+                               "file": "s", "sha256": "", "size": 1}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(library_entry(MAYA, &apps).as_deref(), Some("maya"));
+        assert_eq!(library_entry(OLLAMA, &apps).as_deref(), Some("ollama"));
+        assert_eq!(
+            library_entry(LLAMA_CPP, &apps).as_deref(),
+            Some("llama-cpp-rocm")
+        );
+        assert_eq!(library_entry(STRATA, &apps).as_deref(), Some("Strata"));
+        assert_eq!(library_entry(LM_STUDIO, &apps), None);
+        assert_eq!(library_entry(VLLM, &apps), None);
+        assert_eq!(library_entry(MAYA, &crate::apps::Apps::default()), None);
+    }
 
     fn amd(v: u32) -> Gpu {
         Gpu {

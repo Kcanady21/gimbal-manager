@@ -266,6 +266,7 @@ A request with a `v` this director doesn't speak gets `{"ok": false,
              "context": 32768, "since": 1797166138, "uses_mib": 3318,
              "outside": false, "answering": 0, "beside_others": false}],
  "loading": null,
+ "load_step": null,
  "queue": [{"model": "qwen4-35b-a3b-q4", "count": 2}],
  "last_swap": {"from": "qwen2.5-0.5b-instruct-q4", "to": "qwen2.5-1.5b-instruct-q4", "seconds": 1.3},
  "engines": [{"engine": "llama-cpp", "name": "llama.cpp", "installed": true, "running": true, "version": "1.0.0"}],
@@ -325,7 +326,7 @@ event until it closes:
 | Event | Fields |
 | --- | --- |
 | `queue` | `queue`: `[{"model", "count"}]` |
-| `loading` | `model` |
+| `loading` | `model`, `step`, `other` (AI8e: one event per step, below) |
 | `loaded` | `model`, `engine`, `context`, `seconds` (or `outside: true`) |
 | `unloaded` | `model` (`outside: true` when the engine dropped it) |
 | `error` | `model`, `code`, `message` |
@@ -336,6 +337,15 @@ event until it closes:
 | `calibrated` | `name`, `result` (finished, or stopped with `finished: false`) |
 | `calibration_failed` | `name`, `reason` |
 | `lagged` | `missed` (the reader fell behind) |
+
+**A load's steps (AI8e F3).** While a load runs, `status` has `load_step`
+(`{model, step, other}`, or null) and each change is a `loading` event with
+the same fields: `queued` (waiting for `other`, the model in use, to
+finish its answer), `memory` (the memory check), `unloading` (`other`
+goes first; one event per model), `starting` (the engine starts the
+model). A model the scan saw loaded by its engine stops counting as loaded
+once it's unloaded (its `models` row's `loaded` follows loads and unloads,
+own and outside ones).
 
 `status` also has `calibration` (the `calibrating` event's fields, or null)
 and `calibration_waiting` (models waiting to be calibrated, in order).
@@ -1087,6 +1097,16 @@ after comes on the `events` stream, each event carrying `id` (and `job`):
   waiting for an answer is Not now; an agent program is killed.
 - **`assistant.log`** → `{lines: [{time, kind, path, job, answer, undo,
   can_undo, reason}]}`: the last 200 file lines, newest first.
+- **`assistant.models {provider, endpoint}`** (AI8e F2) → `{models:
+  [ids, sorted], listed, endpoint}`: the models a provider offers, for the
+  Assistant page's drop-down. `compatible` asks `endpoint` + `/models`,
+  then with `/v1` added (a trailing `/`, `/models` or `/chat/completions`
+  is taken off; no scheme means `http://`); `endpoint` in the answer is
+  the address that answered. `openai` and `anthropic` ask their own
+  `/v1/models` with the saved key. The key goes only as a header, through
+  curl's standard input. A 404 is `listed: false` (the server has no list:
+  type the name); 401/403 is "The server refused the key."; nothing
+  answering is "Couldn't reach HOST.". 10 seconds at most.
 - **`assistant.undo {undo, force}`** → `{undone: true, path}`, or
   `{undone: false, changed_since: true, path}` when the file changed after
   the assistant's change (the page asks, then sends `force`). A file the

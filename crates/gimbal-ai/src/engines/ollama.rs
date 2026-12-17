@@ -639,6 +639,10 @@ impl Adapter for Ollama {
                 keeps,
                 how: How::Engine(EngineId::Ollama),
                 later: false,
+                parts: Vec::new(),
+                item_words: Vec::new(),
+                also: Vec::new(),
+                whole: false,
             })
         })())
     }

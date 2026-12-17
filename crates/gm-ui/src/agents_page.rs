@@ -19,7 +19,7 @@
 //! folders allowed ahead of time or answered Always / Never, the person's
 //! never-read list, and the log of what it read and changed, with Undo).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -98,6 +98,18 @@ pub struct AgentsPage {
     pub privacy: gtk::Label,
     /// Local AI's models (AI8d), in place of the model field.
     pub local_model: adw::ComboRow,
+    /// AI8e F2: Connect on the server address, the models the provider
+    /// lists (with Other… last, `None`), and what the last try said.
+    pub connect: gtk::Button,
+    pub model_list: adw::ComboRow,
+    model_ids: RefCell<Vec<Option<String>>>,
+    pub connect_line: gtk::Label,
+    /// The provider the list was asked of (asked once per provider, and
+    /// again on Connect or a new key), and its models.
+    listed_for: Cell<Option<Provider>>,
+    listing: RefCell<Option<Vec<String>>>,
+    /// Other… chosen: the typed model row shows under the list.
+    other: Cell<bool>,
     local_models: RefCell<Vec<String>>,
     /// The assistant's tools (AI8d decision 4).
     pub tools_group: adw::PreferencesGroup,
@@ -115,6 +127,12 @@ pub struct AgentsPage {
     /// every function on), their change handlers don't save.
     quiet: std::cell::Cell<bool>,
     saved: RefCell<AgentSettings>,
+    /// Run after every save (AI8e F1): the AI tab redraws its Ask row.
+    on_saved: RefCell<Vec<Box<dyn Fn()>>>,
+    /// Open Local AI (AI8e F1), on the Local AI model row while it has
+    /// nothing to offer; the AI tab says what it does.
+    pub open_local: gtk::Button,
+    on_open_local: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl AgentsPage {
@@ -130,6 +148,9 @@ impl AgentsPage {
         let provider = self.provider();
         let model = self.model.text().trim().to_string();
         let mut s = self.saved.borrow().clone();
+        // The provider being left keeps its model (a 0.62.0 file has only
+        // the current one).
+        s.keep_model();
         s.enabled = self.enabled.is_active();
         for (id, row) in &self.functions {
             s.set_function(id, row.is_active());
@@ -151,7 +172,18 @@ impl AgentsPage {
                 .copied()
                 .unwrap_or_default(),
         };
+        s.keep_model();
         s
+    }
+
+    /// `f` runs after every save (AI8e F1).
+    pub fn on_saved(&self, f: impl Fn() + 'static) {
+        self.on_saved.borrow_mut().push(Box::new(f));
+    }
+
+    /// What Open Local AI does.
+    pub fn on_open_local(&self, f: impl Fn() + 'static) {
+        self.on_open_local.replace(Some(Box::new(f)));
     }
 }
 
@@ -227,7 +259,29 @@ pub fn build(source: Source) -> Rc<AgentsPage> {
     let endpoint = adw::EntryRow::builder()
         .title("Server address, such as http://127.0.0.1:11434/v1")
         .text(&saved.assistant.endpoint)
+        .show_apply_button(true)
         .build();
+    let connect = gtk::Button::builder()
+        .label("Connect")
+        .valign(gtk::Align::Center)
+        .build();
+    connect.set_widget_name("agent-assistant-connect");
+    endpoint.add_suffix(&connect);
+    let model_list = adw::ComboRow::builder()
+        .title("Model")
+        .model(&gtk::StringList::new(&[]))
+        .visible(false)
+        .build();
+    model_list.set_widget_name("agent-assistant-model-list");
+    let connect_line = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .margin_top(6)
+        .visible(false)
+        .build();
+    connect_line.set_widget_name("agent-assistant-connect-line");
+    connect_line.add_css_class("dim-label");
+    connect_line.add_css_class("caption");
     let thinking_labels: Vec<&str> = Thinking::ALL.iter().map(|t| t.label()).collect();
     let thinking = adw::ComboRow::builder()
         .title("Thinking before it answers")
@@ -262,8 +316,10 @@ pub fn build(source: Source) -> Rc<AgentsPage> {
         .description("The model that answers. It never runs programs. For install scripts and update sources it only fills in a list Gimbal checks; on the Ask page it reads and changes files only as Files below allows, and asks before every change.")
         .build();
     assistant_group.add(&provider);
-    assistant_group.add(&model);
     assistant_group.add(&endpoint);
+    assistant_group.add(&model_list);
+    assistant_group.add(&model);
+    assistant_group.add(&connect_line);
     assistant_group.add(&thinking);
     assistant_group.add(&key);
     assistant_group.add(&key_state);
@@ -274,6 +330,12 @@ pub fn build(source: Source) -> Rc<AgentsPage> {
         .model(&gtk::StringList::new(&[]))
         .build();
     local_model.set_widget_name("agent-assistant-local-model");
+    local_model.set_subtitle_lines(0);
+    let open_local = gtk::Button::with_label("Open Local AI");
+    open_local.set_widget_name("agent-assistant-open-local");
+    open_local.set_valign(gtk::Align::Center);
+    open_local.set_visible(false);
+    local_model.add_suffix(&open_local);
     assistant_group.add(&local_model);
 
     let tools_group = adw::PreferencesGroup::builder()
@@ -373,11 +435,65 @@ pub fn build(source: Source) -> Rc<AgentsPage> {
         source,
         quiet: std::cell::Cell::new(false),
         saved: RefCell::new(saved),
+        on_saved: RefCell::new(Vec::new()),
+        open_local,
+        on_open_local: RefCell::new(None),
+        connect,
+        model_list,
+        model_ids: RefCell::new(Vec::new()),
+        connect_line,
+        listed_for: Cell::new(None),
+        listing: RefCell::new(None),
+        other: Cell::new(false),
     });
-    // A new provider starts from its own default model.
+    let p = page.clone();
+    page.connect.connect_clicked(move |_| list_models(&p, true));
+    let p = page.clone();
+    page.endpoint.connect_apply(move |_| list_models(&p, true));
+    let p = page.clone();
+    page.model_list.connect_selected_notify(move |row| {
+        if p.quiet.get() {
+            return;
+        }
+        let pick = p.model_ids.borrow().get(row.selected() as usize).cloned();
+        // After the drop-down's own signal: the save redraws it.
+        let p = p.clone();
+        glib::idle_add_local_once(move || match pick {
+            Some(Some(id)) => {
+                p.other.set(false);
+                if p.model.text() != id {
+                    p.model.set_text(&id);
+                } else {
+                    draw_model_choice(&p);
+                }
+            }
+            Some(None) => {
+                p.other.set(true);
+                draw_model_choice(&p);
+            }
+            None => {}
+        });
+    });
+    let p = page.clone();
+    page.open_local.connect_clicked(move |_| {
+        if let Some(f) = p.on_open_local.borrow().as_ref() {
+            f();
+        }
+    });
+    // A provider comes back with its own model (AI8e F1), else its
+    // default: never the model another provider used.
     let p = page.clone();
     page.provider.connect_selected_notify(move |_| {
-        p.model.set_text(p.provider().default_model());
+        let provider = p.provider();
+        p.other.set(false);
+        let own = p.saved.borrow().model_for(provider);
+        p.quiet.set(true);
+        p.model.set_text(if own.is_empty() {
+            provider.default_model()
+        } else {
+            &own
+        });
+        p.quiet.set(false);
         let t = p.provider().default_thinking();
         p.thinking
             .set_selected(Thinking::ALL.iter().position(|x| *x == t).unwrap_or(0) as u32);
@@ -423,6 +539,8 @@ pub fn build(source: Source) -> Rc<AgentsPage> {
                 p.key_state.set_title(&e);
             }
             show_key_state(&p).await;
+            // A new key: the provider's list again (AI8e F2).
+            list_models(&p, false);
         });
     });
     let p = page.clone();
@@ -469,6 +587,9 @@ fn changed(page: &Rc<AgentsPage>) {
     let _ = asst::save_agents(&path, &s);
     page.saved.replace(s);
     refresh(page);
+    for f in page.on_saved.borrow().iter() {
+        f();
+    }
 }
 
 /// "Off is a first-class choice" (D16, AG1): with the main switch off only
@@ -492,7 +613,7 @@ fn refresh(page: &Rc<AgentsPage>) {
         "This provider can't search the web through Gimbal yet: it answers from what it learned in training."
     });
     page.endpoint.set_visible(provider == Provider::Compatible);
-    page.model.set_visible(provider != Provider::LocalAi);
+    draw_model_choice(page);
     page.local_model.set_visible(provider == Provider::LocalAi);
     page.tools_group.set_visible(on);
     page.files_group.set_visible(on);
@@ -527,6 +648,9 @@ fn refresh(page: &Rc<AgentsPage>) {
         if provider == Provider::LocalAi {
             load_local_models(page);
         }
+        if lists_models(provider) && page.listed_for.get() != Some(provider) {
+            list_models(page, false);
+        }
         load_tools(page);
         draw_files(page);
         load_log(page);
@@ -534,6 +658,14 @@ fn refresh(page: &Rc<AgentsPage>) {
 }
 
 // ------------------------------------------------------------------ AI8d
+
+/// The tests' way to change what the page thinks is saved.
+#[cfg(test)]
+impl AgentsPage {
+    pub fn saved_for_tests(&self, s: AgentSettings) {
+        self.saved.replace(s);
+    }
+}
 
 /// The tests' way to redraw the page after changing its fake director.
 #[cfg(test)]
@@ -559,41 +691,222 @@ where
     });
 }
 
-/// Local AI's models from the director (the saved one kept first when the
-/// director isn't answering).
+/// Providers whose models are read from them (AI8e F2).
+fn lists_models(p: Provider) -> bool {
+    matches!(
+        p,
+        Provider::Compatible | Provider::Openai | Provider::Anthropic
+    )
+}
+
+/// Asks the provider for its models through the director (AI8e F2).
+/// `asked`: Connect, or the address applied (a missing key is said then;
+/// otherwise the key row already says it).
+pub fn list_models(page: &Rc<AgentsPage>, asked: bool) {
+    let provider = page.provider();
+    if !lists_models(provider) {
+        return;
+    }
+    page.listed_for.set(Some(provider));
+    let endpoint = page.endpoint.text().trim().to_string();
+    if provider == Provider::Compatible && endpoint.is_empty() {
+        page.listing.replace(None);
+        page.connect_line.set_visible(false);
+        draw_model_choice(page);
+        return;
+    }
+    if provider == Provider::Compatible {
+        page.connect_line.set_label("Connecting…");
+        page.connect_line.set_visible(true);
+    }
+    page.connect.set_sensitive(false);
+    let params = serde_json::json!({ "provider": provider.id(), "endpoint": endpoint });
+    director(page, "assistant.models", params, move |p, r| {
+        p.connect.set_sensitive(true);
+        if p.provider() != provider {
+            return;
+        }
+        match r {
+            Ok(v) => {
+                let models: Vec<String> = v["models"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|m| m.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let listed = v["listed"].as_bool().unwrap_or(false);
+                let line = if !listed {
+                    "The server answered, but didn't list its models. Type the model's name below."
+                        .to_string()
+                } else if models.is_empty() {
+                    "The server has no models yet.".to_string()
+                } else if provider == Provider::Compatible {
+                    format!(
+                        "Connected: {} model{}.",
+                        models.len(),
+                        if models.len() == 1 { "" } else { "s" }
+                    )
+                } else {
+                    String::new()
+                };
+                p.connect_line.set_label(&line);
+                p.connect_line.set_visible(!line.is_empty());
+                // The address as it answered (with /v1 added if needed).
+                if let Some(used) = v["endpoint"].as_str().filter(|e| !e.is_empty())
+                    && provider == Provider::Compatible
+                    && p.endpoint.text().trim() != used
+                {
+                    p.endpoint.set_text(used);
+                }
+                p.listing.replace((!models.is_empty()).then_some(models));
+            }
+            Err(e) => {
+                p.listing.replace(None);
+                let quiet = !asked && provider != Provider::Compatible;
+                p.connect_line.set_label(&e);
+                p.connect_line.set_visible(!quiet);
+            }
+        }
+        draw_model_choice(p);
+    });
+}
+
+/// The model rows (AI8e F2): the list when the provider gave one (the
+/// default first, a saved model it no longer has marked, Other… last);
+/// the typed row without a list, or after Other….
+fn draw_model_choice(page: &Rc<AgentsPage>) {
+    let provider = page.provider();
+    let on = page.enabled.is_active();
+    let list = if lists_models(provider) && page.listed_for.get() == Some(provider) {
+        page.listing.borrow().clone()
+    } else {
+        None
+    };
+    let Some(mut ids) = list else {
+        page.model_list.set_visible(false);
+        page.model.set_visible(provider != Provider::LocalAi);
+        if !lists_models(provider) {
+            page.connect_line.set_visible(false);
+        }
+        return;
+    };
+    let default = provider.default_model();
+    if let Some(i) = ids.iter().position(|m| m == default) {
+        let d = ids.remove(i);
+        ids.insert(0, d);
+    }
+    let typed = page.model.text().trim().to_string();
+    let current = if typed.is_empty() {
+        default.to_string()
+    } else {
+        typed
+    };
+    let mut shown: Vec<String> = ids.clone();
+    let mut entries: Vec<Option<String>> = ids.iter().cloned().map(Some).collect();
+    if !current.is_empty() && !ids.contains(&current) && !page.other.get() {
+        shown.insert(0, format!("{current} (not on the server)"));
+        entries.insert(0, Some(current.clone()));
+    }
+    shown.push("Other…".into());
+    entries.push(None);
+    let at = if page.other.get() {
+        entries.len() - 1
+    } else {
+        entries
+            .iter()
+            .position(|e| e.as_deref() == Some(current.as_str()))
+            .unwrap_or(entries.len() - 1)
+    };
+    // The list is rebuilt only when it changed: a pick saves, and the
+    // save redraws while the drop-down is still answering its own pick.
+    page.quiet.set(true);
+    if *page.model_ids.borrow() != entries {
+        let refs: Vec<&str> = shown.iter().map(String::as_str).collect();
+        page.model_list
+            .set_model(Some(&gtk::StringList::new(&refs)));
+    }
+    if page.model_list.selected() != at as u32 {
+        page.model_list.set_selected(at as u32);
+    }
+    page.quiet.set(false);
+    page.model_ids.replace(entries);
+    page.model_list.set_visible(on);
+    page.model.set_visible(on && page.other.get());
+    // No model chosen yet: the first one, as Local AI does, so the
+    // assistant is ready (after this redraw, not inside it).
+    if current.is_empty()
+        && !page.other.get()
+        && let Some(first) = ids.first().cloned()
+    {
+        let p = page.clone();
+        glib::idle_add_local_once(move || {
+            if p.model.text().trim().is_empty() {
+                p.model.set_text(&first);
+            }
+        });
+    }
+}
+
+/// Local AI's models from the director (AI8e F1): the online ones; the
+/// saved one stays only if Local AI has it (offline: "(not connected)"),
+/// or the director isn't answering. Another provider's model name is
+/// never taken over. With nothing to offer, the row says why and shows
+/// Open Local AI.
 fn load_local_models(page: &Rc<AgentsPage>) {
     director(page, "models", serde_json::json!({}), |p, r| {
-        let saved = p.saved.borrow().assistant.model.trim().to_string();
-        let mut names: Vec<String> = r
+        let saved = p.saved.borrow().model_for(Provider::LocalAi);
+        let saved = saved.trim().to_string();
+        let answered = r.is_ok();
+        let list = r
             .ok()
             .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter(|m| !m["offline"].as_bool().unwrap_or(false))
-            .filter_map(|m| m["name"].as_str().map(str::to_string))
-            .collect();
+            .unwrap_or_default();
+        let named = |offline: bool| -> Vec<String> {
+            list.iter()
+                .filter(|m| m["offline"].as_bool().unwrap_or(false) == offline)
+                .filter_map(|m| m["name"].as_str().map(str::to_string))
+                .collect()
+        };
+        let mut names = named(false);
+        let mut shown = names.clone();
         if !saved.is_empty() && !names.contains(&saved) {
-            names.insert(0, saved.clone());
+            if named(true).contains(&saved) {
+                names.insert(0, saved.clone());
+                shown.insert(0, format!("{saved} (not connected)"));
+            } else if !answered {
+                names.insert(0, saved.clone());
+                shown.insert(0, saved.clone());
+            }
         }
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let refs: Vec<&str> = shown.iter().map(String::as_str).collect();
         p.quiet.set(true);
         p.local_model.set_model(Some(&gtk::StringList::new(&refs)));
         let at = names.iter().position(|n| *n == saved);
         p.local_model
             .set_selected(at.map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
-        p.local_model.set_subtitle(if names.is_empty() {
+        p.local_model.set_subtitle(if !answered {
+            "Local AI isn't running. Open Local AI to start it."
+        } else if names.is_empty() {
             "No model yet: install one in Local AI."
         } else {
             ""
         });
+        p.open_local.set_visible(!answered || names.is_empty());
         p.local_models.replace(names.clone());
         p.quiet.set(false);
-        // A first pick: the first model, so the assistant is ready.
-        if at.is_none()
-            && let Some(first) = names.first()
-        {
-            p.local_model.set_selected(0);
-            p.model.set_text(first);
+        if at.is_none() {
+            match names.first() {
+                // A first pick: the first model, so the assistant is ready.
+                Some(first) => {
+                    p.local_model.set_selected(0);
+                    p.model.set_text(first);
+                }
+                // A name Local AI doesn't have isn't kept.
+                None if answered && !p.model.text().is_empty() => p.model.set_text(""),
+                None => {}
+            }
         }
     });
 }

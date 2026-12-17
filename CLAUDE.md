@@ -300,8 +300,10 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     Ask page, step lines, the change card, Stop, New question, and the
                     fixed jobs' run through the director), agents_page.rs (AI & Agents,
                     the AI tab's Assistant section, D16; AI8d: Local AI's model, the
-                    assistant's tools, Files and its log with Undo), local_ai_page.rs (Local AI: Models, Engines,
-                    Remove, AI2 + AI3), ai_tools.rs (AI8: the Tools section: local tools,
+                    assistant's tools, Files and its log with Undo; AI8e: each provider's own
+                    model, Connect and the model list), local_ai_page.rs (Local AI: Models, Engines,
+                    Remove, AI2 + AI3; AI8e: Remove… for engines Gimbal installed, Maya's
+                    folder parts and its files no model uses), ai_tools.rs (AI8: the Tools section: local tools,
                     online keys, defaults, Advanced's local-pages switch, found servers,
                     each app's tools and How to add it), local_ai_director.rs (AI4: the
                     status group, Load now, Set as default, Context size, the switches,

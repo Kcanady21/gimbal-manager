@@ -346,6 +346,10 @@ impl Adapter for Strata {
             keeps: Vec::new(),
             how: How::Files,
             later: false,
+            parts: Vec::new(),
+            item_words: Vec::new(),
+            also: Vec::new(),
+            whole: false,
         }))
     }
 }

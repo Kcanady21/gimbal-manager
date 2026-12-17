@@ -1089,6 +1089,16 @@ async fn a_swap_waits_for_the_answer_and_the_doors_close() {
         ["alpha-q4"],
         "still the old model while it answers"
     );
+    // AI8e F3: the status says what the load waits for.
+    until("the queued step", || {
+        t.dir.status_blocking().load_step
+            == Some(crate::protocol::LoadStep {
+                model: "beta-q4".into(),
+                step: "queued".into(),
+                other: Some("alpha-q4".into()),
+            })
+    })
+    .await;
     let (l, s, b) = (
         long.await.unwrap(),
         swap.await.unwrap(),
@@ -1473,8 +1483,12 @@ async fn the_socket_methods_versions_and_events() {
         let c = crate::client::Client::connect(&sock3, Some(Duration::from_secs(10))).unwrap();
         let mut got = Vec::new();
         let _ = c.events(|e| {
-            let kind = e["event"].as_str().unwrap_or("").to_string();
+            let mut kind = e["event"].as_str().unwrap_or("").to_string();
             let done = kind == "loaded";
+            // AI8e F3: each loading event says its step.
+            if let Some(step) = e["step"].as_str() {
+                kind = format!("{kind} {step}");
+            }
             got.push(kind);
             !done
         });
@@ -1493,7 +1507,7 @@ async fn the_socket_methods_versions_and_events() {
         .map(String::as_str)
         .filter(|k| *k != "queue")
         .collect();
-    assert_eq!(kinds, ["loading", "loaded"]);
+    assert_eq!(kinds, ["loading memory", "loading starting", "loaded"]);
     assert!(got.first().is_some_and(|k| k == "queue"), "{got:?}");
     // The context the person set is the one it loads at; status says so.
     assert_eq!(t.fake.log(), ["load alpha-q4 16384"]);
@@ -2220,5 +2234,42 @@ async fn maya_is_estimated_and_its_own_size_comes_back() {
         "Maya's config ends where it was"
     );
     assert!(log_text(&t).contains("calibrate-put-back\tmodel=mu-q4\tcontext=131072"));
+    t.stop().await;
+}
+
+/// AI8e F4: a scan that saw a model loaded doesn't keep it "loaded" after
+/// Unload (the page kept saying Loaded until it was shown again).
+#[tokio::test(flavor = "multi_thread")]
+async fn unload_clears_what_the_scan_saw() {
+    let t = start("scanloaded", Settings::default(), |_| {}).await;
+    t.call("load", serde_json::json!({ "name": "alpha-q4" }))
+        .await
+        .unwrap();
+    {
+        // As if the last scan had found it loaded by its engine.
+        let mut i = t.dir.inner.lock().unwrap();
+        let names = i.names.clone();
+        for m in i.models.iter_mut() {
+            if names.of(m) == Some("alpha-q4") {
+                m.loaded = true;
+            }
+        }
+    }
+    let loaded = |t: &T| {
+        t.dir
+            .models()
+            .iter()
+            .find(|m| m.name == "alpha-q4")
+            .map(|m| m.loaded)
+    };
+    assert_eq!(loaded(&t), Some(true));
+    t.call("unload", serde_json::json!({ "name": "alpha-q4" }))
+        .await
+        .unwrap();
+    assert_eq!(loaded(&t), Some(false), "unloaded: the scan's flag is gone");
+    t.call("load", serde_json::json!({ "name": "alpha-q4" }))
+        .await
+        .unwrap();
+    assert_eq!(loaded(&t), Some(true));
     t.stop().await;
 }

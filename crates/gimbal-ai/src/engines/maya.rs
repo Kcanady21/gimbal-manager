@@ -775,6 +775,9 @@ struct DeletePlan {
 struct PlanItem {
     path: PathBuf,
     bytes: u64,
+    /// `folder`, `drafter`, … and gimbal-maya's own `log` and
+    /// `refusal-direction` (AI8e F5).
+    what: String,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -782,6 +785,83 @@ struct PlanItem {
 struct Shared {
     path: PathBuf,
     users: Vec<String>,
+}
+
+/// A download no Maya model runs from (AI8e F5): Maya's own
+/// `leftovers()`, through `gimbal-maya leftovers`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Leftover {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub folder: bool,
+    /// A pack Maya built is in it.
+    #[serde(default)]
+    pub pack: bool,
+    /// Downloaded from the Hugging Face Hub.
+    #[serde(default)]
+    pub hub: bool,
+}
+
+impl Leftover {
+    /// What it is, in words.
+    pub fn words(&self) -> String {
+        let mut w = vec![if self.folder { "A folder" } else { "A file" }.to_string()];
+        if self.pack {
+            w.push("with a copy Maya prepared".into());
+        }
+        if self.hub {
+            w.push("downloaded from Hugging Face".into());
+        }
+        w.join(", ")
+    }
+}
+
+/// `gimbal-maya leftovers`: what no model runs from, largest first.
+/// `None`: this gimbal-maya (or Maya) has no such list.
+pub fn leftovers(sys: &Sys, state: &EngineState) -> Option<Result<Vec<Leftover>, String>> {
+    let program = state.place.as_deref()?;
+    let o = sys.run.run(program, &["leftovers"], QUICK * 6)?;
+    if !o.ok {
+        if o.stderr.contains("unknown command") {
+            return None;
+        }
+        return Some(Err(o.reason()));
+    }
+    #[derive(Deserialize)]
+    struct All {
+        #[serde(default)]
+        items: Vec<Leftover>,
+    }
+    Some(
+        serde_json::from_str::<All>(&o.stdout)
+            .map(|a| a.items)
+            .map_err(|_| "Maya's answer couldn't be read.".to_string()),
+    )
+}
+
+/// `gimbal-maya delete-leftover PATH` (Maya checks it again first): the
+/// bytes freed.
+pub fn delete_leftover(sys: &Sys, state: &EngineState, path: &Path) -> Result<u64, String> {
+    let program = state
+        .place
+        .as_deref()
+        .ok_or("Project Maya isn't installed.")?;
+    let p = path.to_string_lossy();
+    let o = sys
+        .run
+        .run(program, &["delete-leftover", &p], Duration::from_secs(600))
+        .ok_or("gimbal-maya couldn't run.")?;
+    if !o.ok {
+        return Err(o.reason());
+    }
+    Ok(serde_json::from_str::<serde_json::Value>(&o.stdout)
+        .ok()
+        .and_then(|v| v.get("freed").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0))
 }
 
 /// Maya's own `delete_plan()` answer as the dialog's plan.
@@ -814,6 +894,25 @@ pub fn plan_from(name: &str, json: &str) -> Result<Plan, String> {
     if p.linked > 0 {
         keeps.push("Some of these files have other links, so their space comes back only when those go too.".into());
     }
+    // What each item is, in words, and what the model's folder holds
+    // (AI8e F5): Maya's delete takes the whole folder, so the dialog says
+    // what's in it.
+    let mut item_words = Vec::new();
+    let mut parts = Vec::new();
+    for i in &p.items {
+        let words = match i.what.as_str() {
+            "log" => Some("its log"),
+            "refusal-direction" => Some("its refusal-direction file"),
+            "drafter" => Some("its drafter"),
+            _ => None,
+        };
+        if let Some(w) = words {
+            item_words.push((i.path.clone(), w.to_string()));
+        }
+        if i.what == "folder" && i.path.is_dir() {
+            parts.extend(crate::remove::folder_parts(&i.path));
+        }
+    }
     Ok(Plan {
         name: name.to_string(),
         items: p
@@ -828,6 +927,10 @@ pub fn plan_from(name: &str, json: &str) -> Result<Plan, String> {
         keeps,
         how: How::Engine(EngineId::Maya),
         later: false,
+        parts,
+        item_words,
+        also: vec!["Maya's settings for it and its start script".into()],
+        whole: true,
     })
 }
 
@@ -1135,6 +1238,72 @@ mod tests {
             r.calls()
                 .contains(&"run gimbal-maya delete maya-qwen4-fitq-4.0bpw".to_string())
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// AI8e F5: Kyle's own plan (read Dec 17 with gimbal-maya delete-plan,
+    /// nothing deleted): the folder, and gimbal-maya's log and direction
+    /// file, each named.
+    #[test]
+    fn the_log_and_the_direction_file_are_named() {
+        let plan = plan_from("Qwen4-35B-A3B", REAL_PLAN).unwrap();
+        assert_eq!(plan.items.len(), 3);
+        assert_eq!(plan.total, 31_101_528_490);
+        assert!(plan.whole);
+        assert_eq!(plan.also, ["Maya's settings for it and its start script"]);
+        assert_eq!(
+            plan.item_words,
+            [
+                (
+                    PathBuf::from(
+                        "/home/kyle/.local/share/gimbal-maya/project-maya/maya-qwen4-fitq-4.0bpw.log"
+                    ),
+                    "its log".to_string()
+                ),
+                (
+                    PathBuf::from(
+                        "/home/kyle/Maya-models/refusal-directions/Qwen4-35B-A3B-refusal-direction.gguf"
+                    ),
+                    "its refusal-direction file".to_string()
+                ),
+            ]
+        );
+    }
+
+    /// Kyle's real `gimbal-maya delete-plan maya-qwen4-fitq-4.0bpw` (Dec 17).
+    pub const REAL_PLAN: &str = r#"{"ok": true, "why": null, "items": [{"path": "/home/kyle/Maya-models/Qwen4-35B-A3B", "what": "folder", "bytes": 31097163746, "linked": 0}, {"path": "/home/kyle/.local/share/gimbal-maya/project-maya/maya-qwen4-fitq-4.0bpw.log", "what": "log", "bytes": 4356104, "linked": 0}, {"path": "/home/kyle/Maya-models/refusal-directions/Qwen4-35B-A3B-refusal-direction.gguf", "what": "refusal-direction", "bytes": 8640, "linked": 0}], "bytes": 31101528490, "folder": "/home/kyle/Maya-models/Qwen4-35B-A3B", "gguf": 1, "pack": true, "vision": true, "drafter": null, "drafter_users": [], "shared": [], "linked": 0, "kept": []}"#;
+
+    #[test]
+    fn leftovers_through_gimbal_maya() {
+        let root = scratch("left");
+        let r = Recorded::new(&root);
+        r.install("gimbal-maya");
+        r.answer("gimbal-maya models", MODELS);
+        r.answer(
+            "gimbal-maya leftovers",
+            r#"{"folders": ["/m"], "items": [{"path": "/m/GLM-5.3", "name": "GLM-5.3", "bytes": 264000000000,
+                "folder": true, "pack": true, "hub": true, "modified": 1}], "bytes": 264000000000}"#,
+        );
+        r.answer(
+            "gimbal-maya delete-leftover /m/GLM-5.3",
+            r#"{"deleted": "/m/GLM-5.3", "freed": 264000000000}"#,
+        );
+        let dirs = Dirs::under(&root);
+        let sys = sys(&r, &dirs);
+        let st = Maya.find(&sys);
+        let l = leftovers(&sys, &st).unwrap().unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(
+            l[0].words(),
+            "A folder, with a copy Maya prepared, downloaded from Hugging Face"
+        );
+        assert_eq!(
+            delete_leftover(&sys, &st, Path::new("/m/GLM-5.3")).unwrap(),
+            264_000_000_000
+        );
+        // An older gimbal-maya: no list, no button.
+        std::fs::remove_file(root.join("run/gimbal-maya leftovers")).unwrap();
+        assert!(leftovers(&sys, &st).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -4599,7 +4599,7 @@ fn fake_system_update(dir: &Path, keep_kernel: bool) -> Outcome {
 }
 
 /// The account the tests' gimbald acts for.
-fn fake_user() -> String {
+pub(crate) fn fake_user() -> String {
     std::env::var("USER").unwrap_or_else(|_| "tester".into())
 }
 

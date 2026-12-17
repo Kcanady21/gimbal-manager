@@ -328,6 +328,13 @@ async fn call(dir: &Arc<Director>, req: &Request) -> Result<serde_json::Value, F
         "assistant.run" => super::assistant::start(dir, p, super::assistant::Kind::Run),
         "assistant.answer" => super::assistant::answer(dir, p),
         "assistant.stop" => super::assistant::stop(dir, p),
+        "assistant.models" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::assistant::models(&d, &p))
+                .await
+                .map_err(|_| Fail::new(500, "assistant", "The list stopped unexpectedly."))?
+        }
         "assistant.undo" => {
             let d = dir.clone();
             let p = p.clone();

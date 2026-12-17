@@ -73,6 +73,17 @@ pub struct Parts {
     /// that comes back last is dropped (AI4b: progress redraws often).
     refreshes: Cell<u64>,
     drawn: Cell<u64>,
+    /// A Load now or Unload clicked here and not answered yet (AI8e F3):
+    /// the page shows it at once, before the director's events.
+    pub pending: RefCell<Option<Pending>>,
+}
+
+/// A load or unload this page asked for (AI8e F3).
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub name: String,
+    pub unloading: bool,
+    pub since: std::time::Instant,
 }
 
 fn row(name: &str, title: &str) -> adw::ActionRow {
@@ -228,6 +239,7 @@ pub fn build(backend: &Backend) -> Parts {
         calib_dialog: RefCell::default(),
         refreshes: Cell::new(0),
         drawn: Cell::new(0),
+        pending: RefCell::default(),
     }
 }
 
@@ -460,10 +472,37 @@ pub fn draw_status(page: &Rc<LocalAi>) {
         }
         None => d.calib_row.set_visible(false),
     }
-    match (&s.loading, s.loaded.first()) {
-        (Some(m), _) => {
-            d.loaded_row.set_title(&format!("Loading {m}…"));
+    let pending = d.pending.borrow().clone();
+    // Loading: what the director says, else what was clicked here.
+    let loading = s.loading.clone().or_else(|| {
+        pending
+            .as_ref()
+            .filter(|p| !p.unloading)
+            .map(|p| p.name.clone())
+    });
+    match (&loading, s.loaded.first()) {
+        _ if pending.as_ref().is_some_and(|p| p.unloading) => {
+            let p = pending.as_ref().unwrap();
+            d.loaded_row.set_title(&format!("Unloading {}…", p.name));
             d.loaded_row.set_subtitle("");
+            d.unload.set_visible(false);
+        }
+        (Some(m), _) => {
+            let mut title = format!("Loading {m}…");
+            if let Some(p) = pending.as_ref().filter(|p| p.name == *m) {
+                let secs = p.since.elapsed().as_secs();
+                if secs >= 1 {
+                    title.push_str(&format!(" {secs} s"));
+                }
+            }
+            d.loaded_row.set_title(&title);
+            d.loaded_row.set_subtitle(
+                &s.load_step
+                    .as_ref()
+                    .filter(|st| st.model == *m)
+                    .map(step_words)
+                    .unwrap_or_default(),
+            );
             d.unload.set_visible(false);
         }
         (None, Some(l)) => {
@@ -521,6 +560,48 @@ pub fn draw_status(page: &Rc<LocalAi>) {
         }
         None => d.swap_row.set_visible(false),
     }
+}
+
+/// A load's step in words (AI8e F3).
+pub fn step_words(st: &protocol::LoadStep) -> String {
+    let other = st.other.as_deref().unwrap_or("the model in use");
+    match st.step.as_str() {
+        "queued" => format!("Waiting for {other} to finish an answer"),
+        "unloading" => format!("Unloading {other} first"),
+        "memory" => "Checking memory…".into(),
+        "starting" => "Starting it…".into(),
+        _ => String::new(),
+    }
+}
+
+/// Shows a load or unload at once (AI8e F3), and counts its seconds
+/// until it's answered.
+fn begin(page: &Rc<LocalAi>, name: &str, unloading: bool) {
+    page.director.pending.replace(Some(Pending {
+        name: name.to_string(),
+        unloading,
+        since: std::time::Instant::now(),
+    }));
+    crate::local_ai_page::draw(page);
+    draw_status(page);
+    let w = Rc::downgrade(page);
+    glib::timeout_add_seconds_local(1, move || {
+        let Some(p) = w.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if p.director.pending.borrow().is_none() {
+            return glib::ControlFlow::Break;
+        }
+        draw_status(&p);
+        glib::ControlFlow::Continue
+    });
+}
+
+/// The load or unload was answered: back to what the director says.
+fn end(page: &Rc<LocalAi>) {
+    page.director.pending.replace(None);
+    crate::local_ai_page::draw(page);
+    draw_status(page);
 }
 
 /// Reads events on a thread; each one refreshes. Started once while AI is
@@ -638,6 +719,7 @@ pub fn load(page: &Rc<LocalAi>, name: &str, anyway: bool) {
     if !ai_on(page) {
         return;
     }
+    begin(page, name, false);
     let backend = page.backend.clone();
     let connects = page.director.connects.clone();
     let n = name.to_string();
@@ -670,6 +752,7 @@ pub fn load(page: &Rc<LocalAi>, name: &str, anyway: bool) {
                 "agent-local-load-failed",
             ),
         }
+        end(&p);
         refresh(&p);
     });
 }
@@ -678,6 +761,7 @@ pub fn unload(page: &Rc<LocalAi>, name: &str) {
     if !ai_on(page) {
         return;
     }
+    begin(page, name, true);
     let backend = page.backend.clone();
     let connects = page.director.connects.clone();
     let n = name.to_string();
@@ -699,6 +783,7 @@ pub fn unload(page: &Rc<LocalAi>, name: &str) {
                 "agent-local-unload-failed",
             ),
         }
+        end(&p);
         refresh(&p);
     });
 }
@@ -761,8 +846,27 @@ pub fn rows(page: &Rc<LocalAi>, expander: &adw::ExpanderRow, actions: &adw::Acti
     else {
         return;
     };
-    // Load now / Unload, first in the actions.
+    // Load now / Unload, first in the actions; "Loading…" with a spinner
+    // from the click until it's answered (AI8e F3).
+    let busy = page
+        .director
+        .pending
+        .borrow()
+        .as_ref()
+        .filter(|p| p.name == info.name)
+        .map(|p| p.unloading);
     let lu = gtk::Button::with_label(if info.loaded { "Unload" } else { "Load now" });
+    if let Some(unloading) = busy {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        b.append(&adw::Spinner::new());
+        b.append(&gtk::Label::new(Some(if unloading {
+            "Unloading…"
+        } else {
+            "Loading…"
+        })));
+        lu.set_child(Some(&b));
+        lu.set_sensitive(false);
+    }
     lu.set_widget_name(if info.loaded {
         "agent-local-unload"
     } else {

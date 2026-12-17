@@ -142,21 +142,23 @@ pub fn build(source: Source) -> Rc<AiTab> {
             }
         });
     }
-    // A function switched off, or another provider: the Ask row follows.
-    for (_, row) in &tab.agents.functions {
+    // Any saved change (a function switched off, another provider, the
+    // Local AI model picked once the director answered): the Ask row
+    // follows (AI8e F1).
+    {
         let t = Rc::downgrade(&tab);
-        row.connect_active_notify(move |_| {
+        tab.agents.on_saved(move || {
             if let Some(t) = t.upgrade() {
                 refresh(&t);
+                ask_page::refresh(&t.ask);
             }
         });
     }
     {
         let t = Rc::downgrade(&tab);
-        tab.agents.provider.connect_selected_notify(move |_| {
+        tab.agents.on_open_local(move || {
             if let Some(t) = t.upgrade() {
-                refresh(&t);
-                ask_page::refresh(&t.ask);
+                show_local(&t);
             }
         });
     }

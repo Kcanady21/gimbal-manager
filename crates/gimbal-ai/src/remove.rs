@@ -23,6 +23,15 @@ pub struct Item {
     pub bytes: u64,
 }
 
+/// A part of a folder a plan deletes, in words (AI8e F5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// The plan's item it's in.
+    pub under: PathBuf,
+    pub words: String,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum How {
     /// Gimbal deletes the files listed.
@@ -42,6 +51,14 @@ pub struct Plan {
     /// The files are in the home folder's hourly snapshots: the space comes
     /// back as those expire.
     pub later: bool,
+    /// What each folder holds, in words (AI8e F5; Maya's plans).
+    pub parts: Vec<Part>,
+    /// An item's own words ("its log"), by its path.
+    pub item_words: Vec<(PathBuf, String)>,
+    /// What else goes, in words, with no path of its own.
+    pub also: Vec<String>,
+    /// Everything downloaded with the model goes: the heading says so.
+    pub whole: bool,
 }
 
 impl Plan {
@@ -75,6 +92,68 @@ fn bytes_of(p: &Path) -> u64 {
         Ok(m) => m.len(),
         Err(_) => 0,
     }
+}
+
+/// What a model's folder holds, one level down, in words with sizes (AI8e
+/// F5): the model's weights, Maya's prepared copy, the picture reader;
+/// everything else together as "other files". Largest first; parts of
+/// no size are left out.
+pub fn folder_parts(dir: &Path) -> Vec<Part> {
+    const WEIGHTS: [&str; 5] = ["fitq", "gguf", "safetensors", "bin", "exl3"];
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let ext_of = |p: &Path| {
+        p.extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let has_weights = |d: &Path| {
+        std::fs::read_dir(d).is_ok_and(|rd| {
+            rd.flatten()
+                .any(|e| WEIGHTS.contains(&ext_of(&e.path()).as_str()))
+        })
+    };
+    let mut named: Vec<Part> = Vec::new();
+    let mut other = 0u64;
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        let bytes = bytes_of(&path);
+        let is_dir = path.is_dir();
+        let lower = name.to_ascii_lowercase();
+        let words = if name.starts_with('.') {
+            None
+        } else if !is_dir && lower.contains("mmproj") {
+            Some("its picture reader".to_string())
+        } else if is_dir && lower.starts_with("maya-") {
+            Some("Maya's prepared copy of it".to_string())
+        } else if (is_dir && has_weights(&path))
+            || (!is_dir && WEIGHTS.contains(&ext_of(&path).as_str()))
+        {
+            Some(format!("the model ({name})"))
+        } else {
+            None
+        };
+        match words {
+            Some(words) => named.push(Part {
+                under: dir.to_path_buf(),
+                words,
+                bytes,
+            }),
+            None => other += bytes,
+        }
+    }
+    named.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.words.cmp(&b.words)));
+    if other > 0 {
+        named.push(Part {
+            under: dir.to_path_buf(),
+            words: "other files".into(),
+            bytes: other,
+        });
+    }
+    named.retain(|p| p.bytes > 0);
+    named
 }
 
 /// The plan for a model that's plain files. `all` is every model listed
@@ -196,6 +275,10 @@ pub fn files_plan(model: &Model, all: &[Model], chosen: &[PathBuf]) -> Result<Pl
         keeps,
         how: How::Files,
         later: false,
+        parts: Vec::new(),
+        item_words: Vec::new(),
+        also: Vec::new(),
+        whole: false,
     })
 }
 
@@ -437,6 +520,31 @@ mod tests {
     }
 
     #[test]
+    fn a_maya_folders_parts_in_words() {
+        let home = scratch("parts");
+        let d = home.join("Maya-models/Qwen4-35B-A3B");
+        put(&d.join("Qwen4-35B-A3B-FITQ-4.0bpw/model.fitq"), &[0; 64]);
+        put(&d.join("Qwen4-35B-A3B-FITQ-4.0bpw/tokenizer.json"), &[0; 4]);
+        put(&d.join("maya-qwen4moe/tokenizer/t"), &[0; 16]);
+        put(&d.join("mmproj-F16.gguf"), &[0; 32]);
+        put(&d.join(".maya-verified.json"), &[0; 2]);
+        put(&d.join("README.md"), &[0; 3]);
+        let parts = folder_parts(&d);
+        let words: Vec<(&str, u64)> = parts.iter().map(|p| (p.words.as_str(), p.bytes)).collect();
+        assert_eq!(
+            words,
+            [
+                ("the model (Qwen4-35B-A3B-FITQ-4.0bpw)", 68),
+                ("its picture reader", 32),
+                ("Maya's prepared copy of it", 16),
+                ("other files", 5),
+            ]
+        );
+        assert!(parts.iter().all(|p| p.under == d));
+        assert!(folder_parts(&home.join("nope")).is_empty());
+    }
+
+    #[test]
     fn the_snapshot_line_only_for_files_in_the_home_folders_snapshots() {
         let home = scratch("home");
         put(&home.join("Models/a.gguf"), b"x");
@@ -450,6 +558,10 @@ mod tests {
             keeps: vec![],
             how: How::Files,
             later: false,
+            parts: Vec::new(),
+            item_words: Vec::new(),
+            also: Vec::new(),
+            whole: false,
         };
         mark_later(&mut plan, &home, true);
         assert!(plan.later, "a plain folder in the home folder");

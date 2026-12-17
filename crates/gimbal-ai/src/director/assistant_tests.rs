@@ -785,3 +785,137 @@ async fn undo_asks_first_when_the_file_changed_since() {
         .unwrap();
     assert_eq!(w["can_undo"], false);
 }
+
+/// A server that answers by path (AI8e F2): `(path, status, body)`; any
+/// other path is a 404. Keeps each request's head.
+fn by_path(routes: Vec<(&'static str, u16, Value)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let h2 = heads.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let head = String::from_utf8_lossy(&buf).to_string();
+            h2.lock().unwrap().push(head.clone());
+            let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+            let (status, body) = routes
+                .iter()
+                .find(|(p, _, _)| path == *p)
+                .map_or((404, json!({"error": "not found"})), |(_, c, b)| {
+                    (*c, b.clone())
+                });
+            let body = body.to_string();
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (base, heads)
+}
+
+/// AI8e F2: `assistant.models` reads a server's list with and without
+/// `/v1`, sends the key only as a header, and says plainly when the key
+/// is refused, the server lists nothing, or nothing answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn assistant_models_lists_a_servers_models() {
+    let (base, heads) = by_path(vec![(
+        "/v1/models",
+        200,
+        json!({"object":"list","data":[{"id":"qwen-b"},{"id":"deepseek-v4.1-flash:cloud"},{"id":"qwen-b"}]}),
+    )]);
+    let f = fixture("models", compatible(&base), &base).await;
+    // Typed without /v1: the second try finds it, and says which worked.
+    let v = f
+        .call(
+            "assistant.models",
+            json!({"provider":"compatible","endpoint": base}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v["models"], json!(["deepseek-v4.1-flash:cloud", "qwen-b"]));
+    assert_eq!(v["listed"], true);
+    assert_eq!(v["endpoint"], format!("{base}/v1"));
+    // Typed with /v1 (and a trailing slash): one request.
+    let before = heads.lock().unwrap().len();
+    let v = f
+        .call(
+            "assistant.models",
+            json!({"provider":"compatible","endpoint": format!("{base}/v1/")}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v["endpoint"], format!("{base}/v1"));
+    assert_eq!(heads.lock().unwrap().len(), before + 1);
+    // The keyring's key went as a header.
+    assert!(
+        heads
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|h| h.contains("Authorization: Bearer sk-test-key"))
+    );
+    // OpenAI and Anthropic: their own addresses (the stand-in here).
+    let (obase, oheads) = by_path(vec![
+        ("/v1/models", 200, json!({"data":[{"id":"gpt-6"}]})),
+        (
+            "/v1/models?limit=1000",
+            200,
+            json!({"data":[{"id":"claude-opus-5-5","type":"model"}]}),
+        ),
+    ]);
+    let g = fixture("models-online", compatible(&obase), &obase).await;
+    let v = g
+        .call("assistant.models", json!({"provider":"openai"}))
+        .await
+        .unwrap();
+    assert_eq!(v["models"], json!(["gpt-6"]));
+    let v = g
+        .call("assistant.models", json!({"provider":"anthropic"}))
+        .await
+        .unwrap();
+    assert_eq!(v["models"], json!(["claude-opus-5-5"]));
+    let h = oheads.lock().unwrap().clone();
+    assert!(h[1].contains("x-api-key: sk-test-key") && h[1].contains("anthropic-version:"));
+    // Refused, unlisted, unreachable.
+    let (rbase, _) = by_path(vec![("/v1/models", 401, json!({"error":"bad key"}))]);
+    let e = f
+        .call(
+            "assistant.models",
+            json!({"provider":"compatible","endpoint": format!("{rbase}/v1")}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e, "The server refused the key.");
+    let (nbase, _) = by_path(vec![]);
+    let v = f
+        .call(
+            "assistant.models",
+            json!({"provider":"compatible","endpoint": nbase}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v["listed"], false);
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = dead.local_addr().unwrap().port();
+    drop(dead);
+    let e = f
+        .call(
+            "assistant.models",
+            json!({"provider":"compatible","endpoint": format!("127.0.0.1:{port}")}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e, format!("Couldn't reach 127.0.0.1:{port}."));
+}

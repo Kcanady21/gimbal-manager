@@ -322,6 +322,7 @@ struct Inner {
     queue: VecDeque<Job>,
     busy: bool,
     loading: Option<String>,
+    load_step: Option<protocol::LoadStep>,
     last_swap: Option<Swap>,
     next_id: u64,
     usable_mib: u64,
@@ -489,6 +490,7 @@ impl Director {
                 queue: VecDeque::new(),
                 busy: false,
                 loading: None,
+                load_step: None,
                 last_swap: None,
                 next_id: 1,
                 usable_mib: 0,
@@ -526,6 +528,28 @@ impl Director {
 
     pub fn emit(&self, v: serde_json::Value) {
         let _ = self.events.send(v);
+    }
+
+    /// A load's step (AI8e F3): kept for `status` and sent as a `loading`
+    /// event, only when it changes.
+    fn load_step(&self, model: &str, step: &str, other: Option<&str>) {
+        let next = protocol::LoadStep {
+            model: model.to_string(),
+            step: step.to_string(),
+            other: other.map(str::to_string),
+        };
+        {
+            let mut i = self.inner.lock().unwrap();
+            if i.load_step.as_ref() == Some(&next) {
+                return;
+            }
+            i.load_step = Some(next);
+        }
+        let mut ev = serde_json::json!({ "event": "loading", "model": model, "step": step });
+        if let Some(o) = other {
+            ev["other"] = serde_json::json!(o);
+        }
+        self.emit(ev);
     }
 
     fn emit_queue(&self) {
@@ -727,6 +751,16 @@ impl Director {
         i.models.iter().find(|m| i.names.of(m) == Some(name))
     }
 
+    /// What the last scan said about `name` being loaded, corrected after
+    /// a load or an unload (AI8e F4): `models()` ORs it in for models
+    /// loaded outside Gimbal, so a stale `true` kept "Loaded" on the page.
+    fn mark_loaded(i: &mut Inner, name: &str, loaded: bool) {
+        let names = &i.names;
+        if let Some(m) = i.models.iter_mut().find(|m| names.of(m) == Some(name)) {
+            m.loaded = loaded;
+        }
+    }
+
     /// The context `name` loads at.
     fn context_for(&self, i: &Inner, m: &Model, name: &str, usable: u64) -> u64 {
         // Ollama's size is the model's own `num_ctx` (AI4b T6): what
@@ -835,6 +869,7 @@ impl Director {
                 })
                 .collect(),
             loading: i.loading.clone(),
+            load_step: i.load_step.clone(),
             queue,
             last_swap: i.last_swap.clone(),
             engines: i
@@ -1088,9 +1123,13 @@ impl Director {
             .as_ref()
             .map_or(Duration::ZERO, |(_, t)| t.elapsed());
         if waited < self.cfg.stop_wait {
+            let other = victims.first().cloned();
+            drop(i);
+            self.load_step(name, "queued", other.as_deref());
             return Some(false);
         }
         i.swap_wait = None;
+        i.load_step = None;
         for s in i.slots.iter_mut().filter(|s| victims.contains(&s.name)) {
             s.doors_closed = false;
         }
@@ -1146,8 +1185,9 @@ impl Director {
             i.swap_wait = None;
             i.busy = true;
             i.loading = Some(name.to_string());
+            i.load_step = None;
         }
-        self.emit(serde_json::json!({ "event": "loading", "model": name }));
+        self.load_step(name, "memory", None);
         let from = victims.first().cloned();
         let started = Instant::now();
         let dir = self.clone();
@@ -1159,6 +1199,7 @@ impl Director {
         let mut i = self.inner.lock().unwrap();
         i.busy = false;
         i.loading = None;
+        i.load_step = None;
         match result {
             Ok(slot) => {
                 let event = serde_json::json!({
@@ -1167,6 +1208,7 @@ impl Director {
                 });
                 i.slots.retain(|s| s.name != name);
                 i.slots.push(slot);
+                Self::mark_loaded(&mut i, name, true);
                 i.last_swap = Some(Swap {
                     from,
                     to: name.to_string(),
@@ -1234,6 +1276,7 @@ impl Director {
         {
             let mut i = self.inner.lock().unwrap();
             i.slots.retain(|s| s.name != slot.name);
+            Self::mark_loaded(&mut i, &slot.name, false);
         }
         self.emit(serde_json::json!({ "event": "unloaded", "model": slot.name }));
         Ok(())
@@ -1337,6 +1380,7 @@ impl Director {
             return Err(f);
         }
         for v in &victim_slots {
+            self.load_step(name, "unloading", Some(&v.name));
             self.unload_slot_blocking(v)?;
         }
         let before = memory::free(&self.world.root, Some(&sys));
@@ -1362,6 +1406,7 @@ impl Director {
                 ),
             ));
         }
+        self.load_step(name, "starting", None);
         let t = Instant::now();
         let loaded = a.load(&sys, &st, &m, context, &place).map_err(|e| {
             self.log(
@@ -1801,6 +1846,9 @@ impl Director {
         }
         i.slots
             .retain(|s| !gone.contains(&s.name) || s.in_flight > 0);
+        for g in &gone {
+            Self::mark_loaded(&mut i, g, false);
+        }
         for (e, l) in &live {
             if l.unit.is_some()
                 && l.unit
@@ -1842,6 +1890,7 @@ impl Director {
                 outside: true,
                 uses_mib: None,
             });
+            Self::mark_loaded(&mut i, &name, true);
             self.emit(serde_json::json!({ "event": "loaded", "model": name, "engine": e.id(), "outside": true }));
         }
         drop(i);

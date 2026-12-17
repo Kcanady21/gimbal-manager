@@ -116,6 +116,12 @@ pub struct AgentSettings {
     /// The assistant: provider, model, server address, thinking.
     #[serde(flatten)]
     pub assistant: Settings,
+    /// Each provider's own model, by provider id (AI8e F1): switching
+    /// providers brings back the model chosen for that one, never another
+    /// provider's. `assistant.model` stays the current provider's, so
+    /// older readers (the director, 0.62.0) still work.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, String>,
 }
 
 impl AgentSettings {
@@ -128,6 +134,29 @@ impl AgentSettings {
         let mut s = serde_json::to_string_pretty(self).expect("plain data");
         s.push('\n');
         s
+    }
+
+    /// The model saved for `provider`: its own entry, else the one in use
+    /// when `provider` is the current one (a file from 0.62.0), else
+    /// empty (the provider's own default).
+    pub fn model_for(&self, provider: Provider) -> String {
+        if let Some(m) = self.models.get(provider.id()) {
+            return m.clone();
+        }
+        if self.assistant.provider == provider {
+            return self.assistant.model.clone();
+        }
+        String::new()
+    }
+
+    /// Keeps the current provider's model as its own (AI8e F1).
+    pub fn keep_model(&mut self) {
+        let id = self.assistant.provider.id().to_string();
+        if self.assistant.model.trim().is_empty() {
+            self.models.remove(&id);
+        } else {
+            self.models.insert(id, self.assistant.model.clone());
+        }
     }
 
     pub fn function_on(&self, id: &str) -> bool {
@@ -228,6 +257,32 @@ mod tests {
         assert!(text.contains(r#""update-sources": false"#), "{text}");
         assert!(text.contains(r#""provider": "compatible""#), "{text}");
         assert_eq!(AgentSettings::parse(Some(&text)), s);
+    }
+
+    #[test]
+    fn each_provider_keeps_its_own_model() {
+        // A file from 0.62.0: only the current provider's model.
+        let old = AgentSettings::parse(Some(
+            r#"{"enabled":true,"provider":"claude-code","model":"haiku"}"#,
+        ));
+        assert_eq!(old.model_for(Provider::ClaudeCode), "haiku");
+        assert_eq!(old.model_for(Provider::LocalAi), "");
+        let mut s = old.clone();
+        s.keep_model();
+        s.assistant.provider = Provider::LocalAi;
+        s.assistant.model = "qwen4-35b-a3b-q4".into();
+        s.keep_model();
+        assert_eq!(s.model_for(Provider::ClaudeCode), "haiku");
+        assert_eq!(s.model_for(Provider::LocalAi), "qwen4-35b-a3b-q4");
+        let back = AgentSettings::parse(Some(&s.to_json()));
+        assert_eq!(back, s);
+        assert!(s.to_json().contains(r#""model": "qwen4-35b-a3b-q4""#));
+        // A cleared model goes back to the provider's default.
+        s.assistant.model.clear();
+        s.keep_model();
+        assert_eq!(s.model_for(Provider::LocalAi), "");
+        // Nothing saved: the key isn't written.
+        assert!(!AgentSettings::default().to_json().contains("models"));
     }
 
     #[test]
