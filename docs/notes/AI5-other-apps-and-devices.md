@@ -576,3 +576,20 @@ Not checked live:
 - another account;
 - a tagged device;
 - a found tool hidden by `found_tools` over the real door (the unit tests cover it).
+
+## Released (Dec 17, 2026)
+
+Kyle: "Release AI5". Released as Gimbal Manager 0.64.0: tag `v0.64.0` at `22823d0`.
+- What's in it: AI5 `606dc5e`, r1 `df71a69` and r2 `9c1dab5`, built by OpenCode (`alibaba-token-plan/deepseek-v4.1-flash-1214`) and reviewed by Claude; Claude's live-check notes `b09a406`; the version bump `22823d0`.
+- `scripts/check.sh` passed on the tag: 1,238 passed, 0 failed, 1 ignored, private headless Mango.
+- gimbal-nix main = stable = `34b2114` (input bump, What's new 0.64.0, and "Gimbal OS 126e185." under 0.63.0).
+- Kyle's system built with it (`gimbal-manager-0.64.0`), not switched.
+- Package cache: gimbal-cache `5bea691`, 14 paths, verified from Pages.
+
+After `gimbal update`:
+1. Restart the director (`systemctl --user restart gimbal-ai`).
+2. Connect OpenCode, and see "Local AI (Gimbal)" in its model list.
+3. Turn on **Use from my other devices**, and open the address on the phone.
+4. Disconnect.
+
+Not checked live before the release: a request from another device of the same account, another account, and a tagged device.
