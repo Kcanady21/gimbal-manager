@@ -76,6 +76,17 @@ pub struct PinnedReply {
     pub failed: Vec<(String, String)>,
 }
 
+/// What any gimbald job says, for a window that didn't start it (M46).
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobSignal {
+    /// The job is running: its `Progress` or `Log`.
+    Running(u32),
+    /// The job ended.
+    Finished(u32),
+    /// gimbald went away (it never exits mid-job on its own), so no job runs.
+    Gone,
+}
+
 /// A connection to gimbald.
 pub struct Client {
     bus: gio::DBusConnection,
@@ -105,6 +116,48 @@ impl Client {
     /// A gimbald on another bus (the tests' private one).
     pub fn on(bus: gio::DBusConnection) -> Client {
         Client { bus }
+    }
+
+    /// Follows every job's signals, whoever started it: the terminal's
+    /// `gimbal install`, the weekly run, another window (M46). gimbald sends
+    /// them to no one in particular, so every client sees them. Nothing is
+    /// called on gimbald, so it isn't started. The watch lasts as long as
+    /// the subscriptions returned.
+    pub fn watch_jobs(&self, on: impl Fn(JobSignal) + 'static) -> Vec<gio::SignalSubscription> {
+        let on = std::rc::Rc::new(on);
+        let jobs = on.clone();
+        let signals = self.bus.subscribe_to_signal(
+            Some(NAME),
+            Some(NAME),
+            None,
+            Some(PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let job = signal.parameters.child_value(0).get::<u32>();
+                match (signal.signal_name, job) {
+                    ("Progress" | "Log", Some(id)) => jobs(JobSignal::Running(id)),
+                    ("Finished", Some(id)) => jobs(JobSignal::Finished(id)),
+                    _ => {}
+                }
+            },
+        );
+        let owner = self.bus.subscribe_to_signal(
+            Some("org.freedesktop.DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("NameOwnerChanged"),
+            Some("/org/freedesktop/DBus"),
+            Some(NAME),
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                if let Some((_, _, new)) = signal.parameters.get::<(String, String, String)>()
+                    && new.is_empty()
+                {
+                    on(JobSignal::Gone);
+                }
+            },
+        );
+        vec![signals, owner]
     }
 
     /// Whether a job is running now. Asking starts gimbald when it isn't

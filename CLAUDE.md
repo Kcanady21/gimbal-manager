@@ -253,7 +253,9 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     Settings sidebar and its search: results in the sidebar's place,
                     a setting opened, scrolled to and marked; Ctrl+F; a setting this
                     computer hides isn't offered), wifi_page.rs, apps_page.rs (the Store's and the Library's
-                    lists, jobs, progress), library_page.rs (the Library's Gimbal OS group, P5e),
+                    lists, jobs, progress), apps_watch.rs (M46: apps.json, apps-held.json and
+                    apps-pinned.json changed elsewhere, e.g. `gimbal install`, read again once
+                    gimbald's job has finished; gm-system's `Client::watch_jobs`), library_page.rs (the Library's Gimbal OS group, P5e),
                     sandbox_ui.rs (the sandbox run, review and home-folder lists),
                     displays_page.rs (Settings → Displays, M2; `--displays`),
                     history_page.rs (Settings → History, H1: going back, the history, the

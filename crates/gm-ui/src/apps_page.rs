@@ -321,6 +321,9 @@ pub struct AppsPage {
     pub catalog: RefCell<Rc<Vec<gm_core::catalog::CatalogApp>>>,
     pub monitors: RefCell<Vec<gio::FileMonitor>>,
     pub flatpak_pending: std::cell::Cell<bool>,
+    /// M46: follows apps.json and its neighbours when something else
+    /// changes them (`gimbal install` in a terminal).
+    pub watch: crate::apps_watch::Watch,
     /// How many times the Flatpak list was read (for the tests).
     pub flatpak_reads: std::cell::Cell<u32>,
     /// "Update all" (F6, then every kind in P5e), shown with two or more
@@ -641,6 +644,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         catalog: RefCell::default(),
         monitors: RefCell::default(),
         flatpak_pending: std::cell::Cell::new(false),
+        watch: Default::default(),
         flatpak_reads: std::cell::Cell::new(0),
         update_all,
         auto_all,
@@ -715,6 +719,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     });
     crate::versions_ui::connect(&page);
     crate::flatpak_ui::start(&page);
+    crate::apps_watch::start(&page);
     crate::search_ui::connect(&page);
     refresh(&page);
     page
@@ -737,6 +742,11 @@ pub fn refresh(page: &Rc<AppsPage>) {
         page.icons.replace(Rc::new(crate::app_icons::Icons::load()));
     }
     let dir = page.source.config_dir();
+    crate::apps_watch::read(page);
+    // M46: another window's "Update automatically" choices, saved before
+    // its pins; the pins below are synced against them, so a stale copy
+    // would undo that window's pin.
+    page.auto.replace(page.source.auto_choices());
     match gm_system::installed(&dir) {
         Ok(apps) => *page.apps.borrow_mut() = apps,
         Err(e) => set_note(page, &e, true),
@@ -3251,6 +3261,7 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
     if shown {
         installing_set(page, &key, &title, "In progress");
     }
+    crate::apps_watch::own_started(page);
     // A .deb's launcher name, read while the job runs.
     let app_name = match &job {
         Job::Deb(path, _) => {
@@ -3312,6 +3323,7 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
                 confirm(&p, &text);
             }
         }
+        crate::apps_watch::own_ended(&p);
         refresh(&p);
         if outcome.ok && is_r_recipe(&job) {
             crate::r_setup_ui::after_install(&p);
@@ -3355,6 +3367,7 @@ pub fn run_switch(
     kept: String,
 ) {
     let form = start_progress(page, &install);
+    crate::apps_watch::own_started(page);
     let p = page.clone();
     glib::spawn_future_local(async move {
         let mut outcome = perform(&p, &install, &form).await;
@@ -3386,6 +3399,7 @@ pub fn run_switch(
         if outcome.ok {
             confirm(&p, &text);
         }
+        crate::apps_watch::own_ended(&p);
         refresh(&p);
         if outcome.ok && is_r_recipe(&install) {
             crate::r_setup_ui::after_install(&p);

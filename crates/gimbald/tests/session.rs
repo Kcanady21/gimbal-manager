@@ -4681,3 +4681,67 @@ fn a_pinned_app_is_left_out_of_the_staged_merge() {
         "pinned zoom kept"
     );
 }
+
+#[test]
+fn a_watcher_sees_a_job_run_and_finish() {
+    use gm_system::JobSignal;
+    let s = Setup::new("watch-jobs");
+    let deb = s.deb("watched-app", "1", "amd64");
+    let seen: std::rc::Rc<std::cell::RefCell<Vec<JobSignal>>> = Default::default();
+    let outcome = s.with(async |c| {
+        let log = seen.clone();
+        let subs = c.watch_jobs(move |signal| log.borrow_mut().push(signal));
+        let outcome = c.install_deb(&deb, "", |_| {}).await.unwrap();
+        // The signals reach the watch through the main loop.
+        let start = Instant::now();
+        while !seen
+            .borrow()
+            .iter()
+            .any(|s| matches!(s, JobSignal::Finished(_)))
+        {
+            assert!(start.elapsed() < Duration::from_secs(10), "no Finished");
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+        drop(subs);
+        outcome
+    });
+    assert!(outcome.ok, "{}", outcome.message);
+    let seen = seen.borrow();
+    let Some(JobSignal::Finished(id)) = seen
+        .iter()
+        .find(|s| matches!(s, JobSignal::Finished(_)))
+        .cloned()
+    else {
+        unreachable!()
+    };
+    assert!(
+        seen.contains(&JobSignal::Running(id)),
+        "Running before Finished: {seen:?}"
+    );
+    assert!(!seen.contains(&JobSignal::Gone));
+}
+
+#[test]
+fn a_watcher_hears_gimbald_go_away() {
+    use gm_system::JobSignal;
+    let s = Setup::activated("watch-gone", &[]);
+    assert!(!s.with(async |c| c.busy().await.unwrap()));
+    let gone = s.raw(async |bus| {
+        let client = Client::on(bus.clone());
+        let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = seen.clone();
+        let _subs = client.watch_jobs(move |signal| {
+            if signal == JobSignal::Gone {
+                flag.set(true);
+            }
+        });
+        retire(&bus).await.unwrap();
+        let start = Instant::now();
+        while !seen.get() && start.elapsed() < Duration::from_secs(5) {
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+        seen.get()
+    });
+    assert!(gone, "Gone after gimbald exited");
+    s.wait_exits(1, Duration::from_secs(3));
+}

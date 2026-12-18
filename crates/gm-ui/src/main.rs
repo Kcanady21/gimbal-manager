@@ -11,6 +11,7 @@ mod app_icons;
 mod app_page;
 mod appearance_page;
 mod apps_page;
+mod apps_watch;
 mod ask_page;
 mod bluetooth_page;
 mod defaults_page;

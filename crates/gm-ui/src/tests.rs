@@ -20575,3 +20575,303 @@ fn downloads_progress_pause_resume_and_cancel() {
         !page.install.downloads_group.is_visible()
     });
 }
+
+// ---- M46: the Library follows installs made outside the window -----------
+
+/// Writes `name` in the Apps tab's folder the way gimbald does: a temporary
+/// file renamed over it.
+fn write_like_gimbald(dir: &std::path::Path, name: &str, text: &str) {
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, dir.join(name)).unwrap();
+}
+
+/// `apps.json` with these NixOS apps (attribute, name).
+fn nix_apps(apps: &[(&str, &str)]) -> String {
+    let list: Vec<String> = apps
+        .iter()
+        .map(|(attr, name)| {
+            format!(r#"{{"attr":"{attr}","name":"{name}","version":"1.0","insteadOf":""}}"#)
+        })
+        .collect();
+    format!(r#"{{"version":1,"nixpkgs":[{}]}}"#, list.join(","))
+}
+
+/// Runs the main loop for `d`, refreshing nothing itself.
+fn run_for(d: Duration) {
+    let ctx = glib::MainContext::default();
+    let start = Instant::now();
+    while start.elapsed() < d {
+        ctx.iteration(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gtk::test]
+fn an_install_and_a_remove_from_the_terminal_show_in_the_library() {
+    let (ui, _, dir) = window_with_apps("m46-outside", "no-device\n");
+    assert!(ui.apps.empty.is_visible());
+    let before = ui.apps.watch.refreshes.get();
+
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&[("cowsay", "cowsay")]));
+    settle("the outside install", || app_titles(&ui) == ["cowsay"]);
+    assert!(!ui.apps.empty.is_visible());
+
+    write_like_gimbald(
+        &dir,
+        "apps.json",
+        &nix_apps(&[("cowsay", "cowsay"), ("winboat", "winboat")]),
+    );
+    settle("the second install", || {
+        app_titles(&ui) == ["cowsay", "winboat"]
+    });
+
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&[("winboat", "winboat")]));
+    settle("the outside remove", || app_titles(&ui) == ["winboat"]);
+
+    // gimbald removes the file when the last app goes.
+    std::fs::remove_file(dir.join("apps.json")).unwrap();
+    settle("the empty Library", || ui.apps.empty.is_visible());
+    assert!(app_titles(&ui).is_empty());
+    assert_eq!(ui.apps.watch.refreshes.get() - before, 4);
+
+    // Other files in the folder are not the Library's.
+    std::fs::write(dir.join("drives.json"), "{}").unwrap();
+    std::fs::write(dir.join(".apps.json.tmp"), "half a file").unwrap();
+    run_for(Duration::from_millis(1600));
+    assert_eq!(ui.apps.watch.refreshes.get() - before, 4);
+}
+
+#[gtk::test]
+fn an_outside_install_shows_only_once_its_job_has_worked() {
+    use gm_system::JobSignal;
+    let (ui, _, dir) = window_with_apps("m46-job", "no-device\n");
+    let before = ui.apps.watch.refreshes.get();
+
+    // gimbald writes the list, then builds: nothing shows while it builds.
+    crate::apps_watch::job(&ui.apps, JobSignal::Running(7));
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&[("cowsay", "cowsay")]));
+    run_for(Duration::from_millis(2500));
+    assert!(app_titles(&ui).is_empty(), "not while the job runs");
+    assert_eq!(ui.apps.watch.refreshes.get(), before);
+    crate::apps_watch::job(&ui.apps, JobSignal::Running(7));
+    crate::apps_watch::job(&ui.apps, JobSignal::Finished(7));
+    settle("the install after its job", || {
+        app_titles(&ui) == ["cowsay"]
+    });
+    assert_eq!(ui.apps.watch.refreshes.get() - before, 1);
+
+    // A build that fails: gimbald puts the old list back. The app never
+    // shows, and the list isn't read again (nothing differs).
+    crate::apps_watch::job(&ui.apps, JobSignal::Running(8));
+    let old = std::fs::read_to_string(dir.join("apps.json")).unwrap();
+    write_like_gimbald(
+        &dir,
+        "apps.json",
+        &nix_apps(&[("cowsay", "cowsay"), ("broken", "Broken")]),
+    );
+    run_for(Duration::from_millis(1500));
+    write_like_gimbald(&dir, "apps.json", &old);
+    crate::apps_watch::job(&ui.apps, JobSignal::Finished(8));
+    run_for(Duration::from_millis(2500));
+    assert_eq!(app_titles(&ui), ["cowsay"]);
+    assert_eq!(ui.apps.watch.refreshes.get() - before, 1);
+
+    // gimbald going away mid-job (it crashed): the change is read.
+    crate::apps_watch::job(&ui.apps, JobSignal::Running(9));
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&[]));
+    run_for(Duration::from_millis(1500));
+    assert_eq!(app_titles(&ui), ["cowsay"]);
+    crate::apps_watch::job(&ui.apps, JobSignal::Gone);
+    settle("the list after gimbald went", || app_titles(&ui).is_empty());
+}
+
+#[gtk::test]
+fn a_burst_of_changes_reads_the_list_once() {
+    let (ui, _, dir) = window_with_apps("m46-burst", "no-device\n");
+    let before = ui.apps.watch.refreshes.get();
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&[("a", "Aa")]));
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&[("a", "Aa"), ("b", "Bb")]));
+    write_like_gimbald(
+        &dir,
+        "apps.json",
+        &nix_apps(&[("a", "Aa"), ("b", "Bb"), ("c", "Cc")]),
+    );
+    settle("the burst", || app_titles(&ui) == ["Aa", "Bb", "Cc"]);
+    run_for(Duration::from_millis(2000));
+    assert_eq!(ui.apps.watch.refreshes.get() - before, 1);
+}
+
+#[gtk::test]
+fn pins_and_holds_made_elsewhere_show_on_the_rows() {
+    let (ui, _, dir) = window_with_apps("m46-pins", "no-device\n");
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&[("cowsay", "cowsay")]));
+    settle("the app", || app_titles(&ui) == ["cowsay"]);
+
+    // Another window turns cowsay's "Update automatically" off: it saves the
+    // choice, then gimbald writes the pin.
+    let mut choices = gm_core::auto_update::Choices::default();
+    choices.set("cowsay", false);
+    std::fs::write(dir.join(gm_core::auto_update::FILE_NAME), choices.to_json()).unwrap();
+    write_like_gimbald(
+        &dir,
+        gm_core::pinned::FILE_NAME,
+        r#"{"cowsay":{"rev":"abc","narHash":"sha256-x","version":"1.0"}}"#,
+    );
+    settle("the pin", || ui.apps.pinned.borrow().contains_key("cowsay"));
+    assert!(
+        rows(&ui.apps.list)[0]
+            .subtitle()
+            .unwrap()
+            .contains("Pinned at 1.0"),
+        "{:?}",
+        rows(&ui.apps.list)[0].subtitle()
+    );
+
+    write_like_gimbald(
+        &dir,
+        gm_core::versions::HELD_FILE,
+        r#"{"cowsay":{"rev":"abc","narHash":"sha256-x","why":"didn't build","name":"cowsay","version":"1.0"}}"#,
+    );
+    settle("the hold", || ui.apps.held.borrow().contains_key("cowsay"));
+
+    // This window didn't undo it, and its switch shows it off.
+    run_for(Duration::from_millis(1500));
+    assert!(dir.join(gm_core::pinned::FILE_NAME).exists());
+    assert!(
+        !ui.apps
+            .auto
+            .borrow()
+            .is_on(gm_core::auto_update::Switch::Nix, "cowsay")
+    );
+
+    // The other window unpins it again.
+    let mut choices = gm_core::auto_update::Choices::default();
+    choices.set("cowsay", true);
+    std::fs::write(dir.join(gm_core::auto_update::FILE_NAME), choices.to_json()).unwrap();
+    std::fs::remove_file(dir.join(gm_core::pinned::FILE_NAME)).unwrap();
+    settle("the unpin", || {
+        !ui.apps.pinned.borrow().contains_key("cowsay")
+    });
+    run_for(Duration::from_millis(1500));
+    assert!(!dir.join(gm_core::pinned::FILE_NAME).exists());
+}
+
+#[gtk::test]
+fn the_windows_own_install_reads_the_list_once() {
+    let (ui, _, dir) = window_with_apps("m46-own", "no-device\n");
+    let before = ui.apps.watch.refreshes.get();
+    crate::apps_page::run(
+        &ui.apps,
+        crate::apps_page::Job::Nix {
+            attr: "cowsay".into(),
+            name: "cowsay".into(),
+            version: "1.0".into(),
+            instead_of: String::new(),
+            channel: gm_core::apps::Channel::Stable,
+        },
+    );
+    assert!(finish(&ui).ok);
+    assert_eq!(app_titles(&ui), ["cowsay"]);
+    assert!(dir.join("apps.json").exists());
+    run_for(Duration::from_millis(2500));
+    assert_eq!(
+        ui.apps.watch.refreshes.get(),
+        before,
+        "its own refresh read the change"
+    );
+}
+
+#[gtk::test]
+fn an_outside_change_keeps_the_open_page_dialog_and_scroll() {
+    let (ui, _, dir) = window_with_apps("m46-keep", "no-device\n");
+    let many: Vec<(String, String)> = (0..40)
+        .map(|i| (format!("app{i:02}"), format!("App {i:02}")))
+        .collect();
+    let refs: Vec<(&str, &str)> = many.iter().map(|(a, n)| (a.as_str(), n.as_str())).collect();
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&refs));
+    settle("forty apps", || app_titles(&ui).len() == 40);
+    ui.tabs.set_visible_child_name("library");
+    spin();
+
+    // The scroll position.
+    let scrolled = first_scrolled(ui.apps.library_root.upcast_ref()).expect("a scrolled window");
+    let adj = scrolled.vadjustment();
+    settle("the list's height", || {
+        adj.upper() > adj.page_size() + 200.0
+    });
+    adj.set_value(150.0);
+    let mut more = refs.clone();
+    more.push(("zz-new", "Zz new"));
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&more));
+    settle("the new app", || app_titles(&ui).len() == 41);
+    spin();
+    assert_eq!(
+        adj.value(),
+        150.0,
+        "the Library stays where it was scrolled"
+    );
+
+    // An open app page, and a dialog over the window.
+    rows(&ui.apps.list)[0].emit_activate();
+    let ap = page_open(&ui);
+    ui.apps.auto_all.set_active(false);
+    settle("the confirm", || ui.window.visible_dialog().is_some());
+    let dialog = ui.window.visible_dialog().unwrap();
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&refs));
+    settle("the removal", || app_titles(&ui).len() == 40);
+    spin();
+    assert_eq!(
+        ui.window.visible_dialog(),
+        Some(dialog.clone()),
+        "the dialog stays"
+    );
+    assert_eq!(
+        ap.nav.visible_page().and_then(|p| p.tag()).as_deref(),
+        Some("app"),
+        "the app page stays open"
+    );
+    dialog
+        .downcast::<adw::AlertDialog>()
+        .unwrap()
+        .emit_by_name::<()>("response", &[&"cancel"]);
+    spin();
+}
+
+fn first_scrolled(w: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
+    if let Ok(s) = w.clone().downcast::<gtk::ScrolledWindow>() {
+        return Some(s);
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if let Some(s) = first_scrolled(&c) {
+            return Some(s);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+#[gtk::test]
+fn store_results_follow_an_outside_install_and_remove() {
+    let (ui, _, dir) = window_with_apps_then("m46-store", "no-device\n", |d| {
+        search_fixture(d);
+    });
+    ui.apps.search.index.replace(None);
+    crate::search_ui::rebuild(&ui.apps);
+    search(&ui, "moon");
+    let installed = || {
+        rows(&ui.apps.search.results)
+            .first()
+            .is_some_and(|r| find_label(r.upcast_ref(), "Installed"))
+    };
+    assert!(!installed());
+    write_like_gimbald(
+        &dir,
+        "apps.json",
+        &nix_apps(&[("moonlight-qt", "Moonlight")]),
+    );
+    settle("the result to say Installed", installed);
+    write_like_gimbald(&dir, "apps.json", &nix_apps(&[]));
+    settle("the result to drop Installed", || !installed());
+}
