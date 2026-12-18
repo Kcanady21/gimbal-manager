@@ -1590,10 +1590,61 @@ test's. `hf`'s own messages go to `~/.local/state/gimbal-ai/downloads/<job>.log`
   `~/.local/state/gimbal-ai/downloads.json` and come back as `paused`;
   nothing resumes by itself. Stopping the director pauses the running ones.
 
-**Maya's tiers** don't use these: Maya fetches and prepares its own models.
-Gimbal Manager opens Maya's own setup (`gimbal-maya setup --models DIR`, in
-a terminal) and says what to pick there; `gimbal-maya setup` can't take the
-model yet.
+### Maya's setup as a download (AI7b)
+
+Maya fetches and prepares its own models, so a Maya tier's Install runs
+Maya's own setup as a job of its own kind.
+
+**`models.download.maya {folder, model, title?, then?}`** → `{job, unit}`.
+`model` is Maya's `--model` name (`qwen4`; letters, digits, `._/-`),
+`folder` Maya's models folder (a full path; not added to `settings.json`'s
+folders: Maya's adapter lists its models). Before it starts:
+
+- `gimbal-maya status --json` must list `"setup-yes"` in `features`
+  (gimbal-nix HANDOFF-25); else **409 `old`**, and Gimbal Manager opens
+  Maya's setup in a terminal as before;
+- Maya mustn't be running (its setup rebuilds the engine a running Maya
+  uses; Gimbal never stops Maya by itself): **409 `maya-running`**;
+- `gimbal-maya check --models DIR` must pass: else 400 with its reason;
+- one Maya job at a time: **409 `busy`**.
+
+**How it runs:** `systemd-run --user --collect --unit
+gimbal-ai-setup-maya-<job> --slice background.slice /bin/sh -c …` runs
+`gimbal-maya setup --models DIR --model NAME --yes` (Maya's suggested
+answers, the download without asking, no terminal), stdout to
+`~/.local/state/gimbal-ai/downloads/maya-<job>.log`, stderr to `.err`, the
+exit code to `.rc` once it ends. The unit isn't bound to the director:
+**restarting gimbal-ai doesn't stop it**, `stop_all` leaves it, and a
+restarted director follows a `running` Maya job again.
+
+The director reads the log every `download_poll`: Maya's newest whole line
+is `message`; a line in Maya's download form (`12.3 / 30.1 GB (41%) · …`)
+also sets `bytes` and `total`, any other line sets both to 0 (Gimbal
+Manager's bar then pulses). The job's extra fields:
+
+```json
+{"job": 7, "kind": "maya", "maya_model": "qwen4", "unit": "gimbal-ai-setup-maya-7",
+ "exit": null, "repo": "maya:qwen4", "files": [], "total": 0, "bytes": 0,
+ "state": "running", "message": "=== Step 4: the engine ===", …}
+```
+
+Jobs saved before AI7b have no `kind`: they're `"hf"`.
+
+**How it ends** (`exit`, gimbal-maya's code): 0 → the director scans,
+takes the first Maya model whose name has `maya_model`, sets
+`then.context` and starts a quick calibration (`done`, `models`); 3 →
+`failed`, "Maya finished without setting up a model. Try again, or open
+Maya's setup."; 5 → `failed`, "Maya's setup is already running (perhaps in
+a terminal). Try again when it's done."; anything else → `failed` with
+Maya's last line ("Maya's setup stopped: …"; gimbal-maya's own
+"gimbal-maya: …" lines lose that prefix). The unit gone without an exit
+code → `failed`, "Maya's setup stopped unexpectedly. Try again."
+
+**Pause** stops the unit (`paused`); **Resume** (from `paused` or
+`failed`) runs the same setup in a new unit (Maya skips finished files;
+the earlier log is kept as `.log.1`). **Cancel** stops it and **deletes
+nothing** (`cancelled`): which files are whose is Maya's to say (Remove's
+Files no model uses, AI8e).
 
 **The log:** `download-started` (job, repo, revision, files, folder),
 `download-retry` (job, file, why), `download-done` (job, repo, revision,

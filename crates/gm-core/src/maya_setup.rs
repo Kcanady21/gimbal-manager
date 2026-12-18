@@ -25,6 +25,10 @@ pub const QUESTION: &str = "Where should Maya keep its models?";
 pub const EXPLAIN: &str =
     "Models are 70–260 GB each. Maya's setup shows the exact size before it downloads anything.";
 
+/// The same question for Local AI's recommended Maya model (AI7b): Maya
+/// picks the version and downloads it at once, with no question of its own.
+pub const EXPLAIN_PICK: &str = "Maya picks the version that fits this computer and starts downloading it as soon as you choose. You can follow it in Downloads.";
+
 /// Less free space than this and a drive can't be chosen (Maya's smallest
 /// models are about 70 GB; gimbal-maya's MIN_FREE_GB).
 pub const MIN_FREE: u64 = 100_000_000_000;

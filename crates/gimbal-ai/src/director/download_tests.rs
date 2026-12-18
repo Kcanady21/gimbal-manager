@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Config, Director, Endpoints, World, download};
+use super::{Config, Director, Endpoints, World, download, maya_job};
 
 struct H {
     root: PathBuf,
@@ -504,4 +504,305 @@ fn recommend_reads_this_computer_and_the_hidden_switch() {
     );
     assert_eq!(v["hidden"], false);
     assert!(v["recommendation"]["installed"].is_null());
+}
+
+// ------------------------------------------------- Maya's setup (AI7b)
+
+const NEW_MAYA: &str = r#"{"features": ["setup-yes"], "installed": "v1.2.27", "running": false}"#;
+
+struct M {
+    h: H,
+    rec: crate::sys::Recorded,
+}
+
+/// The download harness with a recorded `gimbal-maya` (its status says
+/// `status`), `systemd-run` and `systemctl`: the setup's unit is only
+/// recorded, and each test writes the log and exit code it would.
+fn maya(name: &str, status: &str) -> M {
+    let h = harness(name, None);
+    let rec = crate::sys::Recorded::new(&h.root.join("rec"));
+    for p in ["gimbal-maya", "systemd-run", "systemctl"] {
+        rec.install(p);
+    }
+    rec.answer("gimbal-maya status --json", status);
+    rec.answer(
+        &format!("gimbal-maya check --models {}", h.models.display()),
+        "",
+    );
+    let m = M { h, rec };
+    for id in 1..=3 {
+        m.allow_unit(id);
+    }
+    m
+}
+
+impl M {
+    fn unit_line(&self, id: u64) -> String {
+        let (log, err, rc) = maya_job::paths(&self.h.dir, id);
+        let args = maya_job::unit_args(
+            &maya_job::unit_name(id),
+            &self.rec.root.join("bin/gimbal-maya").display().to_string(),
+            &self.h.models.display().to_string(),
+            "qwen4",
+            &log.display().to_string(),
+            &err.display().to_string(),
+            &rc.display().to_string(),
+        );
+        format!("systemd-run {}", args.join(" "))
+    }
+    fn allow_unit(&self, id: u64) {
+        let unit = maya_job::unit_name(id);
+        self.rec.answer(&self.unit_line(id), "");
+        self.rec
+            .answer(&format!("systemctl --user is-active {unit}"), "active\n");
+        self.rec
+            .answer(&format!("systemctl --user stop {unit}"), "");
+    }
+    fn unit_gone(&self, id: u64) {
+        self.rec.answer(
+            &format!("systemctl --user is-active {}", maya_job::unit_name(id)),
+            "inactive\n",
+        );
+    }
+    fn start(&self) -> Result<Value, super::Fail> {
+        maya_job::start(
+            &self.h.dir,
+            &json!({"folder": self.h.models, "model": "qwen4",
+                    "title": "Qwen4 35B-A3B · the version Maya picks for this computer",
+                    "then": {"context": 32768}}),
+        )
+    }
+    fn say(&self, id: u64, text: &str) {
+        let (log, _, _) = maya_job::paths(&self.h.dir, id);
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    }
+    fn exit(&self, id: u64, code: i32) {
+        let (_, _, rc) = maya_job::paths(&self.h.dir, id);
+        std::fs::write(rc, format!("{code}\n")).unwrap();
+    }
+    fn calls(&self) -> Vec<String> {
+        self.rec.calls()
+    }
+}
+
+#[test]
+fn mayas_setup_runs_in_its_own_unit_and_its_lines_become_the_row() {
+    let m = maya("maya-run", NEW_MAYA);
+    let id = m.start().unwrap()["job"].as_u64().unwrap();
+    let j = m.h.job(id);
+    assert_eq!(j.kind, "maya");
+    assert_eq!(j.maya_model.as_deref(), Some("qwen4"));
+    assert_eq!(j.state, "running");
+    assert_eq!(j.total, 0);
+    // Its own unit, not bound to the director, with --yes.
+    let line = format!("run {}", m.unit_line(id));
+    let calls = m.calls();
+    assert!(calls.contains(&line), "{calls:#?}");
+    assert!(!line.contains("BindsTo"));
+    assert!(line.contains("--unit gimbal-ai-setup-maya-1"));
+    assert!(line.contains("--model \"$5\" --yes"));
+    // Its lines: the newest is the message; a download line gives bytes.
+    m.say(id, "=== Step 1: checking this PC ===\n");
+    m.h.until(id, "the first line", |j| {
+        j.message.as_deref() == Some("=== Step 1: checking this PC ===")
+    });
+    m.say(
+        id,
+        "  12.3 / 30.1 GB (41%) · 85 MB/s · 4 files at once\n  half a li",
+    );
+    let j =
+        m.h.until(id, "the download line", |j| j.bytes == 12_300_000_000);
+    assert_eq!(j.total, 30_100_000_000);
+    assert!(j.message.as_deref().unwrap().starts_with("12.3 / 30.1 GB"));
+    m.say(id, "ne\n=== Step 4: the engine ===\n");
+    let j = m.h.until(id, "back to no bytes", |j| j.total == 0);
+    assert_eq!(j.message.as_deref(), Some("=== Step 4: the engine ==="));
+    // Exit 0: done.
+    m.say(id, "Maya is set up.\n");
+    m.exit(id, 0);
+    let j = m.h.until(id, "done", |j| j.state == "done");
+    assert_eq!(j.exit, Some(0));
+    assert!(!m.h.dir.world.dirs.downloads().exists());
+}
+
+#[test]
+fn mayas_setup_is_refused_when_gimbal_maya_is_old_maya_runs_or_the_folder_wont_do() {
+    let old = maya("maya-old", r#"{"installed": "v1.2.27", "running": false}"#);
+    let e = old.start().unwrap_err();
+    assert_eq!((e.status, e.code), (409, "old"));
+    let running = maya(
+        "maya-running",
+        r#"{"features": ["setup-yes"], "running": true}"#,
+    );
+    let e = running.start().unwrap_err();
+    assert_eq!((e.status, e.code), (409, "maya-running"));
+    assert!(e.message.contains("Stop it first"));
+    let m = maya("maya-refused", NEW_MAYA);
+    for bad in [json!(""), json!("--yes"), json!("qwen4;true"), json!(4)] {
+        let e =
+            maya_job::start(&m.h.dir, &json!({"folder": m.h.models, "model": bad})).unwrap_err();
+        assert_eq!(e.status, 400);
+    }
+    let e = maya_job::start(&m.h.dir, &json!({"folder": "Models", "model": "qwen4"})).unwrap_err();
+    assert_eq!(e.status, 400);
+    let check = format!("gimbal-maya check --models {}", m.h.models.display());
+    m.rec.answer(
+        &check,
+        "gimbal-maya: That drive has 50 GB free. Maya's models need at least 100 GB.\n",
+    );
+    std::fs::write(
+        m.rec
+            .root
+            .join("run")
+            .join(format!("{}.exit", check.replace('/', "|"))),
+        "1",
+    )
+    .unwrap();
+    let e = m.start().unwrap_err();
+    assert_eq!(
+        e.message,
+        "That drive has 50 GB free. Maya's models need at least 100 GB."
+    );
+    // Nothing started.
+    assert!(!m.calls().iter().any(|c| c.starts_with("run systemd-run")));
+    assert!(download::list(&m.h.dir).as_array().unwrap().is_empty());
+    // One Maya setup at a time.
+    m.rec.answer(&check, "");
+    let _ = std::fs::remove_file(
+        m.rec
+            .root
+            .join("run")
+            .join(format!("{}.exit", check.replace('/', "|"))),
+    );
+    m.start().unwrap();
+    let e = m.start().unwrap_err();
+    assert_eq!((e.status, e.code), (409, "busy"));
+}
+
+#[test]
+fn how_mayas_setup_ended_is_said_in_words() {
+    let m = maya("maya-ends", NEW_MAYA);
+    // 3: no model in place.
+    let id = m.start().unwrap()["job"].as_u64().unwrap();
+    m.say(id, "Maya's setup finished, but no model is in place.\n");
+    m.exit(id, 3);
+    let j = m.h.until(id, "failed 3", |j| j.state == "failed");
+    assert_eq!(j.exit, Some(3));
+    assert_eq!(j.message.as_deref(), Some(maya_job::NO_MODEL));
+    // 1: Maya's reason, as its last line says.
+    download::cancel(&m.h.dir, &json!({"job": id})).unwrap();
+    let id = m.start().unwrap()["job"].as_u64().unwrap();
+    m.say(
+        id,
+        "  [X]  not enough free space here\nMaya's setup stopped: not enough free space here.\n",
+    );
+    m.exit(id, 1);
+    let j = m.h.until(id, "failed 1", |j| j.state == "failed");
+    assert_eq!(
+        j.message.as_deref(),
+        Some("Maya's setup stopped: not enough free space here.")
+    );
+    // The unit gone with no exit code.
+    download::cancel(&m.h.dir, &json!({"job": id})).unwrap();
+    let id = m.start().unwrap()["job"].as_u64().unwrap();
+    m.unit_gone(id);
+    let j = m.h.until(id, "gone", |j| j.state == "failed");
+    assert_eq!(j.message.as_deref(), Some(maya_job::GONE));
+    assert_eq!(j.exit, None);
+}
+
+#[test]
+fn pause_stops_mayas_unit_resume_runs_it_again_and_cancel_deletes_nothing() {
+    let m = maya("maya-pause", NEW_MAYA);
+    std::fs::create_dir_all(m.h.models.join("Qwen4-35B-A3B")).unwrap();
+    std::fs::write(m.h.models.join("Qwen4-35B-A3B/part-1.gguf"), "half").unwrap();
+    let id = m.start().unwrap()["job"].as_u64().unwrap();
+    m.say(id, "  1.0 / 30.0 GB (3%)\n");
+    m.h.until(id, "a line", |j| j.bytes > 0);
+    download::pause(&m.h.dir, &json!({"job": id})).unwrap();
+    m.h.until(id, "paused", |j| j.state == "paused");
+    let stop = format!("run systemctl --user stop {}", maya_job::unit_name(id));
+    assert!(m.calls().contains(&stop));
+    // Resume: the same setup in a new unit; the earlier log kept as .log.1.
+    let starts = m
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("run systemd-run"))
+        .count();
+    download::resume(&m.h.dir, &json!({"job": id})).unwrap();
+    let j = m.h.job(id);
+    assert_eq!(j.state, "running");
+    assert_eq!(j.message, None);
+    assert_eq!(
+        m.calls()
+            .iter()
+            .filter(|c| c.starts_with("run systemd-run"))
+            .count(),
+        starts + 1
+    );
+    let (log, _, _) = maya_job::paths(&m.h.dir, id);
+    assert!(log.with_extension("log.1").is_file());
+    // Cancel: stopped, and Maya's files stay.
+    download::cancel(&m.h.dir, &json!({"job": id})).unwrap();
+    m.h.until(id, "cancelled", |j| j.state == "cancelled");
+    assert!(m.h.models.join("Qwen4-35B-A3B/part-1.gguf").is_file());
+}
+
+#[test]
+fn a_restarted_director_keeps_following_mayas_setup() {
+    let m = maya("maya-restart", NEW_MAYA);
+    let id = m.start().unwrap()["job"].as_u64().unwrap();
+    m.say(id, "  5.0 / 30.0 GB (17%)\n");
+    m.h.until(id, "a line", |j| j.bytes > 0);
+    // The director stops: Maya's setup isn't stopped with it.
+    download::stop_all(&m.h.dir);
+    assert_eq!(m.h.job(id).state, "running");
+    let again = Director::with(
+        Config {
+            download_poll: Duration::from_millis(25),
+            ..Config::default()
+        },
+        World {
+            run: m.h.dir.world.run.clone(),
+            http: m.h.dir.world.http.clone(),
+            dirs: m.h.dir.world.dirs.clone(),
+            apps_json: m.h.dir.world.apps_json.clone(),
+            root: m.h.dir.world.root.clone(),
+            ai_tools: m.h.dir.world.ai_tools.clone(),
+            secret_tool: m.h.dir.world.secret_tool.clone(),
+            endpoints: Endpoints::default(),
+            agent_bin_dir: None,
+            hf_program: m.h.dir.world.hf_program.clone(),
+        },
+        Vec::new(),
+        super::real_scanner(),
+    );
+    let listed = download::list(&again);
+    assert_eq!(listed[0]["state"], "running");
+    assert_eq!(listed[0]["kind"], "maya");
+    m.exit(id, 0);
+    let begun = Instant::now();
+    while download::list(&again)[0]["state"] != "done" {
+        assert!(
+            begun.elapsed() < Duration::from_secs(20),
+            "not done after the restart"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn downloads_saved_before_ai7b_are_hugging_face_ones() {
+    let j: download::Job = serde_json::from_value(json!({
+        "job": 4, "repo": "a/b", "revision": "abc", "title": "B", "files": [],
+        "folder": "/m", "target": "/m/b", "total": 1, "state": "paused"
+    }))
+    .unwrap();
+    assert_eq!(j.kind, "hf");
+    assert_eq!(j.maya_model, None);
 }

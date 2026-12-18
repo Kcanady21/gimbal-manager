@@ -21,6 +21,10 @@
 //! a second stall fails the job. Unfinished jobs are kept in
 //! `~/.local/state/gimbal-ai/downloads.json` and come back as Paused after
 //! the director restarts; nothing resumes by itself.
+//!
+//! **AI7b:** a job can also be Project Maya's own setup (`kind: "maya"`,
+//! `models.download.maya`), run in a transient unit of its own: see
+//! `maya_job.rs`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,9 +40,9 @@ use super::{Director, Fail};
 use crate::hf::{self, File};
 use crate::recommend::{self, Computer, Table};
 
-const RUN: u8 = 0;
-const PAUSE: u8 = 1;
-const CANCEL: u8 = 2;
+pub(super) const RUN: u8 = 0;
+pub(super) const PAUSE: u8 = 1;
+pub(super) const CANCEL: u8 = 2;
 
 /// Room kept free on the drive beyond the download itself.
 pub const SPARE_BYTES: u64 = 2_000_000_000;
@@ -58,9 +62,26 @@ pub struct Then {
     pub context: Option<u64>,
 }
 
+fn kind_hf() -> String {
+    "hf".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub job: u64,
+    /// "hf": files from Hugging Face; "maya": Project Maya's own setup
+    /// (AI7b). Jobs saved before AI7b have none: "hf".
+    #[serde(default = "kind_hf")]
+    pub kind: String,
+    /// Maya's setup: the model it sets up (`qwen4`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maya_model: Option<String>,
+    /// Maya's setup: its transient unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Maya's setup: how `gimbal-maya setup` ended (3: no model in place).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
     pub repo: String,
     pub revision: String,
     /// "Gemma 4 E4B · 4-bit".
@@ -98,9 +119,9 @@ pub struct Job {
 
 #[derive(Default)]
 pub struct State {
-    jobs: Mutex<Vec<(Job, Option<Instant>)>>,
+    pub(super) jobs: Mutex<Vec<(Job, Option<Instant>)>>,
     flags: Mutex<BTreeMap<u64, Arc<AtomicU8>>>,
-    next: AtomicU64,
+    pub(super) next: AtomicU64,
 }
 
 fn fail(m: impl Into<String>) -> Fail {
@@ -352,7 +373,7 @@ fn already(target: &Path, f: &File) -> bool {
 }
 
 impl State {
-    fn flag(&self, id: u64) -> Arc<AtomicU8> {
+    pub(super) fn flag(&self, id: u64) -> Arc<AtomicU8> {
         self.flags
             .lock()
             .unwrap()
@@ -361,7 +382,7 @@ impl State {
             .clone()
     }
 
-    fn get(&self, id: u64) -> Option<Job> {
+    pub(super) fn get(&self, id: u64) -> Option<Job> {
         self.jobs
             .lock()
             .unwrap()
@@ -370,7 +391,7 @@ impl State {
             .map(|(j, _)| j.clone())
     }
 
-    fn update(&self, id: u64, f: impl FnOnce(&mut Job)) -> Option<Job> {
+    pub(super) fn update(&self, id: u64, f: impl FnOnce(&mut Job)) -> Option<Job> {
         let mut jobs = self.jobs.lock().unwrap();
         let (j, at) = jobs.iter_mut().find(|(j, _)| j.job == id)?;
         f(j);
@@ -388,7 +409,7 @@ impl State {
         jobs.iter().map(|(j, _)| j.clone()).collect()
     }
 
-    fn unfinished(&self) -> Vec<Job> {
+    pub(super) fn unfinished(&self) -> Vec<Job> {
         self.jobs
             .lock()
             .unwrap()
@@ -399,7 +420,7 @@ impl State {
     }
 }
 
-fn save(dir: &Director) {
+pub(super) fn save(dir: &Director) {
     let jobs = dir.downloads.unfinished();
     let text =
         serde_json::to_string_pretty(&json!({"schema": 1, "jobs": jobs})).unwrap_or_default();
@@ -411,8 +432,10 @@ fn save(dir: &Director) {
     }
 }
 
-/// After a restart: the jobs that weren't finished, as Paused.
-pub fn restore(dir: &Director) {
+/// After a restart: the jobs that weren't finished, as Paused. Maya's
+/// setup runs in a unit of its own, so one that was running is followed
+/// again (it may have ended meanwhile).
+pub fn restore(dir: &Arc<Director>) {
     let Ok(text) = std::fs::read_to_string(dir.world.dirs.downloads()) else {
         return;
     };
@@ -423,10 +446,15 @@ pub fn restore(dir: &Director) {
         .and_then(|j| serde_json::from_value(j).ok())
         .unwrap_or_default();
     let mut max = 0;
+    let mut follow = Vec::new();
     {
         let mut list = dir.downloads.jobs.lock().unwrap();
         for mut j in jobs {
-            j.state = "paused".into();
+            if j.kind == "maya" && j.state == "running" {
+                follow.push(j.job);
+            } else {
+                j.state = "paused".into();
+            }
             j.speed = 0;
             j.eta = None;
             max = max.max(j.job);
@@ -434,9 +462,12 @@ pub fn restore(dir: &Director) {
         }
     }
     dir.downloads.next.fetch_max(max, Ordering::SeqCst);
+    for id in follow {
+        super::maya_job::follow(dir, id);
+    }
 }
 
-fn emit_job(dir: &Director, event: &str, j: &Job) {
+pub(super) fn emit_job(dir: &Director, event: &str, j: &Job) {
     let mut v = serde_json::to_value(j).unwrap_or_default();
     v["event"] = json!(event);
     dir.emit(v);
@@ -489,7 +520,7 @@ pub fn start(dir: &Arc<Director>, p: &Value) -> Result<Value, Fail> {
         .downloads
         .unfinished()
         .iter()
-        .any(|j| j.repo == repo && j.files == files)
+        .any(|j| j.kind == "hf" && j.repo == repo && j.files == files)
     {
         return Err(Fail::new(409, "busy", "That model is downloading already."));
     }
@@ -528,6 +559,10 @@ pub fn start(dir: &Arc<Director>, p: &Value) -> Result<Value, Fail> {
     let id = dir.downloads.next.fetch_add(1, Ordering::SeqCst) + 1;
     let job = Job {
         job: id,
+        kind: kind_hf(),
+        maya_model: None,
+        unit: None,
+        exit: None,
         repo: repo.clone(),
         revision: revision.clone(),
         title,
@@ -582,6 +617,9 @@ pub fn pause(dir: &Arc<Director>, p: &Value) -> Result<Value, Fail> {
         .downloads
         .get(id)
         .ok_or_else(|| fail("There's no such download."))?;
+    if j.kind == "maya" {
+        return super::maya_job::pause(dir, &j);
+    }
     if j.state != "running" {
         return Ok(json!({"state": j.state}));
     }
@@ -598,6 +636,9 @@ pub fn resume(dir: &Arc<Director>, p: &Value) -> Result<Value, Fail> {
         .ok_or_else(|| fail("There's no such download."))?;
     if !matches!(j.state.as_str(), "paused" | "failed") {
         return Ok(json!({"state": j.state}));
+    }
+    if j.kind == "maya" {
+        return super::maya_job::resume(dir, &j);
     }
     let remaining: u64 = j
         .files
@@ -639,6 +680,9 @@ pub fn cancel(dir: &Arc<Director>, p: &Value) -> Result<Value, Fail> {
         .downloads
         .get(id)
         .ok_or_else(|| fail("There's no such download."))?;
+    if j.kind == "maya" {
+        return super::maya_job::cancel(dir, &j);
+    }
     match j.state.as_str() {
         "running" => {
             dir.downloads.flag(id).store(CANCEL, Ordering::SeqCst);
@@ -695,10 +739,10 @@ fn finish_cancel(dir: &Director, j: &Job) {
 }
 
 /// Stops every running download (the director is stopping): they come
-/// back as Paused.
+/// back as Paused. Maya's setup carries on in its own unit (AI7b).
 pub fn stop_all(dir: &Director) {
     for j in dir.downloads.unfinished() {
-        if j.state == "running" {
+        if j.state == "running" && j.kind != "maya" {
             dir.downloads.flag(j.job).store(PAUSE, Ordering::SeqCst);
         }
     }

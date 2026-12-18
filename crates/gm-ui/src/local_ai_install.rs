@@ -17,9 +17,17 @@
 //!   closed.
 //!
 //! The Maya tiers (4a–5b) don't download through Gimbal: Maya fetches and
-//! prepares its own models, so Install opens Maya's own setup (in a
-//! terminal, `maya_setup_ui`), with a line saying what to pick there.
-//! `gimbal-maya setup` can't take the model yet (step 0, Dec 17).
+//! prepares its own models. **AI7b:** Install asks Maya's folder question,
+//! then the director runs Maya's own setup with the pick's model and Maya's
+//! suggested answers (`models.download.maya`, gimbal-nix HANDOFF-25's
+//! `gimbal-maya setup --yes`) as a Maya job in Downloads: Maya's newest
+//! line, a bar (Maya's own download numbers, else pulsing), Pause / Resume
+//! (the setup runs again and carries on), Stop (Maya keeps its files), and
+//! "Open Maya's setup" when Maya finished without a model. A system whose
+//! `gimbal-maya` can't do that (the director answers "old") gets Maya's
+//! setup in a terminal with a line saying what to pick, as in 0.65.0. With
+//! no Maya yet, Install installs its recipe first; the Store's question
+//! afterwards then starts the same job (`take_card_maya`).
 //!
 //! **D16:** nothing here shows or runs with AI off. Widget names start
 //! `agent-local-ai-`.
@@ -46,10 +54,24 @@ use crate::local_ai_page::{Backend, LocalAi};
 /// Room kept free beyond the download (the director checks the same).
 const SPARE: u64 = 2_000_000_000;
 
+fn kind_hf() -> String {
+    "hf".into()
+}
+
 /// One download as `models.downloads` lists it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Job {
     pub job: u64,
+    /// "hf", or "maya": Project Maya's own setup (AI7b).
+    #[serde(default = "kind_hf")]
+    pub kind: String,
+    #[serde(default)]
+    pub maya_model: Option<String>,
+    /// How Maya's setup ended (3: finished without a model).
+    #[serde(default)]
+    pub exit: Option<i32>,
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
     pub repo: String,
     pub title: String,
     pub total: u64,
@@ -275,17 +297,32 @@ pub async fn call(
     method: &'static str,
     params: Value,
 ) -> Result<Value, String> {
+    call_coded(page, method, params).await.map_err(|(_, m)| m)
+}
+
+/// The same, with the failure's code (`models.download.maya`'s "old").
+pub async fn call_coded(
+    page: &Rc<LocalAi>,
+    method: &'static str,
+    params: Value,
+) -> Result<Value, (Option<String>, String)> {
     let socket = page.backend.socket();
     let connects = page.director.connects.clone();
-    let timeout = if method == "hf.repo" { 60 } else { 15 };
+    // (Maya's check asks GitHub for its latest release: up to 10 s.)
+    let timeout = if matches!(method, "hf.repo" | "models.download.maya") {
+        60
+    } else {
+        15
+    };
     gio::spawn_blocking(move || {
         connects.fetch_add(1, Ordering::SeqCst);
-        let mut c =
-            Client::connect(&socket, Some(Duration::from_secs(timeout))).map_err(|e| e.message)?;
-        c.call_value(method, params).map_err(|e| e.message)
+        let mut c = Client::connect(&socket, Some(Duration::from_secs(timeout)))
+            .map_err(|e| (e.code, e.message))?;
+        c.call_value(method, params)
+            .map_err(|e| (e.code, e.message))
     })
     .await
-    .unwrap_or_else(|_| Err("It stopped.".into()))
+    .unwrap_or_else(|_| Err((None, "It stopped.".into())))
 }
 
 /// The card and the downloads, from the director (after its status).
@@ -329,8 +366,12 @@ pub fn refresh_downloads(page: &Rc<LocalAi>) {
         });
         p.install.jobs.replace(jobs);
         draw_downloads(&p);
+        // The card follows the downloads (AI7b: right after Install, it
+        // says Downloading rather than offering Install again); a pick that
+        // just finished is asked about again, so it says Installed.
+        draw_card(&p);
         if finished_now {
-            draw_card(&p);
+            refresh(&p);
         }
     });
 }
@@ -362,11 +403,16 @@ pub fn download_words(pick: &Pick) -> String {
     }
 }
 
-/// A pick's download is running (its Install gives way to Downloads).
+/// A pick's download is running (its Install gives way to Downloads); a
+/// Maya pick's is Maya's setup for its model.
 fn downloading(page: &LocalAi, pick: &Pick) -> bool {
     page.install.jobs.borrow().iter().any(|j| {
-        Some(j.repo.as_str()) == pick.repo.as_deref()
-            && matches!(j.state.as_str(), "running" | "paused")
+        let same = if pick.engine == "maya" {
+            j.kind == "maya" && j.maya_model == pick.maya_model
+        } else {
+            j.kind != "maya" && Some(j.repo.as_str()) == pick.repo.as_deref()
+        };
+        same && matches!(j.state.as_str(), "running" | "paused")
     })
 }
 
@@ -431,8 +477,29 @@ fn time_words(secs: u64) -> String {
     }
 }
 
-/// "4.2 GB of 20 GB, 85 MB/s, about 3 minutes left".
+/// A stopped Maya setup (AI7b: Gimbal deletes none of Maya's files).
+pub const MAYA_STOPPED: &str =
+    "Stopped. Maya kept what it had downloaded, and installing again carries on from there.";
+pub const MAYA_PAUSED: &str = "Paused. Maya keeps what it downloaded.";
+
+/// "4.2 GB of 20 GB, 85 MB/s, about 3 minutes left"; Maya's setup: its
+/// newest line.
 pub fn job_words(j: &Job) -> String {
+    if j.kind == "maya" {
+        return match j.state.as_str() {
+            "done" => "Installed".into(),
+            "cancelled" => MAYA_STOPPED.into(),
+            "paused" => MAYA_PAUSED.into(),
+            "failed" => j
+                .message
+                .clone()
+                .unwrap_or_else(|| "Maya's setup stopped.".into()),
+            _ => j
+                .message
+                .clone()
+                .unwrap_or_else(|| "Starting Maya's setup".into()),
+        };
+    }
     match j.state.as_str() {
         "done" => "Installed".into(),
         "cancelled" => "Stopped and deleted".into(),
@@ -481,8 +548,23 @@ pub fn draw_downloads(page: &Rc<LocalAi>) {
             bar.set_width_request(120);
             if j.total > 0 {
                 bar.set_fraction(j.bytes as f64 / j.total as f64);
+            } else if j.kind == "maya" && j.state == "running" {
+                // Maya's setup without download numbers (building): it
+                // moves with each of Maya's lines.
+                bar.set_pulse_step(0.2);
+                bar.pulse();
             }
             row.add_suffix(&bar);
+        }
+        if j.kind == "maya" && j.state == "failed" && j.exit == Some(3) {
+            let b = button(
+                &format!("agent-local-ai-download-maya-setup-{}", j.job),
+                "Open Maya's setup",
+            );
+            let p = page.clone();
+            let folder = j.folder.clone();
+            b.connect_clicked(move |_| open_maya_setup(&p, folder.clone()));
+            row.add_suffix(&b);
         }
         let id = j.job;
         match j.state.as_str() {
@@ -511,7 +593,11 @@ pub fn draw_downloads(page: &Rc<LocalAi>) {
             let b = button(&format!("agent-local-ai-download-cancel-{id}"), "Cancel");
             let p = page.clone();
             let title = j.title.clone();
-            b.connect_clicked(move |_| ask_cancel(&p, id, &title));
+            let maya = j.kind == "maya";
+            if maya {
+                b.set_label("Stop");
+            }
+            b.connect_clicked(move |_| ask_cancel(&p, id, &title, maya));
             row.add_suffix(&b);
         }
         i.downloads_list.append(&row);
@@ -530,18 +616,35 @@ fn job_call(page: &Rc<LocalAi>, method: &'static str, id: u64) {
     });
 }
 
-fn ask_cancel(page: &Rc<LocalAi>, id: u64, title: &str) {
+fn ask_cancel(page: &Rc<LocalAi>, id: u64, title: &str, maya: bool) {
+    let (heading, body, keep, stop) = if maya {
+        (
+            "Stop Maya's setup?",
+            format!(
+                "{title}: Maya keeps what it has downloaded, and installing again carries on from there."
+            ),
+            "Keep going",
+            "Stop",
+        )
+    } else {
+        (
+            "Stop and delete this download?",
+            format!(
+                "{title}: what's been downloaded so far is deleted. You can download it again later."
+            ),
+            "Keep downloading",
+            "Stop and delete",
+        )
+    };
     let d = adw::AlertDialog::builder()
-        .heading("Stop and delete this download?")
-        .body(format!(
-            "{title}: what's been downloaded so far is deleted. You can download it again later."
-        ))
+        .heading(heading)
+        .body(body)
         .default_response("keep")
         .close_response("keep")
         .build();
     d.set_widget_name("agent-local-ai-download-cancel-dialog");
-    d.add_response("keep", "Keep downloading");
-    d.add_response("cancel", "Stop and delete");
+    d.add_response("keep", keep);
+    d.add_response("cancel", stop);
     d.set_response_appearance("cancel", adw::ResponseAppearance::Destructive);
     let p = page.clone();
     d.connect_response(None, move |_, r| {
@@ -683,11 +786,18 @@ pub const MAYA_PICK: &str =
     "In Maya's setup, choose Qwen4-35B-A3B and the version it suggests for this computer.";
 
 fn install_maya(page: &Rc<LocalAi>) {
+    let Some(pick) = page.install.rec.borrow().clone().map(|r| r.pick) else {
+        return;
+    };
     if !engine_installed(page, EngineId::Maya) {
         crate::local_ai_page::note_pub(
             page,
-            &format!("Install Project Maya first. Its setup opens after the install. {MAYA_PICK}"),
+            &format!(
+                "Install Project Maya first. Then choose where its models go, and {} downloads.",
+                pick.title
+            ),
         );
+        set_card_maya(page, &pick);
         crate::local_ai_page::install_engine_pub(page, EngineId::Maya, &Install::Recipe("maya"));
         return;
     }
@@ -696,10 +806,10 @@ fn install_maya(page: &Rc<LocalAi>) {
         let fake = fake_dir(&p);
         let drives = crate::place_ui::load_drives(fake.as_deref()).await;
         let saved = crate::maya_setup_ui::saved(fake.as_deref());
-        let q = crate::maya_setup_ui::question(
+        let q = crate::maya_setup_ui::question_for_pick(
             "Where should Maya keep its models?",
             "Cancel",
-            "Open Maya's setup",
+            &format!("Install {}", pick.title),
             drives,
             saved.as_deref(),
             fake.as_deref(),
@@ -710,18 +820,81 @@ fn install_maya(page: &Rc<LocalAi>) {
         crate::place_ui::ask(parent.as_ref(), &q, move |answer| {
             pp.install.question.replace(None);
             let Some(dir) = answer else { return };
-            let ppp = pp.clone();
-            glib::spawn_future_local(async move {
-                let fake = fake_dir(&ppp);
-                match crate::maya_setup_ui::run_setup(fake.as_deref(), &dir).await {
-                    Ok(()) => crate::local_ai_page::note_pub(
-                        &ppp,
-                        &format!("{} {MAYA_PICK}", crate::maya_setup_ui::SETUP_OPEN),
-                    ),
-                    Err(e) => crate::local_ai_page::note_pub(&ppp, &e),
-                }
-            });
+            maya_one_click(&pp, dir, &pick);
         });
+    });
+}
+
+// The card asked for Maya's pick while Maya wasn't installed: the Store's
+// question after the recipe's install starts it (an hour at most).
+thread_local! {
+    static CARD_MAYA: RefCell<Option<(std::rc::Weak<LocalAi>, Pick, std::time::Instant)>> =
+        const { RefCell::new(None) };
+}
+
+pub(crate) fn set_card_maya(page: &Rc<LocalAi>, pick: &Pick) {
+    CARD_MAYA.with(|c| {
+        c.replace(Some((
+            Rc::downgrade(page),
+            pick.clone(),
+            std::time::Instant::now(),
+        )))
+    });
+}
+
+/// The card's Maya pick waiting for Maya's recipe, once (the Store's
+/// after-install question).
+pub fn take_card_maya() -> Option<(Rc<LocalAi>, Pick)> {
+    let (page, pick, at) = CARD_MAYA.with(|c| c.take())?;
+    if at.elapsed() > Duration::from_secs(3600) {
+        return None;
+    }
+    Some((page.upgrade()?, pick))
+}
+
+/// AI7b: Maya's own setup for the pick, as a director job in Downloads. An
+/// older gimbal-maya (the director says "old") gets the terminal setup.
+pub fn maya_one_click(page: &Rc<LocalAi>, dir: PathBuf, pick: &Pick) {
+    let p = page.clone();
+    let params = json!({
+        "folder": dir, "model": pick.maya_model,
+        "title": format!("{} · {}", pick.title, pick.quant),
+        "then": { "context": pick.context }
+    });
+    glib::spawn_future_local(async move {
+        match call_coded(&p, "models.download.maya", params).await {
+            Ok(_) => crate::local_ai_page::note_pub(
+                &p,
+                "Downloading. It carries on with this window closed.",
+            ),
+            Err((Some(code), _)) if code == "old" => open_maya_setup(&p, Some(dir)),
+            Err((_, e)) => crate::local_ai_page::note_pub(&p, &e),
+        }
+        refresh_downloads(&p);
+        draw_card(&p);
+    });
+}
+
+/// Maya's own setup in a terminal, with what to pick there (0.65.0's way:
+/// an older gimbal-maya, or Maya finished without a model).
+fn open_maya_setup(page: &Rc<LocalAi>, dir: Option<PathBuf>) {
+    let p = page.clone();
+    glib::spawn_future_local(async move {
+        let fake = fake_dir(&p);
+        let Some(dir) = dir.or_else(|| crate::maya_setup_ui::saved(fake.as_deref())) else {
+            crate::local_ai_page::note_pub(
+                &p,
+                "To set up Maya, run gimbal-maya setup in a terminal.",
+            );
+            return;
+        };
+        match crate::maya_setup_ui::run_setup(fake.as_deref(), &dir).await {
+            Ok(()) => crate::local_ai_page::note_pub(
+                &p,
+                &format!("{} {MAYA_PICK}", crate::maya_setup_ui::SETUP_OPEN),
+            ),
+            Err(e) => crate::local_ai_page::note_pub(&p, &e),
+        }
     });
 }
 
@@ -1105,6 +1278,10 @@ mod tests {
     fn progress_in_words() {
         let mut j = Job {
             job: 1,
+            kind: "hf".into(),
+            maya_model: None,
+            exit: None,
+            folder: None,
             repo: "a/b".into(),
             title: "B".into(),
             total: 20_000_000_000,

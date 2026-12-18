@@ -29,6 +29,13 @@ pub const SPEC: crate::place_ui::Spec = crate::place_ui::Spec {
     chooser: "Folder for Maya's models",
 };
 
+/// The question for Local AI's recommended Maya model (AI7b): no size
+/// check of Maya's own comes after it.
+pub const SPEC_PICK: crate::place_ui::Spec = crate::place_ui::Spec {
+    explain: ms::EXPLAIN_PICK,
+    ..SPEC
+};
+
 /// The folder gimbal-maya saved last time (tests: the fake folder's
 /// gimbal-maya/settings.json).
 pub fn saved(fake: Option<&Path>) -> Option<PathBuf> {
@@ -50,6 +57,18 @@ pub fn question(
     fake: Option<&Path>,
 ) -> Rc<Question> {
     crate::place_ui::question(heading, cancel, accept, drives, saved, fake, SPEC)
+}
+
+/// The question before Maya's setup for Local AI's recommended model.
+pub fn question_for_pick(
+    heading: &str,
+    cancel: &str,
+    accept: &str,
+    drives: Vec<gm_core::place::Drive>,
+    saved: Option<&Path>,
+    fake: Option<&Path>,
+) -> Rc<Question> {
+    crate::place_ui::question(heading, cancel, accept, drives, saved, fake, SPEC_PICK)
 }
 
 async fn run(fake: Option<&Path>, args: &[String]) -> Result<(), String> {
@@ -119,14 +138,26 @@ pub const SETUP_OPEN: &str = "Maya's setup is open in a terminal window. It asks
 /// After the Store (or anything else) set up the Maya recipe: the drive
 /// question, then Maya's own setup in a terminal.
 pub fn after_install(page: &Rc<AppsPage>) {
+    // AI7b: the Local AI card asked for Maya's pick: the same question
+    // starts its setup in Downloads instead of the terminal.
+    let card = crate::local_ai_install::take_card_maya();
     let p = page.clone();
     glib::spawn_future_local(async move {
         let fake = fake_dir(&p);
         let drives = load_drives(fake.as_deref()).await;
-        let q = question(
+        let accept = match &card {
+            Some((_, pick)) => format!("Install {}", pick.title),
+            None => "Use this folder".to_string(),
+        };
+        let ask_with = if card.is_some() {
+            question_for_pick
+        } else {
+            question
+        };
+        let q = ask_with(
             &format!("Project Maya is installed. {}", ms::QUESTION),
             "Not now",
-            "Use this folder",
+            &accept,
             drives,
             saved(fake.as_deref()).as_deref(),
             fake.as_deref(),
@@ -143,6 +174,10 @@ pub fn after_install(page: &Rc<AppsPage>) {
                 );
                 return;
             };
+            if let Some((local, pick)) = &card {
+                crate::local_ai_install::maya_one_click(local, dir, pick);
+                return;
+            }
             let p = pp.clone();
             glib::spawn_future_local(async move {
                 match run_setup(fake_dir(&p).as_deref(), &dir).await {

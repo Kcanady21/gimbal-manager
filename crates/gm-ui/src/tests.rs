@@ -17278,6 +17278,14 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                                     "error": "Hugging Face didn't answer. Check the internet connection and try again." }),
                             }
                         }
+                        // AI7b: Maya's setup as a job; "old" for an older gimbal-maya.
+                        "models.download.maya" if st["maya_error"].is_object() => {
+                            serde_json::json!({ "id": id, "ok": false,
+                                "code": st["maya_error"]["code"], "error": st["maya_error"]["error"] })
+                        }
+                        "models.download.maya" => {
+                            serde_json::json!({ "id": id, "ok": true, "result": { "job": 7 } })
+                        }
                         "models.download" if !st["download_error"].is_null() => {
                             serde_json::json!({ "id": id, "ok": false, "code": "space", "error": st["download_error"] })
                         }
@@ -20170,6 +20178,327 @@ fn install_a_model_rows_tokens_and_download() {
     settle("the failure", || {
         d.status.label().starts_with("Hugging Face didn't answer")
     });
+}
+
+/// AI7b: a Maya tier's Install asks only Maya's folder, then starts Maya's
+/// own setup as a director job with the pick's model and starting context;
+/// an older gimbal-maya ("old") opens Maya's setup in a terminal as before.
+#[gtk::test]
+fn a_maya_pick_installs_through_mayas_own_setup_in_downloads() {
+    let (ui, dir, fake) = ai6_ui("ai7b-maya");
+    fake.set("recommend", rec_for(123, &[20, 20], false, false, None));
+    let page = ui.ai.local.clone();
+    crate::local_ai_install::refresh(&page);
+    let i = &page.install;
+    settle("tier 5b", || i.card_row.title().contains("Qwen4"));
+    i.card_install.emit_clicked();
+    settle("Maya's folder question", || i.question.borrow().is_some());
+    let q = i.question.borrow().clone().unwrap();
+    assert_eq!(
+        q.dialog.heading().unwrap(),
+        "Where should Maya keep its models?"
+    );
+    assert_eq!(
+        q.dialog.body(),
+        gm_core::maya_setup::EXPLAIN_PICK,
+        "no promise of a size check that --yes skips"
+    );
+    assert!(
+        q.dialog
+            .response_label("use")
+            .contains("Install Qwen4 35B-A3B"),
+        "{}",
+        q.dialog.response_label("use")
+    );
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("Maya's job", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("models.download.maya "))
+    });
+    let call = fake
+        .calls()
+        .into_iter()
+        .find(|c| c.starts_with("models.download.maya "))
+        .unwrap();
+    assert!(call.contains("\"model\":\"qwen4\""), "{call}");
+    assert!(call.contains("\"context\":65536"), "{call}");
+    assert!(
+        call.contains("Qwen4 35B-A3B · the version Maya picks for this computer"),
+        "{call}"
+    );
+    assert!(maya_call_lines(&dir).is_empty(), "no terminal");
+    settle("the note", || {
+        page.last_note.borrow().starts_with("Downloading.")
+    });
+    // Running: the card gives way to Downloads.
+    fake.set(
+        "downloads",
+        serde_json::json!([{"job": 7, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4",
+            "title": "Qwen4 35B-A3B · the version Maya picks for this computer",
+            "total": 0, "state": "running", "message": "=== Step 4: the engine ==="}]),
+    );
+    crate::local_ai_install::refresh(&page);
+    settle("downloading", || {
+        i.card_row.subtitle().unwrap().starts_with("Downloading")
+    });
+    assert!(!i.card_install.is_visible());
+    // An older gimbal-maya: the terminal, with what to pick.
+    fake.set("downloads", serde_json::json!([]));
+    fake.set(
+        "maya_error",
+        serde_json::json!({"code": "old", "error": "This Gimbal OS can't …"}),
+    );
+    crate::local_ai_install::refresh(&page);
+    settle("Install again", || i.card_install.is_visible());
+    i.card_install.emit_clicked();
+    settle("the question again", || i.question.borrow().is_some());
+    let q = i.question.borrow().clone().unwrap();
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the terminal setup", || {
+        maya_call_lines(&dir)
+            .iter()
+            .any(|l| l.starts_with("setup --models"))
+    });
+    settle("what to pick", || {
+        page.last_note
+            .borrow()
+            .contains(crate::local_ai_install::MAYA_PICK)
+    });
+    // Another refusal is said as it is.
+    fake.set(
+        "maya_error",
+        serde_json::json!({"code": "maya-running", "error": "Project Maya is running. Stop it first, then install."}),
+    );
+    i.card_install.emit_clicked();
+    settle("the question", || i.question.borrow().is_some());
+    let q = i.question.borrow().clone().unwrap();
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the refusal", || {
+        page.last_note
+            .borrow()
+            .starts_with("Project Maya is running.")
+    });
+}
+
+/// AI7b: the card's Install on a computer without Maya installs its recipe
+/// first; the Store's question afterwards then starts Maya's setup in
+/// Downloads, once. A Store install of Maya on its own keeps the terminal.
+#[gtk::test]
+fn the_card_s_maya_pick_carries_on_after_the_store_installs_maya() {
+    let (ui, dir, fake) = ai6_ui("ai7b-recipe-first");
+    let v = rec_for(123, &[20, 20], false, false, None);
+    let rec: gimbal_ai::recommend::Recommendation =
+        serde_json::from_value(v["recommendation"].clone()).unwrap();
+    crate::local_ai_install::set_card_maya(&ui.ai.local, &rec.pick);
+    let job = || crate::apps_page::Job::Recipe {
+        id: "maya".into(),
+        name: "Project Maya".into(),
+        instead_of: String::new(),
+        channel: gm_core::apps::Channel::Stable,
+    };
+    crate::apps_page::run(&ui.apps, job());
+    assert!(finish(&ui).ok);
+    settle("the drive question", || {
+        ui.apps.maya_question.borrow().is_some()
+    });
+    let q = ui.apps.maya_question.borrow().clone().unwrap();
+    assert_eq!(q.dialog.response_label("use"), "Install Qwen4 35B-A3B");
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("Maya's job", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("models.download.maya ") && c.contains("\"qwen4\""))
+    });
+    assert!(
+        !maya_call_lines(&dir).iter().any(|l| l.starts_with("setup")),
+        "no terminal"
+    );
+    // Once only: the next install from the Store asks as before.
+    crate::apps_page::run(&ui.apps, job());
+    assert!(finish(&ui).ok);
+    settle("the drive question", || {
+        ui.apps.maya_question.borrow().is_some()
+    });
+    let q = ui.apps.maya_question.borrow().clone().unwrap();
+    assert_eq!(q.dialog.response_label("use"), "Use this folder");
+}
+
+/// AI7b: Maya's job in Downloads: its newest line, a pulsing bar without
+/// numbers, Maya's own numbers when it has them, Pause / Resume, Stop
+/// (nothing deleted), and "Open Maya's setup" when it finished without a
+/// model.
+#[gtk::test]
+fn mayas_job_in_downloads() {
+    let (ui, dir, fake) = ai6_ui("ai7b-downloads");
+    fake.set(
+        "downloads",
+        serde_json::json!([
+            {"job": 7, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": "Qwen4 · Maya",
+             "total": 0, "state": "running", "message": "=== Step 4: the engine ==="},
+            {"job": 8, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": "Qwen4 · Maya",
+             "total": 30_000_000_000u64, "bytes": 12_000_000_000u64, "state": "running",
+             "message": "12.0 / 30.0 GB (40%) · 85 MB/s"},
+            {"job": 9, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": "Qwen4 · Maya",
+             "total": 0, "state": "paused"},
+            {"job": 10, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": "Qwen4 · Maya",
+             "total": 0, "state": "failed", "exit": 3, "folder": "/mnt/ssd/Models",
+             "message": "Maya finished without setting up a model. Try again, or open Maya's setup."},
+            {"job": 11, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": "Qwen4 · Maya",
+             "total": 0, "state": "cancelled"}
+        ]),
+    );
+    let page = ui.ai.local.clone();
+    crate::local_ai_install::refresh_downloads(&page);
+    settle("the rows", || page.install.job_rows.borrow().len() == 5);
+    let rows = page.install.job_rows.borrow().clone();
+    assert_eq!(rows[0].1.subtitle().unwrap(), "=== Step 4: the engine ===");
+    assert_eq!(
+        rows[1].1.subtitle().unwrap(),
+        "12.0 / 30.0 GB (40%) · 85 MB/s"
+    );
+    assert_eq!(
+        rows[2].1.subtitle().unwrap(),
+        crate::local_ai_install::MAYA_PAUSED
+    );
+    assert!(
+        rows[3]
+            .1
+            .subtitle()
+            .unwrap()
+            .starts_with("Maya finished without")
+    );
+    assert_eq!(
+        rows[4].1.subtitle().unwrap(),
+        crate::local_ai_install::MAYA_STOPPED
+    );
+    find_button(rows[0].1.upcast_ref(), "agent-local-ai-download-pause-7")
+        .unwrap()
+        .emit_clicked();
+    find_button(rows[2].1.upcast_ref(), "agent-local-ai-download-resume-9")
+        .unwrap()
+        .emit_clicked();
+    settle("pause and resume", || {
+        let c = fake.calls();
+        c.iter()
+            .any(|c| c.starts_with("models.download.pause {\"job\":7}"))
+            && c.iter()
+                .any(|c| c.starts_with("models.download.resume {\"job\":9}"))
+    });
+    // Stop: Maya keeps its files.
+    let stop = find_button(rows[0].1.upcast_ref(), "agent-local-ai-download-cancel-7").unwrap();
+    assert_eq!(stop.label().unwrap(), "Stop");
+    stop.emit_clicked();
+    let (cd, id) = page
+        .install
+        .cancel_dialog
+        .borrow()
+        .clone()
+        .expect("the question");
+    assert_eq!(id, 7);
+    assert_eq!(cd.heading().unwrap(), "Stop Maya's setup?");
+    assert!(cd.body().contains("Maya keeps what it has downloaded"));
+    cd.emit_by_name::<()>("response", &[&"cancel"]);
+    settle("stopped", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("models.download.cancel {\"job\":7}"))
+    });
+    // Finished without a model: Maya's own setup, in its folder.
+    assert!(
+        find_button(
+            rows[1].1.upcast_ref(),
+            "agent-local-ai-download-maya-setup-8"
+        )
+        .is_none()
+    );
+    find_button(
+        rows[3].1.upcast_ref(),
+        "agent-local-ai-download-maya-setup-10",
+    )
+    .unwrap()
+    .emit_clicked();
+    settle("the terminal setup", || {
+        maya_call_lines(&dir)
+            .iter()
+            .any(|l| l == "setup --models /mnt/ssd/Models")
+    });
+}
+
+/// AI7b's screenshots for the notes (run by hand on the private display:
+/// `GM_SHOTS=DIR scripts/headless.sh cargo test -p gm-ui --bin
+/// gimbal-manager -- --ignored ai7b_shots`).
+#[gtk::test]
+#[ignore]
+fn ai7b_shots() {
+    let Some(out) = std::env::var_os("GM_SHOTS").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let shot = |w: &gtk::Widget, name: &str| {
+        settle("drawn", || w.width() > 0 && w.height() > 0);
+        for _ in 0..20 {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let paintable = gtk::WidgetPaintable::new(Some(w));
+        let snap = gtk::Snapshot::new();
+        paintable.snapshot(&snap, w.width() as f64, w.height() as f64);
+        let node = snap.to_node().expect("something drawn");
+        let renderer = w.native().unwrap().renderer().unwrap();
+        renderer
+            .render_texture(&node, None)
+            .save_to_png(out.join(name))
+            .unwrap();
+    };
+    let (ui, _dir, fake) = ai6_ui("ai7b-shots");
+    fake.set("recommend", rec_for(123, &[20, 20], false, false, None));
+    let page = ui.ai.local.clone();
+    crate::local_ai_install::refresh(&page);
+    let i = &page.install;
+    settle("tier 5b", || i.card_row.title().contains("Qwen4"));
+    shot(i.card_group.upcast_ref(), "1-card-tier-5b.png");
+    i.card_install.emit_clicked();
+    settle("Maya's folder question", || i.question.borrow().is_some());
+    let q = i.question.borrow().clone().unwrap();
+    shot(q.dialog.upcast_ref(), "2-mayas-folder-question.png");
+    q.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    let t = "Qwen4 35B-A3B · the version Maya picks for this computer";
+    fake.set(
+        "downloads",
+        serde_json::json!([
+            {"job": 1, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": t,
+             "total": 30_000_000_000u64, "bytes": 12_000_000_000u64, "state": "running",
+             "message": "12.0 / 30.0 GB (40%) · 850 MB/s · 0 h 04 min left · 4 files at once"},
+            {"job": 2, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": t,
+             "total": 0, "state": "running",
+             "message": "building maya-qwen4moe: 100 of 300 files (33%), 1:02"},
+            {"job": 3, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": t,
+             "total": 0, "state": "paused"},
+            {"job": 4, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": t,
+             "total": 0, "state": "failed", "exit": 3, "folder": "/mnt/ssd/Models",
+             "message": "Maya finished without setting up a model. Try again, or open Maya's setup."},
+            {"job": 5, "kind": "maya", "maya_model": "qwen4", "repo": "maya:qwen4", "title": t,
+             "total": 0, "state": "cancelled"}
+        ]),
+    );
+    crate::local_ai_install::refresh(&page);
+    settle("the rows", || page.install.job_rows.borrow().len() == 5);
+    shot(i.downloads_group.upcast_ref(), "3-downloads.png");
+    settle("the card follows", || {
+        i.card_row
+            .subtitle()
+            .is_some_and(|s| s.starts_with("Downloading"))
+    });
+    shot(i.card_group.upcast_ref(), "4-card-while-downloading.png");
+    find_button(
+        page.install.job_rows.borrow()[0].1.upcast_ref(),
+        "agent-local-ai-download-cancel-1",
+    )
+    .unwrap()
+    .emit_clicked();
+    let (cd, _) = page.install.cancel_dialog.borrow().clone().unwrap();
+    shot(cd.upcast_ref(), "5-stop-question.png");
 }
 
 /// AI7: Downloads: progress in words, Pause, Resume, Try again, and

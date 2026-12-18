@@ -40,6 +40,7 @@ pub mod control;
 pub mod download;
 pub mod files;
 pub mod http;
+pub mod maya_job;
 pub mod mcp;
 pub mod mcp_client;
 pub mod net;
