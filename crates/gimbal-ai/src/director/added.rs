@@ -833,6 +833,7 @@ mod tests {
             secret_tool: None,
             endpoints: crate::director::Endpoints::default(),
             agent_bin_dir: None,
+            hf_program: None,
         };
         Director::with(
             crate::director::Config::default(),

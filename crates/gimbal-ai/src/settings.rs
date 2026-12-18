@@ -133,6 +133,9 @@ pub struct Settings {
     /// AI5: the tailnet door and the optional key.
     #[serde(default)]
     pub tailnet: Tailnet,
+    /// AI6: **Hide this suggestion** on Local AI's card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_recommendation: bool,
 }
 
 impl Default for Settings {
@@ -149,6 +152,7 @@ impl Default for Settings {
             reserve_mib: RESERVE_MIB,
             slow_when_busy: false,
             tailnet: Tailnet::default(),
+            hide_recommendation: false,
         }
     }
 }

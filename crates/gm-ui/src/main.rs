@@ -26,6 +26,7 @@ mod keyboard_page;
 mod library_page;
 mod local_ai_calib;
 mod local_ai_director;
+mod local_ai_install;
 mod local_ai_page;
 mod maya_setup_ui;
 mod network_page;

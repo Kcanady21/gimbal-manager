@@ -37,7 +37,7 @@ use gimbal_ai::quant::context_words;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "gimbal-ai serve | status [--json] | models [--json] | load NAME [--anyway] [--json] | unload [NAME] | rescan | calibrate NAME [--thorough] [--at-all] [--stop] | calibration NAME [--json]"
+        "gimbal-ai serve | status [--json] | models [--json] | load NAME [--anyway] [--json] | unload [NAME] | rescan | calibrate NAME [--thorough] [--at-all] [--stop] | calibration NAME [--json] | recommend [--json] | downloads [--json]"
     );
     ExitCode::from(2)
 }
@@ -218,6 +218,49 @@ fn main() -> ExitCode {
                     gimbal_ai::calibration::minutes_words(info.quick_s),
                     gimbal_ai::calibration::minutes_words(info.thorough_s)
                 ),
+            }
+            Ok(())
+        }),
+        // AI6: the recommended model for this computer.
+        ["recommend"] => talk(Some(Duration::from_secs(30)), |c| {
+            let v = c.call_value("recommend", serde_json::json!({}))?;
+            if json {
+                out!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                return Ok(());
+            }
+            let r = &v["recommendation"];
+            out!(
+                "Tier {}: {} ({}).",
+                r["tier"].as_str().unwrap_or("?"),
+                r["pick"]["title"].as_str().unwrap_or("?"),
+                r["pick"]["quant"].as_str().unwrap_or("")
+            );
+            out!("Why: {}.", r["why"].as_str().unwrap_or(""));
+            if let Some(n) = r["installed"].as_str() {
+                out!("Installed as {n}.");
+            }
+            Ok(())
+        }),
+        // AI7: the Hugging Face downloads.
+        ["downloads"] => talk(Some(Duration::from_secs(30)), |c| {
+            let v = c.call_value("models.downloads", serde_json::json!({}))?;
+            if json {
+                out!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                return Ok(());
+            }
+            let list = v.as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                out!("No downloads.");
+            }
+            for j in list {
+                out!(
+                    "{}  {}  {} of {}  {}",
+                    j["job"],
+                    j["title"].as_str().unwrap_or(""),
+                    gimbal_ai::quant::size_words(j["bytes"].as_u64().unwrap_or(0)),
+                    gimbal_ai::quant::size_words(j["total"].as_u64().unwrap_or(0)),
+                    j["state"].as_str().unwrap_or("")
+                );
             }
             Ok(())
         }),

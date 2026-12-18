@@ -37,6 +37,7 @@ pub mod added;
 pub mod assistant;
 pub mod calibrate;
 pub mod control;
+pub mod download;
 pub mod files;
 pub mod http;
 pub mod mcp;
@@ -57,6 +58,8 @@ pub struct Endpoints {
     /// The assistant's online providers (AI8d).
     pub anthropic: String,
     pub openai: String,
+    /// The Hugging Face Hub (AI7); `GIMBAL_AI_HF_URL` for a test's fake.
+    pub hf: String,
 }
 
 impl Default for Endpoints {
@@ -70,6 +73,10 @@ impl Default for Endpoints {
             firecrawl: "https://api.firecrawl.dev".into(),
             anthropic: "https://api.anthropic.com".into(),
             openai: "https://api.openai.com".into(),
+            hf: std::env::var("GIMBAL_AI_HF_URL")
+                .ok()
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                .unwrap_or_else(|| crate::hf::HUB.to_string()),
         }
     }
 }
@@ -92,6 +99,8 @@ pub struct World {
     /// Tests' folder of stand-in agent programs (`claude`, `opencode`);
     /// None: look in the usual places (AI8d).
     pub agent_bin_dir: Option<PathBuf>,
+    /// Tests' stand-in for `hf` (AI7); None: `hf` on PATH.
+    pub hf_program: Option<PathBuf>,
 }
 
 impl World {
@@ -119,6 +128,10 @@ impl World {
             secret_tool: None,
             endpoints: Endpoints::default(),
             agent_bin_dir: None,
+            // AI7: the Nix module's hf (GIMBAL_HF), else hf on PATH.
+            hf_program: std::env::var_os("GIMBAL_HF")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
         }
     }
 }
@@ -188,6 +201,10 @@ pub struct Config {
     pub peer_check: PeerCheck,
     /// AI5: how often a failed start tries the tailnet door again (30 s).
     pub tailnet_retry: Duration,
+    /// AI7: a download with no growth this long is retried without Xet
+    /// (2 minutes), and how often its bytes are read (1 s).
+    pub stall_after: Duration,
+    pub download_poll: Duration,
 }
 
 impl Default for Config {
@@ -211,6 +228,8 @@ impl Default for Config {
             assistant_limit: Duration::from_secs(10 * 60),
             peer_check: PeerCheck::default(),
             tailnet_retry: Duration::from_secs(30),
+            stall_after: Duration::from_secs(120),
+            download_poll: Duration::from_secs(1),
         }
     }
 }
@@ -405,6 +424,8 @@ pub struct Director {
     /// AI5: false while the first tailnet start attempt runs; tailnet.get
     /// waits for it so the state is never half read.
     pub tailnet_started: watch::Sender<bool>,
+    /// AI7: the Hugging Face downloads.
+    pub downloads: download::State,
 }
 
 /// A model to send a request to, held while the answer is in progress:
@@ -516,7 +537,7 @@ impl Director {
         let (events, _) = broadcast::channel(256);
         let (stop_tx, _) = watch::channel(false);
         let now = Instant::now();
-        Arc::new(Director {
+        let dir = Arc::new(Director {
             cfg,
             clock: Clock::default(),
             adapters,
@@ -559,7 +580,33 @@ impl Director {
             tailnet: Mutex::new(tailnet::Runtime::default()),
             tailnet_op: tokio::sync::Mutex::new(()),
             tailnet_started: watch::channel(true).0,
-        })
+            downloads: download::State::default(),
+        });
+        download::restore(&dir);
+        dir
+    }
+
+    /// The settings as last read (AI6: whether the card is hidden).
+    pub fn settings_now(&self) -> Settings {
+        self.inner.lock().unwrap().settings.clone()
+    }
+
+    /// Whether the scan found `id` installed (AI7: vLLM for safetensors).
+    pub fn engine_installed(&self, id: EngineId) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .engines
+            .iter()
+            .any(|e| e.id == id && e.installed)
+    }
+
+    /// Forgets a tool's keys held in memory, so the keyring is read again
+    /// (AI7: a Hugging Face token just saved).
+    pub fn forget_tool_key(&self, tool: &str) {
+        if let Ok(mut keys) = self.tool_keys.lock() {
+            keys.retain(|(t, _), _| t != tool);
+        }
     }
 
     fn adapter(&self, id: EngineId) -> Option<Arc<dyn Adapter>> {
@@ -1964,6 +2011,8 @@ impl Director {
                 }
             }
         }
+        // Downloads pause; they come back as Paused next time (AI7).
+        download::stop_all(self);
         {
             // Calibration stops too, and lets go of its test model.
             let i = self.inner.lock().unwrap();
@@ -2032,6 +2081,7 @@ impl Director {
                 "idle_unload_min",
                 "reserve_mib",
                 "slow_when_busy",
+                "hide_recommendation",
             ]
             .contains(&k.as_str())
             {
@@ -2095,6 +2145,13 @@ impl Director {
                     .ok_or_else(|| bad("slow_when_busy is true or false."))?,
             ),
         };
+        let hide = match obj.get("hide_recommendation") {
+            None => None,
+            Some(v) => Some(
+                v.as_bool()
+                    .ok_or_else(|| bad("hide_recommendation is true or false."))?,
+            ),
+        };
         // Ollama's models keep their size on the model itself (AI4b T6):
         // their own size now, to record the first time Gimbal changes it.
         let ollama_own: BTreeMap<String, Option<u64>> = {
@@ -2148,6 +2205,9 @@ impl Director {
             }
             if let Some(b) = slow {
                 s.slow_when_busy = b;
+            }
+            if let Some(h) = hide {
+                s.hide_recommendation = h;
             }
             to_ollama
         })
@@ -2275,5 +2335,7 @@ pub fn fit_target(root: &std::path::Path, reserve: u64) -> String {
 
 #[cfg(test)]
 mod assistant_tests;
+#[cfg(test)]
+mod download_tests;
 #[cfg(test)]
 mod tests;

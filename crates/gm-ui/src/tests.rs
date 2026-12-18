@@ -9714,7 +9714,9 @@ fn a_failed_save_says_so() {
     .unwrap();
     let images = da_row(&ui, "images");
     combo_pick(&images.combo, "Zen Browser");
-    assert!(ui.defaults.status.is_visible());
+    // The save runs off the main thread: wait for its answer (one spin
+    // wasn't always enough on a busy machine; 0.39.1 and AI6 + AI7 saw it).
+    settle("the failure", || ui.defaults.status.is_visible());
     assert_eq!(
         ui.defaults.status.label(),
         "Couldn't save the choice: no room"
@@ -16877,7 +16879,11 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                             "local_pages": false, "default_search": null, "default_read": null},
             "registry_pages": {},
             "plans": {},
-            "update_check": {"newest": true, "message": "This is the newest version."}
+            "update_check": {"newest": true, "message": "This is the newest version."},
+            "recommend": null,
+            "downloads": [],
+            "hf_repos": {},
+            "download_error": null
         }))),
         memory_first: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
     };
@@ -17253,6 +17259,33 @@ fn fake_director(dir: &std::path::Path) -> FakeDirector {
                         }
                         "tools.update.check" => {
                             serde_json::json!({ "id": id, "ok": true, "result": st["update_check"] })
+                        }
+                        // AI6 + AI7.
+                        "recommend" if !st["recommend"].is_null() => {
+                            serde_json::json!({ "id": id, "ok": true, "result": st["recommend"] })
+                        }
+                        "recommend" => {
+                            serde_json::json!({ "id": id, "ok": false, "code": "bad", "error": "No." })
+                        }
+                        "models.downloads" => {
+                            serde_json::json!({ "id": id, "ok": true, "result": st["downloads"] })
+                        }
+                        "hf.repo" => {
+                            let text = params["text"].as_str().unwrap_or("").to_string();
+                            match st["hf_repos"].get(&text) {
+                                Some(v) => serde_json::json!({ "id": id, "ok": true, "result": v }),
+                                None => serde_json::json!({ "id": id, "ok": false, "code": "hub",
+                                    "error": "Hugging Face didn't answer. Check the internet connection and try again." }),
+                            }
+                        }
+                        "models.download" if !st["download_error"].is_null() => {
+                            serde_json::json!({ "id": id, "ok": false, "code": "space", "error": st["download_error"] })
+                        }
+                        "models.download"
+                        | "models.download.pause"
+                        | "models.download.resume"
+                        | "models.download.cancel" => {
+                            serde_json::json!({ "id": id, "ok": true, "result": { "job": 1 } })
                         }
                         // AI8e F2: a provider's models.
                         "assistant.models" => match st.get("assistant_models_error") {
@@ -18921,7 +18954,13 @@ fn connect_lists_a_servers_models() {
     assert_eq!(page.connect_line.label(), "Connected: 2 models.");
     assert_eq!(page.endpoint.text(), "http://127.0.0.1:11434/v1");
     page.model_list.set_selected(1);
-    spin();
+    // The save is written off the main thread: wait for it (one spin
+    // wasn't always enough on a busy machine, AI6 + AI7's check).
+    settle("the pick saved", || {
+        std::fs::read_to_string(dir.join("agents.json"))
+            .unwrap_or_default()
+            .contains(r#""model": "qwen-b""#)
+    });
     let saved = std::fs::read_to_string(dir.join("agents.json")).unwrap();
     assert!(saved.contains(r#""model": "qwen-b""#), "{saved}");
     assert!(
@@ -19852,4 +19891,358 @@ fn tools_connect_opens_the_same_dialog() {
         cd.as_ref().unwrap().dialog.clone()
     };
     alert_respond(&dlg, "cancel");
+}
+
+// ------------------------------------------------------------- AI6 + AI7
+
+/// The director's `recommend` answer for a faked computer.
+fn rec_for(
+    ram_gb: u64,
+    cards: &[u64],
+    battery: bool,
+    old: bool,
+    installed: Option<&str>,
+) -> serde_json::Value {
+    use gimbal_ai::recommend::{self as r, Card, Computer, Table};
+    let t = Table::shipped();
+    let pc = Computer {
+        ram_mib: ram_gb * 1024,
+        cards: cards
+            .iter()
+            .enumerate()
+            .map(|(i, g)| Card {
+                total_mib: g * 1024,
+                display: i == 0,
+            })
+            .collect(),
+        cpu: "Test".into(),
+        cores: 8,
+        avx2: true,
+        on_battery: Some(battery),
+    };
+    let today = r::days_of(&t.date).unwrap() + if old { 400 } else { 0 };
+    let mut rec = r::choose(&t, &pc, today);
+    rec.installed = installed.map(str::to_string);
+    serde_json::json!({ "recommendation": rec, "computer": pc, "hidden": false })
+}
+
+fn ai6_ui(name: &str) -> (Rc<Ui>, PathBuf, FakeDirector) {
+    let (ui, _, dir) = window_with_apps_then(name, "no-device\n", |d| {
+        local_ai_fixture(d);
+        std::fs::write(d.join("maya-lsblk.json"), MAYA_LSBLK).unwrap();
+    });
+    let fake = fake_director(&dir);
+    fake.set("recommend", rec_for(16, &[8], false, false, None));
+    open_local(&ui);
+    fake.set("models", infos_for(&ui));
+    director_up(&ui);
+    (ui, dir, fake)
+}
+
+/// AI6: one card for the tier this computer is in: the pick, its download,
+/// what to expect and what Gimbal read; tier 0 puts online first, with
+/// "Best plugged in" and "Newer models may exist"; an installed pick has
+/// Load now and Set as default; Hide and Show again.
+#[gtk::test]
+fn the_recommended_card_by_tier() {
+    let (ui, _dir, fake) = ai6_ui("ai6-card");
+    let i = &ui.ai.local.install;
+    settle("the card", || i.card_group.is_visible());
+    assert_eq!(i.card_row.title(), "Gemma 4 12B · 4-bit");
+    assert!(
+        i.card_row
+            .subtitle()
+            .unwrap()
+            .starts_with("Download: 7.0 GB")
+    );
+    assert_eq!(
+        i.card_why.label(),
+        "Gimbal read: 16 GB of memory and an 8 GB graphics card."
+    );
+    assert!(
+        i.card_expect
+            .label()
+            .starts_with("Smarter than the small models.")
+    );
+    assert!(i.card_install.is_visible() && !i.card_load.is_visible());
+    assert_eq!(i.card_install.label().unwrap(), "Install");
+    // Tier 0 on battery with an old table.
+    fake.set("recommend", rec_for(8, &[], true, true, None));
+    crate::local_ai_install::refresh(&ui.ai.local);
+    settle("tier 0", || i.card_row.title().contains("E2B"));
+    assert_eq!(
+        i.card_group.description().unwrap(),
+        "An online provider in Assistant will work much better on this computer."
+    );
+    assert_eq!(i.card_install.label().unwrap(), "Try a small model anyway");
+    let sub = i.card_row.subtitle().unwrap();
+    assert!(
+        sub.contains("Best plugged in.") && sub.contains("Newer models may exist."),
+        "{sub}"
+    );
+    // A Maya tier.
+    fake.set("recommend", rec_for(123, &[20, 20], false, false, None));
+    crate::local_ai_install::refresh(&ui.ai.local);
+    settle("tier 5b", || i.card_row.title().contains("Qwen4"));
+    assert!(i.card_row.subtitle().unwrap().contains("Project Maya"));
+    // Installed: Load now and Set as default instead of Install.
+    fake.set(
+        "recommend",
+        rec_for(16, &[8], false, false, Some("gemma-4-e4b-q4")),
+    );
+    crate::local_ai_install::refresh(&ui.ai.local);
+    settle("installed", || i.card_load.is_visible());
+    assert!(!i.card_install.is_visible() && i.card_default.is_visible());
+    assert!(i.card_row.subtitle().unwrap().starts_with("Installed"));
+    i.card_default.emit_clicked();
+    settle("set as default", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("settings.set") && c.contains("gemma-4-e4b-q4"))
+    });
+    // Hide, then Show again from Advanced.
+    i.card_hide.emit_clicked();
+    assert!(!i.card_group.is_visible() && i.show_again.is_visible());
+    settle("hidden is saved", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.contains("\"hide_recommendation\":true"))
+    });
+    i.show_again.emit_by_name::<()>("activated", &[]);
+    assert!(i.card_group.is_visible() && !i.show_again.is_visible());
+}
+
+/// AI6: the card's Install asks AI-D12's drive and folder, then starts the
+/// pick's exact download with its starting context.
+#[gtk::test]
+fn install_the_pick_asks_the_drive_then_downloads() {
+    let (ui, _dir, fake) = ai6_ui("ai6-install");
+    let i = &ui.ai.local.install;
+    settle("the card", || i.card_group.is_visible());
+    i.card_install.emit_clicked();
+    settle("the drive question", || i.question.borrow().is_some());
+    let q = i.question.borrow().clone().unwrap();
+    assert_eq!(
+        q.dialog.heading().unwrap(),
+        "Where should the model go? It needs 7.0 GB."
+    );
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the download", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("models.download "))
+    });
+    let call = fake
+        .calls()
+        .into_iter()
+        .find(|c| c.starts_with("models.download "))
+        .unwrap();
+    assert!(
+        call.contains("google/gemma-4-12B-it-qat-q4_0-gguf"),
+        "{call}"
+    );
+    assert!(call.contains("29d097773436b69ff9feafd636ab4cf873786537"));
+    assert!(call.contains("\"context\":8192"));
+    assert!(call.contains("Gemma 4 12B · 4-bit"));
+}
+
+fn hf_answer(gated: Option<&str>, safetensors: bool) -> serde_json::Value {
+    let mut rows = vec![
+        serde_json::json!({"id": "m-Q4_K_M", "kind": "gguf", "quant": "Q4_K_M", "bits": 4,
+            "files": [{"path": "m-Q4_K_M.gguf", "bytes": 5_000_000_000u64}, {"path": "mmproj-F16.gguf", "bytes": 500_000_000u64}],
+            "bytes": 5_500_000_000u64, "mmproj": true, "fit": "gpu", "fit_words": "fits on your graphics card"}),
+        serde_json::json!({"id": "m-Q8_0", "kind": "gguf", "quant": "Q8_0", "bits": 8,
+            "files": [{"path": "m-Q8_0.gguf", "bytes": 40_000_000_000u64}],
+            "bytes": 40_000_000_000u64, "mmproj": false, "fit": "no",
+            "fit_words": "doesn't fit: would be very slow, from the drive"}),
+    ];
+    if safetensors {
+        rows = vec![
+            serde_json::json!({"id": "safetensors", "kind": "safetensors", "quant": "", "bits": null,
+            "files": [{"path": "model.safetensors", "bytes": 1_000_000_000u64}], "bytes": 1_000_000_000u64,
+            "mmproj": false, "fit": "gpu", "fit_words": "fits on your graphics card",
+            "blocked": "This repo has no GGUF files, so it needs vLLM, which isn't installed. Look for a GGUF version of this model."}),
+        ];
+    }
+    let mut v = serde_json::json!({"repo": "acme/m-GGUF", "revision": "c0ffee", "gated": gated.is_some(),
+        "rows": rows, "engine_hint": "llama-cpp"});
+    if let Some(a) = gated {
+        v["access"] = serde_json::json!(a);
+    }
+    v
+}
+
+/// AI7: Install a model…: a pasted name, the rows with their size and fit,
+/// the best fit chosen, then the drive and the download; a gated repo
+/// takes a read token into the keyring and is read again; a safetensors
+/// repo without vLLM can't be picked; a bad link and a Hub that doesn't
+/// answer are said in words.
+#[gtk::test]
+fn install_a_model_rows_tokens_and_download() {
+    let (ui, dir, fake) = ai6_ui("ai7-dialog");
+    fake.set(
+        "hf_repos",
+        serde_json::json!({
+            "acme/m-GGUF": hf_answer(None, false),
+            "acme/gated": hf_answer(Some("needs_token"), false),
+            "acme/full": hf_answer(None, true)
+        }),
+    );
+    let page = ui.ai.local.clone();
+    page.install
+        .install_row
+        .emit_by_name::<()>("activated", &[]);
+    let d = page.install.dialog.borrow().clone().expect("the dialog");
+    d.entry.set_text("not a link");
+    d.look.emit_clicked();
+    assert!(d.status.label().starts_with("Paste a Hugging Face link"));
+    d.entry.set_text("acme/m-GGUF");
+    d.look.emit_clicked();
+    settle("the rows", || d.rows.borrow().len() == 2);
+    let rows = d.rows.borrow().clone();
+    assert_eq!(rows[0].1.words(), "4-bit (Q4_K_M), 5.5 GB");
+    assert!(
+        rows[0].0.is_active(),
+        "the one that fits on the card is chosen"
+    );
+    assert!(d.download.is_sensitive());
+    d.download.emit_clicked();
+    settle("the drive question", || {
+        page.install.question.borrow().is_some()
+    });
+    let q = page.install.question.borrow().clone().unwrap();
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the download", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("models.download "))
+    });
+    let call = fake
+        .calls()
+        .into_iter()
+        .find(|c| c.starts_with("models.download "))
+        .unwrap();
+    assert!(
+        call.contains("\"revision\":\"c0ffee\"") && call.contains("mmproj-F16.gguf"),
+        "{call}"
+    );
+    assert!(call.contains("m-GGUF · 4-bit (Q4_K_M)"));
+    // A gated repo: the token field, Download off until it's readable.
+    page.install
+        .install_row
+        .emit_by_name::<()>("activated", &[]);
+    let d = page.install.dialog.borrow().clone().expect("the dialog");
+    d.entry.set_text("acme/gated");
+    d.look.emit_clicked();
+    settle("the gated answer", || d.token_box.is_visible());
+    assert!(
+        d.token_line
+            .label()
+            .contains("needs a Hugging Face sign-in")
+    );
+    assert!(!d.download.is_sensitive());
+    d.token.set_text("hf_test_token_123");
+    d.token_save.emit_clicked();
+    settle("read again", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("hf.repo") && c.contains("\"fresh\":true"))
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir.join("keyring/huggingface-HF_TOKEN")).unwrap(),
+        "hf_test_token_123"
+    );
+    assert_eq!(d.token.text(), "", "the field is cleared");
+    // Safetensors without vLLM: shown, not pickable.
+    d.entry.set_text("acme/full");
+    d.look.emit_clicked();
+    settle("the full model", || {
+        d.rows
+            .borrow()
+            .first()
+            .is_some_and(|(_, r)| r.kind == "safetensors")
+    });
+    let (check, _) = d.rows.borrow()[0].clone();
+    assert!(!check.is_sensitive() && !d.download.is_sensitive());
+    // The Hub doesn't answer.
+    d.entry.set_text("acme/nothing-here");
+    d.look.emit_clicked();
+    settle("the failure", || {
+        d.status.label().starts_with("Hugging Face didn't answer")
+    });
+}
+
+/// AI7: Downloads: progress in words, Pause, Resume, Try again, and
+/// Cancel's question before anything is deleted.
+#[gtk::test]
+fn downloads_progress_pause_resume_and_cancel() {
+    let (ui, _dir, fake) = ai6_ui("ai7-downloads");
+    fake.set(
+        "downloads",
+        serde_json::json!([
+            {"job": 1, "repo": "a/b", "title": "B · 4-bit", "total": 20_000_000_000u64,
+             "bytes": 4_200_000_000u64, "speed": 85_000_000u64, "eta": 186, "state": "running"},
+            {"job": 2, "repo": "a/c", "title": "C · 8-bit", "total": 10_000_000_000u64,
+             "bytes": 1_000_000_000u64, "state": "paused"},
+            {"job": 3, "repo": "a/d", "title": "D", "total": 1u64, "state": "failed",
+             "message": "The download stopped making progress. Try again later."}
+        ]),
+    );
+    let page = ui.ai.local.clone();
+    crate::local_ai_install::refresh_downloads(&page);
+    settle("the downloads", || {
+        page.install.job_rows.borrow().len() == 3
+    });
+    assert!(page.install.downloads_group.is_visible());
+    let rows = page.install.job_rows.borrow().clone();
+    assert_eq!(
+        rows[0].1.subtitle().unwrap(),
+        "4.2 GB of 20 GB, 85 MB/s, about 4 minutes left"
+    );
+    assert_eq!(rows[1].1.subtitle().unwrap(), "Paused at 1.0 GB of 10 GB");
+    assert!(rows[2].1.subtitle().unwrap().contains("making progress"));
+    find_button(rows[0].1.upcast_ref(), "agent-local-ai-download-pause-1")
+        .unwrap()
+        .emit_clicked();
+    find_button(rows[1].1.upcast_ref(), "agent-local-ai-download-resume-2")
+        .unwrap()
+        .emit_clicked();
+    let again = find_button(rows[2].1.upcast_ref(), "agent-local-ai-download-resume-3").unwrap();
+    assert_eq!(again.label().unwrap(), "Try again");
+    settle("pause and resume", || {
+        let c = fake.calls();
+        c.iter()
+            .any(|c| c.starts_with("models.download.pause {\"job\":1}"))
+            && c.iter()
+                .any(|c| c.starts_with("models.download.resume {\"job\":2}"))
+    });
+    find_button(rows[1].1.upcast_ref(), "agent-local-ai-download-cancel-2")
+        .unwrap()
+        .emit_clicked();
+    let (cd, id) = page
+        .install
+        .cancel_dialog
+        .borrow()
+        .clone()
+        .expect("the question");
+    assert_eq!(id, 2);
+    assert_eq!(cd.heading().unwrap(), "Stop and delete this download?");
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("models.download.cancel"))
+    );
+    cd.emit_by_name::<()>("response", &[&"cancel"]);
+    settle("cancel", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("models.download.cancel {\"job\":2}"))
+    });
+    // Nothing downloading: the group goes.
+    fake.set("downloads", serde_json::json!([]));
+    crate::local_ai_install::refresh_downloads(&page);
+    settle("no downloads", || {
+        !page.install.downloads_group.is_visible()
+    });
 }

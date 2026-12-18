@@ -254,6 +254,8 @@ pub struct LocalAi {
     pub director: crate::local_ai_director::Parts,
     /// AI5: Use from other apps and devices.
     pub devices: crate::other_devices::Devices,
+    /// AI6 + AI7: the recommendation, Install a model… and Downloads.
+    pub install: crate::local_ai_install::Parts,
 }
 
 fn boxed_list(name: &str) -> gtk::ListBox {
@@ -278,7 +280,7 @@ pub fn build(source: Source) -> Rc<LocalAi> {
     models_group.add(&models_list);
     let empty = adw::ActionRow::builder()
         .title("No models yet.")
-        .subtitle("Models you install with any engine show up here, on any drive.")
+        .subtitle("Models you install with any engine show up here, on any drive. Or use Install a model… below.")
         .build();
     empty.set_widget_name("agent-local-empty");
     let extra = boxed_list("agent-local-folder-list");
@@ -305,10 +307,14 @@ pub fn build(source: Source) -> Rc<LocalAi> {
     engines_group.add(&engines_list);
 
     let director = crate::local_ai_director::build(&backend);
+    let install = crate::local_ai_install::build(&director.advanced);
+    extra.append(&install.install_row);
     let devices = crate::other_devices::build();
     let root = adw::PreferencesPage::new();
     root.set_widget_name("agent-local");
     root.add(&director.status_group);
+    root.add(&install.card_group);
+    root.add(&install.downloads_group);
     root.add(&models_group);
     root.add(&engines_group);
     root.add(&devices.group);
@@ -341,8 +347,10 @@ pub fn build(source: Source) -> Rc<LocalAi> {
         engine_dialog: RefCell::default(),
         director,
         devices,
+        install,
     });
     crate::local_ai_director::connect(&page);
+    crate::local_ai_install::connect(&page);
     crate::other_devices::connect(&page);
     {
         let p = page.clone();
@@ -405,6 +413,18 @@ pub fn present_pub(page: &LocalAi, d: &adw::AlertDialog) {
     present(page, d);
 }
 
+/// An engine's Install, as its row does it (AI6 + AI7).
+pub fn install_engine_pub(page: &Rc<LocalAi>, id: EngineId, how: &Install) {
+    install_engine(page, id, how);
+}
+
+impl LocalAi {
+    /// The graphics cards as last read (llama.cpp's package per card).
+    pub fn gpus_pub(&self) -> Vec<Gpu> {
+        self.gpus.borrow().clone().unwrap_or_default()
+    }
+}
+
 /// The AI switch changed (D16): off stops the director and hides it all;
 /// on looks for models, which starts it when there's one.
 pub fn ai_switched(page: &Rc<LocalAi>) {
@@ -414,6 +434,8 @@ pub fn ai_switched(page: &Rc<LocalAi>) {
         }
     } else {
         crate::local_ai_director::sync(page);
+        crate::local_ai_install::draw_card(page);
+        crate::local_ai_install::draw_downloads(page);
     }
 }
 

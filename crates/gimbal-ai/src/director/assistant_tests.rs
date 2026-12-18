@@ -257,6 +257,7 @@ async fn fixture(name: &str, agents: Value, model_base: &str) -> Fixture {
         secret_tool: Some(st),
         endpoints,
         agent_bin_dir: Some(bin),
+        hf_program: None,
     };
     let cfg = Config {
         port,

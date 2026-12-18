@@ -382,6 +382,32 @@ async fn call(dir: &Arc<Director>, req: &Request) -> Result<serde_json::Value, F
                 .await
                 .map_err(|_| Fail::new(500, "assistant", "The log couldn't be read."))
         }
+        // AI6 + AI7: the recommended model, a Hugging Face repo's rows and
+        // the downloads.
+        "recommend" => {
+            let d = dir.clone();
+            tokio::task::spawn_blocking(move || super::download::recommend(&d))
+                .await
+                .map_err(|_| Fail::new(500, "bad", "This computer couldn't be read."))
+        }
+        "hf.repo" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::download::repo(&d, &p))
+                .await
+                .map_err(|_| Fail::new(500, "hub", "Reading the repo stopped unexpectedly."))?
+        }
+        "models.download" => {
+            let d = dir.clone();
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || super::download::start(&d, &p))
+                .await
+                .map_err(|_| Fail::new(500, "bad", "The download couldn't start."))?
+        }
+        "models.download.pause" => super::download::pause(dir, p),
+        "models.download.resume" => super::download::resume(dir, p),
+        "models.download.cancel" => super::download::cancel(dir, p),
+        "models.downloads" => Ok(super::download::list(dir)),
         "tools.test" => {
             let id = p
                 .get("id")

@@ -2277,6 +2277,7 @@ mod tests {
             secret_tool,
             endpoints,
             agent_bin_dir: None,
+            hf_program: None,
         };
         Director::with(
             crate::director::Config {
@@ -2535,6 +2536,7 @@ mod tests {
                 firecrawl: self.base.clone(),
                 anthropic: self.base.clone(),
                 openai: self.base.clone(),
+                hf: self.base.clone(),
             }
         }
 
@@ -2896,6 +2898,7 @@ for line in sys.stdin:
             secret_tool: None,
             endpoints: crate::director::Endpoints::default(),
             agent_bin_dir: None,
+            hf_program: None,
         };
         let d = Director::with(
             crate::director::Config {

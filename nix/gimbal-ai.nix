@@ -11,6 +11,10 @@
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.gimbal-ai;
+  # AI7: Hugging Face's own download program (hf) with the Xet client,
+  # from the system's nixpkgs (huggingface-hub 2.4.0, hf-xet 1.8.0 in
+  # nixos-26.11, Dec 17, 2026).
+  hfEnv = pkgs.python3.withPackages (ps: [ ps.huggingface-hub ps.hf-xet ]);
 in
 {
   options.services.gimbal-ai = {
@@ -48,6 +52,8 @@ in
         GIMBAL_UV = "${pkgs.uv}/bin/uv";
         GIMBAL_PYTHON = "${pkgs.python3}/bin/python3";
         UV_PYTHON_DOWNLOADS = "never";
+        # Install a model (AI7): hf download, run as the person.
+        GIMBAL_HF = "${hfEnv}/bin/hf";
       };
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/gimbal-ai serve";

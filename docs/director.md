@@ -1439,3 +1439,166 @@ Connect, Update and Disconnect (Gimbal Manager's `gm-system`) write
 `connect` lines: `TIME	event	connect	app=opencode	action=connect
 	backup=/path/to/backup` (action `update` or `disconnect`; `-` when no
 backup was needed). They never carry a key.
+
+## Recommendations and installs (AI6, AI7)
+
+Local AI's **Recommended for this computer** card and **Install a model…**
+(SCOPE-AI.md AI6, AI7, AI-D7, AI-D8). The tier table and the rows are
+library code (`recommend.rs`, `hf.rs`); the director reads the computer and
+the Hub and runs the downloads (`director/download.rs`).
+
+### The tier table (`crates/gimbal-ai/data/recommendations.json`)
+
+Compiled into `gimbal-ai`; changed only in releases (AI-D7).
+
+```json
+{"schema": 1, "date": "2026-12-17", "ram_reserve_mib": 8192, "vram_reserve_mib": 1536,
+ "tiers": [{"id": "3", "gpu": true, "vram_min_gb": 6, "ram_min_gb": 0,
+            "online_first": false,
+            "picks": [{"id": "gemma-4-12b-q4", "title": "Gemma 4 12B", "quant": "4-bit",
+                       "vram_min_gb": 8, "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+                       "revision": "29d0977…", "files": [{"path": "…gguf", "bytes": 6975879296}],
+                       "engine": "llama-cpp", "context": 8192, "expect": "…"}]}]}
+```
+
+- Every llama.cpp pick names a repo, a **commit** and its exact files, so
+  the download is the file that was tested. A Maya pick names Maya's model
+  (`maya_model: "qwen4"`) and no files: Maya chooses and fetches its own
+  version.
+- **Choosing:** the computer's RAM and the graphics cards' memory, each
+  rounded to the nearest GB (15.5 counts as 16); a card under 6 GB counts as
+  none, built-in graphics that share RAM already do; cards add up. With 6 GB
+  or more of cards: the GPU row with the highest card and RAM lines the
+  computer meets (a 12 GB card with 12 GB RAM gets tier 3). Otherwise the
+  processor row by RAM; without AVX2, the processor rows 1–2 become tier 0
+  (`no_avx2`). Tier 3's pick is the first whose `vram_min_gb` the cards
+  meet.
+- **Notes:** `battery` (running on battery now), `old_table` (the table is
+  more than 183 days old), `no_avx2`.
+
+### `recommend`
+
+```json
+{"recommendation": {"tier": "3", "pick": {…}, "online_first": false,
+   "why": "16 GB of memory and an 8 GB graphics card", "warnings": ["battery"],
+   "date": "2026-12-17", "installed": null},
+ "computer": {"ram_mib": 16000, "cards": [{"total_mib": 8176, "display": true}],
+   "cpu": "…", "cores": 16, "avx2": true, "on_battery": false},
+ "hidden": false}
+```
+
+`installed` is the model's stable name when Models has the pick (a
+llama.cpp pick by its first file's name; a Maya pick by a Maya model with
+its name in it). `hidden` is `settings.json`'s `hide_recommendation`, which
+`settings.set {"hide_recommendation": true}` changes.
+
+### `hf.repo {text | repo, revision?, fresh?}`
+
+`text` is what was pasted: `https://huggingface.co/owner/name` (with or
+without `/tree/<rev>`, `/blob/…`, `/resolve/…`), `hf.co/…` or `owner/name`.
+`fresh: true` reads the Hugging Face token from the keyring again (one just
+saved). The token (keyring: `service gimbal-ai-tool`, `tool huggingface`,
+`name HF_TOKEN`) goes only in the `Authorization` header.
+
+The Hub's own routes (`GIMBAL_AI_HF_URL` overrides `https://huggingface.co`
+for tests): `GET /api/models/<repo>[/revision/<rev>]` (`sha`, `gated`),
+`GET /api/models/<repo>/tree/<sha>?recursive=true` (followed through its
+`Link: …; rel="next"`, at most 50 pages), and for a gated repo one
+`GET /<repo>/resolve/<sha>/<file>` with `Range: bytes=0-0` (401 → a sign-in
+is needed, or the saved token wasn't accepted; 403 → no access yet).
+
+```json
+{"repo": "acme/m-GGUF", "revision": "c0ffee…", "gated": false,
+ "access": null,
+ "rows": [{"id": "m-Q4_K_M", "kind": "gguf", "quant": "Q4_K_M", "bits": 4,
+           "files": [{"path": "m-Q4_K_M-00001-of-00002.gguf", "bytes": …}, …],
+           "bytes": 5500000000, "mmproj": true,
+           "fit": "gpu", "fit_words": "fits on your graphics card", "blocked": null}],
+ "problem": null, "engine_hint": "llama-cpp"}
+```
+
+- One row per GGUF quantization; split parts are joined into one row with
+  the total size. `mmproj`, MTP, draft (`dflash`) and imatrix files aren't
+  rows; one picture reader (F16 when there are several) comes along with
+  every row (`mmproj: true`).
+- A repo with no GGUF but safetensors: one "Full model" row with its files
+  (no `original/`, `.bin`, `.pth`, `.onnx` and the like), `blocked` unless
+  vLLM is installed.
+- `fit`: the files plus a tenth (at least 512 MB) for an 8K context and the
+  engine, against the cards (less 1.5 GB on the display card) → `gpu`;
+  against the cards and RAM less 8 GB → `partly`; else `no`. Downloading is
+  allowed whatever the fit.
+- `access`: `needs_token`, `token_rejected`, `no_access`, or none.
+- `problem`: "There's no model called owner/name on Hugging Face, or it's
+  private." (the Hub answers 401 for both), or what the repo has instead.
+
+### Downloads
+
+**`models.download {repo, revision, files, folder, title?, then?}`** →
+`{job, target}` at once. `folder` is the models folder chosen (AI-D12, a
+full path); the files go in `<folder>/<repo name>` (or `<owner>-<repo
+name>` when that folder holds something else), with a hidden
+`.gimbal-download.json` naming the repo. `folder` joins `settings.json`'s
+folders. `then: {"context": N}` sets that context size once the model is
+found (a tier's starting size). Fails with `space` when the drive has less
+than the rest of the download plus 2 GB, `busy` when the same files are
+downloading already.
+
+**`models.download.pause {job}`**, **`.resume {job}`** (also for a failed
+one), **`.cancel {job}`** (deletes only the job's files, `hf`'s leftovers
+and the folder if nothing else is in it), and **`models.downloads`** → the
+jobs:
+
+```json
+[{"job": 1, "repo": "…", "revision": "…", "title": "Gemma 4 12B · 4-bit",
+  "files": […], "folder": "/home/k/Models", "target": "/home/k/Models/gemma-…",
+  "total": 6975879296, "bytes": 2100000000, "speed": 85000000, "eta": 57,
+  "file": "gemma-4-12b-it-qat-q4_0.gguf", "state": "running",
+  "message": null, "then": {"context": 8192}, "models": [], "xet_off": false}]
+```
+
+`state`: `running`, `paused`, `done`, `failed` (`message` in words),
+`cancelled`. Finished ones stay listed for a minute.
+
+Events (to `events` subscribers): `models.download.progress` (every
+`download_poll`, 1 s), `models.download.paused`, `.done` (with `models`, the
+stable names found), `.failed`, `.cancelled`; each carries the job's fields.
+
+**How it runs:** one file at a time, `hf download <repo> <file> --revision
+<commit> --local-dir <target>` as the person (`GIMBAL_HF`, set by the Nix
+module to huggingface-hub with hf-xet from the system's nixpkgs; else `hf`
+on PATH), with `HF_XET_HIGH_PERFORMANCE=1`, `HF_HUB_DISABLE_TELEMETRY=1`,
+`HF_HUB_DISABLE_UPDATE_CHECK=1`, `HF_TOKEN` from the keyring when there is
+one (never in the arguments), and `HF_ENDPOINT` when the Hub address is a
+test's. `hf`'s own messages go to `~/.local/state/gimbal-ai/downloads/<job>.log`.
+
+- **Progress** is the bytes on disk: the file once in place, else the
+  largest `.incomplete` copy under `<target>/.cache/huggingface/download`
+  written since the run began.
+- **huggingface_hub 2.4.0 doesn't continue a half-downloaded file** (step
+  0, Dec 17, with Xet and without): Pause keeps finished files, and Resume
+  starts the file in progress over. Leftover `.incomplete` copies are
+  deleted at the end.
+- **A stall** (no growth for `stall_after`, 2 minutes) or a failure stops
+  `hf` and runs that file again with `HF_HUB_DISABLE_XET=1` for the rest of
+  the job (`download-retry`); a second one fails the job ("The download
+  stopped making progress. Try again later.", or `hf`'s reason in words).
+- **Done:** the director scans, finds the models in `<target>`, sets
+  `then.context`, and starts a quick calibration with `apply: true` for each
+  (vLLM's and Strata's say `not_offered`, which is ignored).
+- **Restarts:** unfinished jobs are kept in
+  `~/.local/state/gimbal-ai/downloads.json` and come back as `paused`;
+  nothing resumes by itself. Stopping the director pauses the running ones.
+
+**Maya's tiers** don't use these: Maya fetches and prepares its own models.
+Gimbal Manager opens Maya's own setup (`gimbal-maya setup --models DIR`, in
+a terminal) and says what to pick there; `gimbal-maya setup` can't take the
+model yet.
+
+**The log:** `download-started` (job, repo, revision, files, folder),
+`download-retry` (job, file, why), `download-done` (job, repo, revision,
+models), `download-failed` (job, reason), `download-cancelled` (job, repo).
+Never a token.
+
+**The command:** `gimbal-ai recommend [--json]`, `gimbal-ai downloads
+[--json]`.

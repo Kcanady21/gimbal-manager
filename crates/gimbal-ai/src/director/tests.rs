@@ -614,6 +614,7 @@ async fn start_with_setup(
         secret_tool: None,
         endpoints: crate::director::Endpoints::default(),
         agent_bin_dir: None,
+        hf_program: None,
     };
     let engine = Engine::start();
     let fake = Fake::new(engine.clone());
@@ -637,6 +638,8 @@ async fn start_with_setup(
         assistant_limit: Duration::from_secs(60),
         peer_check: PeerCheck::default(),
         tailnet_retry: Duration::from_secs(30),
+        stall_after: Duration::from_millis(600),
+        download_poll: Duration::from_millis(50),
     };
     cfg(&mut c);
     let own: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(Some(8192)));
@@ -1559,6 +1562,7 @@ async fn ai_off_at_the_start_exits() {
         secret_tool: None,
         endpoints: crate::director::Endpoints::default(),
         agent_bin_dir: None,
+        hf_program: None,
     };
     let cfg = Config {
         port,

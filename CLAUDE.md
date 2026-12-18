@@ -130,6 +130,12 @@ crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md A
                     API providers and Local AI, Claude Code and OpenCode with only
                     /mcp/gimbal, tokens, approvals); director/files.rs (the five
                     file tools, undo, the file log); assistant_tests.rs.
+                    AI6 + AI7: recommend.rs (data/recommendations.json, the tier
+                    table with each pick's repo, commit and files; reading the
+                    computer; choosing the tier; fit words); hf.rs (pasted links,
+                    a repo's file list as rows); director/download.rs (recommend,
+                    hf.repo, the hf download jobs, downloads.json, the stall retry
+                    without Xet); download_tests.rs.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
                     import through nmcli, a watch (M10); zones.rs: saved networks'
@@ -308,7 +314,9 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     each app's tools and How to add it), local_ai_director.rs (AI4: the
                     status group, Load now, Set as default, Context size, the switches,
                     Advanced, the memory dialog, the unit and its marker, events on a
-                    thread; AI8: the director runs for a tool too), local_ai_calib.rs (AI4b:
+                    thread; AI8: the director runs for a tool too), local_ai_install.rs (AI6 + AI7: Recommended for this computer,
+                    Install a model… and its dialog, Downloads, the Maya route),
+                    local_ai_calib.rs (AI4b:
                     Find the largest size that fits…, its dialog, progress, Stop, the
                     result and Use this size), place_ui.rs (AI-D12's drive-then-folder question; Maya's
                     and Strata's), app_page.rs (one page per app

@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "date": "2026-12-17",
+  "ram_reserve_mib": 8192,
+  "vram_reserve_mib": 1536,
+  "tiers": [
+    {
+      "id": "0", "gpu": false, "ram_min_gb": 0, "ram_below_gb": 12,
+      "online_first": true,
+      "picks": [
+        {
+          "id": "gemma-4-e2b-q4", "title": "Gemma 4 E2B", "quant": "4-bit",
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "revision": "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
+          "files": [{ "path": "gemma-4-E2B_q4_0-it.gguf", "bytes": 3349516256 }],
+          "engine": "llama-cpp", "context": 4096,
+          "expect": "This computer has little memory to spare for AI next to your apps. An online provider in Assistant will work much better. You can try a small model: it handles short, simple questions, but close the browser first."
+        }
+      ]
+    },
+    {
+      "id": "1", "gpu": false, "ram_min_gb": 12, "ram_below_gb": 32,
+      "picks": [
+        {
+          "id": "gemma-4-e4b-q4", "title": "Gemma 4 E4B", "quant": "4-bit",
+          "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+          "revision": "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
+          "files": [{ "path": "gemma-4-E4B_q4_0-it.gguf", "bytes": 5154941280 }],
+          "engine": "llama-cpp", "context": 8192,
+          "expect": "Runs on the processor. Fine for short questions, summaries and Gimbal's own helpers. Answers can be slower than reading speed; long documents are slow."
+        }
+      ]
+    },
+    {
+      "id": "2a", "gpu": false, "ram_min_gb": 32, "ram_below_gb": 48,
+      "picks": [
+        {
+          "id": "gemma-4-26b-a4b-q4", "title": "Gemma 4 26B-A4B", "quant": "4-bit",
+          "repo": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+          "revision": "d1c082be9cf3c8a514acf63b8761f4b41935842e",
+          "files": [{ "path": "gemma-4-26B_q4_0-it.gguf", "bytes": 14439363584 }],
+          "engine": "llama-cpp", "context": 16384,
+          "expect": "Runs on the processor. Only a small part of the model works on each word, so it's usable without a graphics card. Good for coding help; expect a wait before long answers, and close big apps first."
+        }
+      ]
+    },
+    {
+      "id": "2b", "gpu": false, "ram_min_gb": 48, "ram_below_gb": null,
+      "picks": [
+        {
+          "id": "qwen4-35b-a3b-q4", "title": "Qwen4 35B-A3B", "quant": "4-bit",
+          "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+          "revision": "3491e7cd686ae33d406931faf76db98fc6cb9c06",
+          "files": [
+            { "path": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "bytes": 10948032 },
+            { "path": "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", "bytes": 27989660224 },
+            { "path": "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf", "bytes": 4897230240 }
+          ],
+          "engine": "llama-cpp", "context": 32768,
+          "expect": "Runs on the processor. Only a small part of the model works on each word, so it's usable without a graphics card. Good for coding help; expect a wait before long answers."
+        }
+      ]
+    },
+    {
+      "id": "3", "gpu": true, "vram_min_gb": 6, "vram_below_gb": 12, "ram_min_gb": 0,
+      "picks": [
+        {
+          "id": "gemma-4-12b-q4", "title": "Gemma 4 12B", "quant": "4-bit", "vram_min_gb": 8,
+          "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+          "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+          "files": [{ "path": "gemma-4-12b-it-qat-q4_0.gguf", "bytes": 6975879296 }],
+          "engine": "llama-cpp", "context": 8192,
+          "expect": "Smarter than the small models. Replies at a steady pace; long conversations slow it down."
+        },
+        {
+          "id": "gemma-4-e4b-q4", "title": "Gemma 4 E4B", "quant": "4-bit", "vram_min_gb": 6,
+          "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+          "revision": "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
+          "files": [{ "path": "gemma-4-E4B_q4_0-it.gguf", "bytes": 5154941280 }],
+          "engine": "llama-cpp", "context": 8192,
+          "expect": "Quick replies for chat and everyday questions."
+        }
+      ]
+    },
+    {
+      "id": "4a", "gpu": true, "vram_min_gb": 12, "vram_below_gb": 16, "ram_min_gb": 16, "ram_below_gb": 32,
+      "picks": [
+        {
+          "id": "maya-qwen4", "title": "Qwen4 35B-A3B", "quant": "the version Maya picks for this computer",
+          "maya_model": "qwen4", "engine": "maya", "context": 16384,
+          "expect": "Good for coding and agents. The first answer after loading takes a moment, and very long conversations slow down."
+        }
+      ]
+    },
+    {
+      "id": "4b", "gpu": true, "vram_min_gb": 12, "vram_below_gb": 16, "ram_min_gb": 32,
+      "picks": [
+        {
+          "id": "maya-qwen4", "title": "Qwen4 35B-A3B", "quant": "the version Maya picks for this computer",
+          "maya_model": "qwen4", "engine": "maya", "context": 32768,
+          "expect": "Good for coding and agents. The first answer after loading takes a moment, and very long conversations slow down."
+        }
+      ]
+    },
+    {
+      "id": "5a", "gpu": true, "vram_min_gb": 16, "ram_min_gb": 32,
+      "picks": [
+        {
+          "id": "maya-qwen4", "title": "Qwen4 35B-A3B", "quant": "the version Maya picks for this computer",
+          "maya_model": "qwen4", "engine": "maya", "context": 32768,
+          "expect": "Fast and capable: coding agents, longer documents, many tools."
+        }
+      ]
+    },
+    {
+      "id": "5b", "gpu": true, "vram_min_gb": 24, "ram_min_gb": 64,
+      "picks": [
+        {
+          "id": "maya-qwen4", "title": "Qwen4 35B-A3B", "quant": "the version Maya picks for this computer",
+          "maya_model": "qwen4", "engine": "maya", "context": 65536,
+          "expect": "Fast and capable: coding agents, longer documents, many tools."
+        }
+      ]
+    }
+  ]
+}

@@ -192,6 +192,12 @@ impl Dirs {
         self.runtime.join("gimbal-ai/assistant")
     }
 
+    /// `~/.local/state/gimbal-ai/downloads.json`: unfinished Hugging Face
+    /// downloads (AI7).
+    pub fn downloads(&self) -> PathBuf {
+        self.state_home.join("gimbal-ai/downloads.json")
+    }
+
     /// `$XDG_RUNTIME_DIR/gimbal-ai/control.sock`.
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("gimbal-ai/control.sock")

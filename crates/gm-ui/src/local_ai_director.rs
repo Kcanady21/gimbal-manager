@@ -395,6 +395,7 @@ pub fn refresh(page: &Rc<LocalAi>) {
                 if tailnet_changed {
                     crate::other_devices::draw(&p);
                 }
+                crate::local_ai_install::refresh(&p);
             }
             Err(_) => {
                 let was = p.director.up.replace(false);
@@ -589,32 +590,38 @@ pub fn watch(page: &Rc<LocalAi>) {
     }
     let alive = Arc::new(AtomicBool::new(true));
     page.director.events.replace(Some(alive.clone()));
-    let (tx, rx) = async_channel::unbounded::<()>();
+    // true: a download's progress only (AI7): just Downloads is redrawn.
+    let (tx, rx) = async_channel::unbounded::<bool>();
     let backend = page.backend.clone();
     let connects = page.director.connects.clone();
     std::thread::spawn(move || {
         while alive.load(Ordering::SeqCst) {
             if let Ok(c) = client(&backend, &connects, None) {
-                let _ = tx.send_blocking(());
+                let _ = tx.send_blocking(false);
                 let a = alive.clone();
                 let t = tx.clone();
-                let _ = c.events(|_| {
-                    let _ = t.send_blocking(());
+                let _ = c.events(|e| {
+                    let only = e["event"].as_str() == Some("models.download.progress");
+                    let _ = t.send_blocking(only);
                     a.load(Ordering::SeqCst)
                 });
-                let _ = tx.send_blocking(());
+                let _ = tx.send_blocking(false);
             }
             std::thread::sleep(Duration::from_secs(3));
         }
     });
     let w = Rc::downgrade(page);
     glib::spawn_future_local(async move {
-        while rx.recv().await.is_ok() {
+        while let Ok(only) = rx.recv().await {
             let Some(p) = w.upgrade() else { return };
             if !ai_on(&p) {
                 continue;
             }
-            refresh(&p);
+            if only {
+                crate::local_ai_install::refresh_downloads(&p);
+            } else {
+                refresh(&p);
+            }
         }
     });
 }
