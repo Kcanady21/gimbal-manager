@@ -136,6 +136,37 @@ pub struct Settings {
     /// AI6: **Hide this suggestion** on Local AI's card.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_recommendation: bool,
+    /// AI9: the two Speech switches (both off out of the box).
+    #[serde(default, skip_serializing_if = "Speech::is_default")]
+    pub speech: Speech,
+}
+
+/// One Speech switch (AI9): on or off, and the model it uses (a stable
+/// name; None until one is downloaded or found).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechSwitch {
+    #[serde(default)]
+    pub on: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Reading aloud: the voice out of the box (Kokoro's `af_heart`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+}
+
+/// AI9: **Speech to text** and **Read text aloud**.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Speech {
+    #[serde(default)]
+    pub to_text: SpeechSwitch,
+    #[serde(default)]
+    pub aloud: SpeechSwitch,
+}
+
+impl Speech {
+    fn is_default(&self) -> bool {
+        *self == Speech::default()
+    }
 }
 
 impl Default for Settings {
@@ -153,6 +184,7 @@ impl Default for Settings {
             slow_when_busy: false,
             tailnet: Tailnet::default(),
             hide_recommendation: false,
+            speech: Speech::default(),
         }
     }
 }

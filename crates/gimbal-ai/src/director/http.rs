@@ -64,9 +64,9 @@ struct TailnetAccess {
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 pub type Out = UnsyncBoxBody<Bytes, BoxErr>;
-type Upstream = Client<HttpConnector, Full<Bytes>>;
+pub(super) type Upstream = Client<HttpConnector, Full<Bytes>>;
 
-fn full(b: impl Into<Bytes>) -> Out {
+pub(super) fn full(b: impl Into<Bytes>) -> Out {
     Full::new(b.into())
         .map_err(|e: Infallible| match e {})
         .boxed_unsync()
@@ -91,7 +91,7 @@ pub fn error_body(f: &Fail) -> serde_json::Value {
     }})
 }
 
-fn error(f: &Fail) -> Response<Out> {
+pub(super) fn error(f: &Fail) -> Response<Out> {
     json(f.status, &error_body(f))
 }
 
@@ -546,6 +546,23 @@ async fn handle(
             405,
             "method",
             "The tools address takes POST requests.",
+        )),
+        // AI9: speech, on the same address (and the tailnet door).
+        (&Method::POST, "/v1/audio/transcriptions") => {
+            let (parts, b) = req.into_parts();
+            match body_of(&dir, b).await {
+                Ok(body) => super::speech::transcribe(dir, client, &parts.headers, body).await,
+                Err(f) => error(&f),
+            }
+        }
+        (&Method::POST, "/v1/audio/speech") => match body_of(&dir, req.into_body()).await {
+            Ok(body) => super::speech::speak(dir, body).await,
+            Err(f) => error(&f),
+        },
+        (&Method::POST, "/v1/audio/translations") => error(&Fail::new(
+            404,
+            "not_found",
+            "Translating speech isn't offered yet.",
         )),
         (&Method::POST, p) if p.starts_with("/v1/") => {
             let peer = match conn {

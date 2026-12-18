@@ -112,6 +112,7 @@ echo "argv=$* token=${{HF_TOKEN:+set}} xet_off=${{HF_HUB_DISABLE_XET:-0}} hp=${{
 mkdir -p "$dir/.cache/huggingface/download" "$(dirname "$dir/$file")"
 inc="$dir/.cache/huggingface/download/$$.incomplete"
 case "$mode" in
+  whole) d="$6"; mkdir -p "$d/sub"; printf abc > "$d/a.txt"; printf hello > "$d/sub/b.txt"; exit 0 ;;
   fail) echo "huggingface_hub.errors.GatedRepoError: 401 Client Error. Cannot access gated repo" >&2; exit 1 ;;
   stall) if [ "${{HF_HUB_DISABLE_XET:-0}}" != 1 ]; then head -c 1000 /dev/zero > "$inc"; exec sleep 30; fi ;;
 esac
@@ -805,4 +806,45 @@ fn downloads_saved_before_ai7b_are_hugging_face_ones() {
     .unwrap();
     assert_eq!(j.kind, "hf");
     assert_eq!(j.maya_model, None);
+}
+
+#[test]
+fn a_whole_repo_in_one_hf_run_then_its_speech_switch_gets_the_model() {
+    let base = fake_hub(|_| {
+        vec![(
+            "/api/models/acme/voices/tree/c0ffee",
+            200,
+            vec![],
+            json!([
+                {"type": "file", "path": "a.txt", "size": 3},
+                {"type": "file", "path": "sub/b.txt", "size": 5},
+                {"type": "directory", "path": "sub"}
+            ])
+            .to_string(),
+        )]
+    });
+    let h = harness("whole", Some(base));
+    h.mode("whole");
+    let id = download::start(
+        &h.dir,
+        &json!({"repo": "acme/voices", "revision": "c0ffee", "all": true,
+                "folder": h.models, "then": {"speech": "aloud", "voice": "af_heart"}}),
+    )
+    .unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let j = h.until(id, "done", |j| j.state == "done");
+    assert_eq!((j.total, j.bytes, j.whole), (8, 8, true));
+    let target = h.models.join("voices");
+    assert!(target.join("sub/b.txt").is_file());
+    // One hf run, with no file named: the whole repo.
+    let log = h.hf_log();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(
+        log.contains("argv=download acme/voices --revision c0ffee --local-dir"),
+        "{log}"
+    );
+    // Not a voice folder (no tokens.txt), so no switch was set.
+    let s = crate::settings::Settings::load(&h.dir.world.dirs.settings());
+    assert_eq!(s.speech.aloud.model, None);
 }

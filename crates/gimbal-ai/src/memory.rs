@@ -365,6 +365,18 @@ pub fn estimate(m: &Model, context: u64) -> Option<u64> {
             Some(b.saturating_add(b / 5) / MIB)
         }
         Format::Maya | Format::Strata => None,
+        // AI9's step 0 (Dec 18): Whisper large-v3-turbo (1,625 MB) used
+        // 1,818 MiB on a card and peaked at 1,783 MiB in RAM; Kokoro's
+        // 401 MB peaked at 596 MB for a paragraph; Piper's 81 MB at 273 MB.
+        Format::Whisper => {
+            let b = files_bytes(m);
+            Some((b.saturating_add(b / 5) / MIB).saturating_add(256))
+        }
+        Format::Kokoro => {
+            let b = files_bytes(m);
+            Some(b.saturating_add(b * 3 / 5) / MIB)
+        }
+        Format::Piper => Some(files_bytes(m) / MIB + 256),
     }
 }
 

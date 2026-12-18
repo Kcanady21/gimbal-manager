@@ -256,6 +256,11 @@ pub struct LocalAi {
     pub devices: crate::other_devices::Devices,
     /// AI6 + AI7: the recommendation, Install a model… and Downloads.
     pub install: crate::local_ai_install::Parts,
+    /// AI9: the Speech section.
+    pub speech: crate::local_ai_speech::Parts,
+    /// AI9: speech models, under their own heading in Models.
+    pub speech_models: gtk::ListBox,
+    pub speech_heading: gtk::Label,
 }
 
 fn boxed_list(name: &str) -> gtk::ListBox {
@@ -278,6 +283,20 @@ pub fn build(source: Source) -> Rc<LocalAi> {
     models_group.set_widget_name("agent-local-models");
     let models_list = boxed_list("agent-local-model-list");
     models_group.add(&models_list);
+    // AI9: speech models (Remove only).
+    let speech_heading = gtk::Label::builder()
+        .label("Speech")
+        .xalign(0.0)
+        .margin_top(18)
+        .margin_bottom(6)
+        .build();
+    speech_heading.add_css_class("heading");
+    speech_heading.set_widget_name("agent-local-ai-speech-models-heading");
+    speech_heading.set_visible(false);
+    let speech_models = boxed_list("agent-local-ai-speech-models");
+    speech_models.set_visible(false);
+    models_group.add(&speech_heading);
+    models_group.add(&speech_models);
     let empty = adw::ActionRow::builder()
         .title("No models yet.")
         .subtitle("Models you install with any engine show up here, on any drive. Or use Install a model… below.")
@@ -317,6 +336,8 @@ pub fn build(source: Source) -> Rc<LocalAi> {
     root.add(&install.downloads_group);
     root.add(&models_group);
     root.add(&engines_group);
+    let speech = crate::local_ai_speech::build();
+    root.add(&speech.group);
     root.add(&devices.group);
     root.add(&director.advanced);
 
@@ -348,10 +369,14 @@ pub fn build(source: Source) -> Rc<LocalAi> {
         director,
         devices,
         install,
+        speech,
+        speech_models,
+        speech_heading,
     });
     crate::local_ai_director::connect(&page);
     crate::local_ai_install::connect(&page);
     crate::other_devices::connect(&page);
+    crate::local_ai_speech::connect(&page);
     {
         let p = page.clone();
         page.add_folder
@@ -416,6 +441,36 @@ pub fn present_pub(page: &LocalAi, d: &adw::AlertDialog) {
 /// An engine's Install, as its row does it (AI6 + AI7).
 pub fn install_engine_pub(page: &Rc<LocalAi>, id: EngineId, how: &Install) {
     install_engine(page, id, how);
+}
+
+/// AI9: a NixOS package's page in the Store (Speech's programs).
+pub fn install_package_pub(page: &Rc<LocalAi>, attr: &str, name: &str) {
+    let Some(apps) = page.apps.borrow().clone() else {
+        return;
+    };
+    let Some(ix) = apps.search.index.borrow().clone() else {
+        note(
+            page,
+            "The Store is still loading its list. Try again in a moment.",
+        );
+        return;
+    };
+    match ix
+        .for_attr(attr)
+        .cloned()
+        .or_else(|| ix.package(attr).map(|p| ix.app_for_package(p)))
+    {
+        Some(app) => {
+            if let Some(t) = page.tabs.borrow().as_ref() {
+                t.set_visible_child_name("store");
+            }
+            crate::app_page::open(&apps, app);
+        }
+        None => note(
+            page,
+            &format!("{name} isn't in the Store's list on this computer."),
+        ),
+    }
 }
 
 impl LocalAi {
@@ -894,6 +949,15 @@ fn label_row(title: &str, value: &str) -> adw::ActionRow {
 }
 
 /// A row's second line.
+/// AI9: what a speech model is for.
+fn speech_use(m: &Model) -> &'static str {
+    if m.format == gimbal_ai::model::Format::Whisper {
+        "For speech to text"
+    } else {
+        "For reading aloud"
+    }
+}
+
 fn model_line(m: &Model) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(p) = &m.problem {
@@ -906,6 +970,10 @@ fn model_line(m: &Model) -> String {
         && !d.name.is_empty()
     {
         parts.push(d.name.clone());
+    }
+    if m.format.speech() {
+        parts.push(speech_use(m).into());
+        return parts.join(" · ");
     }
     parts.push(
         m.engines_line()
@@ -960,11 +1028,15 @@ fn model_row(page: &Rc<LocalAi>, i: usize, m: &Model) -> adw::ExpanderRow {
         None => m.format.words().to_string(),
     };
     row.add_row(&label_row("Format", &format));
-    row.add_row(&label_row(
-        "Engines",
-        &m.engines_line()
-            .unwrap_or_else(|| "None installed that can run it".into()),
-    ));
+    if m.format.speech() {
+        row.add_row(&label_row("Used", speech_use(m)));
+    } else {
+        row.add_row(&label_row(
+            "Engines",
+            &m.engines_line()
+                .unwrap_or_else(|| "None installed that can run it".into()),
+        ));
+    }
     let actions = adw::ActionRow::new();
     let show = gtk::Button::with_label("Show in Files");
     show.set_widget_name("agent-local-show");
@@ -976,7 +1048,10 @@ fn model_row(page: &Rc<LocalAi>, i: usize, m: &Model) -> adw::ExpanderRow {
     actions.add_suffix(&show);
     actions.add_suffix(&remove_b);
     row.add_row(&actions);
-    crate::local_ai_director::rows(page, &row, &actions, m);
+    // Speech models have no context, loads or calibration (AI9).
+    if !m.format.speech() {
+        crate::local_ai_director::rows(page, &row, &actions, m);
+    }
     let (p, folder) = (page.clone(), m.main.clone());
     show.connect_clicked(move |_| show_in_files(&p, &folder));
     let (p, model) = (page.clone(), m.clone());
@@ -1027,16 +1102,27 @@ pub fn draw(page: &Rc<LocalAi>) {
         .map(|(m, _)| m.key.clone())
         .collect();
     page.models_list.remove_all();
+    page.speech_models.remove_all();
     let models = found.as_ref().map(|f| f.models.clone()).unwrap_or_default();
     let mut rows = Vec::new();
+    let mut chat = 0;
+    let mut speech = 0;
     for (i, m) in models.iter().enumerate() {
         let r = model_row(page, i, m);
         r.set_expanded(open.contains(&m.key));
-        page.models_list.append(&r);
+        if m.format.speech() {
+            page.speech_models.append(&r);
+            speech += 1;
+        } else {
+            page.models_list.append(&r);
+            chat += 1;
+        }
         rows.push((m.clone(), r));
     }
-    page.models_list.set_visible(!rows.is_empty() || done);
-    if rows.is_empty() && done {
+    page.speech_models.set_visible(speech > 0);
+    page.speech_heading.set_visible(speech > 0);
+    page.models_list.set_visible(chat > 0 || done);
+    if chat == 0 && done {
         page.models_list.append(&page.empty);
     }
     page.model_rows.replace(rows);
@@ -1464,6 +1550,7 @@ fn delete(page: &Rc<LocalAi>, m: &Model, plan: &Plan) {
     let p = page.clone();
     glib::spawn_future_local(async move {
         let name = m.name.clone();
+        let removed_model = m.clone();
         let result = gio::spawn_blocking(move || {
             let dirs = backend.dirs();
             backend.with_sys(|sys| {
@@ -1529,13 +1616,16 @@ fn delete(page: &Rc<LocalAi>, m: &Model, plan: &Plan) {
         .await
         .unwrap_or_else(|_| Err("Deleting stopped unexpectedly.".into()));
         match result {
-            Ok(done) => note(
-                &p,
-                &format!(
-                    "{name} is deleted: {} freed.",
-                    gimbal_ai::quant::size_words(done.freed)
-                ),
-            ),
+            Ok(done) => {
+                note(
+                    &p,
+                    &format!(
+                        "{name} is deleted: {} freed.",
+                        gimbal_ai::quant::size_words(done.freed)
+                    ),
+                );
+                crate::local_ai_speech::model_removed(&p, &removed_model);
+            }
             Err(why) => cant_remove(&p, &name, &why),
         }
         scan(&p);

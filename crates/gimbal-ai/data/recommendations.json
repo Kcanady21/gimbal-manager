@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "date": "2026-12-17",
+  "date": "2026-12-18",
   "ram_reserve_mib": 8192,
   "vram_reserve_mib": 1536,
   "tiers": [
@@ -122,5 +122,44 @@
         }
       ]
     }
-  ]
+  ],
+  "speech": {
+    "to_text": [
+      {
+        "id": "whisper-large-v3-turbo", "title": "Whisper large-v3-turbo", "format": "whisper",
+        "repo": "ggerganov/whisper.cpp", "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+        "files": [{ "path": "ggml-large-v3-turbo.bin", "bytes": 1624555275 }],
+        "needs_card": true,
+        "expect": "On the graphics card: a 30-second recording takes about half a second."
+      },
+      {
+        "id": "whisper-large-v3-turbo-q5", "title": "Whisper large-v3-turbo (smaller)", "format": "whisper",
+        "repo": "ggerganov/whisper.cpp", "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+        "files": [{ "path": "ggml-large-v3-turbo-q5_0.bin", "bytes": 574041195 }],
+        "needs_avx2": true, "cores_min": 8,
+        "expect": "On the processor: a 30-second recording takes several seconds."
+      },
+      {
+        "id": "whisper-base", "title": "Whisper base", "format": "whisper",
+        "repo": "ggerganov/whisper.cpp", "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+        "files": [{ "path": "ggml-base.bin", "bytes": 147951465 }],
+        "expect": "A small model for this processor: quick, but it mishears more often."
+      }
+    ],
+    "aloud": [
+      {
+        "id": "kokoro-multi-lang-v1.0", "title": "Kokoro", "format": "kokoro",
+        "repo": "csukuangfj/kokoro-multi-lang-v1_0", "revision": "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b",
+        "all": true, "bytes": 401240996, "voice": "af_heart",
+        "needs_avx2": true, "cores_min": 4,
+        "expect": "Natural-sounding. A sentence takes about a second and a half."
+      },
+      {
+        "id": "piper-en-us-lessac-medium", "title": "Piper (Lessac)", "format": "piper",
+        "repo": "csukuangfj/vits-piper-en_US-lessac-medium", "revision": "83f7470750b36549037551ef7007fa3b4b8697e0",
+        "all": true, "bytes": 81203669,
+        "expect": "Fast on any processor, but it sounds more robotic."
+      }
+    ]
+  }
 }

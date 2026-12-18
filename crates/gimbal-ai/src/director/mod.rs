@@ -44,6 +44,7 @@ pub mod maya_job;
 pub mod mcp;
 pub mod mcp_client;
 pub mod net;
+pub mod speech;
 pub mod tailnet;
 
 /// Where the tools' backends answer. The real ones, or a test's local fake
@@ -427,6 +428,8 @@ pub struct Director {
     pub tailnet_started: watch::Sender<bool>,
     /// AI7: the Hugging Face downloads.
     pub downloads: download::State,
+    /// AI9: speech to text and reading aloud.
+    pub speech: speech::State,
 }
 
 /// A model to send a request to, held while the answer is in progress:
@@ -582,6 +585,7 @@ impl Director {
             tailnet_op: tokio::sync::Mutex::new(()),
             tailnet_started: watch::channel(true).0,
             downloads: download::State::default(),
+            speech: speech::State::default(),
         });
         download::restore(&dir);
         dir
@@ -937,6 +941,7 @@ impl Director {
                         .and_then(|n| n.to_str())
                         .is_some_and(|n| n.to_lowercase().contains("mmproj"))
                 }),
+                kind: m.format.kind(),
             });
         }
         out
@@ -989,6 +994,7 @@ impl Director {
             calibration,
             calibration_waiting,
             tailnet: self.tailnet_status(),
+            speech: speech::status(self, &i),
         }
     }
 
@@ -1864,6 +1870,7 @@ impl Director {
         }
         self.calibration_tick();
         self.ollama_retry();
+        speech::tick(self).await;
         // Shared servers and Camofox tabs: their locks and HTTP calls must
         // not block the loop (F4).
         let d = self.clone();
@@ -2041,6 +2048,7 @@ impl Director {
             }
         })
         .await;
+        speech::shutdown(self).await;
         let dir = self.clone();
         let _ = tokio::task::spawn_blocking(move || mcp::stop_all(&dir)).await;
         self.tailnet_shutdown().await;
@@ -2058,6 +2066,7 @@ impl Director {
                 self.log("leftover-stopped", &[("unit", u)]);
             }
         }
+        speech::stop_leftovers(self);
     }
 
     // -------------------------------------------------------------- settings
@@ -2083,6 +2092,7 @@ impl Director {
                 "reserve_mib",
                 "slow_when_busy",
                 "hide_recommendation",
+                "speech",
             ]
             .contains(&k.as_str())
             {
@@ -2145,6 +2155,23 @@ impl Director {
                 v.as_bool()
                     .ok_or_else(|| bad("slow_when_busy is true or false."))?,
             ),
+        };
+        let speech_set = match obj.get("speech") {
+            None => Vec::new(),
+            Some(v) => {
+                let known: Vec<(String, crate::model::Format, PathBuf)> = {
+                    let i = self.inner.lock().unwrap();
+                    i.models
+                        .iter()
+                        .filter_map(|m| {
+                            i.names
+                                .of(m)
+                                .map(|n| (n.to_string(), m.format, m.main.clone()))
+                        })
+                        .collect()
+                };
+                speech::check_settings(self, v, &known)?
+            }
         };
         let hide = match obj.get("hide_recommendation") {
             None => None,
@@ -2210,6 +2237,21 @@ impl Director {
             if let Some(h) = hide {
                 s.hide_recommendation = h;
             }
+            for (which, v) in &speech_set {
+                let sw = match which {
+                    crate::speech::Which::ToText => &mut s.speech.to_text,
+                    crate::speech::Which::Aloud => &mut s.speech.aloud,
+                };
+                if let Some(b) = v.get("on").and_then(|b| b.as_bool()) {
+                    sw.on = b;
+                }
+                if let Some(m) = v.get("model") {
+                    sw.model = m.as_str().map(str::to_string);
+                }
+                if let Some(x) = v.get("voice") {
+                    sw.voice = x.as_str().map(str::to_string);
+                }
+            }
             to_ollama
         })
         .map_err(|e| Fail::new(500, "bad", format!("The settings couldn't be saved ({e}).")))?;
@@ -2224,6 +2266,9 @@ impl Director {
             }
         }
         self.emit(serde_json::json!({ "event": "settings" }));
+        if !speech_set.is_empty() {
+            speech::settings_changed(self);
+        }
         Ok(saved)
     }
 }
@@ -2338,5 +2383,7 @@ pub fn fit_target(root: &std::path::Path, reserve: u64) -> String {
 mod assistant_tests;
 #[cfg(test)]
 mod download_tests;
+#[cfg(test)]
+mod speech_tests;
 #[cfg(test)]
 mod tests;

@@ -253,6 +253,7 @@ pub fn start(dir: &Arc<Director>, p: &Value) -> Result<Value, Fail> {
         then,
         models: Vec::new(),
         xet_off: false,
+        whole: false,
     };
     launch(dir, &job, &program)?;
     dir.downloads.jobs.lock().unwrap().push((job.clone(), None));

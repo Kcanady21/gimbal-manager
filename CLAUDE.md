@@ -139,6 +139,14 @@ crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md A
                     (models.download.maya: Maya's own setup as a download job in
                     a transient unit of its own, gimbal-ai-setup-maya-<job>, its
                     log followed, Pause/Resume/Stop, survives director restarts).
+                    AI9: speech.rs (Kokoro's voices from the model's metadata,
+                    whisper-server's and sherpa-onnx's arguments, the card
+                    Whisper runs on, OpenAI's speech fields, WAV and PCM);
+                    director/speech.rs (/v1/audio/transcriptions through
+                    whisper-server in gimbal-ai-speech-to-text, started on
+                    the first request and stopped when idle; /v1/audio/speech
+                    through one sherpa-onnx run per request; a Host trait for
+                    tests); speech_tests.rs.
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
                     import through nmcli, a watch (M10); zones.rs: saved networks'
@@ -321,6 +329,8 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     Advanced, the memory dialog, the unit and its marker, events on a
                     thread; AI8: the director runs for a tool too), local_ai_install.rs (AI6 + AI7: Recommended for this computer,
                     Install a model… and its dialog, Downloads, the Maya route),
+                    local_ai_speech.rs (AI9: Local AI → Speech, two switches,
+                    the Turn on dialog, Install, Test),
                     local_ai_calib.rs (AI4b:
                     Find the largest size that fits…, its dialog, progress, Stop, the
                     result and Use this size), place_ui.rs (AI-D12's drive-then-folder question; Maya's

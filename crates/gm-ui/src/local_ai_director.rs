@@ -418,6 +418,7 @@ pub fn refresh(page: &Rc<LocalAi>) {
 
 /// The status group from what the director said.
 pub fn draw_status(page: &Rc<LocalAi>) {
+    crate::local_ai_speech::draw(page);
     let d = &page.director;
     let on = ai_on(page);
     let has_models = page
@@ -1106,8 +1107,10 @@ pub fn sync(page: &Rc<LocalAi>) {
     // AI and (at least one model, at least one tool, or Gimbal's assistant
     // able to answer: AI8d runs its questions).
     crate::ai_tools::sync_units(&page.backend, on);
+    // AI9: a Speech switch that's on needs the director too.
     let tools = crate::ai_tools::any_tool_set_up(&crate::ai_tools::configured_tools(&page.backend))
-        || assistant_needs_director(&page.backend);
+        || assistant_needs_director(&page.backend)
+        || crate::local_ai_speech::any_on(page);
     let models = page
         .found
         .borrow()

@@ -467,6 +467,32 @@ fn print_status(s: &Status) {
     for w in &s.calibration_waiting {
         out!("Waiting to calibrate: {w}");
     }
+    // AI9: a line for each Speech switch that's on.
+    for (words, l) in [
+        ("Speech to text", &s.speech.to_text),
+        ("Reading aloud", &s.speech.aloud),
+    ] {
+        if !l.on {
+            continue;
+        }
+        let mut line = format!("{words}: ");
+        if l.ready {
+            line.push_str(l.model.as_deref().unwrap_or("ready"));
+            if let Some(v) = &l.voice {
+                line.push_str(&format!(" · voice {v}"));
+            }
+            if l.running {
+                line.push_str(match l.device.as_deref() {
+                    Some("processor") => " · running on the processor",
+                    Some(_) => " · running on a graphics card",
+                    None => " · running",
+                });
+            }
+        } else {
+            line.push_str(l.why.as_deref().unwrap_or("not ready"));
+        }
+        out!("{line}");
+    }
     out!("RAM free: {}", mem_words(s.memory.ram_free_mib));
     for c in cards {
         out!("Card {c}");

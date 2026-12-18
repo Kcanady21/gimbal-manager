@@ -95,6 +95,71 @@ pub struct Table {
     pub ram_reserve_mib: u64,
     pub vram_reserve_mib: u64,
     pub tiers: Vec<Tier>,
+    /// AI9: the speech models, in order of preference for each switch.
+    #[serde(default)]
+    pub speech: SpeechPicks,
+}
+
+/// AI9: one speech model the table offers. Picked in order: the first whose
+/// needs this computer meets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechPick {
+    pub id: String,
+    pub title: String,
+    /// "whisper", "kokoro" or "piper".
+    pub format: String,
+    pub repo: String,
+    pub revision: String,
+    /// Single files (Whisper's repo is 31 GB in all)…
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
+    /// …or the whole repo (sherpa-onnx's voice folders: hundreds of small
+    /// files), with its total size.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// Kokoro's voice out of the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// Only with a graphics card of its own (4 GB or more).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_card: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_avx2: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cores_min: Option<u32>,
+    pub expect: String,
+}
+
+impl SpeechPick {
+    pub fn total(&self) -> u64 {
+        self.bytes
+            .unwrap_or_else(|| self.files.iter().map(|f| f.bytes).sum())
+    }
+
+    fn fits(&self, pc: &Computer) -> bool {
+        (!self.needs_card || !pc.cards.is_empty())
+            && (!self.needs_avx2 || pc.avx2)
+            && self.cores_min.is_none_or(|c| pc.cores >= c)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechPicks {
+    #[serde(default)]
+    pub to_text: Vec<SpeechPick>,
+    #[serde(default)]
+    pub aloud: Vec<SpeechPick>,
+}
+
+impl SpeechPicks {
+    /// The pick for each switch on this computer: the first whose needs it
+    /// meets (the last has none).
+    pub fn choose(&self, pc: &Computer) -> (Option<SpeechPick>, Option<SpeechPick>) {
+        let first = |v: &[SpeechPick]| v.iter().find(|p| p.fits(pc)).cloned();
+        (first(&self.to_text), first(&self.aloud))
+    }
 }
 
 impl Table {
@@ -569,5 +634,39 @@ mod tests {
             fit_words("no", true),
             "doesn't fit: would be very slow, from the drive"
         );
+    }
+
+    #[test]
+    fn speech_picks_follow_the_card_and_the_processor() {
+        let t = Table::shipped();
+        let ids = |c: Computer| {
+            let (a, b) = t.speech.choose(&c);
+            (a.unwrap().id, b.unwrap().id)
+        };
+        assert_eq!(
+            ids(pc(32.0, &[(20.0, true)], true)),
+            (
+                "whisper-large-v3-turbo".into(),
+                "kokoro-multi-lang-v1.0".into()
+            )
+        );
+        // No card, 8 cores and AVX2: the smaller turbo.
+        assert_eq!(ids(pc(16.0, &[], true)).0, "whisper-large-v3-turbo-q5");
+        // 4 cores: base, and Kokoro still.
+        let mut small = pc(8.0, &[], true);
+        small.cores = 4;
+        assert_eq!(
+            ids(small.clone()),
+            ("whisper-base".into(), "kokoro-multi-lang-v1.0".into())
+        );
+        // No AVX2: Piper.
+        small.avx2 = false;
+        assert_eq!(ids(small).1, "piper-en-us-lessac-medium");
+        // Every pick names a revision, and a size.
+        for p in t.speech.to_text.iter().chain(&t.speech.aloud) {
+            assert_eq!(p.revision.len(), 40, "{}", p.id);
+            assert!(p.total() > 50_000_000, "{}", p.id);
+            assert!(p.all || !p.files.is_empty());
+        }
     }
 }

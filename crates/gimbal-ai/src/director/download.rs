@@ -60,6 +60,13 @@ pub struct Then {
     /// The starting context size (the tier's); then a quick calibration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
+    /// AI9: the Speech switch this download is the model for (`to_text`
+    /// or `aloud`): it's set as that switch's model when it's done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<String>,
+    /// AI9: reading aloud's voice out of the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
 }
 
 fn kind_hf() -> String {
@@ -115,6 +122,11 @@ pub struct Job {
     /// Plain HTTP for the rest of this job (after a stall).
     #[serde(default)]
     pub xet_off: bool,
+    /// AI9: the whole repo in one `hf download` (sherpa-onnx's voice
+    /// folders are hundreds of small files); `files` lists them for the
+    /// size, the progress and Cancel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 #[derive(Default)]
@@ -145,7 +157,10 @@ pub fn recommend(dir: &Arc<Director>) -> Value {
     let mut r = recommend::choose(&table, &pc, recommend::today_days());
     r.installed = installed(dir, &r.pick);
     let hidden = dir.settings_now().hide_recommendation;
-    json!({"recommendation": r, "computer": pc, "hidden": hidden})
+    // AI9: the Speech switches' models for this computer.
+    let (to_text, aloud) = table.speech.choose(&pc);
+    json!({"recommendation": r, "computer": pc, "hidden": hidden,
+           "speech": {"to_text": to_text, "aloud": aloud}})
 }
 
 /// The stable name of the pick when Models has it: a llama.cpp pick by its
@@ -185,6 +200,47 @@ fn auth(token: Option<&str>) -> BTreeMap<String, String> {
 }
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Every file of `repo` at `revision`, from the Hub's tree (AI9's whole-repo
+/// downloads).
+fn tree_files(dir: &Director, repo: &str, revision: &str) -> Result<Vec<File>, Fail> {
+    let token = dir.tool_key("huggingface", "HF_TOKEN");
+    let h = auth(token.as_deref());
+    let base = hub(dir);
+    let unreachable = || {
+        Fail::new(
+            502,
+            "hub",
+            "Hugging Face didn't answer. Check the internet connection and try again.",
+        )
+    };
+    let mut files = Vec::new();
+    let mut url = Some(format!(
+        "{base}/api/models/{repo}/tree/{revision}?recursive=true"
+    ));
+    let mut pages = 0;
+    while let Some(u) = url.take() {
+        let r =
+            super::net::request("GET", &u, &h, None, READ_TIMEOUT).map_err(|_| unreachable())?;
+        if r.status != 200 {
+            return Err(unreachable());
+        }
+        let v: Value = serde_json::from_str(&r.body).unwrap_or_default();
+        files.extend(hf::entries(&v).into_iter().map(|e| File {
+            path: e.path,
+            bytes: e.bytes,
+        }));
+        pages += 1;
+        if pages < 50 {
+            url = r.headers.get("link").and_then(|l| hf::next_link(l));
+        }
+    }
+    files.retain(|f| path_ok(&f.path) && !f.path.starts_with(".git"));
+    if files.is_empty() {
+        return Err(fail(format!("{repo} has no files at that version.")));
+    }
+    Ok(files)
+}
 
 /// `hf.repo {text | repo, revision?}`: the repo's rows, with the fit on
 /// this computer and whether its files can be fetched.
@@ -491,12 +547,16 @@ pub fn start(dir: &Arc<Director>, p: &Value) -> Result<Value, Fail> {
         })
         .ok_or_else(|| fail("models.download needs the revision hf.repo gave."))?
         .to_string();
-    let files: Vec<File> = p
-        .get("files")
-        .cloned()
-        .and_then(|f| serde_json::from_value(f).ok())
-        .filter(|f: &Vec<File>| !f.is_empty())
-        .ok_or_else(|| fail("models.download needs the files to fetch."))?;
+    let whole = p.get("all").and_then(Value::as_bool) == Some(true);
+    let files: Vec<File> = if whole {
+        tree_files(dir, &repo, &revision)?
+    } else {
+        p.get("files")
+            .cloned()
+            .and_then(|f| serde_json::from_value(f).ok())
+            .filter(|f: &Vec<File>| !f.is_empty())
+            .ok_or_else(|| fail("models.download needs the files to fetch."))?
+    };
     if let Some(bad) = files.iter().find(|f| !path_ok(&f.path)) {
         return Err(fail(format!("{} isn't a file in the repo.", bad.path)));
     }
@@ -579,6 +639,7 @@ pub fn start(dir: &Arc<Director>, p: &Value) -> Result<Value, Fail> {
         then,
         models: Vec::new(),
         xet_off: false,
+        whole,
     };
     dir.downloads.jobs.lock().unwrap().push((job.clone(), None));
     save(dir);
@@ -590,11 +651,15 @@ pub fn start(dir: &Arc<Director>, p: &Value) -> Result<Value, Fail> {
             ("revision", revision),
             (
                 "files",
-                files
-                    .iter()
-                    .map(|f| f.path.clone())
-                    .collect::<Vec<_>>()
-                    .join(","),
+                if whole {
+                    format!("all ({})", files.len())
+                } else {
+                    files
+                        .iter()
+                        .map(|f| f.path.clone())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                },
             ),
             ("folder", target.display().to_string()),
         ],
@@ -782,7 +847,9 @@ fn walk(root: &Path) -> Vec<PathBuf> {
 /// The bytes of the file in progress: the file itself once `hf` has put
 /// it in place, else the largest `.incomplete` copy written since `since`.
 fn partial_bytes(target: &Path, f: &File, since: std::time::SystemTime) -> u64 {
-    if let Ok(m) = std::fs::metadata(target.join(&f.path)) {
+    if !f.path.is_empty()
+        && let Ok(m) = std::fs::metadata(target.join(&f.path))
+    {
         return m.len();
     }
     walk(&target.join(".cache/huggingface/download"))
@@ -837,8 +904,9 @@ fn failure_words(log: &str) -> String {
     }
 }
 
-/// One `hf download` of one file, watched until it ends.
-fn fetch(dir: &Director, id: u64, f: &File, xet_off: bool) -> Ended {
+/// One `hf download` of one file (or, `None`, the whole repo), watched
+/// until it ends.
+fn fetch(dir: &Director, id: u64, f: Option<&File>, xet_off: bool) -> Ended {
     let Some(j) = dir.downloads.get(id) else {
         return Ended::Cancelled;
     };
@@ -854,10 +922,11 @@ fn fetch(dir: &Director, id: u64, f: &File, xet_off: bool) -> Ended {
         return Ended::Failed("The download couldn't start (no log file).".into());
     };
     let mut cmd = Command::new(hf_program(dir));
-    cmd.arg("download")
-        .arg(&j.repo)
-        .arg(&f.path)
-        .arg("--revision")
+    cmd.arg("download").arg(&j.repo);
+    if let Some(f) = f {
+        cmd.arg(&f.path);
+    }
+    cmd.arg("--revision")
         .arg(&j.revision)
         .arg("--local-dir")
         .arg(&j.target)
@@ -890,12 +959,15 @@ fn fetch(dir: &Director, id: u64, f: &File, xet_off: bool) -> Ended {
         }
     };
     let flag = dir.downloads.flag(id);
-    let done_before: u64 = j
-        .files
-        .iter()
-        .filter(|x| x.path != f.path && already(&j.target, x))
-        .map(|x| x.bytes)
-        .sum();
+    let done_before: u64 = match f {
+        Some(f) => j
+            .files
+            .iter()
+            .filter(|x| x.path != f.path && already(&j.target, x))
+            .map(|x| x.bytes)
+            .sum(),
+        None => 0,
+    };
     let mut last_bytes = 0u64;
     let mut last_growth = Instant::now();
     let mut samples: std::collections::VecDeque<(Instant, u64)> = Default::default();
@@ -914,7 +986,27 @@ fn fetch(dir: &Director, id: u64, f: &File, xet_off: bool) -> Ended {
             }
             _ => {}
         }
-        let now_bytes = partial_bytes(&j.target, f, since);
+        let now_bytes = match f {
+            Some(f) => partial_bytes(&j.target, f, since),
+            // The whole repo: what's in place, plus the file in progress.
+            None => {
+                let placed: u64 = j
+                    .files
+                    .iter()
+                    .filter(|x| already(&j.target, x))
+                    .map(|x| x.bytes)
+                    .sum();
+                placed
+                    + partial_bytes(
+                        &j.target,
+                        &File {
+                            path: String::new(),
+                            bytes: 0,
+                        },
+                        since,
+                    )
+            }
+        };
         let now = Instant::now();
         if now_bytes > last_bytes {
             last_bytes = now_bytes;
@@ -935,13 +1027,17 @@ fn fetch(dir: &Director, id: u64, f: &File, xet_off: bool) -> Ended {
             j.bytes = bytes.min(j.total.max(bytes));
             j.speed = speed;
             j.eta = (speed > 0).then(|| j.total.saturating_sub(bytes) / speed);
-            j.file = Some(f.path.clone());
+            j.file = f.map(|f| f.path.clone());
         }) {
             emit_job(dir, "models.download.progress", &j);
         }
         match child.try_wait() {
             Ok(Some(status)) => {
-                if status.success() && already(&j.target, f) {
+                let placed = match f {
+                    Some(f) => already(&j.target, f),
+                    None => j.files.iter().all(|x| already(&j.target, x)),
+                };
+                if status.success() && placed {
                     return Ended::Done;
                 }
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -964,14 +1060,23 @@ fn work(dir: &Arc<Director>, id: u64) {
     };
     let mut xet_off = j.xet_off;
     let mut i = 0;
-    while i < j.files.len() {
-        let f = &j.files[i];
-        if already(&j.target, f) {
+    // A whole-repo job is one step: `hf` fetches every file in one go.
+    let steps = if j.whole { 1 } else { j.files.len() };
+    let mut done_whole = j.whole && j.files.iter().all(|x| already(&j.target, x));
+    while i < steps && !done_whole {
+        let f = if j.whole { None } else { Some(&j.files[i]) };
+        if let Some(f) = f
+            && already(&j.target, f)
+        {
             i += 1;
             continue;
         }
+        let file_name = f.map_or_else(|| "all".to_string(), |f| f.path.clone());
         match fetch(dir, id, f, xet_off) {
-            Ended::Done => i += 1,
+            Ended::Done => {
+                i += 1;
+                done_whole = j.whole;
+            }
             Ended::Paused => {
                 let j = dir
                     .downloads
@@ -998,7 +1103,7 @@ fn work(dir: &Arc<Director>, id: u64) {
                     "download-retry",
                     &[
                         ("job", id.to_string()),
-                        ("file", f.path.clone()),
+                        ("file", file_name.clone()),
                         ("why", "stalled".into()),
                     ],
                 );
@@ -1009,7 +1114,7 @@ fn work(dir: &Arc<Director>, id: u64) {
                     "download-retry",
                     &[
                         ("job", id.to_string()),
-                        ("file", f.path.clone()),
+                        ("file", file_name.clone()),
                         ("why", "failed".into()),
                     ],
                 );
@@ -1055,13 +1160,39 @@ fn finished(dir: &Arc<Director>, id: u64) {
     dir.scan_blocking();
     let real = std::fs::canonicalize(&j.target).unwrap_or_else(|_| j.target.clone());
     let prefix = format!("path:{}/", real.display());
-    let names: Vec<String> = dir
+    let exact = format!("path:{}", real.display());
+    let found: Vec<crate::protocol::ModelInfo> = dir
         .models()
         .into_iter()
-        .filter(|m| m.key.starts_with(&prefix))
-        .map(|m| m.name)
+        .filter(|m| m.key.starts_with(&prefix) || m.key == exact)
         .collect();
-    for n in &names {
+    let names: Vec<String> = found.iter().map(|m| m.name.clone()).collect();
+    // AI9: a speech model becomes its switch's model; it has no context
+    // and no calibration.
+    if let Some(which) = j
+        .then
+        .speech
+        .as_deref()
+        .and_then(crate::speech::Which::parse)
+    {
+        let want = match which {
+            crate::speech::Which::ToText => crate::model::Kind::SpeechToText,
+            crate::speech::Which::Aloud => crate::model::Kind::ReadAloud,
+        };
+        if let Some(m) = found.iter().find(|m| m.kind == want) {
+            let mut sw = json!({"model": m.name});
+            if let Some(v) = &j.then.voice {
+                sw["voice"] = json!(v);
+            }
+            let _ = dir.set_settings(&json!({"speech": {which.id(): sw}}));
+        }
+    }
+    let chat: Vec<&String> = found
+        .iter()
+        .filter(|m| m.kind == crate::model::Kind::Chat)
+        .map(|m| &m.name)
+        .collect();
+    for n in chat {
         if let Some(c) = j.then.context {
             let _ = dir.set_settings(&json!({"models": {n: {"context": c}}}));
         }

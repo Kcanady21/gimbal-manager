@@ -230,13 +230,98 @@ fn safetensors_model(dir: &Path, found_in: &Path, files: &[Entry]) -> Option<Mod
     Some(m)
 }
 
+/// whisper.cpp's file magic (`ggml` as a little-endian u32).
+pub const WHISPER_MAGIC: [u8; 4] = *b"lmgg";
+
+fn whisper_file(f: &Entry) -> bool {
+    let n = f.name.to_lowercase();
+    if !(n.starts_with("ggml-") && n.ends_with(".bin")) {
+        return false;
+    }
+    let mut head = [0u8; 4];
+    std::fs::File::open(&f.path)
+        .and_then(|mut h| std::io::Read::read_exact(&mut h, &mut head))
+        .is_ok()
+        && head == WHISPER_MAGIC
+}
+
+/// AI9: Whisper models among a folder's files (`ggml-large-v3-turbo.bin`
+/// → "whisper-large-v3-turbo"; `-q5_0` → 5 bits).
+fn whisper_models(dir: &Path, found_in: &Path, files: &[Entry]) -> Vec<Model> {
+    files
+        .iter()
+        .filter(|f| whisper_file(f))
+        .map(|f| {
+            let mut m = base_model(dir, found_in, &f.path, Format::Whisper);
+            let stem = f.name[..f.name.len() - 4].trim_start_matches("ggml-");
+            let tag = quant::tag_in(stem);
+            let plain = match &tag {
+                Some((q, _)) => stem
+                    .trim_end_matches(&q.to_lowercase())
+                    .trim_end_matches(q.as_str())
+                    .trim_end_matches(['-', '_', '.'])
+                    .to_string(),
+                None => stem.to_string(),
+            };
+            m.name = format!("whisper-{plain}");
+            m.bits = tag.as_ref().map(|t| t.1);
+            m.quant = tag.map(|t| t.0);
+            m.size = f.size;
+            m
+        })
+        .collect()
+}
+
+/// AI9: a sherpa-onnx voice folder: Kokoro (`voices.bin`, `tokens.txt`, a
+/// `.onnx` model) or Piper (`X.onnx`, `X.onnx.json`, `tokens.txt`). The
+/// whole folder is the model.
+fn voice_model(dir: &Path, found_in: &Path, files: &[Entry]) -> Option<Model> {
+    let has = |n: &str| files.iter().any(|f| f.name == n);
+    if !has("tokens.txt") {
+        return None;
+    }
+    let onnx: Vec<&Entry> = files.iter().filter(|f| f.name.ends_with(".onnx")).collect();
+    let format = if has("voices.bin") && !onnx.is_empty() {
+        Format::Kokoro
+    } else if onnx.iter().any(|f| has(&format!("{}.json", f.name))) {
+        Format::Piper
+    } else {
+        return None;
+    };
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut m = base_model(dir.parent().unwrap_or(dir), found_in, dir, format);
+    m.folder = dir.to_path_buf();
+    m.name = name.trim_start_matches("vits-").to_string();
+    m.size = folder_size(dir);
+    Some(m)
+}
+
+/// The Kokoro or Piper model file in a voice folder (the biggest `.onnx`).
+pub fn voice_onnx(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".onnx"))
+        .filter_map(|e| e.metadata().ok().map(|m| (m.len(), e.path())))
+        .max()
+        .map(|(_, p)| p)
+}
+
 fn walk(dir: &Path, found_in: &Path, depth: usize, out: &mut Vec<Model>) {
     let (files, dirs) = read_dir(dir);
     if let Some(m) = safetensors_model(dir, found_in, &files) {
         out.push(m);
         return;
     }
+    if let Some(m) = voice_model(dir, found_in, &files) {
+        out.push(m);
+        return;
+    }
     out.extend(gguf_models(dir, found_in, &files));
+    out.extend(whisper_models(dir, found_in, &files));
     if depth == 0 {
         return;
     }
@@ -473,6 +558,57 @@ mod tests {
             &test_file::model("p", "clip", 1, 0, 10),
         );
         assert!(folder(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn whisper_files_and_voice_folders_are_speech_models() {
+        let root = scratch("speech");
+        let mut w = WHISPER_MAGIC.to_vec();
+        w.extend_from_slice(&[0u8; 100]);
+        put(&root.join("ggml-large-v3-turbo-q5_0.bin"), &w);
+        put(&root.join("ggml-base.bin"), &w);
+        // Not Whisper: wrong magic, or not named ggml-*.bin.
+        put(&root.join("ggml-other.bin"), b"nope and more bytes");
+        put(&root.join("weights.bin"), &w);
+        put(&root.join("kokoro-multi-lang-v1_0/model.onnx"), b"m");
+        put(&root.join("kokoro-multi-lang-v1_0/voices.bin"), b"v");
+        put(&root.join("kokoro-multi-lang-v1_0/tokens.txt"), b"t");
+        put(&root.join("kokoro-multi-lang-v1_0/espeak-ng-data/x"), b"e");
+        put(
+            &root.join("vits-piper-en_US-lessac-medium/en_US-lessac-medium.onnx"),
+            b"p",
+        );
+        put(
+            &root.join("vits-piper-en_US-lessac-medium/en_US-lessac-medium.onnx.json"),
+            b"{}",
+        );
+        put(
+            &root.join("vits-piper-en_US-lessac-medium/tokens.txt"),
+            b"t",
+        );
+        // A stray .onnx folder is neither.
+        put(&root.join("stray/model.onnx"), b"s");
+        let ms = folder(&root);
+        let mut got: Vec<(String, Format, Option<u8>)> = ms
+            .iter()
+            .map(|m| (m.name.clone(), m.format, m.bits))
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            got,
+            vec![
+                ("kokoro-multi-lang-v1_0".into(), Format::Kokoro, None),
+                ("piper-en_US-lessac-medium".into(), Format::Piper, None),
+                ("whisper-base".into(), Format::Whisper, None),
+                ("whisper-large-v3-turbo".into(), Format::Whisper, Some(5)),
+            ]
+        );
+        let k = ms.iter().find(|m| m.format == Format::Kokoro).unwrap();
+        assert_eq!(k.main, root.join("kokoro-multi-lang-v1_0"));
+        assert_eq!(k.files, vec![k.main.clone()]);
+        assert!(k.size >= 4);
+        assert!(k.format.speech() && !Format::Gguf.speech());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

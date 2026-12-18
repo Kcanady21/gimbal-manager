@@ -20875,3 +20875,183 @@ fn store_results_follow_an_outside_install_and_remove() {
     write_like_gimbald(&dir, "apps.json", &nix_apps(&[]));
     settle("the result to drop Installed", || !installed());
 }
+
+// ------------------------------------------------------------------- AI9
+
+/// `recommend`'s answer with the Speech picks for a faked computer.
+fn rec_with_speech(ram_gb: u64, cards: &[u64]) -> serde_json::Value {
+    let mut v = rec_for(ram_gb, cards, false, false, None);
+    let pc: gimbal_ai::recommend::Computer = serde_json::from_value(v["computer"].clone()).unwrap();
+    let (a, b) = gimbal_ai::recommend::Table::shipped().speech.choose(&pc);
+    v["speech"] = serde_json::json!({ "to_text": a, "aloud": b });
+    v
+}
+
+/// AI9: the Speech section: both switches off; turning one on says what it
+/// installs, installs the program through the Store, asks the drive and
+/// folder, and downloads the pick for this computer; the rows follow the
+/// director's status; off stops it and cancels its download.
+#[gtk::test]
+fn speech_switches_turn_on_install_and_follow_the_status() {
+    let (ui, dir, fake) = ai6_ui("ai9-speech");
+    fake.set("recommend", rec_with_speech(32, &[20]));
+    let s = &ui.ai.local.speech;
+    settle("the section", || s.group.is_visible());
+    assert_eq!(s.to_text.row.subtitle().unwrap(), "Off");
+    assert_eq!(s.aloud.row.subtitle().unwrap(), "Off");
+    assert!(!s.to_text.switch.is_active() && !s.to_text.test_box.is_visible());
+    // Turning it on asks first; the switch stays off until answered.
+    s.to_text.switch.set_active(true);
+    settle("the dialog", || s.dialog.borrow().is_some());
+    let d = s.dialog.borrow().clone().unwrap();
+    assert_eq!(d.heading().unwrap(), "Turn on speech to text?");
+    let body = d.body();
+    assert!(
+        body.starts_with("Gimbal installs whisper.cpp (from NixOS, the package whisper-cpp")
+            && body.contains("downloads Whisper large-v3-turbo (1.6 GB)")
+            && body.ends_with("Nothing is sent off this computer."),
+        "{body}"
+    );
+    alert_respond(&d, "on");
+    // The program through the Store (here: written down), then the folder.
+    settle("the install", || {
+        std::fs::read_to_string(dir.join("ai-installs"))
+            .unwrap_or_default()
+            .contains("nix whisper-cpp")
+    });
+    settle("the drive question", || s.question.borrow().is_some());
+    let q = s.question.borrow().clone().unwrap();
+    assert_eq!(
+        q.dialog.heading().unwrap(),
+        "Where should the model go? It needs 1.6 GB."
+    );
+    q.dialog.emit_by_name::<()>("response", &[&"use"]);
+    settle("the download", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("models.download "))
+    });
+    let call = fake
+        .calls()
+        .into_iter()
+        .find(|c| c.starts_with("models.download "))
+        .unwrap();
+    assert!(
+        call.contains("ggerganov/whisper.cpp")
+            && call.contains("ggml-large-v3-turbo.bin")
+            && call.contains(r#""speech":"to_text""#),
+        "{call}"
+    );
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("settings.set") && c.contains(r#""to_text":{"on":true}"#))
+    );
+    // Reading aloud's pick is the whole Kokoro repo.
+    s.aloud.switch.set_active(true);
+    settle("the second dialog", || s.dialog.borrow().is_some());
+    let d = s.dialog.borrow().clone().unwrap();
+    assert!(
+        d.body().contains("downloads Kokoro (401 MB)"),
+        "{}",
+        d.body()
+    );
+    alert_respond(&d, "cancel");
+    settle("closed", || s.dialog.borrow().is_none());
+    assert!(!s.aloud.switch.is_active());
+    // The rows follow the director: downloading, not installed, ready.
+    fake.status(
+        "speech",
+        serde_json::json!({"to_text": {"on": true, "ready": false,
+            "why": "Speech to text is still being set up: Downloading the model: 41%."},
+            "aloud": {"on": false, "ready": false}}),
+    );
+    crate::local_ai_director::refresh(&ui.ai.local);
+    settle("downloading", || {
+        s.to_text.row.subtitle().unwrap().contains("41%")
+    });
+    assert!(s.to_text.switch.is_active() && !s.to_text.install.is_visible());
+    fake.status(
+        "speech",
+        serde_json::json!({"to_text": {"on": true, "ready": false,
+            "why": "Speech to text is still being set up: whisper.cpp isn't installed."},
+            "aloud": {"on": false, "ready": false}}),
+    );
+    crate::local_ai_director::refresh(&ui.ai.local);
+    settle("not installed", || s.to_text.install.is_visible());
+    fake.status(
+        "speech",
+        serde_json::json!({"to_text": {"on": true, "ready": true, "model": "whisper-large-v3-turbo",
+            "running": true, "device": "0000:11:00.0"},
+            "aloud": {"on": false, "ready": false}}),
+    );
+    crate::local_ai_director::refresh(&ui.ai.local);
+    settle("ready", || s.to_text.test_box.is_visible());
+    assert_eq!(
+        s.to_text.row.subtitle().unwrap(),
+        "Ready · whisper-large-v3-turbo · Running on the graphics card"
+    );
+    assert!(!s.to_text.install.is_visible());
+    // Off: the setting, and its download is cancelled.
+    fake.set(
+        "downloads",
+        serde_json::json!([{"job": 4, "repo": "ggerganov/whisper.cpp", "title": "Whisper",
+            "total": 10, "bytes": 1, "state": "running", "then": {"speech": "to_text"}}]),
+    );
+    s.to_text.switch.set_active(false);
+    settle("turned off", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("settings.set") && c.contains(r#""to_text":{"on":false}"#))
+    });
+    settle("download cancelled", || {
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("models.download.cancel") && c.contains(r#""job":4"#))
+    });
+}
+
+/// AI9: speech models are under their own heading in Models, with Remove
+/// and none of the chat models' rows.
+#[gtk::test]
+fn speech_models_have_their_own_heading_with_remove_only() {
+    let (ui, _, _dir) = window_with_apps_then("ai9-models", "no-device\n", |d| {
+        local_ai_fixture(d);
+        let models = d.join("ai-home/Models");
+        let mut w = b"lmgg".to_vec();
+        w.extend_from_slice(&[0u8; 2000]);
+        std::fs::write(models.join("ggml-base.bin"), w).unwrap();
+        let k = models.join("kokoro-multi-lang-v1_0");
+        std::fs::create_dir_all(&k).unwrap();
+        for f in ["model.onnx", "voices.bin", "tokens.txt"] {
+            std::fs::write(k.join(f), "x").unwrap();
+        }
+    });
+    open_local(&ui);
+    let l = &ui.ai.local;
+    settle("the speech heading", || l.speech_heading.is_visible());
+    let rows = l.model_rows.borrow().clone();
+    let speech: Vec<_> = rows.iter().filter(|(m, _)| m.format.speech()).collect();
+    assert_eq!(speech.len(), 2);
+    for (m, r) in &speech {
+        assert_eq!(
+            r.parent()
+                .and_then(|p| p.downcast::<gtk::ListBox>().ok())
+                .as_ref(),
+            Some(&l.speech_models),
+            "{}",
+            m.name
+        );
+        assert!(r.subtitle().contains("For "), "{}", r.subtitle());
+        assert!(find_widget(r.upcast_ref(), "agent-local-remove").is_some());
+        assert!(find_widget(r.upcast_ref(), "agent-local-always").is_none());
+    }
+    // The chat model is still in the main list.
+    assert!(rows.iter().any(|(m, r)| {
+        !m.format.speech()
+            && r.parent()
+                .and_then(|p| p.downcast::<gtk::ListBox>().ok())
+                .as_ref()
+                == Some(&l.models_list)
+    }));
+}

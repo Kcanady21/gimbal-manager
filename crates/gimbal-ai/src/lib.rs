@@ -42,6 +42,7 @@ pub mod rewrite;
 pub mod scan;
 pub mod secrets;
 pub mod settings;
+pub mod speech;
 pub mod sys;
 pub mod tailnet;
 pub mod tools;

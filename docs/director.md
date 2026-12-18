@@ -19,6 +19,7 @@ Ollama's context size in AI4b (`AI4b-calibration.md`).
 | Chat address | `http://127.0.0.1:13300/v1` (OpenAI-compatible, streaming) |
 | Control socket | `$XDG_RUNTIME_DIR/gimbal-ai/control.sock` (folder `0700`, socket `0600`) |
 | Tailnet door | `http://127.0.0.1:13304` (loopback only; only while **Use from my other devices** is on) |
+| Speech (AI9) | `POST /v1/audio/transcriptions`, `POST /v1/audio/speech` on the chat address (below) |
 | User unit | `gimbal-ai.service`, `WantedBy=default.target`, `ConditionPathExists=%h/.config/gimbal-ai/run` |
 | Settings | `~/.config/gimbal-ai/settings.json` (schema 2) |
 | Stable names | `~/.local/state/gimbal-ai/names.json` |
@@ -53,7 +54,8 @@ Ollama's context size in AI4b (`AI4b-calibration.md`).
 ### Bundling it elsewhere (Mercury)
 
 `gimbal-ai serve` needs only: the engines on `PATH` (`llama-server`,
-`vllm`, `ollama`, `lms`, `gimbal-maya`), `systemd-run`/`systemctl --user`
+`vllm`, `ollama`, `lms`, `gimbal-maya`; for speech `whisper-server`,
+`sherpa-onnx-offline-tts`, and ffmpeg through `GIMBAL_FFMPEG`), `systemd-run`/`systemctl --user`
 for engines it starts, and the files above. Another program talks to it as
 Gimbal Manager does: the chat address for chat, the socket for everything
 else. `gimbal-ai serve --port N` serves on another port (tests, live checks).
@@ -285,6 +287,9 @@ loaded, and before every swap, and counts them.
 
 **`models`** → a list:
 
+`kind` (AI9): `chat`, `speech-to-text` or `read-aloud`. Speech models have
+no engine, so they're never in `/v1/models` or `/api/tags`.
+
 ```json
 [{"name": "qwen2.5-0.5b-instruct-q4", "key": "path:/models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
   "title": "Qwen2.5 0.5B Instruct", "engine": "llama-cpp", "context": 32768,
@@ -487,8 +492,15 @@ with the defaults.
  "idle_unload_min": 15,
  "reserve_mib": 3584,
  "slow_when_busy": false,
- "tailnet": {"on": false, "key_sha256": null, "found_tools": true}}
+ "tailnet": {"on": false, "key_sha256": null, "found_tools": true},
+ "speech": {"to_text": {"on": false, "model": null},
+            "aloud": {"on": false, "model": null, "voice": "af_heart"}}}
 ```
+
+- `speech` (AI9): the two Speech switches; missing reads as both off.
+  `settings.set {"speech": {"to_text" | "aloud": {"on"?, "model"?,
+  "voice"?}}}` checks that `model` is a speech model of the right kind and
+  `voice` one of that Kokoro model's voices.
 
 - `idle_unload_min`: missing = this computer's default (off on desktops; on
   a laptop, 15 minutes while on battery); 0 = never.
@@ -1534,8 +1546,14 @@ is needed, or the saved token wasn't accepted; 403 → no access yet).
 
 ### Downloads
 
-**`models.download {repo, revision, files, folder, title?, then?}`** →
-`{job, target}` at once. `folder` is the models folder chosen (AI-D12, a
+**`models.download {repo, revision, files | all, folder, title?, then?}`** →
+`{job, target}` at once. `all: true` (AI9) fetches the whole repo in one
+`hf download` with no file named (sherpa-onnx's voice folders are hundreds
+of small files): the director lists the files from the Hub's tree first,
+for the size, the progress and Cancel; the job has `whole: true`.
+`then.speech` (`to_text` or `aloud`, AI9) makes the model found that
+switch's model when it's done (`then.voice`: reading aloud's voice);
+speech models get no context and no calibration. `folder` is the models folder chosen (AI-D12, a
 full path); the files go in `<folder>/<repo name>` (or `<owner>-<repo
 name>` when that folder holds something else), with a hidden
 `.gimbal-download.json` naming the repo. `folder` joins `settings.json`'s
@@ -1653,3 +1671,122 @@ Never a token.
 
 **The command:** `gimbal-ai recommend [--json]`, `gimbal-ai downloads
 [--json]`.
+
+## Speech (AI9)
+
+Two switches in Local AI → Speech (SCOPE-AI.md AI-D24), both off: nothing
+runs and nothing answers until one is on. Built in AI9
+(`gimbal-manager-prompts/AI9-speech.md`); the code is
+`crates/gimbal-ai/src/speech.rs` (arguments, OpenAI's fields, WAV) and
+`src/director/speech.rs` (the runtime).
+
+### Routes
+
+On the chat address, with its Host/Origin rules and 64 MiB limit, and
+through the tailnet door:
+
+- **`POST /v1/audio/transcriptions`**: OpenAI's multipart form. The director
+  doesn't read it: it goes to `whisper-server` byte for byte. `model` is
+  ignored (one speech-to-text model). `json` answers are tidied to OpenAI's
+  shape (whisper-server puts a leading space and a line break between
+  segments); `text` comes back as `text/plain`; `srt`, `vtt` and
+  `verbose_json` as whisper-server writes them. whisper-server's CORS header
+  isn't passed on.
+- **`POST /v1/audio/speech`**: OpenAI's JSON. `input` (at most 4,096
+  characters), `voice` (a Kokoro voice name picks it; OpenAI's names and
+  anything unknown get the saved voice, else `af_heart`), `speed` 0.25–4
+  (Kokoro's and Piper's length scale `1 / speed`), `response_format` (`mp3`
+  out of the box, `opus`, `aac`, `flac`, `wav`, `pcm`). `model` is ignored.
+  The whole file comes back with OpenAI's Content-Type. `wav` is sherpa-onnx's
+  own (16-bit mono; Kokoro 24 kHz, Piper 22.05 kHz); `pcm` is raw 16-bit
+  little-endian at 24 kHz (Piper's resampled); the rest through ffmpeg
+  (`GIMBAL_FFMPEG`, else `ffmpeg` on PATH; none: 400).
+- **`POST /v1/audio/translations`**: 404, "Translating speech isn't offered
+  yet."
+
+| Code | Status | When |
+| --- | --- | --- |
+| `speech_off` | 409 | "Speech to text is off. Turn it on in Gimbal Manager → AI → Local AI → Speech." (or "Reading aloud …") |
+| `speech_not_ready` | 409 | its program isn't installed; no model yet (or the download's progress); the model is missing or on a drive that isn't connected |
+| `bad` | 400 | the recording can't be read ("FFmpeg conversion failed."), no `file` field, no `input`, too long, speed or format out of range, ffmpeg missing for mp3/opus/aac/flac |
+| `memory` | 507 | Whisper fits on no card and not in RAM |
+| `engine` | 502 | whisper.cpp or sherpa-onnx failed, with its last line |
+| `busy` | 503 | more than 8 waiting to be read aloud |
+
+### Speech to text: `whisper-server`
+
+- Started on the first request as the transient unit
+  `gimbal-ai-speech-to-text` (`systemd-run --user --collect`, bound to the
+  director's unit, `background.slice` when slow-when-busy is on, a port from
+  13310–13399): `whisper-server -m MODEL --host 127.0.0.1 --port PORT
+  --inference-path /v1/audio/transcriptions --convert --tmp-dir
+  $XDG_RUNTIME_DIR/gimbal-ai/speech -l auto -t THREADS` (cores less two,
+  2–16). Ready when `GET /health` answers 200.
+- **Where:** the card with the most free memory that doesn't drive the
+  screens (1 GB kept), else the screens' card (the reserve kept): with
+  `DRI_PRIME=pci-0000_11_00_0` (Mesa puts that card first) and `-dev 0`.
+  Else the processor (`-ng`) when RAM has the need plus 2 GB. The need:
+  its last start's, else the file plus a fifth plus 256 MiB (step 0:
+  large-v3-turbo used 1,818 MiB on a card).
+- **Beside others, always:** a transcription never unloads the chat model,
+  and a chat load never stops Whisper (it counts through the free memory it
+  reads).
+- **Stops** (`speech-stop`, `why`): `idle` after `idle_unload_min` minutes,
+  or 10 when that isn't set (0: never); `off` when its switch goes off;
+  `model` when its switch's model changes; `stopping` with the director;
+  `stopped` when its unit died. Never while it answers. One request at a
+  time is whisper-server's own.
+
+### Reading aloud: `sherpa-onnx-offline-tts`
+
+sherpa-onnx has no speech server, so each request runs the command in its
+own unit (`systemd-run --user --collect --wait --pipe`, `gimbal-ai-read-aloud-N`,
+`RuntimeMaxSec=600`), writing a WAV under `$XDG_RUNTIME_DIR/gimbal-ai/speech`
+that's read and deleted. Its start costs about a second (step 0); nothing
+runs between requests. One at a time; at most 8 waiting.
+
+- Kokoro (a folder with `voices.bin`, `tokens.txt` and an `.onnx`):
+  `--kokoro-model --kokoro-voices --kokoro-tokens --kokoro-data-dir
+  (espeak-ng-data)`, the English lexicon for `a…`/`b…` voices plus the
+  Chinese one when present, else `--kokoro-lang` from the voice's first
+  letter (`e` es, `f` fr, `h` hi, `i` it, `j` ja, `p` pt-br),
+  `--kokoro-length-scale`, `--sid` (the voice's place in the model's own
+  `speaker_names` metadata), `--num-threads` (cores, 2–8),
+  `--output-filename`, then `--` and the text (text starting with `--` would
+  be read as an option).
+- Piper (`X.onnx`, `X.onnx.json`, `tokens.txt`): `--vits-model --vits-tokens
+  --vits-data-dir --vits-length-scale`, the rest the same.
+
+### Which models
+
+Speech models are found by their files on every models folder (scan.rs):
+Whisper is `ggml-*.bin` starting with ggml's magic (`lmgg`), named
+`whisper-<size>` (`-q5` for its bits); Kokoro and Piper are folders, named
+after the folder. Their `format` is `whisper`, `kokoro` or `piper`.
+
+`recommend` also answers `speech: {to_text, aloud}`: the first of the tier
+table's `speech` picks this computer meets (`needs_card`, `needs_avx2`,
+`cores_min`):
+
+| Switch | Computer | Pick |
+| --- | --- | --- |
+| Speech to text | a graphics card of its own | `ggml-large-v3-turbo.bin`, 1.6 GB |
+| | AVX2 and 8 cores or more | `ggml-large-v3-turbo-q5_0.bin`, 574 MB |
+| | anything else | `ggml-base.bin`, 148 MB |
+| Read aloud | AVX2 and 4 cores or more | `csukuangfj/kokoro-multi-lang-v1_0` (whole repo, 401 MB), `af_heart` |
+| | anything else | `csukuangfj/vits-piper-en_US-lessac-medium` (whole repo, 81 MB) |
+
+### Status, events and the log
+
+`status.speech`: `{to_text, aloud}`, each `{on, ready, model, running,
+device, voice, why}` (`device`: a card's PCI address or `processor`; `why`:
+the not-ready reason in words). A `speech` event (with the same `speech`)
+goes out when Whisper starts or stops and when the switches change.
+`gimbal-ai status` prints a line for each switch that's on.
+
+Log kinds: `speech-start` (`model`, `device`, `seconds`), `speech-stop`
+(`model`, `why`), `speech-request` (`route`, `status`, `ms`, and `bytes` of
+the recording or `chars` of the text), `speech-failed` (`reason`). Never
+the words, the text or the audio. Leftover speech units from a crash are
+stopped at start (`leftover-stopped`).
+

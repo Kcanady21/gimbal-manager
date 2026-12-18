@@ -154,6 +154,41 @@ pub fn library_entry(engine: &str, apps: &crate::apps::Apps) -> Option<String> {
     }
 }
 
+/// AI9: the NixOS package for a Speech switch (decision 6): whisper.cpp
+/// with Vulkan when the computer has a graphics card of its own, else the
+/// plain build; sherpa-onnx for reading aloud. Checked Dec 18 in
+/// nixos-26.11: whisper-cpp and whisper-cpp-vulkan 1.9.5, sherpa-onnx
+/// 1.13.8.
+pub fn speech_package(to_text: bool, gpus: &[Gpu]) -> &'static str {
+    match (to_text, gpus.is_empty()) {
+        (true, false) => "whisper-cpp-vulkan",
+        (true, true) => "whisper-cpp",
+        (false, _) => "sherpa-onnx",
+    }
+}
+
+/// The program's name in words.
+pub fn speech_program(to_text: bool) -> &'static str {
+    if to_text {
+        "whisper.cpp"
+    } else {
+        "sherpa-onnx"
+    }
+}
+
+/// The Library's entry Gimbal installed a Speech switch's program as.
+pub fn speech_library_entry(to_text: bool, apps: &crate::apps::Apps) -> Option<String> {
+    let attrs: &[&str] = if to_text {
+        &["whisper-cpp", "whisper-cpp-vulkan"]
+    } else {
+        &["sherpa-onnx"]
+    };
+    apps.nixpkgs
+        .iter()
+        .find(|n| attrs.contains(&n.attr.as_str()))
+        .map(|n| n.attr.clone())
+}
+
 /// What an installed engine's row says about updates.
 pub fn updates_line(engine: &str) -> &'static str {
     match engine {
@@ -265,5 +300,21 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn speech_packages_follow_the_card() {
+        assert_eq!(speech_package(true, &[amd(110000)]), "whisper-cpp-vulkan");
+        assert_eq!(speech_package(true, &[]), "whisper-cpp");
+        assert_eq!(speech_package(false, &[amd(110000)]), "sherpa-onnx");
+        let apps = crate::apps::Apps::parse(Some(
+            r#"{"version": 1, "nixpkgs": [{"attr": "whisper-cpp-vulkan", "name": "whisper.cpp"}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            speech_library_entry(true, &apps).as_deref(),
+            Some("whisper-cpp-vulkan")
+        );
+        assert_eq!(speech_library_entry(false, &apps), None);
     }
 }

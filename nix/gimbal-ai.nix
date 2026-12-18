@@ -54,6 +54,9 @@ in
         UV_PYTHON_DOWNLOADS = "never";
         # Install a model (AI7): hf download, run as the person.
         GIMBAL_HF = "${hfEnv}/bin/hf";
+        # Speech (AI9): reading aloud's mp3, opus, aac and flac answers
+        # are encoded with ffmpeg from the store; wav and pcm need none.
+        GIMBAL_FFMPEG = "${pkgs.ffmpeg-headless}/bin/ffmpeg";
       };
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/gimbal-ai serve";

@@ -64,6 +64,33 @@ pub enum Format {
     Maya,
     /// One of Strata's models (a folder in its data folder).
     Strata,
+    /// AI9: a whisper.cpp model (`ggml-*.bin`), for speech to text.
+    Whisper,
+    /// AI9: a sherpa-onnx Kokoro folder (`voices.bin`, `tokens.txt`, a
+    /// `.onnx` model), for reading aloud.
+    Kokoro,
+    /// AI9: a sherpa-onnx Piper folder (`X.onnx`, `X.onnx.json`,
+    /// `tokens.txt`), for reading aloud.
+    Piper,
+}
+
+/// What a model is for (AI9): chat, or one of the two speech switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    Chat,
+    SpeechToText,
+    ReadAloud,
+}
+
+impl Kind {
+    pub fn id(self) -> &'static str {
+        match self {
+            Kind::Chat => "chat",
+            Kind::SpeechToText => "speech-to-text",
+            Kind::ReadAloud => "read-aloud",
+        }
+    }
 }
 
 impl Format {
@@ -75,7 +102,24 @@ impl Format {
             Format::Ollama => "Ollama model",
             Format::Maya => "Project Maya model",
             Format::Strata => "Strata model",
+            Format::Whisper => "Whisper model",
+            Format::Kokoro => "Kokoro voices",
+            Format::Piper => "Piper voice",
         }
+    }
+
+    /// What a model of this format is for.
+    pub fn kind(self) -> Kind {
+        match self {
+            Format::Whisper => Kind::SpeechToText,
+            Format::Kokoro | Format::Piper => Kind::ReadAloud,
+            _ => Kind::Chat,
+        }
+    }
+
+    /// A speech model (AI9): no engine, no context, no calibration.
+    pub fn speech(self) -> bool {
+        self.kind() != Kind::Chat
     }
 }
 

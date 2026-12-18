@@ -138,6 +138,40 @@ pub struct Status {
     /// AI5: the tailnet door.
     #[serde(default)]
     pub tailnet: TailnetStatus,
+    /// AI9: the two Speech switches.
+    #[serde(default)]
+    pub speech: SpeechStatus,
+}
+
+/// AI9: one Speech switch as the director sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechLine {
+    pub on: bool,
+    /// On, with its program and model in place.
+    pub ready: bool,
+    /// The model's stable name.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Speech to text: whisper-server runs now.
+    #[serde(default)]
+    pub running: bool,
+    /// Where it runs: a card's PCI address, or "processor".
+    #[serde(default)]
+    pub device: Option<String>,
+    /// Reading aloud: the voice.
+    #[serde(default)]
+    pub voice: Option<String>,
+    /// Why it isn't ready, in words.
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechStatus {
+    #[serde(default)]
+    pub to_text: SpeechLine,
+    #[serde(default)]
+    pub aloud: SpeechLine,
 }
 
 /// A load's step (AI8e F3): `queued` (waiting for `other`, the model in
@@ -246,6 +280,13 @@ pub struct ModelInfo {
     /// AI5: has a picture reader (a projector) beside it.
     #[serde(default)]
     pub projector: bool,
+    /// AI9: chat, speech-to-text or read-aloud.
+    #[serde(default = "chat_kind")]
+    pub kind: crate::model::Kind,
+}
+
+fn chat_kind() -> crate::model::Kind {
+    crate::model::Kind::Chat
 }
 
 fn tailnet_found_tools_default() -> bool {
