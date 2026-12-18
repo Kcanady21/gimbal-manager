@@ -143,7 +143,8 @@ for later).
 
 - **Tiers 2a and 2b** (processor only, 32–47 GB and 48 GB+): Qwen4 4-bit is
   33–36 GB, not 20. Built with 2a = Gemma 4 26B-A4B (14.4 GB) and 2b = Qwen4
-  35B-A3B Q4_K_M (32.9 GB). Keep, or choose others.
+  35B-A3B Q4_K_M (32.9 GB). **Decided Dec 17: Kyle kept both picks** ("Keep
+  these picks"); no change to `recommendations.json`.
 
 ## Live checks
 
