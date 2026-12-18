@@ -104,3 +104,15 @@ touch the sandbox.
 With the Library open, run `gimbal install -y cowsay`: it appears about a
 second after the command finishes, not while it builds. Then run
 `gimbal remove -y cowsay`: it goes.
+
+## Released
+
+Dec 18 (Kyle: "Rebase and release M46 as 0.67.0"):
+- **Rebase:** `m46` was rebased onto 0.66.0 (`bf3d323`) with no conflicts,
+  as `0b4c2f6`, and main fast-forwarded to it.
+- **Gimbal Manager 0.67.0:** tag `v0.67.0` at `44ca93d`. check.sh passed
+  on it: 1,288 tests, with AI7b's and M46's together.
+- **gimbal-nix:** main = stable = `4c00867` (the input bump, CHANGELOG
+  0.67.0, "Gimbal OS 0eefb9a." under 0.66.0). Kyle's system built from it
+  (`gimbal-manager-0.67.0`).
+- **Package cache:** gimbal-cache `d54e2c5`, 14 paths, verified.
