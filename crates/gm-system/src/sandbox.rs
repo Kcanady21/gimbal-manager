@@ -1634,6 +1634,19 @@ mod tests {
         glib::MainContext::default().block_on(run(work, places, control, |_| {}))
     }
 
+    /// The same, with how long the run itself took: the wait for the
+    /// other real-sandbox tests' turns isn't counted.
+    fn run_here_timed(
+        work: &Work,
+        places: &Places,
+        control: Rc<Control>,
+    ) -> (Result<(Ending, String), String>, Duration) {
+        let _turn = REAL_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+        let started = std::time::Instant::now();
+        let r = glib::MainContext::default().block_on(run(work, places, control, |_| {}));
+        (r, started.elapsed())
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let d = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch")
@@ -1727,10 +1740,10 @@ echo done
                 glib::timeout_add_local_once(Duration::from_millis(1500), move || c.answer(&reply));
             });
         }
-        let started = std::time::Instant::now();
-        let (ending, output) = run_here(&work, &places, control.clone()).unwrap();
+        let (r, took) = run_here_timed(&work, &places, control.clone());
+        let (ending, output) = r.unwrap();
         assert_eq!(ending, Ending::Finished, "{output}");
-        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(took < Duration::from_secs(30), "{took:?}");
         assert!(output.contains("got y"), "{output}");
         assert!(output.contains("password ok"), "{output}");
         assert!(output.contains("picked 2"), "{output}");
