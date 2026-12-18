@@ -262,3 +262,19 @@ director stops those as leftovers at start).
 - After the update, restart the `gimbal-ai` user unit (its environment
   gains `GIMBAL_FFMPEG`). Kyle's running unit predates 0.65's `GIMBAL_HF`
   too, so it needs the restart anyway.
+
+## Released
+
+Dec 18 (Kyle: "Release AI9"):
+- **Gimbal Manager 0.68.0:** `ea48638` (the version), then `56bc51a`, a
+  test-only fix: P6d's `an_installers_questions_are_answered_through_its_own_terminal`
+  started its 30 s clock before waiting its turn on the lock the real
+  sandbox tests share, so it failed twice under a load average of 28 (it
+  took 10 s alone). Its clock now starts once it has the lock. Tag
+  `v0.68.0` at `56bc51a`; check.sh passed on it (1,310 tests).
+- **gimbal-nix:** main = stable = `a547255` (the input bump, CHANGELOG
+  0.68.0, "Gimbal OS 4c00867." under 0.67.0). Kyle's system built from it
+  (`gimbal-manager-0.68.0`); its `gimbal-ai` unit has `GIMBAL_FFMPEG` and
+  `GIMBAL_HF`.
+- **Package cache:** gimbal-cache `eb7bf5d`, 14 paths, verified.
+- After the update: restart the `gimbal-ai` user unit.
