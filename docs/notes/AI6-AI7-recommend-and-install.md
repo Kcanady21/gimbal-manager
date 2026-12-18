@@ -262,3 +262,12 @@ load anything; no model was loaded.
   time; the UI tests cover their behaviour).
 - After `gimbal update`: `systemctl --user restart gimbal-ai`, as after
   the last releases, so the director has `hf` and the new methods.
+
+## Released
+
+Dec 17 as **0.65.0** (Kyle: "Release AI6 + AI7"). Tag `v0.65.0` at
+`c683f4c`; `scripts/check.sh` passed on it (1,267 tests). gimbal-nix
+main=stable=`dbeed79` (input bump, CHANGELOG 0.65.0). Kyle's system built
+without switching: `gimbal-manager-0.65.0`, and the `gimbal-ai` user unit
+has `GIMBAL_HF` = hf 2.4.0. Package cache gimbal-cache `2de34a2` (14 paths,
+verified). After `gimbal update`: `systemctl --user restart gimbal-ai`.
