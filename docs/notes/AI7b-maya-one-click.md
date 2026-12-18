@@ -240,3 +240,17 @@ release, or before it.
   context, a quick calibration.
 - With Maya running: Install says "Project Maya is running. Stop it first,
   then install."
+
+## Released
+
+Dec 18 (Kyle: "Release both"), together with gimbal-nix HANDOFF-25:
+- Gimbal Manager **0.66.0**: tag `v0.66.0` at `bb75aba` ("Release 0.66.0"
+  on `b0746c2`). check.sh passed on the tag's commit (1,279 tests).
+- gimbal-nix main = stable = **`0eefb9a`**: the input bump, CHANGELOG
+  0.66.0 and "Gimbal OS dbeed79." under 0.65.0, on HANDOFF-25 `935c235`.
+- Kyle's system built from it without switching: `gimbal-manager-0.66.0`
+  and `gimbal-maya-3`.
+- Package cache gimbal-cache **`430baf9`**: 14 paths, verified from Pages.
+
+After `gimbal update`: `systemctl --user restart gimbal-ai`, then the
+checks under "Still to check by hand".
