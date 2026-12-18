@@ -135,7 +135,10 @@ crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md A
                     computer; choosing the tier; fit words); hf.rs (pasted links,
                     a repo's file list as rows); director/download.rs (recommend,
                     hf.repo, the hf download jobs, downloads.json, the stall retry
-                    without Xet); download_tests.rs.
+                    without Xet); download_tests.rs. AI7b: director/maya_job.rs
+                    (models.download.maya: Maya's own setup as a download job in
+                    a transient unit of its own, gimbal-ai-setup-maya-<job>, its
+                    log followed, Pause/Resume/Stop, survives director restarts).
 crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/gm-wifi (a terminal driver);
                     net.rs: wired ports, VPNs, details, IP settings, add/switch/delete, OpenVPN
                     import through nmcli, a watch (M10); zones.rs: saved networks'
