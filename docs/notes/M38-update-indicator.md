@@ -3,7 +3,13 @@
 Built Dec 19, 2026 by Claude (Opus 5.5) on Kyle's "Build M38", from
 `gimbal-manager-prompts/M38-update-indicator.md`. Version 0.71.0 (bumped in
 this build so gimbal-nix's service can tell which Gimbal Manager has the
-flag). Commit local; plus a gimbal-nix change, also local.
+flag).
+
+**Released Dec 19** on "Release M38": tag `v0.71.0` at `f8b6274`; gimbal-nix
+`83e475e` (the service) + `decaa47` (input bump, What's new), main = stable
+= `decaa47`; Kyle's system built from it (not switched) with the service in
+`graphical-session.target.wants`; package cache `b74ddaf` (14 paths, with
+gimbal-manager-0.71.0), verified.
 
 ## What was built
 
