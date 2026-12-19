@@ -185,3 +185,17 @@ Gimbal Manager couldn't run PengVIn's command at all: Check needed an
 a private headless Mango, the release build, `cargo deny check`: "all checks
 passed"). `cargo deny` warns that `serde_derive 1.0.229` is yanked, the same
 as before this change.
+
+## Released
+
+Dec 19 (Kyle: "Release M48 and M49"), together:
+- **Gimbal Manager 0.69.0:** `a5b7ffa` (the version, on top of M48 `f2ca3ba`
+  and M49 `9bde3fd`). Tag `v0.69.0` at `a5b7ffa`; check.sh passed on it
+  (1,341 tests).
+- **gimbal-nix:** main = stable = `7f9ef2a`: M48 `4e6afb4`
+  (`lib/program-packages.nix`), M49 `be1d319` (apps.json `flakes`,
+  `checks/apps-flakes`), then the input bump with CHANGELOG 0.69.0 and
+  "Gimbal OS 094f370." under the Dec 18 weekly update. Kyle's system built
+  from it.
+- **Package cache:** gimbal-cache `24ecf37`, 14 paths, verified.
+- Still not run: the build VM steps (drive not mounted).

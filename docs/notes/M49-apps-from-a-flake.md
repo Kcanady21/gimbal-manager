@@ -184,3 +184,17 @@ passed"; the yanked `serde_derive` warning as before).
   `app_states_come_from_mango_and_changes_are_signalled` (empty window list
   in 0.2 s). It ran while PengVIn was compiling on every core and a live-check
   Mango was up, and it passed in the final run with the machine quiet.
+
+## Released
+
+Dec 19 (Kyle: "Release M48 and M49"), together:
+- **Gimbal Manager 0.69.0:** `a5b7ffa` (the version, on top of M48 `f2ca3ba`
+  and M49 `9bde3fd`). Tag `v0.69.0` at `a5b7ffa`; check.sh passed on it
+  (1,341 tests).
+- **gimbal-nix:** main = stable = `7f9ef2a`: M48 `4e6afb4`
+  (`lib/program-packages.nix`), M49 `be1d319` (apps.json `flakes`,
+  `checks/apps-flakes`), then the input bump with CHANGELOG 0.69.0 and
+  "Gimbal OS 094f370." under the Dec 18 weekly update. Kyle's system built
+  from it.
+- **Package cache:** gimbal-cache `24ecf37`, 14 paths, verified.
+- Still not run: the build VM steps (drive not mounted).
