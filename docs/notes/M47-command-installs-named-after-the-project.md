@@ -119,3 +119,15 @@ didn't find it.
 2. Paste another install command (anything new). The review's **Name in
    the Library** shows the project's name, and editing it changes the
    heading.
+
+## Released
+
+Dec 19, 2026 as **0.70.0** (Kyle: "Release M47").
+- Tag `v0.70.0` at `9dd8687` ("Release 0.70.0" on `bb1883c`). check.sh
+  passed on the release commit: 1,343 tests on a private headless Mango.
+- gimbal-nix main=stable=`b8427d3`: the input tag, a relock of
+  gimbal-manager only, and CHANGELOG "Apps installed from a command keep
+  their own name". It also adds the missing "Gimbal OS 17b93a5." line
+  under Mango 0.19.18.
+- Kyle's system built with `gimbal-manager-0.70.0`, not switched.
+- Cache gimbal-cache `0d3ca0c`: 14 paths, verified.
