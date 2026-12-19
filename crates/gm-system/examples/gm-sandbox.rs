@@ -326,7 +326,7 @@ fn main() -> ExitCode {
             .recipe_for_command(command)
             .map_or(serde_json::Value::Null, |(k, _)| k.into());
         if install {
-            let name = gm_core::sandbox::app_name(&r, command);
+            let name = gm_core::sandbox::app_name(&r, command, &sb::menu_names(&work, &r));
             let shell: Vec<bool> = r.shell.iter().map(|_| true).collect();
             v["installed"] = match sb::install(&places, &work, &r, &name, &shell) {
                 Ok(app) => serde_json::json!({ "id": app.id, "files": app.files.len() }),
@@ -404,7 +404,7 @@ fn main() -> ExitCode {
     }
     let mut ok = true;
     if install {
-        let name = gm_core::sandbox::app_name(&r, command);
+        let name = gm_core::sandbox::app_name(&r, command, &sb::menu_names(&work, &r));
         let shell: Vec<bool> = r.shell.iter().map(|_| true).collect();
         match sb::install(&places, &work, &r, &name, &shell) {
             Ok(app) => println!(

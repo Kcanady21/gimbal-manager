@@ -319,6 +319,8 @@ pub struct AppsPage {
     pub found_group: adw::PreferencesGroup,
     pub found_list: gtk::ListBox,
     pub remove_home: RefCell<Option<adw::AlertDialog>>,
+    /// The Rename dialog for a command install, and its name row (M47).
+    pub rename_home: RefCell<Option<(adw::AlertDialog, adw::EntryRow)>>,
     /// Saved choices (P6c3c): the Choose… dialog of an open review, and
     /// the Library's list of saved choices.
     pub choose: RefCell<Option<Rc<crate::sandbox_ui::ChooseForm>>>,
@@ -652,6 +654,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         found_group,
         found_list,
         remove_home: RefCell::default(),
+        rename_home: RefCell::default(),
         choose: RefCell::default(),
         choices_dialog: RefCell::default(),
         flatpak,

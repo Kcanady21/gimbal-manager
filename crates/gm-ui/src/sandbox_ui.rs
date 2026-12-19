@@ -100,7 +100,9 @@ pub struct ReviewForm {
     pub dialog: adw::AlertDialog,
     pub work: Work,
     pub report: Report,
-    pub name: String,
+    /// "Name in the Library" (M47), filled with the app's name; empty
+    /// turns Install off.
+    pub name_row: adw::EntryRow,
     /// One per `report.shell`.
     pub shell: Vec<gtk::CheckButton>,
     pub distro: adw::ComboRow,
@@ -222,7 +224,17 @@ impl ReviewForm {
     }
 
     /// Whether Install has something to do.
+    /// Whether Install has something to do, and a name to record it under.
     fn any(&self) -> bool {
+        !self.name().is_empty() && self.something()
+    }
+
+    /// The name typed in the review (M47).
+    pub fn name(&self) -> String {
+        self.name_row.text().trim().to_string()
+    }
+
+    fn something(&self) -> bool {
         self.report.installs_anything()
             || self.recipes.iter().any(|(_, _, c)| c.is_active())
             || self.packages.as_ref().is_some_and(|c| c.is_active())
@@ -771,11 +783,14 @@ fn mono(text: &str, css: &str) -> gtk::Label {
 /// The review: what the run did, what Install copies, and what Gimbal
 /// can't do yet.
 pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: SavedCheck) {
-    let name = gm_core::sandbox::app_name(&report, &work.command);
+    // The Store's name when the run came from a Store page, else the
+    // project's (M47).
+    let name = page.command_app.borrow().clone().unwrap_or_else(|| {
+        gm_core::sandbox::app_name(&report, &work.command, &sb::menu_names(&work, &report))
+    });
     // An unfinished run is never installed: only Don't install and Try
     // again (Kyle, M36).
     if report.ending != Ending::Finished {
-        let name = page.command_app.borrow().clone().unwrap_or(name);
         return show_unfinished(page, work, report, &name);
     }
     let places = page.source.places();
@@ -802,28 +817,44 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         .iter()
         .flat_map(|c| &c.picks)
         .any(|p| p.action != Kind::Recipe);
+    // The heading's verb when it names the app; it follows the name row.
+    let verb = if report.installs_anything()
+        || !debs.is_empty()
+        || saved_packages
+        || !work.extra_packages.is_empty()
+    {
+        Some("Install")
+    } else if !recipe_ids.is_empty() {
+        None
+    } else if !saved_lines.is_empty() {
+        Some("Set up")
+    } else {
+        None
+    };
     let dialog = adw::AlertDialog::builder()
-        .heading(
-            if report.installs_anything()
-                || !debs.is_empty()
-                || saved_packages
-                || !work.extra_packages.is_empty()
-            {
-                format!("Install “{name}”?")
-            } else if !recipe_ids.is_empty() {
-                format!("Set up {}?", recipe_names.join(" and "))
-            } else if !saved_lines.is_empty() {
-                format!("Set up “{name}”?")
-            } else {
-                "The installer didn't install anything here".to_string()
-            },
-        )
+        .heading(match verb {
+            Some(v) => format!("{v} “{name}”?"),
+            None if !recipe_ids.is_empty() => format!("Set up {}?", recipe_names.join(" and ")),
+            None => "The installer didn't install anything here".to_string(),
+        })
         .body("The installer finished in the sandbox.")
         .default_response(if installs { "install" } else { "cancel" })
         .close_response("cancel")
         .prefer_wide_layout(true)
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+
+    // M47: the name it's listed under, which the person can change.
+    let name_row = adw::EntryRow::builder()
+        .title("Name in the Library")
+        .text(&name)
+        .build();
+    name_row.set_widget_name("review-name");
+    if installs && verb.is_some() {
+        let list = boxed();
+        list.append(&name_row);
+        content.append(&list);
+    }
 
     if installs || !report.commands.is_empty() || !report.groups.is_empty() {
         content.append(&heading("What it installs in your home folder"));
@@ -1173,7 +1204,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         dialog: dialog.clone(),
         work,
         report,
-        name,
+        name_row,
         shell,
         distro,
         translation,
@@ -1209,6 +1240,17 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
             if let Some(f) = f.upgrade() {
                 let p = p.clone();
                 glib::spawn_future_local(async move { ask_assistant(&p, &f).await });
+            }
+        });
+    }
+    {
+        let f = Rc::downgrade(&form);
+        form.name_row.connect_changed(move |_| {
+            if let Some(f) = f.upgrade() {
+                if let Some(v) = verb {
+                    f.dialog.set_heading(Some(&format!("{v} “{}”?", f.name())));
+                }
+                f.dialog.set_response_enabled("install", f.any());
             }
         });
     }
@@ -2153,6 +2195,28 @@ fn packages_line(debs: &[String], index: &gm_core::nixindex::Index) -> String {
     parts.join(" · ")
 }
 
+/// The id of an install command's packages in apps.json (M47): an
+/// earlier install of the same link keeps its id, else the record's.
+fn translated_id(page: &Rc<AppsPage>, form: &ReviewForm, link: &str) -> String {
+    let earlier = gm_system::installed(&page.source.config_dir())
+        .ok()
+        .and_then(|apps| {
+            apps.translated
+                .iter()
+                .find(|t| !link.is_empty() && gm_core::command::normalize(&t.instead_of) == link)
+                .map(|t| t.id.clone())
+        });
+    earlier.unwrap_or_else(|| {
+        let id = sb::record_id(
+            &page.source.places(),
+            &form.work.command,
+            &form.report,
+            &form.name(),
+        );
+        format!("command-{id}")
+    })
+}
+
 /// Install: the chosen recipes, then the packages, through gimbald first
 /// (password, rebuild), one after another; the home-folder files only once
 /// they all worked.
@@ -2230,8 +2294,8 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
     if !debs.is_empty() || !packages.is_empty() || !libraries.is_empty() {
         jobs.push(crate::apps_page::Job::Translated(
             gm_core::apps::TranslatedApp {
-                id: format!("command-{}", gm_core::homeapps::slug(&form.name)),
-                name: form.name.clone(),
+                id: translated_id(page, form, &link),
+                name: form.name(),
                 instead_of: link.clone(),
                 debs,
                 packages,
@@ -2242,7 +2306,7 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
     let copy = CopyStep {
         work: form.work.clone(),
         report: form.report.clone(),
-        name: form.name.clone(),
+        name: form.name(),
         shell: form.shell.iter().map(|c| c.is_active()).collect(),
         save,
     };
@@ -2726,10 +2790,18 @@ pub fn refresh_home(page: &Rc<AppsPage>) {
 }
 
 fn home_row(page: &Rc<AppsPage>, app: &HomeApp) -> adw::ActionRow {
+    // Where it came from: the link's site (M47), else just "a command".
+    let from = gm_core::command::parse(&app.command)
+        .urls
+        .first()
+        .map(|u| gm_core::command::normalize(u))
+        .and_then(|n| n.split('/').next().map(str::to_string))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "a command".to_string());
     let r = adw::ActionRow::builder()
         .title(&app.name)
         .subtitle(format!(
-            "From a command · {} {} in your home folder{}",
+            "From {from} · {} {} in your home folder{}",
             app.files.len(),
             if app.files.len() == 1 {
                 "file"
@@ -2746,6 +2818,15 @@ fn home_row(page: &Rc<AppsPage>, app: &HomeApp) -> adw::ActionRow {
         .use_markup(false)
         .build();
     r.add_prefix(&gtk::Image::from_icon_name("utilities-terminal-symbolic"));
+    let rename = gtk::Button::builder()
+        .label("Rename")
+        .valign(gtk::Align::Center)
+        .build();
+    rename.set_widget_name(&format!("rename-home-{}", app.id));
+    let p = page.clone();
+    let a = app.clone();
+    rename.connect_clicked(move |_| ask_rename(&p, &a));
+    r.add_suffix(&rename);
     let button = gtk::Button::builder()
         .label("Remove")
         .valign(gtk::Align::Center)
@@ -2756,6 +2837,53 @@ fn home_row(page: &Rc<AppsPage>, app: &HomeApp) -> adw::ActionRow {
     button.connect_clicked(move |_| confirm_remove(&p, &app));
     r.add_suffix(&button);
     r
+}
+
+/// Rename: a new name for the Library row (M47). Remove still finds its
+/// files and shell lines, which go by the id.
+fn ask_rename(page: &Rc<AppsPage>, app: &HomeApp) {
+    let entry = adw::EntryRow::builder()
+        .title("Name in the Library")
+        .text(&app.name)
+        .build();
+    let list = boxed();
+    list.append(&entry);
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Rename “{}”?", app.name))
+        .body("Only the name in the Library changes. The app's files stay where they are.")
+        .extra_child(&list)
+        .default_response("rename")
+        .close_response("cancel")
+        .build();
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("rename", "Rename");
+    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+    {
+        let d = dialog.clone();
+        entry.connect_changed(move |e| {
+            d.set_response_enabled("rename", !e.text().trim().is_empty());
+        });
+    }
+    let p = page.clone();
+    let id = app.id.clone();
+    let old = app.name.clone();
+    let e = entry.clone();
+    dialog.connect_response(None, move |_, response| {
+        p.rename_home.replace(None);
+        if response != "rename" {
+            return;
+        }
+        match sb::rename(&p.source.places(), &id, &e.text()) {
+            Ok(app) if app.name != old => {
+                set_note(&p, &format!("Renamed {old} to {}.", app.name), false)
+            }
+            Ok(_) => {}
+            Err(e) => set_note(&p, &e, true),
+        }
+        refresh_home(&p);
+    });
+    page.rename_home.replace(Some((dialog.clone(), entry)));
+    present(page, &dialog);
 }
 
 fn confirm_remove(page: &Rc<AppsPage>, app: &HomeApp) {

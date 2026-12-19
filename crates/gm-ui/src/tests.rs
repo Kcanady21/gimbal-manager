@@ -843,6 +843,89 @@ fn a_sandbox_run_is_reviewed_installed_listed_and_removed() {
     assert!(!ui.apps.home_group.is_visible());
 }
 
+/// M47: the review's name is the project's, can be changed, and is what's
+/// recorded; a reinstall keeps its record; Rename changes only the name.
+#[gtk::test]
+fn the_review_names_the_app_and_the_library_renames_it() {
+    let (ui, _, dir) = window_with_apps("m47-names", "no-device\n");
+    sandbox_fixture(&dir);
+    let places = ui.apps.source.places();
+    let cmd = "curl -fsSL https://demo.example/install.sh | bash";
+    let run = |name: &str| {
+        command_dialog(&ui, cmd);
+        let offer = ui.apps.unknown.borrow().clone().unwrap();
+        offer.emit_by_name::<()>("response", &[&"sandbox"]);
+        let form = review(&ui);
+        assert_eq!(form.name_row.text(), "demo", "the project's name");
+        assert_eq!(form.dialog.heading().unwrap(), "Install “demo”?");
+        // An empty name turns Install off; typing one names it.
+        form.name_row.set_text("  ");
+        assert!(!form.dialog.is_response_enabled("install"));
+        form.name_row.set_text(name);
+        assert_eq!(form.dialog.heading().unwrap(), format!("Install “{name}”?"));
+        assert!(form.dialog.is_response_enabled("install"));
+        form.dialog.emit_by_name::<()>("response", &[&"install"]);
+        let want = format!("Installed {name} in your home folder.");
+        settle("the install", || ui.apps.note.label().starts_with(&want));
+    };
+    run("Demo Tool");
+    assert_eq!(home_titles(&ui), ["Demo Tool"]);
+    let record = gm_system::sandbox::read_record(&places).unwrap();
+    assert_eq!(record.apps.len(), 1);
+    assert_eq!(record.apps[0].id, "demo-tool");
+    let row = rows(&ui.apps.home_list).remove(0);
+    assert!(
+        row.subtitle().unwrap().starts_with("From demo.example · "),
+        "{:?}",
+        row.subtitle()
+    );
+    // Installing it again under another name keeps the one record.
+    run("Demo again");
+    assert_eq!(home_titles(&ui), ["Demo again"]);
+    let record = gm_system::sandbox::read_record(&places).unwrap();
+    assert_eq!(record.apps.len(), 1);
+    assert_eq!(record.apps[0].id, "demo-tool");
+    let home = dir.join("home");
+    let rc = std::fs::read_to_string(home.join(".bashrc")).unwrap();
+    assert_eq!(
+        rc.matches("# Added by Gimbal Manager for demo-tool")
+            .count(),
+        1
+    );
+
+    // Rename: only the name changes.
+    let row = rows(&ui.apps.home_list).remove(0);
+    find_button(row.upcast_ref(), "rename-home-demo-tool")
+        .expect("the Rename button")
+        .emit_clicked();
+    let (d, entry) = ui.apps.rename_home.borrow().clone().unwrap();
+    assert_eq!(entry.text(), "Demo again");
+    entry.set_text("");
+    assert!(!d.is_response_enabled("rename"));
+    entry.set_text("Demo");
+    assert!(d.is_response_enabled("rename"));
+    d.emit_by_name::<()>("response", &[&"rename"]);
+    assert_eq!(ui.apps.note.label(), "Renamed Demo again to Demo.");
+    assert_eq!(home_titles(&ui), ["Demo"]);
+    let record = gm_system::sandbox::read_record(&places).unwrap();
+    assert_eq!(record.apps[0].id, "demo-tool");
+    assert_eq!(record.apps[0].name, "Demo");
+
+    // Remove still takes out the files and the shell lines.
+    let row = rows(&ui.apps.home_list).remove(0);
+    find_button(row.upcast_ref(), "remove-home-demo-tool")
+        .expect("the Remove button")
+        .emit_clicked();
+    let confirm = ui.apps.remove_home.borrow().clone().unwrap();
+    confirm.emit_by_name::<()>("response", &[&"remove"]);
+    assert_eq!(ui.apps.note.label(), "Removed Demo.");
+    assert!(!home.join(".demo/bin/demo").exists());
+    assert_eq!(
+        std::fs::read_to_string(home.join(".bashrc")).unwrap(),
+        "alias ll='ls -l'\n"
+    );
+}
+
 fn find_button(w: &gtk::Widget, name: &str) -> Option<gtk::Button> {
     if w.widget_name() == name {
         return w.clone().downcast().ok();
@@ -2220,7 +2303,7 @@ fn a_command_with_no_link_runs_in_the_sandbox_named_after_its_folder() {
     );
     unknown.emit_by_name::<()>("response", &[&"sandbox"]);
     let form = review(&ui);
-    assert_eq!(form.name, "PengVIn");
+    assert_eq!(form.name(), "PengVIn");
     form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
 

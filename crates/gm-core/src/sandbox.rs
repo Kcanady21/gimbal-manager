@@ -1256,19 +1256,182 @@ impl Report {
     }
 }
 
-/// A name for the app: its first command (on the PATH when one is), else
-/// the link's host. A command with no link (M48 E2) is named after the
-/// folder it cloned into or its first program.
-pub fn app_name(report: &Report, command: &str) -> String {
-    if let Some(c) = report.shown_commands().0.first() {
-        return c.name.clone();
+/// A name for the app (M47), the first of: a menu entry's name
+/// (`menu_names`, read from the run's `.desktop` files by the caller); the
+/// project the link names (a forge's repo, else the host's first label
+/// that isn't a generic one like `get` or `sh`), spelled like the command
+/// that matches it or else capitalized; the dot folder its commands sit
+/// in (`.radicle/bin` -> Radicle); its first command (on the PATH, or in a
+/// folder its shell lines add, when one is). A command with no link
+/// (M48 E2) is named after the folder it cloned into or its first program.
+/// The Store's name, when the run came from a Store page, comes before all
+/// of these and is the caller's.
+pub fn app_name(report: &Report, command: &str, menu_names: &[String]) -> String {
+    if let Some(n) = menu_names.iter().map(|n| n.trim()).find(|n| !n.is_empty()) {
+        return n.to_string();
     }
-    match crate::command::parse(command).urls.first() {
+    let parsed = crate::command::parse(command);
+    // A clone is named after the folder it makes, link or not (M48 E2).
+    let project = if command.split_whitespace().any(|w| w == "clone") {
+        Some(crate::command::name_without_link(command))
+    } else {
+        parsed.urls.first().and_then(|l| link_project(l))
+    };
+    let names: Vec<&str> = report.commands.iter().map(|c| c.name.as_str()).collect();
+    if let Some(link) = parsed.urls.first()
+        && let Some(c) = path_command(link, &names)
+    {
+        return c;
+    }
+    if let Some(p) = project.as_deref().filter(|p| !p.is_empty()) {
+        return matching_command(p, &names).unwrap_or_else(|| capitalized(p));
+    }
+    if let Some(folder) = dot_folder(report) {
+        return capitalized(&folder);
+    }
+    if let Some(c) = first_command(report) {
+        return c;
+    }
+    match parsed.urls.first() {
         Some(link) => {
             let host = crate::command::normalize(link);
             host.split('/').next().unwrap_or(&host).to_string()
         }
         None => crate::command::name_without_link(command),
+    }
+}
+
+/// Host labels that say how something is served, not what it is.
+const GENERIC_LABELS: &[&str] = &[
+    "www",
+    "get",
+    "install",
+    "installer",
+    "sh",
+    "raw",
+    "download",
+    "downloads",
+    "dl",
+    "cdn",
+    "static",
+    "releases",
+    "pkg",
+    "pkgs",
+    "packages",
+    "files",
+];
+
+/// Hosts whose first two path parts are an owner and a repository.
+const FORGES: &[&str] = &[
+    "github.com",
+    "raw.githubusercontent.com",
+    "gitlab.com",
+    "codeberg.org",
+    "bitbucket.org",
+    "sr.ht",
+    "git.sr.ht",
+];
+
+/// The project a link names (M47): `<repo>` on a forge, else the host's
+/// first label that isn't generic (`get.docker.com` -> docker,
+/// `hermes-agent.nousresearch.com` -> hermes-agent).
+pub fn link_project(link: &str) -> Option<String> {
+    let norm = crate::command::normalize(link);
+    let mut parts = norm.split('/');
+    let host = parts.next()?;
+    if FORGES.contains(&host) {
+        let _owner = parts.next()?;
+        let repo = parts.next()?;
+        let repo = repo.strip_suffix(".git").unwrap_or(repo);
+        return (!repo.is_empty()).then(|| repo.to_string());
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let named = if labels.len() > 1 {
+        &labels[..labels.len() - 1]
+    } else {
+        &labels[..]
+    };
+    named
+        .iter()
+        .find(|l| !l.is_empty() && !GENERIC_LABELS.contains(l))
+        .or(named.first())
+        .filter(|l| !l.is_empty() && l.parse::<u32>().is_err())
+        .map(|l| l.to_string())
+}
+
+/// A command named by a folder in the link's path (`astral.sh/uv/install.sh`
+/// installs `uv`), not by the host.
+fn path_command(link: &str, commands: &[&str]) -> Option<String> {
+    let norm = crate::command::normalize(link);
+    let mut parts: Vec<&str> = norm.split('/').skip(1).collect();
+    parts.pop(); // the script itself
+    if FORGES.contains(&norm.split('/').next().unwrap_or("")) {
+        return None;
+    }
+    parts.iter().find_map(|p| {
+        commands
+            .iter()
+            .find(|c| c.eq_ignore_ascii_case(p))
+            .map(|c| c.to_string())
+    })
+}
+
+/// The command that's the project: the same name, else one that's a
+/// dash-separated part of it (`hermes` in hermes-agent, `poetry` in
+/// python-poetry).
+fn matching_command(project: &str, commands: &[&str]) -> Option<String> {
+    if let Some(c) = commands.iter().find(|c| c.eq_ignore_ascii_case(project)) {
+        return Some(c.to_string());
+    }
+    project.split('-').find_map(|part| {
+        commands
+            .iter()
+            .find(|c| !part.is_empty() && c.eq_ignore_ascii_case(part))
+            .map(|c| c.to_string())
+    })
+}
+
+/// The home's dot folder the commands are in (`.radicle/bin/rad` ->
+/// radicle), not the shared ones (`.local`, `.config`, `.cache`).
+fn dot_folder(report: &Report) -> Option<String> {
+    report.commands.iter().find_map(|c| {
+        let first = c.path.split('/').next()?;
+        let name = first.strip_prefix('.')?;
+        let shared = matches!(name, "local" | "config" | "cache" | "var" | "npm" | "cargo");
+        (!name.is_empty() && !shared && c.path.contains('/')).then(|| name.to_string())
+    })
+}
+
+/// The first command, preferring one a terminal finds: in `~/.local/bin`
+/// or `~/bin`, or in a folder one of its shell lines adds.
+fn first_command(report: &Report) -> Option<String> {
+    if let Some(c) = report.shown_commands().0.first()
+        && (c.path.starts_with(".local/bin/") || c.path.starts_with("bin/"))
+    {
+        return Some(c.name.clone());
+    }
+    let added = |c: &&NewCommand| {
+        let dir = c.path.rsplit_once('/').map_or("", |(d, _)| d);
+        !dir.is_empty()
+            && report
+                .shell
+                .iter()
+                .any(|e| e.lines.iter().any(|l| l.contains(dir)))
+    };
+    report
+        .commands
+        .iter()
+        .find(added)
+        .or(report.commands.first())
+        .map(|c| c.name.clone())
+}
+
+/// `radicle` -> `Radicle`.
+fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -1449,6 +1612,138 @@ mod tests {
             "sudo apt-get install -y 'docker ce'"
         );
         assert_eq!(ev[1].args, ["apt"]);
+    }
+
+    /// A finished run that left these files (programs when `exe`) and
+    /// these shell-file texts.
+    fn run_with(files: &[(&str, bool)], shell: &[(&str, &str)]) -> Report {
+        let mut entries = Vec::new();
+        for (path, exe) in files {
+            let mut dirs: Vec<&str> = Vec::new();
+            let mut at = 0;
+            while let Some(i) = path[at..].find('/') {
+                dirs.push(&path[..at + i]);
+                at += i + 1;
+            }
+            for d in dirs {
+                if !entries.iter().any(|e: &Entry| e.path == d) {
+                    entries.push(dir(d));
+                }
+            }
+            entries.push(file(path, 1_000, *exe));
+        }
+        for (f, _) in shell {
+            entries.push(file(f, 40, false));
+        }
+        report(Found {
+            ending: Ending::Finished,
+            distro: Distro::ThisSystem,
+            entries,
+            shell_text: shell
+                .iter()
+                .map(|(f, t)| (f.to_string(), t.to_string()))
+                .collect(),
+            events: "",
+            trace: "",
+            captures: Vec::new(),
+            output: "",
+        })
+    }
+
+    #[test]
+    fn apps_are_named_after_the_project() {
+        // Radicle: three programs in ~/.radicle/bin, no menu entry (M47).
+        let radicle = run_with(
+            &[
+                (".radicle/bin/git-remote-rad", true),
+                (".radicle/bin/rad", true),
+                (".radicle/bin/radicle-node", true),
+                (".radicle/man/man1/rad.1", false),
+            ],
+            &[(".bashrc", "export PATH=\"$PATH:$HOME/.radicle/bin\"\n")],
+        );
+        assert_eq!(radicle.commands[0].name, "git-remote-rad");
+        for link in ["https://radicle.xyz/install", "https://radicle.dev/install"] {
+            let cmd = format!("curl -sSf {link} | sh");
+            assert_eq!(app_name(&radicle, &cmd, &[]), "Radicle", "{link}");
+        }
+        // With no link, the folder it's in names it.
+        assert_eq!(app_name(&radicle, "sh ./install.sh", &[]), "Radicle");
+
+        // Hermes: the host's first label, spelled like its command.
+        let hermes = run_with(&[(".local/bin/hermes", true)], &[]);
+        assert_eq!(
+            app_name(
+                &hermes,
+                "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+                &[]
+            ),
+            "hermes"
+        );
+        // A menu entry's name comes first.
+        assert_eq!(
+            app_name(
+                &hermes,
+                "curl -fsSL https://zed.dev/install.sh | sh",
+                &["Zed".into()]
+            ),
+            "Zed"
+        );
+        // A forge link names the repository.
+        let cool = run_with(&[(".local/bin/coolapp", true)], &[]);
+        assert_eq!(
+            app_name(
+                &cool,
+                "curl -fsSL https://raw.githubusercontent.com/someone/coolapp/main/install.sh | sh",
+                &[]
+            ),
+            "coolapp"
+        );
+        assert_eq!(
+            link_project("https://github.com/someone/thing.git"),
+            Some("thing".into())
+        );
+        // Generic labels are skipped; nothing matches, so it's capitalized.
+        let docker = run_with(&[(".local/bin/dockerd-rootless.sh", true)], &[]);
+        assert_eq!(
+            app_name(&docker, "curl -fsSL https://get.docker.com | sh", &[]),
+            "Docker"
+        );
+        assert_eq!(link_project("https://sh.rustup.rs"), Some("rustup".into()));
+        assert_eq!(
+            link_project("https://opencode.ai/install"),
+            Some("opencode".into())
+        );
+        // A part of the project's name: python-poetry installs poetry.
+        let poetry = run_with(&[(".local/bin/poetry", true)], &[]);
+        assert_eq!(
+            app_name(
+                &poetry,
+                "curl -sSL https://install.python-poetry.org | python3 -",
+                &[]
+            ),
+            "poetry"
+        );
+        // A folder in the link's path that's one of its commands.
+        let uv = run_with(&[(".local/bin/uv", true), (".local/bin/uvx", true)], &[]);
+        assert_eq!(
+            app_name(&uv, "curl -LsSf https://astral.sh/uv/install.sh | sh", &[]),
+            "uv"
+        );
+        // No link, commands only in ~/.foo/bin: the folder.
+        let foo = run_with(&[(".foo/bin/a", true), (".foo/bin/b", true)], &[]);
+        assert_eq!(app_name(&foo, "bash setup.sh", &[]), "Foo");
+        // M48 E2 still holds: a clone's folder.
+        let none = run_with(&[], &[]);
+        assert_eq!(
+            app_name(
+                &none,
+                "git clone https://example.org/x/tool.git && cd tool && make",
+                &[]
+            ),
+            "Tool"
+        );
+        assert_eq!(app_name(&none, "cowsay hi", &[]), "cowsay");
     }
 
     #[test]
@@ -1669,7 +1964,7 @@ mod tests {
         assert_eq!(r.commands.len(), 2);
         assert_eq!(r.commands[0].name, "oc");
         assert_eq!(r.commands[1].name, "opencode");
-        assert_eq!(app_name(&r, "https://opencode.ai/install"), "oc");
+        assert_eq!(app_name(&r, "https://opencode.ai/install", &[]), "opencode");
         // The review lists the one on the PATH; the other is counted (M36).
         let (shown, more) = r.shown_commands();
         assert_eq!(

@@ -1377,6 +1377,72 @@ pub fn today() -> String {
         .unwrap_or_default()
 }
 
+/// The names of the menu entries the run made, hidden ones left out
+/// (M47: the app's name when it has one).
+pub fn menu_names(work: &Work, report: &Report) -> Vec<String> {
+    report
+        .menu_entries
+        .iter()
+        .filter_map(|m| fs::read_to_string(work.home().join(m)).ok())
+        .filter_map(|text| homeapps::desktop_name(&text))
+        .collect()
+}
+
+/// The record an install goes into (M47): an earlier install of the same
+/// link, or one that owns any of the same files, keeps its id, so a new
+/// name never makes a second record of the same app. Else the name's slug.
+pub fn record_id(places: &Places, command: &str, report: &Report, name: &str) -> String {
+    let record = read_record(places).unwrap_or_default();
+    earlier_record(&record, command, report)
+        .map(|a| a.id.clone())
+        .unwrap_or_else(|| homeapps::slug(name))
+}
+
+fn earlier_record<'a>(record: &'a HomeApps, command: &str, report: &Report) -> Option<&'a HomeApp> {
+    let link = |c: &str| {
+        gm_core::command::parse(c)
+            .urls
+            .first()
+            .map(|u| gm_core::command::normalize(u))
+    };
+    let this = link(command);
+    let files: Vec<&str> = report
+        .copy
+        .iter()
+        .filter(|e| !matches!(e.kind, EntryKind::Dir))
+        .map(|e| e.path.as_str())
+        .collect();
+    record
+        .apps
+        .iter()
+        .find(|a| this.is_some() && link(&a.command) == this)
+        .or_else(|| {
+            record
+                .apps
+                .iter()
+                .find(|a| a.files.iter().any(|f| files.contains(&f.as_str())))
+        })
+}
+
+/// Gives a recorded app another name (M47). Only the name: its id, which
+/// marks its lines in shell files, stays.
+pub fn rename(places: &Places, id: &str, name: &str) -> Result<HomeApp, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("The name can't be empty.".into());
+    }
+    let mut record = read_record(places)?;
+    let app = record
+        .apps
+        .iter_mut()
+        .find(|a| a.id == id)
+        .ok_or_else(|| format!("“{id}” isn't in Gimbal's list."))?;
+    app.name = name.to_string();
+    let app = app.clone();
+    write_record(places, &record)?;
+    Ok(app)
+}
+
 /// Copies the reviewed results into the real home and records them.
 /// `shell` says which of `report.shell` to add. A failure part-way takes
 /// back what was copied.
@@ -1388,7 +1454,9 @@ pub fn install(
     shell: &[bool],
 ) -> Result<HomeApp, String> {
     let mut record = read_record(places)?;
-    let id = homeapps::slug(name);
+    let id = earlier_record(&record, &work.command, report)
+        .map(|a| a.id.clone())
+        .unwrap_or_else(|| homeapps::slug(name));
     // Check everything first: a folder where a file goes, or the reverse.
     for e in &report.copy {
         let real = places.home.join(&e.path);
