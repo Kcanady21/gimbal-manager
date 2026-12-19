@@ -196,6 +196,11 @@ pub struct Index {
     /// app uses the newest Gimbal OS's index and its inputs.
     #[serde(default)]
     pub inputs: BTreeMap<String, crate::pinned::Source>,
+    /// M48 B1: a program's name -> the nixpkgs attribute that has it, where
+    /// they differ or aren't found by searching (`glslangValidator` ->
+    /// `glslang`; gimbal-nix `lib/program-packages.nix`).
+    #[serde(default)]
+    pub programs: BTreeMap<String, String>,
 }
 
 impl Index {

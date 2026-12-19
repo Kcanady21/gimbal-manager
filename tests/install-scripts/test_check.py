@@ -67,6 +67,20 @@ class Compare(unittest.TestCase):
         run["result"]["lines"].append(line("sudo mv x /usr/bin/x", "mv x /usr/bin/x", "unknown"))
         self.assertEqual(check.compare(script(UV_RUN), run)[0], "changed")
 
+    def test_what_it_looked_for_and_printed_is_checked_when_expected(self):
+        run = copy.deepcopy(UV_RUN)
+        run["result"].update(ending="failed", notFound=["glslangValidator"],
+                             askedLines=["apt-get install glslang-tools"])
+        expect = dict(check.proposal(run), notFound=["glslangValidator"],
+                      askedLines=["apt-get install glslang-tools"])
+        self.assertEqual(check.compare(dict(id="uv", expect=expect), run), ("pass", []))
+        run["result"]["notFound"] = []
+        result, msgs = check.compare(dict(id="uv", expect=expect), run)
+        self.assertEqual(result, "fail")
+        self.assertIn("tools it looked for", msgs[0])
+        # Older expectations without the fields still pass.
+        self.assertEqual(check.compare(script(UV_RUN), UV_RUN), ("pass", []))
+
     def test_a_line_wrapped_differently_passes(self):
         # The key is the same, so `sudo -E sh -c` vs `sudo` doesn't matter.
         run = copy.deepcopy(DOCKER_RUN)

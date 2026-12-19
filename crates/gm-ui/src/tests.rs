@@ -608,8 +608,14 @@ fn command_dialog(ui: &Ui, text: &str) {
         !form.dialog.is_response_enabled("check"),
         "nothing pasted yet"
     );
-    form.entry.set_text("not a link");
+    // M48 E1: any command can be checked, with or without a link; blank
+    // text and a lone comment can't.
+    form.entry.set_text("   ");
     assert!(!form.dialog.is_response_enabled("check"));
+    form.entry.set_text("# a note");
+    assert!(!form.dialog.is_response_enabled("check"));
+    form.entry.set_text("bash install.sh");
+    assert!(form.dialog.is_response_enabled("check"));
     form.entry.set_text(text);
     assert!(form.dialog.is_response_enabled("check"));
     form.dialog.emit_by_name::<()>("response", &[&"check"]);
@@ -2017,6 +2023,205 @@ fn the_assistant_can_add_only_checked_software_to_a_new_run() {
     settle("the answer", || again.status.label().contains("can't fix"));
     assert!(!again.action.is_visible());
     unfinished(&ui).emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+/// M48: a stand-in installer that checks for its tools and stops, like
+/// PengVIn's install.sh: it looks for two programs nobody has, prints the
+/// apt line it wants run, and ends with code 12.
+fn checking_fixture(dir: &std::path::Path) {
+    sandbox_fixture_with(dir, "");
+    let fx = dir.join("sandbox-fixture");
+    std::fs::write(
+        fx.join("trace"),
+        "+ for tool in demo-shaderc demo-rustup\n+ command -v demo-shaderc\n+ command -v demo-rustup\n+ '[' -d /nonexistent ']'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fx.join("output"),
+        "==> Checking\nInstall the shader tool: sudo apt install demo-shader-tools\nInstall Rustup first: https://rustup.rs\n",
+    )
+    .unwrap();
+    std::fs::write(fx.join("ending"), "failed 12").unwrap();
+    // Gimbal OS's software, as the lookup's stand-in: the shader tool's
+    // package has another name and is found by searching; rustup's has
+    // its own. Each `bin` folder holds its program.
+    let fake = dir.join("assistant-fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    for (pkg, prog) in [
+        ("shaderc-pkg", "demo-shaderc"),
+        ("demo-rustup", "demo-rustup"),
+    ] {
+        let bin = dir.join(format!("store/{pkg}/bin"));
+        std::fs::create_dir_all(&bin).unwrap();
+        gm_system::write_script(&bin.join(prog), "#!/bin/sh\n").unwrap();
+    }
+    std::fs::write(
+        fake.join("known.json"),
+        r#"{"shaderc-pkg":{"name":"shaderc-pkg-1","free":true,"broken":false},
+            "demo-rustup":{"name":"demo-rustup-1.28","free":true,"broken":false},
+            "wrong-pkg":{"name":"wrong-pkg-1","free":true,"broken":false}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        fake.join("bins.json"),
+        format!(
+            r#"{{"shaderc-pkg":"{}","demo-rustup":"{}","wrong-pkg":"{}"}}"#,
+            dir.join("store/shaderc-pkg/bin").display(),
+            dir.join("store/demo-rustup/bin").display(),
+            dir.join("store/wrong-pkg/bin").display()
+        ),
+    )
+    .unwrap();
+    // The first result has no demo-shaderc program, so it doesn't count.
+    std::fs::write(
+        fake.join("search.json"),
+        r#"{"demo-shaderc":[{"attr":"wrong-pkg","version":"1"},{"attr":"shaderc-pkg","version":"1"}],
+            "demo-shader-tools":[{"attr":"shaderc-pkg","version":"1"}]}"#,
+    )
+    .unwrap();
+}
+
+fn unfinished_text(ui: &Ui) -> String {
+    shown_text(unfinished(ui).upcast_ref())
+}
+
+#[gtk::test]
+fn a_run_that_stops_for_its_tools_is_tried_again_with_them() {
+    let (ui, _, dir) = window_with_apps("m48-rounds", "no-device\n");
+    checking_fixture(&dir);
+    crate::sandbox_ui::start(&ui.apps, DEMO_COMMAND, gm_core::sandbox::Distro::ThisSystem);
+    let d = unfinished(&ui);
+    let button: gtk::Button = find_named(d.upcast_ref(), "try-with-packages").unwrap();
+    settle("the offer", || button.is_visible());
+    assert_eq!(
+        button.label().unwrap(),
+        "Try again with shaderc-pkg and demo-rustup"
+    );
+    let offer: gtk::Label = find_named(d.upcast_ref(), "wanted-offer").unwrap();
+    assert_eq!(
+        offer.label(),
+        "It looked for demo-shaderc and demo-rustup and asked for demo-shader-tools to be installed. Gimbal OS has them: shaderc-pkg and demo-rustup."
+    );
+    // A3: no error line in its logs, so what it said last.
+    let stopped: gtk::Label = find_named(d.upcast_ref(), "stopped-with").unwrap();
+    assert!(
+        stopped
+            .label()
+            .ends_with("Install Rustup first: https://rustup.rs")
+    );
+    // AI is off: nothing about it (D16).
+    let text = unfinished_text(&ui);
+    assert!(!text.contains("assistant"), "{text}");
+
+    // B2: round 2 has both on its PATH.
+    button.emit_clicked();
+    settle("round 2", || {
+        ui.apps
+            .unfinished
+            .borrow()
+            .as_ref()
+            .is_some_and(|n| n != &d)
+    });
+    let w = ui.apps.last_work.borrow().clone().unwrap();
+    assert_eq!(w.round, 2);
+    assert_eq!(w.extra_packages, ["shaderc-pkg", "demo-rustup"]);
+    assert_eq!(w.extra_path.len(), 2);
+    // Still stopping with them: no new offer, and it says why.
+    let d2 = unfinished(&ui);
+    let offer: gtk::Label = find_named(d2.upcast_ref(), "wanted-offer").unwrap();
+    settle("the second answer", || {
+        offer.label().contains("already had")
+    });
+    let button: gtk::Button = find_named(d2.upcast_ref(), "try-with-packages").unwrap();
+    assert!(!button.is_visible());
+
+    // B3 + C1: Try again keeps them; once it finishes, the review lists
+    // them ticked, and Install keeps the ticked ones.
+    std::fs::remove_file(dir.join("sandbox-fixture/ending")).unwrap();
+    d2.emit_by_name::<()>("response", &[&"again"]);
+    let form = review(&ui);
+    assert_eq!(form.work.round, 2);
+    let needed: Vec<&str> = form.needed.iter().map(|(a, _)| a.as_str()).collect();
+    assert_eq!(needed, ["shaderc-pkg", "demo-rustup"]);
+    assert!(form.needed.iter().all(|(_, c)| c.is_active()));
+    form.needed[1].1.set_active(false);
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let apps = gm_system::installed(&dir).unwrap();
+    let t = apps
+        .translated
+        .iter()
+        .find(|t| t.id == "command-demo")
+        .expect("the needed packages");
+    assert_eq!(t.packages, ["shaderc-pkg"]);
+}
+
+#[gtk::test]
+fn the_offer_stops_after_five_rounds_and_names_real_home_folders() {
+    let (ui, _, dir) = window_with_apps("m48-limits", "no-device\n");
+    checking_fixture(&dir);
+    // D1: it looked for a folder the person has; the sandbox's home doesn't.
+    std::fs::create_dir_all(dir.join("home/.demo-keys")).unwrap();
+    // (Under /tmp, as tests are, a `[ -d … ]` check isn't counted, so the
+    // folder comes from where it stopped, as Radicle's "no profile" does.)
+    std::fs::write(
+        dir.join("sandbox-fixture/trace"),
+        "+ command -v demo-shaderc\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sandbox-fixture/output"),
+        format!(
+            "Error: no identity found at {}/.demo-keys/identity\n",
+            dir.join("home").display()
+        ),
+    )
+    .unwrap();
+    crate::sandbox_ui::start_with(
+        &ui.apps,
+        DEMO_COMMAND,
+        gm_core::sandbox::Distro::ThisSystem,
+        crate::sandbox_ui::Extra {
+            path: vec![],
+            packages: vec!["something-else".into()],
+            round: gm_core::wanted::MAX_ROUNDS,
+        },
+    );
+    let d = unfinished(&ui);
+    let home: gtk::Label = find_named(d.upcast_ref(), "home-needed").unwrap();
+    assert_eq!(
+        home.label(),
+        "It looked for ~/.demo-keys, which you have. The sandbox doesn't show installers your own folders, so this one can't finish here."
+    );
+    let offer: gtk::Label = find_named(d.upcast_ref(), "wanted-offer").unwrap();
+    settle("the answer", || offer.label().contains("stopped offering"));
+    let button: gtk::Button = find_named(d.upcast_ref(), "try-with-packages").unwrap();
+    assert!(!button.is_visible());
+    d.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn a_command_with_no_link_runs_in_the_sandbox_named_after_its_folder() {
+    let (ui, _, dir) = window_with_apps("m48-no-link", "no-device\n");
+    sandbox_fixture(&dir);
+    // No command on the PATH, so the name comes from the command.
+    std::fs::remove_file(dir.join("sandbox-fixture/home/.local/bin/demo")).unwrap();
+    std::fs::remove_dir_all(dir.join("sandbox-fixture/home/.demo")).unwrap();
+    std::fs::write(dir.join("sandbox-fixture/home/.demo-notes"), "x").unwrap();
+    let cmd = "rad clone --scope followed rad:z2K8 PengVIn && ./PengVIn/install.sh";
+    command_dialog(&ui, cmd);
+    let unknown = ui.apps.unknown.borrow().clone().expect("the sandbox offer");
+    assert!(
+        unknown
+            .body()
+            .starts_with("From a command (no web link), so Gimbal can't match it"),
+        "{}",
+        unknown.body()
+    );
+    unknown.emit_by_name::<()>("response", &[&"sandbox"]);
+    let form = review(&ui);
+    assert_eq!(form.name, "PengVIn");
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
 
 #[gtk::test]

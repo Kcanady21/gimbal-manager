@@ -289,6 +289,8 @@ pub struct AppsPage {
     pub command_app: RefCell<Option<String>>,
     /// Where the last sandbox run's output was saved, for failure messages.
     pub last_sandbox_log: RefCell<Option<std::path::PathBuf>>,
+    /// The last sandbox run's record (M48: its round and added packages).
+    pub last_work: RefCell<Option<gm_system::sandbox::Work>>,
     /// How the last sandbox run ended (`None`: none ran), for the
     /// welcome's words (M36).
     pub last_sandbox_ending: std::cell::Cell<Option<gm_core::sandbox::Ending>>,
@@ -625,6 +627,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         run: RefCell::default(),
         command_app: RefCell::default(),
         last_sandbox_log: RefCell::default(),
+        last_work: RefCell::default(),
         last_sandbox_ending: std::cell::Cell::default(),
         last_failed: RefCell::default(),
         failure_form: RefCell::default(),
@@ -4626,7 +4629,7 @@ pub fn open_command(page: &Rc<AppsPage>) {
     set_note(page, "", false);
     let dialog = adw::AlertDialog::builder()
         .heading("Install from a command")
-        .body("Paste the install command from the app's web page, for example curl -fsSL https://… | bash, or just its link. Gimbal checks whether it knows that installer; nothing is run yet.")
+        .body("Paste the install command from the app's web page, for example curl -fsSL https://… | bash, just its link, or any other install command. Gimbal checks whether it knows that installer; nothing is run yet.")
         .default_response("check")
         .close_response("cancel")
         .prefer_wide_layout(true)
@@ -4646,8 +4649,8 @@ pub fn open_command(page: &Rc<AppsPage>) {
     dialog.set_response_enabled("check", false);
     let d = dialog.clone();
     entry.connect_changed(move |e| {
-        let has_link = !gm_core::command::parse(&e.text()).urls.is_empty();
-        d.set_response_enabled("check", has_link);
+        // M48 E1: any command that runs something, link or not.
+        d.set_response_enabled("check", gm_core::command::runs_something(&e.text()));
     });
     let form = Rc::new(CommandForm {
         dialog: dialog.clone(),
@@ -4891,6 +4894,12 @@ fn show_unknown_command(page: &Rc<AppsPage>, command: String) {
     );
     if parsed.uses_sudo {
         body.push_str("\n\nThis one uses sudo, so it probably expects a different Linux. The parts that need root are written down, not run.");
+    }
+    // M48 E2: where it comes from when there's no web link.
+    if parsed.urls.is_empty() {
+        body = format!(
+            "From a command (no web link), so Gimbal can't match it to an installer it knows.\n\n{body}"
+        );
     }
     let way = command_way(&command);
     if !way.is_empty() {

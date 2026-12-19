@@ -61,6 +61,9 @@ def run_one(script, gm, out):
     # gets the default (Enter alone) (P6d A7).
     for a in script.get("answers", []):
         cmd += ["--answer", a]
+    # M48 B2: Gimbal OS packages on the run's PATH, as "Try again with …".
+    for attr in script.get("with", []):
+        cmd += ["--with", attr]
     cmd.append(script["command"])
     env = store_env(root)
     record = {"id": script["id"], "result": None, "error": "", "versions": []}

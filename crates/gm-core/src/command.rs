@@ -20,6 +20,54 @@ pub struct Parsed {
     pub vars: Vec<(String, String)>,
 }
 
+/// Whether the command box's Check can run `text` (M48 E1): any command
+/// that runs something, with or without a web link. Empty text and a lone
+/// `#` comment can't.
+pub fn runs_something(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty() && !t.starts_with('#')
+}
+
+/// A name for a command with no web link (M48 E2): the folder a `git
+/// clone`/`rad clone` made (its last plain word before `&&`, `;` or `|`,
+/// a link's last part without `.git`), else the first program's name.
+pub fn name_without_link(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let end = |w: &&str| matches!(*w, "&&" | "||" | ";" | "|");
+    if let Some(i) = words.iter().position(|w| *w == "clone") {
+        let after: Vec<&str> = words[i + 1..]
+            .iter()
+            .take_while(|w| !end(w))
+            .copied()
+            .collect();
+        if let Some(last) = after.iter().rev().find(|w| !w.starts_with('-')) {
+            let base = last
+                .trim_end_matches('/')
+                .rsplit(['/', ':'])
+                .next()
+                .unwrap_or(last);
+            let base = base.strip_suffix(".git").unwrap_or(base);
+            if !base.is_empty() {
+                return base.to_string();
+            }
+        }
+    }
+    // Shell words and wrappers aren't the program: `command -v cowsay ||
+    // …` is about cowsay, `sudo bash setup.sh` about setup.sh.
+    const SHELL: &[&str] = &[
+        "command", "if", "then", "for", "do", "while", "set", "export", "cd", "sudo", "env",
+        "exec", "bash", "sh", "eval", "source", ".", "!", "{", "(", "[", "[[", "test", "time",
+        "nice", "nohup",
+    ];
+    words
+        .iter()
+        .map(|w| w.trim_matches(['\'', '"']))
+        .find(|w| assignment(w).is_none() && !w.starts_with('-') && !SHELL.contains(w) && !end(w))
+        .map(|w| w.rsplit('/').next().unwrap_or(w).to_string())
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| "installer".into())
+}
+
 /// A `NAME=value` word: a shell variable assignment.
 fn assignment(word: &str) -> Option<(String, String)> {
     let (name, value) = word.split_once('=')?;
@@ -241,6 +289,34 @@ mod tests {
         assert!(parse("curl -fsSL ./install.sh | sh").urls.is_empty());
         assert!(parse("curl -fsSL $URL | sh").urls.is_empty());
         assert!(parse("bash install.sh").urls.is_empty());
+        // M48 E1: no link is fine; nothing to run isn't.
+        assert!(runs_something("bash install.sh"));
+        assert!(runs_something(
+            "  rad clone rad:z2K8 PengVIn && ./PengVIn/install.sh "
+        ));
+        assert!(!runs_something("   "));
+        assert!(!runs_something("# just a note"));
+        // M48 E2: named after the folder it clones into.
+        assert_eq!(
+            name_without_link(
+                "PATH=\"$HOME/.radicle/bin:$PATH\" rad clone --scope followed --timeout 90s --signed-refs-feature-level parent rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b PengVIn && ./PengVIn/install.sh"
+            ),
+            "PengVIn"
+        );
+        assert_eq!(
+            name_without_link("git clone https://codeberg.org/x/tool.git && cd tool && make"),
+            "tool"
+        );
+        assert_eq!(name_without_link("FOO=1 ./setup.sh --user"), "setup.sh");
+        assert_eq!(
+            name_without_link("command -v cowsay >/dev/null || { echo hi; exit 12; }"),
+            "cowsay"
+        );
+        assert_eq!(
+            name_without_link("sudo bash ./get-thing.sh"),
+            "get-thing.sh"
+        );
+        assert_eq!(name_without_link("-- --"), "installer");
     }
 
     #[test]

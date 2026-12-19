@@ -75,6 +75,7 @@ pub mod translate;
 pub mod users;
 pub mod versions;
 pub mod vpn;
+pub mod wanted;
 pub mod welcome;
 pub mod wifi;
 pub mod zones;

@@ -73,6 +73,11 @@ def compare(script, record):
     for field, what in (("knownAs", "Gimbal's entry"), ("recipeFor", "Gimbal's recipe")):
         if r.get(field) != exp.get(field):
             fails.append(f"The command matches {what} {r.get(field)!r}, expected {exp.get(field)!r}.")
+    # M48: what it looked for and didn't have, and the lines it printed.
+    for field, what in (("notFound", "tools it looked for and didn't have"),
+                        ("askedLines", "install lines it printed")):
+        if field in exp and r.get(field, []) != exp[field]:
+            fails.append(f"The {what} are {r.get(field, [])}, expected {exp[field]}.")
     now_cmds = {c["name"] for c in r.get("commands", [])}
     for c in exp.get("commands", []):
         if c not in now_cmds:

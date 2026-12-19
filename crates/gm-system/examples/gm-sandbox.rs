@@ -7,6 +7,9 @@
 //!   standard output (P6c4), with each shell edit's `kinds` (M44); the
 //!   script's own output goes to standard error. `--distro nixos` (or no
 //!   --distro) is the system as it is.
+//! gm-sandbox --with ATTR ... COMMAND
+//!   puts Gimbal OS packages on the run's PATH, as the review's "Try again
+//!   with …" does (M48 B2); repeat it.
 //! gm-sandbox --answer TEXT ... COMMAND
 //!   answers the installer's questions in order (repeat it); a question with
 //!   no answer left gets the default (Enter alone) (P6d A7). The answer
@@ -150,6 +153,7 @@ fn main() -> ExitCode {
     let mut install = false;
     let mut as_json = false;
     let mut answers: std::collections::VecDeque<String> = Default::default();
+    let mut with: Vec<String> = Vec::new();
     while let Some(a) = args.first().cloned() {
         match a.as_str() {
             "--distro" if args.len() > 1 => {
@@ -173,6 +177,10 @@ fn main() -> ExitCode {
                 answers.push_back(args[1].clone());
                 args.drain(..2);
             }
+            "--with" if args.len() > 1 => {
+                with.push(args[1].clone());
+                args.drain(..2);
+            }
             _ => break,
         }
     }
@@ -180,7 +188,7 @@ fn main() -> ExitCode {
         eprintln!("see the usage at the top of examples/gm-sandbox.rs");
         return ExitCode::FAILURE;
     };
-    let work = match sb::prepare(&places, command, distro) {
+    let mut work = match sb::prepare(&places, command, distro) {
         Ok(w) => w,
         Err(e) => {
             eprintln!("{e}");
@@ -188,6 +196,23 @@ fn main() -> ExitCode {
         }
     };
     let ctx = glib::MainContext::default();
+    // M48 B2: packages on the run's PATH, as "Try again with …" adds them.
+    for attr in &with {
+        match ctx.block_on(gm_system::assistant::package_bins("nix", attr)) {
+            Ok(bins) => {
+                work.extra_path.extend(bins);
+                work.extra_packages.push(attr.clone());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                sb::discard(&places, &work);
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if !with.is_empty() {
+        work.round = 2;
+    }
     let started = std::time::Instant::now();
     let control: Rc<sb::Control> = Rc::default();
     {
@@ -301,12 +326,7 @@ fn main() -> ExitCode {
             .recipe_for_command(command)
             .map_or(serde_json::Value::Null, |(k, _)| k.into());
         if install {
-            let link = gm_core::command::parse(command)
-                .urls
-                .first()
-                .cloned()
-                .unwrap_or_default();
-            let name = gm_core::sandbox::app_name(&r, &link);
+            let name = gm_core::sandbox::app_name(&r, command);
             let shell: Vec<bool> = r.shell.iter().map(|_| true).collect();
             v["installed"] = match sb::install(&places, &work, &r, &name, &shell) {
                 Ok(app) => serde_json::json!({ "id": app.id, "files": app.files.len() }),
@@ -364,17 +384,27 @@ fn main() -> ExitCode {
     for o in &r.outside {
         println!("outside: {o}");
     }
+    for t in &r.not_found {
+        println!("not found: {t}");
+    }
+    for l in &r.asked_lines {
+        println!("asked: {l}");
+    }
+    if r.asked_other_linux {
+        println!("asked: another Linux's install line");
+    }
+    for l in &r.stopped_with {
+        println!("stopped with: {l}");
+    }
+    for h in &r.home_needed {
+        println!("needs from the real home: {h}");
+    }
     for (line, verdict) in translation.lines {
         println!("translated: {verdict:?} <- {line}");
     }
     let mut ok = true;
     if install {
-        let link = gm_core::command::parse(command)
-            .urls
-            .first()
-            .cloned()
-            .unwrap_or_default();
-        let name = gm_core::sandbox::app_name(&r, &link);
+        let name = gm_core::sandbox::app_name(&r, command);
         let shell: Vec<bool> = r.shell.iter().map(|_| true).collect();
         match sb::install(&places, &work, &r, &name, &shell) {
             Ok(app) => println!(

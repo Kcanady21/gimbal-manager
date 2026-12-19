@@ -415,6 +415,283 @@ pub fn other_linux_reason(looked_for: &[String], missing: &[String]) -> Option<S
     }
 }
 
+/// Shell builtins and keywords: a script asking `command -v` about one of
+/// these isn't looking for a program (M48 A1).
+const BUILTINS: &[&str] = &[
+    "alias",
+    "bg",
+    "bind",
+    "builtin",
+    "caller",
+    "cd",
+    "command",
+    "compgen",
+    "complete",
+    "declare",
+    "dirs",
+    "disown",
+    "enable",
+    "eval",
+    "exec",
+    "exit",
+    "export",
+    "fc",
+    "fg",
+    "getopts",
+    "hash",
+    "help",
+    "history",
+    "jobs",
+    "kill",
+    "let",
+    "local",
+    "logout",
+    "mapfile",
+    "popd",
+    "pushd",
+    "pwd",
+    "read",
+    "readarray",
+    "readonly",
+    "return",
+    "set",
+    "shift",
+    "shopt",
+    "source",
+    "suspend",
+    "times",
+    "trap",
+    "type",
+    "typeset",
+    "ulimit",
+    "umask",
+    "unalias",
+    "unset",
+    "wait",
+    "[",
+    "[[",
+    "false",
+    ":",
+];
+
+/// A word that can be a program's name: no path, no variable, no glob.
+fn tool_name(word: &str) -> Option<&str> {
+    let w = word.trim_matches(['\'', '"']);
+    let ok = !w.is_empty()
+        && !w.starts_with('-')
+        && w.len() <= 64
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'));
+    ok.then_some(w)
+}
+
+/// The programs a script asked about with `command -v`, `which`, `hash`
+/// or `type` (M48 A1), in the order asked, without repeats, without the
+/// tools every Linux has and the shell's own builtins. Whether each was
+/// there is for the caller to find out: the trace doesn't say.
+pub fn checked_tools(trace: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in trace.lines() {
+        let Some(cmd) = line.trim_start_matches('+').strip_prefix(' ') else {
+            continue;
+        };
+        let words: Vec<&str> = cmd.split_whitespace().collect();
+        for (i, w) in words.iter().enumerate() {
+            let tool = match *w {
+                "command" if words.get(i + 1).is_some_and(|f| f.starts_with('-')) => {
+                    words.get(i + 2).copied()
+                }
+                "which" | "hash" => words[i + 1..].iter().find(|t| !t.starts_with('-')).copied(),
+                "type" => words[i + 1..].iter().find(|t| !t.starts_with('-')).copied(),
+                _ => None,
+            };
+            let Some(tool) = tool.and_then(tool_name) else {
+                continue;
+            };
+            if BASIC_TOOLS.contains(&tool) || BUILTINS.contains(&tool) {
+                continue;
+            }
+            if !found.iter().any(|f| f == tool) && found.len() < 40 {
+                found.push(tool.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// What an installer needs that the run didn't have (M48 B1): the
+/// programs it looked for and didn't find, then those it tried to run and
+/// that weren't there, without another Linux's package tools (those lead
+/// to "Run again as Ubuntu", M44 D), in order, without repeats.
+pub fn wanted_tools(report: &Report) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in report.not_found.iter().chain(&report.missing) {
+        if OTHER_LINUX_TOOLS.contains(&t.as_str())
+            || BASIC_TOOLS.contains(&t.as_str())
+            || BUILTINS.contains(&t.as_str())
+            || tool_name(t).is_none()
+        {
+            continue;
+        }
+        if !out.contains(t) {
+            out.push(t.clone());
+        }
+    }
+    out
+}
+
+/// A word of printed text, without the quotes and punctuation around it.
+fn printed_word(word: &str) -> &str {
+    word.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\'' | '"' | '`' | ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>'
+        )
+    })
+    .trim_end_matches('.')
+}
+
+/// A Debian package name (Debian policy 5.6.7, and `:amd64`-style
+/// architecture suffixes).
+/// Plain words that read like package names in a sentence ("use apt
+/// install to add it"): never taken as one.
+const NOT_PACKAGES: &[&str] = &[
+    "to", "it", "the", "and", "or", "then", "first", "them", "your", "this", "these", "with",
+    "for", "if", "on", "in", "as", "is", "be", "by", "of", "from", "using", "via", "instead",
+    "packages", "package",
+];
+
+fn debian_name(word: &str) -> bool {
+    let name = word.split_once(':').map_or(word, |(n, _)| n);
+    !NOT_PACKAGES.contains(&name)
+        && name.len() >= 2
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Install lines an installer printed instead of running (M48 A2): "Install
+/// GCC first: sudo apt install gcc". Each `apt`/`apt-get`/`aptitude`
+/// `install` with the package names after it becomes `apt-get install
+/// <names>` (options dropped, at most 20 lines). Lines it also ran
+/// (`ran`, by `translate::line_key`) aren't repeated. The second value is
+/// whether it printed another Linux's install line (`dnf install`,
+/// `pacman -S`, `zypper install`, `yum install`, `apk add`): those aren't
+/// translated (A13), but say the script may want that Linux.
+pub fn printed_install_lines(output: &str, ran: &[String]) -> (Vec<String>, bool) {
+    let ran_keys: Vec<String> = ran.iter().map(|l| crate::translate::line_key(l)).collect();
+    let mut lines: Vec<String> = Vec::new();
+    let mut other = false;
+    for raw in output.lines() {
+        let text = clean_terminal(raw);
+        // Each word as printed, and without its quotes and punctuation: a
+        // command's end shows in the printed word ("bar`," or "gcc.").
+        let words: Vec<(&str, &str)> = text
+            .split_whitespace()
+            .map(|raw| (raw, printed_word(raw)))
+            .filter(|(_, w)| !w.is_empty())
+            .collect();
+        for (i, (_, w)) in words.iter().enumerate() {
+            let next = words.get(i + 1).map_or("", |(_, n)| *n);
+            match *w {
+                "apt" | "apt-get" | "aptitude" if next == "install" => {
+                    let mut names: Vec<&str> = Vec::new();
+                    for (raw, p) in &words[i + 2..] {
+                        if p.starts_with('-') {
+                            continue;
+                        }
+                        if !debian_name(p) {
+                            break;
+                        }
+                        names.push(p);
+                        if raw.ends_with([',', ';', '`', '\'', '"', ')', '.', ':']) {
+                            break;
+                        }
+                    }
+                    if names.is_empty() {
+                        continue;
+                    }
+                    let line = format!("apt-get install {}", names.join(" "));
+                    let key = crate::translate::line_key(&line);
+                    if !ran_keys.contains(&key)
+                        && !lines.iter().any(|l| crate::translate::line_key(l) == key)
+                        && lines.len() < 20
+                    {
+                        lines.push(line);
+                    }
+                }
+                "dnf" | "yum" | "zypper" if next == "install" || next == "in" => other = true,
+                "pacman" if next.starts_with("-S") => other = true,
+                "apk" if next == "add" => other = true,
+                _ => {}
+            }
+        }
+    }
+    (lines, other)
+}
+
+/// The last lines a run printed (M48 A3), for "It stopped and said": at
+/// most three that aren't blank, colours taken out, each at most 240
+/// characters.
+pub fn last_lines(output: &str) -> Vec<String> {
+    let mut out: Vec<String> = output
+        .lines()
+        .rev()
+        .map(|l| clean_terminal(l).trim().to_string())
+        .filter(|l| !l.is_empty())
+        .take(3)
+        .map(|l| match l.char_indices().nth(240) {
+            Some((i, _)) => format!("{}…", &l[..i]),
+            None => l,
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
+/// Folders in the home folder a run looked for or named where it stopped
+/// (M48 D1), relative to the home and in order: `~/.radicle/keys` ->
+/// `.radicle`, `~/.config/foo/x` -> `.config/foo`. Paths must already read
+/// `~/…` (gm-system writes the home that way). The sandbox's own
+/// `~/.local/bin` and caches aren't counted.
+pub fn home_folders_named(looked_for: &[String], stopped_with: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let texts = looked_for.iter().chain(stopped_with);
+    for text in texts {
+        for word in text.split_whitespace() {
+            let Some(rest) = printed_word(word).strip_prefix("~/") else {
+                continue;
+            };
+            let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+            let keep = match parts.as_slice() {
+                [".local", "share" | "state", _, ..] => 3,
+                [".local" | ".config", _, ..] => 2,
+                [_, ..] => 1,
+                [] => continue,
+            };
+            if parts.len() < keep {
+                continue;
+            }
+            let rel = parts[..keep].join("/");
+            let skip = rel == ".local/bin"
+                || rel == ".cache"
+                || rel.starts_with(".cache/")
+                || is_shell_file(&rel)
+                || !rel
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'));
+            if !skip && !out.contains(&rel) && out.len() < 8 {
+                out.push(rel);
+            }
+        }
+    }
+    out
+}
+
 /// A line where the installer itself talks about NixOS (M44 D6): it
 /// refuses NixOS or points at a Nix package. The first such line, without
 /// colours, at most 240 characters.
@@ -523,6 +800,19 @@ pub struct Report {
     /// The installer's questions and what was answered (P6d A3), set by
     /// the caller after the run; a secret's answer is never kept.
     pub answers: Vec<Answer>,
+    /// M48 A1: programs it looked for (`command -v`, `which`…) that weren't
+    /// on the run's PATH, set by gm-system (it knows the PATH).
+    pub not_found: Vec<String>,
+    /// M48 A2: `apt-get install` lines it printed for the person to run
+    /// instead of running them (`printed_install_lines`).
+    pub asked_lines: Vec<String>,
+    /// M48 A2: it printed another Linux's install line (dnf, pacman…).
+    pub asked_other_linux: bool,
+    /// M48 A3: its last lines, when it didn't finish (`~` for the home).
+    pub stopped_with: Vec<String>,
+    /// M48 D1: folders in the person's real home it looked for or named,
+    /// which the sandbox doesn't show (`~/.radicle`), set by gm-system.
+    pub home_needed: Vec<String>,
 }
 
 /// One question the installer asked during the run, and its answer.
@@ -766,6 +1056,11 @@ pub fn report(found: Found) -> Report {
         missing: Vec::new(),
         outside: Vec::new(),
         answers: Vec::new(),
+        not_found: Vec::new(),
+        asked_lines: Vec::new(),
+        asked_other_linux: false,
+        stopped_with: Vec::new(),
+        home_needed: Vec::new(),
     };
     let mut entries = found.entries;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -914,6 +1209,12 @@ pub fn report(found: Found) -> Report {
             }
         }
     }
+    let (asked, other) = printed_install_lines(found.output, &r.system_lines);
+    r.asked_lines = asked;
+    r.asked_other_linux = other;
+    if r.ending != Ending::Finished {
+        r.stopped_with = last_lines(found.output);
+    }
     r
 }
 
@@ -956,13 +1257,19 @@ impl Report {
 }
 
 /// A name for the app: its first command (on the PATH when one is), else
-/// the link's host.
-pub fn app_name(report: &Report, link: &str) -> String {
+/// the link's host. A command with no link (M48 E2) is named after the
+/// folder it cloned into or its first program.
+pub fn app_name(report: &Report, command: &str) -> String {
     if let Some(c) = report.shown_commands().0.first() {
         return c.name.clone();
     }
-    let host = crate::command::normalize(link);
-    host.split('/').next().unwrap_or(&host).to_string()
+    match crate::command::parse(command).urls.first() {
+        Some(link) => {
+            let host = crate::command::normalize(link);
+            host.split('/').next().unwrap_or(&host).to_string()
+        }
+        None => crate::command::name_without_link(command),
+    }
 }
 
 pub fn human_size(bytes: u64) -> String {
@@ -1167,6 +1474,121 @@ mod tests {
         assert_eq!(
             download_target("wget", &s(&["https://a/x"])),
             Some("a file named like the link".into())
+        );
+    }
+
+    // M48 A1: PengVIn's install.sh checks its tools in a loop; bash's trace
+    // shows each word expanded.
+    #[test]
+    fn the_tools_it_asked_about_come_from_the_trace() {
+        let trace = "+ for tool in cc glslangValidator rustup cargo\n+ command -v cc\n+ for tool in cc glslangValidator rustup cargo\n+ command -v glslangValidator\n+ command -v rustup\n+ command -v mkdir\n+ which -a git\n+ hash curl\n+ type -P zsh\n+ command -v cd\n+ command -v \"$tool\"\n+ command -v /usr/bin/gcc\n+ command -v cc\n";
+        assert_eq!(
+            checked_tools(trace),
+            ["cc", "glslangValidator", "rustup", "git", "curl", "zsh"]
+        );
+    }
+
+    #[test]
+    fn wanted_tools_join_not_found_and_missing_without_package_tools() {
+        let mut r = report(Found {
+            ending: Ending::Failed(12),
+            distro: Distro::Ubuntu,
+            entries: vec![],
+            shell_text: vec![],
+            events: "missing\x1frad\nmissing\x1fapt-get\nmissing\x1fglslangValidator\n",
+            trace: "",
+            captures: vec![],
+            output: "",
+        });
+        r.not_found = vec!["glslangValidator".into(), "rustup".into(), "dnf".into()];
+        assert_eq!(wanted_tools(&r), ["glslangValidator", "rustup", "rad"]);
+    }
+
+    // M48 A2: what an installer told the person to run, from its output.
+    #[test]
+    fn printed_install_lines_are_read_from_the_output() {
+        let out = "\n==> Building PengVIn\nInstall GCC first: sudo apt install gcc\nInstall glslang: sudo apt install glslang-tools\nInstall Rustup first: https://rustup.rs\n";
+        let (lines, other) = printed_install_lines(out, &[]);
+        assert_eq!(
+            lines,
+            ["apt-get install gcc", "apt-get install glslang-tools"]
+        );
+        assert!(!other);
+
+        let out = "Run `sudo apt-get install -y libfoo-dev bar2.0`, then try again.\n\u{1b}[1mapt install --no-install-recommends baz\u{1b}[0m\nOn Fedora: sudo dnf install foo\n";
+        let (lines, other) = printed_install_lines(out, &[]);
+        assert_eq!(
+            lines,
+            ["apt-get install libfoo-dev bar2.0", "apt-get install baz"]
+        );
+        assert!(other);
+
+        // A line it also ran (recorded by the fake sudo) isn't repeated, in
+        // any package order or tool spelling.
+        let ran = vec!["sudo apt-get install -y b a".to_string()];
+        let (lines, _) = printed_install_lines("Running: apt install a b\n", &ran);
+        assert!(lines.is_empty());
+
+        // No package names: nothing.
+        let (lines, other) =
+            printed_install_lines("Use apt install to add it.\npacman -Syu\n", &[]);
+        assert!(lines.is_empty());
+        assert!(other);
+        // Same line twice: once.
+        let (lines, _) =
+            printed_install_lines("sudo apt install gcc\nsudo apt-get install gcc\n", &[]);
+        assert_eq!(lines, ["apt-get install gcc"]);
+    }
+
+    // M48 A3: what it said last, for a run that didn't finish.
+    #[test]
+    fn a_run_that_stopped_keeps_its_last_lines() {
+        let out = "one\ntwo\n\n\u{1b}[31mthree\u{1b}[0m\n  \nInstall glslang: sudo apt install glslang-tools\n\n";
+        assert_eq!(
+            last_lines(out),
+            [
+                "two",
+                "three",
+                "Install glslang: sudo apt install glslang-tools"
+            ]
+        );
+        let found = |ending| {
+            report(Found {
+                ending,
+                distro: Distro::ThisSystem,
+                entries: vec![],
+                shell_text: vec![],
+                events: "",
+                trace: "",
+                captures: vec![],
+                output: out,
+            })
+        };
+        assert_eq!(found(Ending::Failed(12)).stopped_with.len(), 3);
+        assert!(found(Ending::Finished).stopped_with.is_empty());
+        assert_eq!(
+            found(Ending::Finished).asked_lines,
+            ["apt-get install glslang-tools"]
+        );
+    }
+
+    // M48 D1: the home folders it looked for or named.
+    #[test]
+    fn home_folders_come_from_checks_and_the_stop_message() {
+        let looked = vec![
+            "Whether ~/.radicle/storage/z2K8 exists".to_string(),
+            "Whether ~/.local/bin exists".to_string(),
+            "Whether ~/.config/pengvin/config.toml exists".to_string(),
+            "Whether /etc/os-release exists".to_string(),
+        ];
+        let stopped = vec![
+            "Error: no profile found at '~/.radicle/keys'.".to_string(),
+            "See ~/.local/share/PengVIn/update.lock".to_string(),
+            "~/.bashrc and ~/.cache/x and ~/$HOME".to_string(),
+        ];
+        assert_eq!(
+            home_folders_named(&looked, &stopped),
+            [".radicle", ".config/pengvin", ".local/share/PengVIn"]
         );
     }
 

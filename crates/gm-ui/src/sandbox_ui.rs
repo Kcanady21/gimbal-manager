@@ -122,6 +122,9 @@ pub struct ReviewForm {
     pub saved: Vec<(Choice, gtk::CheckButton)>,
     /// The lines nothing settles yet, each with Choose… (P6c3c, C5).
     pub unsettled: Vec<Unsettled>,
+    /// M48 C1: the Gimbal OS packages the run had on its PATH ("Try again
+    /// with …" or the assistant's), each with whether to keep it.
+    pub needed: Vec<(String, gtk::CheckButton)>,
 }
 
 /// A line under "What Gimbal can't do yet", and what the user chose for it.
@@ -225,6 +228,7 @@ impl ReviewForm {
             || self.packages.as_ref().is_some_and(|c| c.is_active())
             || self.saved.iter().any(|(_, c)| c.is_active())
             || self.unsettled.iter().any(Unsettled::chosen)
+            || self.needed.iter().any(|(_, c)| c.is_active())
             || self
                 .suggestions
                 .borrow()
@@ -246,26 +250,85 @@ impl Source {
     }
 }
 
-/// Starts a sandbox run of `command`, showing it the given Linux.
-pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
-    start_with(page, command, distro, Vec::new());
+/// "Round 2: with glslang and rustup from Gimbal OS's software." for a
+/// run after "Try again with …" (M48 B3); empty for a first run.
+pub fn round_words(work: &Work) -> String {
+    if work.round <= 1 || work.extra_packages.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nRound {}: with {} from Gimbal OS's software.",
+        work.round,
+        gm_core::wanted::and_list(&work.extra_packages)
+    )
 }
 
-/// `start`, with Gimbal OS packages' folders on the run's PATH (the
-/// assistant's "Add software for this run", M42 C3).
-pub fn start_with(
-    page: &Rc<AppsPage>,
-    command: &str,
-    distro: Distro,
-    extra_path: Vec<std::path::PathBuf>,
-) {
+/// Starts a sandbox run of `command`, showing it the given Linux.
+pub fn start(page: &Rc<AppsPage>, command: &str, distro: Distro) {
+    start_with(page, command, distro, Extra::default());
+}
+
+/// Gimbal OS packages a run gets on its PATH (M42 C3, M48 B2): their
+/// `bin` folders, their names, and which try this is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extra {
+    pub path: Vec<std::path::PathBuf>,
+    pub packages: Vec<String>,
+    pub round: u32,
+}
+
+impl Default for Extra {
+    fn default() -> Self {
+        Extra {
+            path: Vec::new(),
+            packages: Vec::new(),
+            round: 1,
+        }
+    }
+}
+
+impl Extra {
+    /// What an earlier run had, for running it again as it was (M48 B3:
+    /// each new run keeps the earlier runs' additions).
+    pub fn of(work: &Work) -> Extra {
+        Extra {
+            path: work.extra_path.clone(),
+            packages: work.extra_packages.clone(),
+            round: work.round,
+        }
+    }
+
+    /// The next round: this run's additions and `packages` with their
+    /// `bins`, each once.
+    pub fn next(work: &Work, packages: &[String], bins: &[std::path::PathBuf]) -> Extra {
+        let mut e = Extra::of(work);
+        for p in packages {
+            if !e.packages.contains(p) {
+                e.packages.push(p.clone());
+            }
+        }
+        for b in bins {
+            if !e.path.contains(b) {
+                e.path.push(b.clone());
+            }
+        }
+        e.round = work.round + 1;
+        e
+    }
+}
+
+/// `start`, with Gimbal OS packages on the run's PATH (the assistant's
+/// "Add software for this run", M42 C3; "Try again with …", M48 B2).
+pub fn start_with(page: &Rc<AppsPage>, command: &str, distro: Distro, extra: Extra) {
     set_note(page, "", false);
     let places = page.source.places();
     let mut work = match sb::prepare(&places, command, distro) {
         Ok(w) => w,
         Err(e) => return set_note(page, &e, true),
     };
-    work.extra_path = extra_path;
+    work.extra_path = extra.path;
+    work.extra_packages = extra.packages;
+    work.round = extra.round.max(1);
     let heading = match page.command_app.borrow().as_deref() {
         Some(app) => format!("Trying {app}'s installer in a sandbox"),
         None => "Trying the installer in a sandbox".to_string(),
@@ -273,7 +336,7 @@ pub fn start_with(
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
         .body(format!(
-            "{}It runs in a throwaway home folder, with the rest of the system read-only and a fake sudo. Nothing on your computer changes yet. It can use the internet.{}",
+            "{}It runs in a throwaway home folder, with the rest of the system read-only and a fake sudo. Nothing on your computer changes yet. It can use the internet.{}{}",
             match crate::apps_page::command_way(command) {
                 "" => String::new(),
                 way => format!("{way} "),
@@ -282,7 +345,8 @@ pub fn start_with(
                 String::new()
             } else {
                 format!("\n\nThe script is told this is {}.", distro.label())
-            }
+            },
+            round_words(&work)
         ))
         .close_response("stop")
         .prefer_wide_layout(true)
@@ -435,6 +499,7 @@ pub fn start_with(
         // (Kyle's laptop, Dec 9: Hermes failed and nothing was left to read).
         let saved = save_log(&p, &work, &result);
         p.last_sandbox_log.replace(saved.clone());
+        p.last_work.replace(Some(work.clone()));
         // M42 B1, B2: before the sandbox goes, a run that didn't finish
         // keeps its installer's own logs beside the saved one.
         p.last_failed.replace(match &result {
@@ -706,12 +771,7 @@ fn mono(text: &str, css: &str) -> gtk::Label {
 /// The review: what the run did, what Install copies, and what Gimbal
 /// can't do yet.
 pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: SavedCheck) {
-    let link = gm_core::command::parse(&work.command)
-        .urls
-        .first()
-        .cloned()
-        .unwrap_or_default();
-    let name = gm_core::sandbox::app_name(&report, &link);
+    let name = gm_core::sandbox::app_name(&report, &work.command);
     // An unfinished run is never installed: only Don't install and Try
     // again (Kyle, M36).
     if report.ending != Ending::Finished {
@@ -736,14 +796,19 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
     let installs = report.installs_anything()
         || !recipe_ids.is_empty()
         || !debs.is_empty()
-        || !saved_lines.is_empty();
+        || !saved_lines.is_empty()
+        || !work.extra_packages.is_empty();
     let saved_packages = saved_lines
         .iter()
         .flat_map(|c| &c.picks)
         .any(|p| p.action != Kind::Recipe);
     let dialog = adw::AlertDialog::builder()
         .heading(
-            if report.installs_anything() || !debs.is_empty() || saved_packages {
+            if report.installs_anything()
+                || !debs.is_empty()
+                || saved_packages
+                || !work.extra_packages.is_empty()
+            {
                 format!("Install “{name}”?")
             } else if !recipe_ids.is_empty() {
                 format!("Set up {}?", recipe_names.join(" and "))
@@ -926,6 +991,27 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
                 .build(),
         );
     }
+    // M48 C1: what the run needed from Gimbal OS's software.
+    let mut needed = Vec::new();
+    if !work.extra_packages.is_empty() {
+        content.append(&heading("Needed by the installer"));
+        let list = boxed();
+        list.set_widget_name("needed-by-installer");
+        for attr in &work.extra_packages {
+            let check = gtk::CheckButton::new();
+            check.set_active(true);
+            let r = row(
+                attr,
+                "The installer needed this. Keep it if the app uses it later, for example to update itself or build add-ons. Untick it to use it only for this install.",
+            );
+            r.set_widget_name("needed-package");
+            r.add_prefix(&check);
+            r.set_activatable_widget(Some(&check));
+            list.append(&r);
+            needed.push((attr.clone(), check));
+        }
+        content.append(&list);
+    }
     let not_needed = translation.not_needed();
     if !not_needed.is_empty() {
         let text: Vec<String> = not_needed
@@ -1099,6 +1185,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         suggestions: RefCell::default(),
         saved: saved_rows,
         unsettled,
+        needed,
     });
     for (i, u) in form.unsettled.iter().enumerate() {
         let f = Rc::downgrade(&form);
@@ -1131,7 +1218,8 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         .iter()
         .map(|(_, _, c)| c)
         .chain(form.packages.as_ref())
-        .chain(form.saved.iter().map(|(_, c)| c));
+        .chain(form.saved.iter().map(|(_, c)| c))
+        .chain(form.needed.iter().map(|(_, c)| c));
     for check in checks {
         let f = Rc::downgrade(&form);
         check.connect_toggled(move |_| {
@@ -1152,7 +1240,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
                     .get(f.distro.selected() as usize)
                     .copied()
                     .unwrap_or_default();
-                start(&p, &f.work.command, d);
+                start_with(&p, &f.work.command, d, Extra::of(&f.work));
             }
             _ => sb::discard(&places, &f.work),
         }
@@ -1571,6 +1659,104 @@ fn show_unfinished(page: &Rc<AppsPage>, work: Work, report: Report, name: &str) 
         l.set_widget_name("failed-line");
         content.append(&l);
     }
+    // M48 A3: with no error line in its logs, what it said last.
+    if failed.error.is_none() && !report.stopped_with.is_empty() {
+        content.append(&heading("It stopped and said:"));
+        let l = mono(&report.stopped_with.join("\n"), "error");
+        l.set_widget_name("stopped-with");
+        content.append(&l);
+    }
+    // M48 D1: a folder in the real home it looked for, named, never read.
+    if !report.home_needed.is_empty() {
+        let l = small(&gm_core::wanted::home_words(&report.home_needed), "warning");
+        l.set_widget_name("home-needed");
+        content.append(&l);
+    }
+    // M48 B2: what it looked for or asked for, as Gimbal OS packages, and
+    // a run with them. No AI: this is Gimbal's own lookup (D16).
+    // The dialog's Linux choice, made further down, for the offer's run.
+    let distro_cell: Rc<RefCell<Option<adw::ComboRow>>> = Rc::default();
+    let wants = gm_core::wanted::wants(
+        &report,
+        &page.source.index(),
+        &sb::read_choices(&page.source.places()).unwrap_or_default(),
+    );
+    if !wants.is_empty() {
+        let status = small("", "dim-label");
+        status.set_widget_name("wanted-offer");
+        status.set_label(&format!(
+            "It looked for or asked for {}. Looking for {} in Gimbal OS's software…",
+            gm_core::wanted::and_list(&wants.iter().map(|w| w.what.clone()).collect::<Vec<_>>()),
+            if wants.len() == 1 { "it" } else { "them" }
+        ));
+        content.append(&status);
+        let button = gtk::Button::builder()
+            .halign(gtk::Align::Start)
+            .visible(false)
+            .build();
+        button.add_css_class("suggested-action");
+        button.set_widget_name("try-with-packages");
+        content.append(&button);
+        let chosen: Rc<RefCell<(Vec<String>, Vec<std::path::PathBuf>)>> = Rc::default();
+        {
+            let (p, w, c, d) = (page.clone(), work.clone(), chosen.clone(), dialog.clone());
+            let distro_pick = distro_cell.clone();
+            button.connect_clicked(move |_| {
+                let (packages, bins) = c.borrow().clone();
+                if packages.is_empty() {
+                    return;
+                }
+                let distro = distro_pick
+                    .borrow()
+                    .as_ref()
+                    .and_then(|r| Distro::ALL.get(r.selected() as usize).copied())
+                    .unwrap_or(w.distro);
+                p.failure_form.replace(None);
+                p.unfinished.replace(None);
+                sb::discard(&p.source.places(), &w);
+                d.force_close();
+                start_with(&p, &w.command, distro, Extra::next(&w, &packages, &bins));
+            });
+        }
+        let (source, added, round) = (page.source.clone(), work.extra_packages.clone(), work.round);
+        glib::spawn_future_local(async move {
+            let found = resolve_wants(&source, wants).await;
+            let pairs: Vec<(gm_core::wanted::Want, gm_core::wanted::Outcome)> = found
+                .iter()
+                .map(|(w, o, _)| (w.clone(), o.clone()))
+                .collect();
+            let offer = gm_core::wanted::offer(&pairs, &added, round);
+            status.set_label(&gm_core::wanted::offer_words(&pairs, &added));
+            if offer.is_empty() {
+                if round >= gm_core::wanted::MAX_ROUNDS {
+                    status.set_label(&format!(
+                        "{} Gimbal stopped offering after {} tries.",
+                        status.label(),
+                        gm_core::wanted::MAX_ROUNDS
+                    ));
+                }
+                return;
+            }
+            let mut bins = Vec::new();
+            for (_, o, b) in &found {
+                if let gm_core::wanted::Outcome::Found(attr) = o
+                    && offer.contains(attr)
+                {
+                    for d in b {
+                        if !bins.contains(d) {
+                            bins.push(d.clone());
+                        }
+                    }
+                }
+            }
+            button.set_label(&format!(
+                "Try again with {}",
+                gm_core::wanted::and_list(&offer)
+            ));
+            button.set_visible(true);
+            chosen.replace((offer, bins));
+        });
+    }
     // M42 C1: the assistant, only when allowed (D16).
     let help = page
         .source
@@ -1627,6 +1813,7 @@ fn show_unfinished(page: &Rc<AppsPage>, work: Work, report: Report, name: &str) 
         true,
         "Try again",
     );
+    distro_cell.replace(Some(distro.clone()));
     content.append(&run_details(&work, &report));
     if let Some(other) = other {
         content.append(&other);
@@ -1675,7 +1862,7 @@ fn show_unfinished(page: &Rc<AppsPage>, work: Work, report: Report, name: &str) 
                 .get(distro.selected() as usize)
                 .copied()
                 .unwrap_or_default();
-            start(&p, &work.command, d);
+            start_with(&p, &work.command, d, Extra::of(&work));
         } else {
             sb::discard(&places, &work);
         }
@@ -1895,7 +2082,7 @@ async fn take_failure_action(page: &Rc<AppsPage>, form: &Rc<FailureForm>) {
                 .into_iter()
                 .find(|(l, _, _)| *l == label)
             {
-                Some((_, _, command)) => (command, Vec::new()),
+                Some((_, _, command)) => (command, Extra::default()),
                 None => return,
             }
         }
@@ -1909,21 +2096,7 @@ async fn take_failure_action(page: &Rc<AppsPage>, form: &Rc<FailureForm>) {
             ));
             let mut bins = Vec::new();
             for n in &names {
-                let got = match &page.source {
-                    Source::System => gm_system::assistant::package_bins("nix", n).await,
-                    Source::Fake(dir) => {
-                        std::fs::read_to_string(dir.join("assistant-fake/bins.json"))
-                            .ok()
-                            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                            .and_then(|v| {
-                                v.get(n)
-                                    .and_then(|p| p.as_str())
-                                    .map(std::path::PathBuf::from)
-                            })
-                            .map(|p| vec![p])
-                            .ok_or_else(|| format!("Getting {n} failed."))
-                    }
-                };
+                let got = bins_for(&page.source, n).await;
                 match got {
                     Ok(b) => bins.extend(b),
                     Err(e) => {
@@ -1935,7 +2108,10 @@ async fn take_failure_action(page: &Rc<AppsPage>, form: &Rc<FailureForm>) {
                     }
                 }
             }
-            (form.work.command.clone(), bins)
+            (
+                form.work.command.clone(),
+                Extra::next(&form.work, &names, &bins),
+            )
         }
         asst::FailureAction::Nothing => return,
     };
@@ -2018,6 +2194,12 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
     }
     let mut packages = form.picked(Action::Package);
     let mut libraries = form.picked(Action::Library);
+    // M48 C1: the ticked packages the installer needed.
+    for (attr, check) in &form.needed {
+        if check.is_active() && !packages.contains(attr) {
+            packages.push(attr.clone());
+        }
+    }
     // The user's own (P6c3c): saved choices ticked, and lines chosen now.
     // Each line settled with something ticked is saved once the system
     // part worked (C1).
@@ -2068,6 +2250,90 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
 }
 
 // ---- The assistant (P6c3) -------------------------------------------------
+
+/// A package's `bin` folders, fetched into the Nix store as the user (M42
+/// C3). The stand-in reads `assistant-fake/bins.json` (attribute -> folder).
+async fn bins_for(source: &Source, attr: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    match source {
+        Source::System => gm_system::assistant::package_bins("nix", attr).await,
+        Source::Fake(dir) => std::fs::read_to_string(dir.join("assistant-fake/bins.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| {
+                v.get(attr)
+                    .and_then(|p| p.as_str())
+                    .map(std::path::PathBuf::from)
+            })
+            .map(|p| vec![p])
+            .ok_or_else(|| format!("Getting {attr} failed.")),
+    }
+}
+
+/// Whether a package fits a want (M48 B1): Gimbal OS has it, it's free and
+/// not broken, and for a program, one of its `bin` folders has a file of
+/// that name. Returns its `bin` folders.
+async fn fits(
+    source: &Source,
+    want: &gm_core::wanted::Want,
+    attr: &str,
+) -> Option<Vec<std::path::PathBuf>> {
+    if !asst::plain_attr(attr) {
+        return None;
+    }
+    let checked = lookup_check(source, attr).await?;
+    if !checked.free || checked.broken {
+        return None;
+    }
+    let bins = bins_for(source, attr).await.ok()?;
+    match &want.program {
+        Some(p) if !bins.iter().any(|b| b.join(p).exists()) => None,
+        _ => Some(bins),
+    }
+}
+
+/// Each want's package, by its candidates first, then a search (the first
+/// of three results that fits); with the package's `bin` folders.
+async fn resolve_wants(
+    source: &Source,
+    wants: Vec<gm_core::wanted::Want>,
+) -> Vec<(
+    gm_core::wanted::Want,
+    gm_core::wanted::Outcome,
+    Vec<std::path::PathBuf>,
+)> {
+    use gm_core::wanted::Outcome;
+    let mut out = Vec::new();
+    for want in wants {
+        let mut tried: Vec<String> = Vec::new();
+        let mut hit = None;
+        for c in &want.candidates {
+            tried.push(c.clone());
+            if let Some(b) = fits(source, &want, c).await {
+                hit = Some((c.clone(), b));
+                break;
+            }
+        }
+        if hit.is_none()
+            && let Some(term) = &want.search
+        {
+            for c in lookup_search(source, term).await.into_iter().take(3) {
+                if tried.contains(&c.attr) {
+                    continue;
+                }
+                tried.push(c.attr.clone());
+                if let Some(b) = fits(source, &want, &c.attr).await {
+                    hit = Some((c.attr, b));
+                    break;
+                }
+            }
+        }
+        match hit {
+            Some((attr, bins)) => out.push((want, Outcome::Found(attr), bins)),
+            None => out.push((want, Outcome::NotFound, Vec::new())),
+        }
+    }
+    out
+}
 
 /// Packages in Gimbal OS's nixpkgs for a word. The tests' stand-in reads
 /// `assistant-fake/search.json` (word -> candidates).

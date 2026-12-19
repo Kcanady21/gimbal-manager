@@ -76,6 +76,13 @@ pub struct Work {
     /// the assistant suggested for a failed run and the person accepted
     /// (M42 C3), from Gimbal OS's own software.
     pub extra_path: Vec<PathBuf>,
+    /// The Gimbal OS packages (nixpkgs attributes) those folders came from,
+    /// in the order added: M48 B2's "Try again with …" and the
+    /// assistant's picks. The review offers to keep them (M48 C1).
+    pub extra_packages: Vec<String>,
+    /// Which try this is: 1 for the first run, one more for each "Try
+    /// again with …" (M48 B3).
+    pub round: u32,
     /// When it was prepared, in seconds since 1970: log files written
     /// since are the run's own (M42 B1).
     pub started: u64,
@@ -140,6 +147,64 @@ pub fn sandbox_path(own_bin: &str, local_bin: &str, host: &str, after: &[PathBuf
         }
     }
     path.join(":")
+}
+
+/// The PATH a run gets (inside the sandbox): its own tools, then
+/// `sandbox_path`'s order. M42 A2: installers that compile (node-gyp,
+/// Python sources, make) find gimbal-nix's build tools after the
+/// computer's own programs, then the run's extra packages.
+pub fn run_path(work: &Work, places: &Places) -> String {
+    let host_path = std::env::var("PATH")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+    let own_bin = format!("{INSIDE}/bin");
+    let local_bin = s(&places.home.join(".local/bin"));
+    let after: Vec<PathBuf> = build_tools()
+        .into_iter()
+        .chain(
+            work.extra_path
+                .iter()
+                .filter(|d| d.starts_with("/nix/store/"))
+                .cloned(),
+        )
+        .collect();
+    sandbox_path(&own_bin, &local_bin, &host_path, &after)
+}
+
+/// Whether the run could find program `name` on its PATH (M48 A1),
+/// looked up from outside after it ended: the sandbox's own tools and
+/// fake home stand in for their inside paths, and only what the sandbox
+/// shows of the system counts (`/usr`, `/opt`, `/nix`, `/bin`…,
+/// `/run/current-system`, `/etc`).
+pub fn on_run_path(work: &Work, places: &Places, name: &str) -> bool {
+    let own_bin = format!("{INSIDE}/bin");
+    run_path(work, places).split(':').any(|dir| {
+        let real = if dir == own_bin {
+            work.bin()
+        } else if let Ok(rel) = Path::new(dir).strip_prefix(&places.home) {
+            work.home().join(rel)
+        } else {
+            let shown = [
+                "/usr",
+                "/opt",
+                "/nix",
+                "/bin",
+                "/sbin",
+                "/lib",
+                "/etc",
+                "/run/current-system",
+            ]
+            .iter()
+            .any(|top| dir == *top || dir.starts_with(&format!("{top}/")));
+            if !shown {
+                return false;
+            }
+            PathBuf::from(dir)
+        };
+        let p = real.join(name);
+        p.is_file() || p.is_symlink()
+    })
 }
 
 /// A program on PATH that the sandbox can see too (under `/usr`, `/nix`,
@@ -419,6 +484,8 @@ pub fn prepare(places: &Places, command: &str, distro: Distro) -> Result<Work, S
         command: command.to_string(),
         distro,
         extra_path: Vec::new(),
+        extra_packages: Vec::new(),
+        round: 1,
         started: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -635,21 +702,7 @@ pub fn argv(work: &Work, places: &Places) -> Result<Vec<String>, String> {
 
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let user = env("USER").unwrap_or_else(|| glib::user_name().to_string_lossy().into_owned());
-    let host_path = env("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
-    let own_bin = format!("{INSIDE}/bin");
-    let local_bin = s(&places.home.join(".local/bin"));
-    // M42 A2: installers that compile (node-gyp, Python sources, make)
-    // find gimbal-nix's build tools after the computer's own programs.
-    let after: Vec<PathBuf> = build_tools()
-        .into_iter()
-        .chain(
-            work.extra_path
-                .iter()
-                .filter(|d| d.starts_with("/nix/store/"))
-                .cloned(),
-        )
-        .collect();
-    let path = sandbox_path(&own_bin, &local_bin, &host_path, &after);
+    let path = run_path(work, places);
     let mut setenv = |k: &str, v: String| a.extend(["--setenv".into(), k.into(), v]);
     setenv("HOME", s(&places.home));
     setenv("USER", user.clone());
@@ -1251,9 +1304,28 @@ pub fn collect(work: &Work, places: &Places, ending: Ending, output: &str) -> Re
     });
     // Paths in the home folder read better as ~/...
     let home_str = s(&places.home);
-    for l in &mut report.looked_for {
+    for l in report
+        .looked_for
+        .iter_mut()
+        .chain(report.stopped_with.iter_mut())
+    {
         *l = l.replace(&format!("{home_str}/"), "~/");
     }
+    // M48 A1: the programs it asked about that the run's PATH didn't have.
+    report.not_found = sandbox::checked_tools(&trace)
+        .into_iter()
+        .filter(|t| !on_run_path(work, places, t))
+        .collect();
+    // M48 D1: folders it looked for that the sandbox's home doesn't have
+    // and the person's real one does. Only whether they exist: never read.
+    report.home_needed = sandbox::home_folders_named(&report.looked_for, &report.stopped_with)
+        .into_iter()
+        .filter(|rel| {
+            let fake = home.join(rel);
+            !(fake.exists() || fake.is_symlink()) && places.home.join(rel).exists()
+        })
+        .map(|rel| format!("~/{rel}"))
+        .collect();
     for e in &report.copy {
         let real = places.home.join(&e.path);
         let Ok(meta) = fs::symlink_metadata(&real) else {

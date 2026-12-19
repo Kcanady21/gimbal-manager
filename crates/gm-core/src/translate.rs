@@ -350,6 +350,11 @@ pub fn report_json(report: &crate::sandbox::Report, t: &Translation) -> serde_js
         "shell": report.shell.iter().map(|s| json!({ "file": s.file, "lines": s.lines })).collect::<Vec<_>>(),
         "lookedFor": report.looked_for,
         "missing": report.missing,
+        "notFound": report.not_found,
+        "askedLines": report.asked_lines,
+        "askedOtherLinux": report.asked_other_linux,
+        "stoppedWith": report.stopped_with,
+        "homeNeeded": report.home_needed,
         "outside": report.outside,
         "answers": report.answers.iter().map(|a| json!({ "question": a.question, "answer": a.shown() })).collect::<Vec<_>>(),
         "lines": lines,
@@ -627,6 +632,11 @@ mod tests {
             missing: vec![],
             outside: vec![],
             answers: vec![],
+            not_found: vec![],
+            asked_lines: vec![],
+            asked_other_linux: false,
+            stopped_with: vec![],
+            home_needed: vec![],
         };
         let t = translate(&report.system_lines, &index());
         let v = report_json(&report, &t);
