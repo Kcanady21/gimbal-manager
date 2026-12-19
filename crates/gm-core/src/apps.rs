@@ -219,6 +219,63 @@ pub struct Apps {
     /// earlier additions, because gimbald and Gimbal Manager ship together.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub appimages: Vec<AppImageApp>,
+    /// Apps built from a project's own flake (M49); also schema 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flakes: Vec<FlakeApp>,
+}
+
+/// One app built from a project's own flake (M49, C3): where it is, the
+/// exact commit, the package, and a menu entry Gimbal makes when the
+/// package has none. gimbald checks every field (`flake::url_ok`, …);
+/// gimbal-nix builds `packages.<system>.<attr>` of the locked flake.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlakeApp {
+    /// `flake-<name>` (`flake::app_id`).
+    pub id: String,
+    pub name: String,
+    /// `github:o/r`, `gitlab:o/r`, `sourcehut:~o/r` or `git+https://…`.
+    pub url: String,
+    /// The branch it follows (D4); empty for the repo's default.
+    #[serde(default, rename = "ref", skip_serializing_if = "String::is_empty")]
+    pub r#ref: String,
+    /// The commit installed: 40 hex digits.
+    pub rev: String,
+    /// Its tree's hash as Nix reported it (`sha256-…`), kept as a record.
+    pub nar_hash: String,
+    /// The commit's time (seconds since 1970), for telling a newer commit
+    /// from a rewritten history (D1).
+    #[serde(default)]
+    pub last_modified: u64,
+    /// The package: `packages.<system>.<attr>`.
+    pub attr: String,
+    /// A menu entry when the package has none (C2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<FlakeMenu>,
+    /// The link or command it was installed from.
+    #[serde(default)]
+    pub instead_of: String,
+}
+
+/// The menu entry gimbal-nix makes for a flake app (C2): data, never a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlakeMenu {
+    pub name: String,
+    /// A program in the package's `bin/`.
+    pub program: String,
+    /// Plain words after it (`gui`).
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// An icon name the package installs under `share/icons`, or empty.
+    #[serde(default)]
+    pub icon: String,
+}
+
+impl FlakeApp {
+    /// The commit, short, as its version.
+    pub fn version(&self) -> String {
+        self.rev.chars().take(7).collect()
+    }
 }
 
 impl Default for Apps {
@@ -230,6 +287,7 @@ impl Default for Apps {
             recipes: Vec::new(),
             translated: Vec::new(),
             appimages: Vec::new(),
+            flakes: Vec::new(),
         }
     }
 }
@@ -428,6 +486,27 @@ impl Apps {
 
     /// Takes a user off a recipe; the entry goes with its last user.
     /// Returns the recipe as it was, or `None` when that user didn't have it.
+    /// A flake app by id (M49).
+    pub fn flake(&self, id: &str) -> Option<&FlakeApp> {
+        self.flakes.iter().find(|f| f.id == id)
+    }
+
+    /// Adds or replaces a flake app (an update keeps its place).
+    pub fn upsert_flake(&mut self, app: FlakeApp) -> Option<FlakeApp> {
+        match self.flakes.iter_mut().find(|f| f.id == app.id) {
+            Some(old) => Some(std::mem::replace(old, app)),
+            None => {
+                self.flakes.push(app);
+                None
+            }
+        }
+    }
+
+    pub fn remove_flake(&mut self, id: &str) -> Option<FlakeApp> {
+        let i = self.flakes.iter().position(|f| f.id == id)?;
+        Some(self.flakes.remove(i))
+    }
+
     pub fn remove_recipe_user(&mut self, id: &str, user: &str) -> Option<RecipeApp> {
         let i = self.recipes.iter().position(|r| r.id == id)?;
         let before = self.recipes[i].clone();

@@ -67,6 +67,8 @@ pub struct App {
     pub deb: Option<String>,
     pub appimage: Option<String>,
     pub translated: Option<String>,
+    /// M49: an app from its project's own flake.
+    pub flake: Option<String>,
 }
 
 impl App {
@@ -95,6 +97,8 @@ pub enum Thing {
     Translated(String),
     AppImage(String),
     Flatpak(String),
+    /// M49: an app from its project's own flake.
+    Flake(String),
 }
 
 /// Everything installed: `apps.json` and Flatpak's list.
@@ -115,6 +119,7 @@ impl Have<'_> {
             .chain(a.nixpkgs.iter().map(|n| Thing::Nix(n.attr.clone())))
             .chain(a.recipes.iter().map(|r| Thing::Recipe(r.id.clone())))
             .chain(a.translated.iter().map(|t| Thing::Translated(t.id.clone())))
+            .chain(a.flakes.iter().map(|f| Thing::Flake(f.id.clone())))
             .chain(a.appimages.iter().map(|i| Thing::AppImage(i.id.clone())))
             .chain(self.flatpaks.iter().map(|f| Thing::Flatpak(f.id.clone())))
             .collect()
@@ -132,6 +137,7 @@ impl Have<'_> {
             Thing::Nix(attr) => a.nix(attr).is_some(),
             Thing::Recipe(id) => a.recipe(id).is_some(),
             Thing::Translated(id) => a.translated(id).is_some(),
+            Thing::Flake(id) => a.flake(id).is_some(),
             Thing::AppImage(id) => a.appimage(id).is_some(),
             Thing::Flatpak(id) => self.flatpak(id).is_some(),
         }
@@ -619,7 +625,7 @@ impl SearchIndex {
                     .or_else(|| self.appimage_attr.get(&name))
                     .and_then(|attr| self.by_attr.get(attr).copied())
             }
-            Thing::Translated(_) => None,
+            Thing::Translated(_) | Thing::Flake(_) => None,
         }
     }
 
@@ -682,6 +688,11 @@ impl SearchIndex {
                     ..App::default()
                 }
             }
+            Thing::Flake(id) => App {
+                name: a.flake(id).map(|f| f.name.clone()).unwrap_or(id.clone()),
+                summary: "From its project's own recipe".into(),
+                ..App::default()
+            },
             Thing::Translated(id) => App {
                 name: a
                     .translated(id)
@@ -767,6 +778,7 @@ impl SearchIndex {
                     Thing::Deb(id) => item.app.deb = Some(id.clone()),
                     Thing::AppImage(id) => item.app.appimage = Some(id.clone()),
                     Thing::Translated(id) => item.app.translated = Some(id.clone()),
+                    Thing::Flake(id) => item.app.flake = Some(id.clone()),
                     _ => {}
                 }
             }

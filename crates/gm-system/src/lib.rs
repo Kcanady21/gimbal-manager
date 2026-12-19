@@ -20,6 +20,7 @@ pub mod displays;
 pub mod exit_nodes;
 pub mod export;
 pub mod firmware;
+pub mod flake;
 pub mod flatpak;
 pub mod graphics;
 pub mod keyboard;
@@ -406,6 +407,38 @@ impl Client {
         )
             .to_variant();
         self.job("InstallTranslated", Some(args), &[], on).await
+    }
+
+    /// M49: an app from a project's own flake (its `apps.json` entry).
+    pub async fn install_flake(
+        &self,
+        app: &gm_core::apps::FlakeApp,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let entry = serde_json::to_string(app).map_err(|e| e.to_string())?;
+        self.job(
+            "InstallFlake",
+            Some((entry.as_str(),).to_variant()),
+            &[],
+            on,
+        )
+        .await
+    }
+
+    /// M49 D2: flake apps' newer commits for the next Gimbal OS update.
+    pub async fn stage_flakes(
+        &self,
+        apps: &[gm_core::apps::FlakeApp],
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let entries = serde_json::to_string(apps).map_err(|e| e.to_string())?;
+        self.job(
+            "StageFlakes",
+            Some((entries.as_str(),).to_variant()),
+            &[],
+            on,
+        )
+        .await
     }
 
     pub async fn remove(&self, id: &str, on: impl FnMut(Event)) -> Result<Outcome, String> {

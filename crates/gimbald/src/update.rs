@@ -519,6 +519,7 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
     // M45: a pinned app's staged update is never built in (R2).
     staged.debs.retain(|d| !pinned_set.contains(&d.id));
     staged.appimages.retain(|a| !pinned_set.contains(&a.id));
+    staged.flakes.retain(|f| !pinned_set.contains(&f.id));
     if !newer && staged.is_empty() {
         clear_prepared(&c, &rev);
         return Ok("Gimbal OS is up to date; there is nothing to prepare.".into());

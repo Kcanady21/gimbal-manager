@@ -321,6 +321,8 @@ pub fn run(args: &[String]) -> glib::ExitCode {
             // update.
             flatpak_auto(&gm_system::flatpak::Flatpak::system(), &choices, &mut week).await;
             stage_auto(&apps, &choices, &mut checks, &images, &mut week).await;
+            // M49 D2: flake apps switched on, built here, then staged.
+            stage_flakes(&apps, &choices, &mut week).await;
             gm_system::deb_update::write_cache(&gm_system::deb_update::cache_path(), &checks);
         })
     });
@@ -329,6 +331,89 @@ pub fn run(args: &[String]) -> glib::ExitCode {
     let _ = std::fs::create_dir_all(cache_dir());
     let _ = std::fs::write(last_run_file(), now().to_string());
     glib::ExitCode::SUCCESS
+}
+
+/// M49 D2: each flake app switched on whose branch has a later commit is
+/// built as the user (nothing installs), then handed to gimbald for the
+/// next Gimbal OS update. A build that fails is recorded for the week and
+/// the installed commit stays.
+async fn stage_flakes(
+    apps: &gm_core::apps::Apps,
+    choices: &gm_core::auto_update::Choices,
+    week: &mut gm_core::auto_update::Week,
+) {
+    use gm_core::auto_update::Switch;
+    let staged = gm_system::auto_update::read_staged(Path::new(gm_system::auto_update::STAGED));
+    let mut ready: Vec<gm_core::apps::FlakeApp> = Vec::new();
+    for f in &apps.flakes {
+        if !choices.is_on(Switch::Flake, &f.id) {
+            continue;
+        }
+        let r = (!f.r#ref.is_empty()).then_some(f.r#ref.as_str());
+        let m = match gm_system::flake::lock("nix", &gm_core::flake::with_ref(&f.url, r)).await {
+            Ok(m) => m,
+            Err(e) => {
+                let why = match e {
+                    gm_system::flake::LockError::NoFlake => {
+                        "The project has no recipe any more.".into()
+                    }
+                    gm_system::flake::LockError::Failed(w) => w,
+                };
+                week.failed(&f.id, &f.name, &why);
+                continue;
+            }
+        };
+        let new = gm_core::apps::FlakeApp {
+            rev: m.locked.rev.clone(),
+            nar_hash: m.locked.nar_hash.clone(),
+            last_modified: m.last_modified,
+            ..f.clone()
+        };
+        if !gm_core::auto_update::flake_newer(&new, f)
+            || staged
+                .flakes
+                .iter()
+                .any(|s| s.id == f.id && s.rev == new.rev)
+        {
+            continue;
+        }
+        let locked = gm_core::flake::locked(&new.url, &new.rev);
+        let cancel = gio::Cancellable::new();
+        match gm_system::flake::build("nix", &locked, &new.attr, &cancel, |_| {}).await {
+            Ok(_) => ready.push(new),
+            Err(why) => week.failed(
+                &f.id,
+                &f.name,
+                &format!("Its new commit didn't build: {why}"),
+            ),
+        }
+    }
+    if ready.is_empty() {
+        return;
+    }
+    let result = match gm_system::Client::system().await {
+        Ok(client) => client
+            .stage_flakes(&ready, |e| {
+                if let gm_system::Event::Log(l) = e {
+                    println!("gimbald: {l}");
+                }
+            })
+            .await
+            .and_then(|o| if o.ok { Ok(o.message) } else { Err(o.message) }),
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(message) => println!("gimbal-manager: {message}"),
+        Err(e) => {
+            for f in &ready {
+                week.failed(
+                    &f.id,
+                    &f.name,
+                    &format!("Gimbal couldn't get it ready: {e}"),
+                );
+            }
+        }
+    }
 }
 
 /// Brings `apps-pinned.json` in step with the person's switches (M45 R6):

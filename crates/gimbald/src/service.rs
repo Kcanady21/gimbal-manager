@@ -38,6 +38,13 @@
 //!   nixpkgs attributes the assistant picked (P6c3), each checked with `nix
 //!   eval` against the system's nixpkgs: it must exist, be free software
 //!   and not be marked broken;
+//! - `InstallFlake(s entry) -> u job` (M49): an app from a project's own
+//!   flake, the `apps.json` entry as JSON (gm-core `apps::FlakeApp`); every
+//!   field checked (`flake::entry_problem`), then a rebuild, undone when it
+//!   fails. The caller built it as the user first;
+//! - `StageFlakes(s entries) -> u job` (M49 D2): the weekly run's flake
+//!   updates, a JSON list of entries: only newer commits of installed flake
+//!   apps, kept in `prepared/staged.json` like `StageUpdates`' files;
 //! - `Remove(s id) -> u job`: an imported `.deb` (by package name) or
 //!   AppImage (by its desktop id), a
 //!   nixpkgs app (by attribute), or a recipe (by id; the caller is taken
@@ -199,6 +206,14 @@ const XML: &str = r#"
       <arg type="as" name="debs" direction="in"/>
       <arg type="as" name="packages" direction="in"/>
       <arg type="as" name="libraries" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="InstallFlake">
+      <arg type="s" name="entry" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="StageFlakes">
+      <arg type="s" name="entries" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="Remove">
@@ -676,7 +691,7 @@ impl Daemon {
             "SetGaming" => polkit::GAMING,
             "RestoreChoices" => polkit::RESTORE,
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
-            "StageUpdates" => polkit::STAGE_UPDATES,
+            "StageUpdates" | "StageFlakes" => polkit::STAGE_UPDATES,
             "SetPinned" => polkit::PIN_APPS,
             _ => polkit::MANAGE_APPS,
         };
@@ -870,6 +885,12 @@ impl Daemon {
                     });
                 }
                 Work::StageUpdates(files)
+            }
+            "InstallFlake" => {
+                Work::InstallFlake(params.child_value(0).str().unwrap_or_default().to_string())
+            }
+            "StageFlakes" => {
+                Work::StageFlakes(params.child_value(0).str().unwrap_or_default().to_string())
             }
             "InstallTranslated" => Work::InstallTranslated(TranslatedApp {
                 id: params.child_value(0).str().unwrap_or_default().to_string(),
@@ -1138,6 +1159,8 @@ impl Daemon {
                 crate::pinned::update_pinned(&mut job, &id, &rev, &nar_hash, &version).await
             }
             Work::InstallTranslated(app) => install_translated(&mut job, app).await,
+            Work::InstallFlake(entry) => install_flake(&mut job, &entry).await,
+            Work::StageFlakes(entries) => crate::staged::stage_flakes(&mut job, &entries).await,
             Work::InstallMany(packages, files, user, updated_by) => {
                 crate::many::install_many(&mut job, packages, files, &user, &updated_by).await
             }
@@ -1268,6 +1291,10 @@ enum Work {
         String,
     ),
     InstallTranslated(TranslatedApp),
+    /// M49: a flake app's `apps.json` entry, as JSON.
+    InstallFlake(String),
+    /// M49 D2: flake apps' updates, a JSON list of entries.
+    StageFlakes(String),
     /// `.deb` and AppImage updates for the next Gimbal OS update (M40).
     StageUpdates(Vec<crate::many::ManyFile>),
     Remove(String, Option<String>),
@@ -2024,6 +2051,48 @@ fn channel_arg(v: &glib::Variant) -> Option<Channel> {
     }
 }
 
+/// `InstallFlake` (M49 C3): an app from a project's own flake. Every field
+/// is checked; a newer commit of an installed one replaces it (its staged
+/// update, if any, goes). The rebuild evaluates the flake at that commit
+/// and only links in the package the caller already built.
+async fn install_flake(job: &mut Job, entry: &str) -> Result<String, String> {
+    let app: gm_core::apps::FlakeApp = serde_json::from_str(entry)
+        .map_err(|_| "That isn't an app entry Gimbal takes.".to_string())?;
+    if let Some(problem) = gm_core::flake::entry_problem(&app) {
+        return Err(problem);
+    }
+    let config = job.d.config.clone();
+    job.log(&format!(
+        "{} from {} at commit {}, package {}{}",
+        app.name,
+        app.url,
+        app.rev,
+        app.attr,
+        if app.r#ref.is_empty() {
+            String::new()
+        } else {
+            format!(", branch {}", app.r#ref)
+        }
+    ));
+    let old_text = read_apps(&config)?;
+    let mut list = Apps::parse(old_text.as_deref())?;
+    let (name, id) = (app.name.clone(), app.id.clone());
+    let updated = list.upsert_flake(app).is_some();
+    write_apps(&config, Some(&list.to_json()))?;
+    if rebuild(job).await? {
+        crate::staged::drop_ids(&config, std::slice::from_ref(&id)).await;
+        return Ok(if updated {
+            format!("Updated {name}.")
+        } else {
+            format!("Installed {name} from its project's own recipe.")
+        });
+    }
+    write_apps(&config, old_text.as_deref())?;
+    Err(format!(
+        "Couldn't install {name}. Nothing was changed. The build log is under Details."
+    ))
+}
+
 async fn install_translated(job: &mut Job, app: TranslatedApp) -> Result<String, String> {
     let config = job.d.config.clone();
     // Only `command-<name>` ids, never one that could be a .deb's or an
@@ -2165,6 +2234,9 @@ async fn remove(job: &mut Job, id: &str, user: Option<&str>) -> Result<String, S
             app.name, app.attr
         ));
         (app.name, false)
+    } else if let Some(f) = list.remove_flake(id) {
+        job.log(&format!("Removing {} ({}#{})", f.name, f.url, f.attr));
+        (f.name, false)
     } else if let Some(t) = list.remove_translated(id) {
         job.log(&format!(
             "Removing the packages for {}: {}",

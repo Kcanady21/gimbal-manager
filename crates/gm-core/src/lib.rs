@@ -32,6 +32,7 @@ pub mod failed_run;
 pub mod failure;
 pub mod firewall;
 pub mod firmware;
+pub mod flake;
 pub mod flatpak;
 pub mod generations;
 pub mod graphics;

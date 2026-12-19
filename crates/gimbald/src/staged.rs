@@ -203,3 +203,52 @@ fn newer_or_refuse(only: Staged, apps: &Apps, id: &str, version: &str) -> Result
         Ok(kept)
     }
 }
+
+/// `StageFlakes` (M49 D2): flake apps at a newer commit the weekly run
+/// built as the user. Each entry must pass the install's checks and be a
+/// later commit of an installed app's same flake and package
+/// (`auto_update::flake_newer`); the rest are refused and the others
+/// still go. Nothing installs here: the nightly prepare builds them in and
+/// "Update now" installs them.
+pub async fn stage_flakes(job: &mut Job, entries: &str) -> Result<String, String> {
+    let list: Vec<gm_core::apps::FlakeApp> = serde_json::from_str(entries)
+        .map_err(|_| "That isn't a list of app entries Gimbal takes.".to_string())?;
+    let config = job.config().clone();
+    let apps = Apps::parse(read_apps(&config)?.as_deref())?;
+    let mut staged = tidy(&config, &apps).await;
+    let (mut taken, mut refused) = (Vec::new(), Vec::new());
+    for f in list {
+        let ok = gm_core::flake::entry_problem(&f).is_none()
+            && apps
+                .flake(&f.id)
+                .is_some_and(|old| au::flake_newer(&f, old));
+        if ok {
+            job.log(&format!(
+                "{}: commit {} is ready for the next update",
+                f.name, f.rev
+            ));
+            taken.push(f.name.clone());
+            staged.put_flake(f);
+        } else {
+            job.log(&format!(
+                "{}: not a newer commit of an installed app, so not kept",
+                f.id
+            ));
+            refused.push(f.id);
+        }
+    }
+    write(&config, &staged)?;
+    match (taken.is_empty(), refused.is_empty()) {
+        (true, true) => Ok("No app updates to keep.".into()),
+        (false, true) => Ok(format!(
+            "Ready for the next update: {}.",
+            au::and_list(&taken)
+        )),
+        (false, false) => Ok(format!(
+            "Ready for the next update: {}. Not kept: {}.",
+            au::and_list(&taken),
+            refused.join(", ")
+        )),
+        (true, false) => Err(format!("No update kept: {}.", refused.join(", "))),
+    }
+}

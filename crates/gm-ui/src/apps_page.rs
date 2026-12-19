@@ -243,6 +243,14 @@ pub struct AppsPage {
     /// M45: `apps-pinned.json`, and each pinned row's last check result.
     pub pinned: RefCell<gm_core::pinned::Pinned>,
     pub pinned_checks: RefCell<std::collections::BTreeMap<String, crate::pinned_ui::PinnedResult>>,
+    /// M49: the flake dialogs while open (choice, build, review, branch).
+    pub flake_choice: RefCell<Option<adw::AlertDialog>>,
+    pub flake_build: RefCell<Option<Rc<crate::flake_ui::BuildForm>>>,
+    pub flake_review: RefCell<Option<Rc<crate::flake_ui::ReviewForm>>>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub flake_branch: RefCell<Option<adw::AlertDialog>>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub flake_failed: RefCell<Option<adw::AlertDialog>>,
     /// M45 F2/F3: Flatpak masks, pins being written, failed pins' reasons,
     /// and checks in progress.
     pub flatpak_masks: RefCell<FlatpakMasks>,
@@ -599,6 +607,11 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         auto: RefCell::new(source.auto_choices()),
         pinned: RefCell::new(gm_core::pinned::Pinned::new()),
         pinned_checks: RefCell::new(std::collections::BTreeMap::new()),
+        flake_choice: RefCell::default(),
+        flake_build: RefCell::default(),
+        flake_review: RefCell::default(),
+        flake_branch: RefCell::default(),
+        flake_failed: RefCell::default(),
         flatpak_masks: RefCell::new(FlatpakMasks::default()),
         pins_in_flight: RefCell::new(std::collections::BTreeSet::new()),
         pin_errors: RefCell::new(std::collections::BTreeMap::new()),
@@ -1136,6 +1149,7 @@ fn pinned_extra_for(
         Thing::AppImage(id) => (Switch::AppImage, id.clone()),
         Thing::Nix(id) => (Switch::Nix, id.clone()),
         Thing::Translated(id) => (Switch::Translated, id.clone()),
+        Thing::Flake(id) => (Switch::Flake, id.clone()),
         Thing::Recipe(id) if id == gm_core::auto_update::MAYA => (Switch::Maya, id.clone()),
         Thing::Recipe(id) => (Switch::Recipe, id.clone()),
         Thing::Flatpak(id) => (Switch::Flatpak, id.clone()),
@@ -1649,6 +1663,7 @@ fn kinds_line(things: &[gm_core::search::Thing]) -> String {
             Thing::AppImage(_) => (2, "AppImage"),
             Thing::Flatpak(_) => (3, "Flatpak"),
             Thing::Translated(_) => (4, "install command"),
+            Thing::Flake(_) => (0, "its project's own recipe"),
         };
         if !names.contains(&name) {
             names.push(name);
@@ -1705,6 +1720,7 @@ fn installed_row(
                     Thing::Recipe(id) => (gm_core::page::Kind::Recipe, id),
                     Thing::Nix(id) => (gm_core::page::Kind::Nix, id),
                     Thing::Translated(id) => (gm_core::page::Kind::Translated, id),
+                    Thing::Flake(id) => (gm_core::page::Kind::Flake, id),
                 };
                 gm_core::auto_update::switch_for(kind, id).map(|s| (s, id.clone()))
             })
@@ -2773,6 +2789,9 @@ pub enum Job {
     /// An install command's translated packages: Debian names (P6c2) and
     /// the assistant's checked nixpkgs picks (P6c3).
     Translated(TranslatedApp),
+    /// M49: an app from a project's own flake, built as the user first; or
+    /// a newer commit of one (the same id).
+    Flake(gm_core::apps::FlakeApp),
     Remove(String),
     /// A Flatpak from Flathub, through Flatpak itself (P5b, F7).
     InstallFlatpak {
@@ -2934,6 +2953,7 @@ impl Job {
             Job::Recipe { name, .. } => format!("Setting up {name}"),
             Job::SetChannels { name, .. } => format!("Changing {name}"),
             Job::Translated(t) => format!("Installing the packages {} needs", t.name),
+            Job::Flake(f) => format!("Installing {}", f.name),
             Job::Remove(id) => format!("Removing {id}"),
             Job::InstallFlatpak { name, .. } => format!("Installing {name}"),
             Job::UpdateFlatpak { app: None, .. } => "Updating your Flatpaks".into(),
@@ -3081,6 +3101,7 @@ impl Job {
             // gimbald says which apps and when.
             Job::SetChannels { .. } => None,
             Job::Translated(t) => Some(format!("The packages {} needs are installed.", t.name)),
+            Job::Flake(f) => Some(format!("{} is installed.", f.name)),
             Job::Remove(_) => None,
             Job::InstallFlatpak { name, .. } => Some(format!("{name} is installed.")),
             Job::UpdateFlatpak { app: None, .. } => Some("Your Flatpaks are updated.".into()),
@@ -3545,6 +3566,7 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
             ..
         } => client.update_pinned(id, rev, nar_hash, version, on).await,
         Job::Translated(t) => client.install_translated(t, on).await,
+        Job::Flake(f) => client.install_flake(f, on).await,
         Job::Remove(id) => client.remove(id, on).await,
         Job::InstallFlatpak { .. } | Job::UpdateFlatpak { .. } | Job::RemoveFlatpak { .. } => {
             Err("Flatpak changes don't go through gimbald.".into())
@@ -4369,11 +4391,30 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
                 message: format!("Installed the packages {} needs.", t.name),
             }
         }
+        // gimbald's checks, as the stand-in.
+        Job::Flake(f) => match gm_core::flake::entry_problem(f) {
+            Some(problem) => Outcome {
+                ok: false,
+                message: problem,
+            },
+            None => {
+                let updated = apps.upsert_flake(f.clone()).is_some();
+                Outcome {
+                    ok: true,
+                    message: if updated {
+                        format!("Updated {}.", f.name)
+                    } else {
+                        format!("Installed {} from its project's own recipe.", f.name)
+                    },
+                }
+            }
+        },
         Job::Remove(id) => {
             if apps.remove(id).is_some()
                 || apps.remove_appimage(id).is_some()
                 || apps.remove_nix(id).is_some()
                 || apps.remove_translated(id).is_some()
+                || apps.remove_flake(id).is_some()
                 || apps.remove_recipe_user(id, &fake_user()).is_some()
             {
                 Outcome {
@@ -4708,6 +4749,10 @@ fn check_command_for(page: &Rc<AppsPage>, text: &str) {
     if let Some((id, recipe)) = index.recipe_for_command(&text) {
         return show_recipe_choice(page, id.to_string(), recipe.clone(), text);
     }
+    // M49: a project's own flake (or a repo that has one).
+    if crate::flake_ui::offer(page, &text) {
+        return;
+    }
     show_unknown_command(page, text);
 }
 
@@ -4887,7 +4932,7 @@ fn show_recipe_choice(
     present(page, &dialog);
 }
 
-fn show_unknown_command(page: &Rc<AppsPage>, command: String) {
+pub(crate) fn show_unknown_command(page: &Rc<AppsPage>, command: String) {
     let parsed = gm_core::command::parse(&command);
     let mut body = String::from(
         "Gimbal doesn't know this installer, so it runs it once in a sandbox first: a throwaway home folder, the rest of the system read-only, and a fake sudo that only writes down what it's asked. Nothing on your computer changes until you've seen what it did and chosen Install.\n\nThe script can use the internet while it runs.",

@@ -232,6 +232,8 @@ fn kind_of_installed(page: &AppsPage, id: &str) -> Option<Kind> {
         Some(Kind::Recipe)
     } else if apps.translated(id).is_some() {
         Some(Kind::Translated)
+    } else if apps.flake(id).is_some() {
+        Some(Kind::Flake)
     } else if page.flatpaks.borrow().iter().any(|f| f.id == id) {
         Some(Kind::Flatpak)
     } else {
@@ -392,6 +394,16 @@ async fn check_kind(input: &CheckInput<'_>) -> PinnedResult {
                         available: None,
                     }
                 }
+                Err(e) => failed(&e),
+            }
+        }
+        // M49 D1, D3: the branch's newest commit, as the user.
+        Kind::Flake => {
+            let Some(f) = apps.flake(id).cloned() else {
+                return failed("The app isn't installed any more.");
+            };
+            match crate::flake_ui::newest(source, &f).await {
+                Ok(m) => crate::flake_ui::check_result(&f, &m),
                 Err(e) => failed(&e),
             }
         }
@@ -771,6 +783,11 @@ pub fn update_pinned(page: &Rc<AppsPage>, id: String, name: String) {
             to,
             running: page.maya.borrow().as_ref().is_some_and(|s| s.running),
         },
+        // M49: built as the user first, then installed (flake_ui).
+        Kind::Flake => {
+            let _ = (to, next);
+            return crate::flake_ui::update(page, &id);
+        }
         Kind::Nix | Kind::Recipe | Kind::Translated => {
             let Some(next) = next.or_else(|| page.pinned.borrow().get(&id).cloned()) else {
                 apps_page::set_note(
@@ -869,6 +886,9 @@ fn finish_pins(page: &Rc<AppsPage>, wanted: &[(String, bool)], failed: Vec<(Stri
 /// through gimbald's SetPinned, user ones with `flatpak mask --user`).
 pub fn set_pin_side_effect(page: &Rc<AppsPage>, kind: Switch, id: &str, pinned: bool) {
     match kind {
+        // M49: a flake app is locked to its commit already; pinning only
+        // stops the weekly run and Check for updates from moving it.
+        Switch::Flake => {}
         Switch::Flatpak => {
             let source = page.source.clone();
             let flatpaks = page.flatpaks.borrow().clone();

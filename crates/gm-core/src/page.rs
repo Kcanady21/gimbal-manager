@@ -16,6 +16,8 @@ pub enum Kind {
     /// A NixOS package, or Gimbal's recipe for an app that needs setup.
     Nix,
     Recipe,
+    /// M49: built from the project's own flake (installed only).
+    Flake,
     Deb,
     AppImage,
     Flatpak,
@@ -107,6 +109,7 @@ impl KindRow {
             Kind::AppImage => Thing::AppImage(self.id.clone()),
             Kind::Flatpak => Thing::Flatpak(self.id.clone()),
             Kind::Translated => Thing::Translated(self.id.clone()),
+            Kind::Flake => Thing::Flake(self.id.clone()),
         }
     }
 
@@ -118,6 +121,7 @@ impl KindRow {
             Kind::AppImage => "the AppImage",
             Kind::Flatpak => "the Flatpak",
             Kind::Translated => "the install command's packages",
+            Kind::Flake => "the project's own recipe",
         }
     }
 }
@@ -160,6 +164,8 @@ pub struct Updates<'a> {
     pub appimage: &'a BTreeMap<String, String>,
     /// Imported `.deb`s by id (P5d).
     pub deb: &'a BTreeMap<String, DebInfo>,
+    /// M49: flake apps by id -> the newer commit found (short).
+    pub flake: &'a BTreeMap<String, String>,
 }
 
 /// "The Flatpak is newer" or "The NixOS version is as new or newer".
@@ -346,6 +352,32 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
         kinds.push(k);
     }
 
+    // M49: an app from its project's own flake.
+    if let Some(f) = app.flake.as_deref().and_then(|id| a.flake(id)) {
+        let mut k = row(Kind::Flake, &f.id);
+        k.title = "From its project's own recipe".into();
+        k.version = f.version();
+        let branch = if f.r#ref.is_empty() {
+            String::new()
+        } else {
+            format!(" · branch {}", f.r#ref)
+        };
+        k.subtitle = format!(
+            "Commit {} · {}{branch}",
+            f.version(),
+            crate::flake::from_words(&f.url, &f.name)
+        );
+        k.details = vec![
+            "Built on this computer from the project's own recipe. NixOS hasn't checked it.".into(),
+            format!("Package {}", f.attr),
+        ];
+        k.state = match updates.flake.get(&f.id) {
+            Some(v) if *v != f.version() => State::UpdateAvailable(v.clone()),
+            _ => State::Installed,
+        };
+        kinds.push(k);
+    }
+
     if let Some(t) = app.translated.as_deref().and_then(|id| a.translated(id)) {
         let mut k = row(Kind::Translated, &t.id);
         k.title = "NixOS packages for an install command".into();
@@ -490,6 +522,7 @@ mod tests {
                 flatpak: updates,
                 appimage: &appimage,
                 deb: &deb,
+                flake: &BTreeMap::new(),
             },
         )
     }
@@ -663,6 +696,7 @@ mod tests {
                 flatpak: &[],
                 appimage: &appimage,
                 deb: &deb,
+                flake: &BTreeMap::new(),
             },
         );
         let d = page.row(Kind::Deb).unwrap();
@@ -688,6 +722,7 @@ mod tests {
                 flatpak: &[],
                 appimage: &appimage,
                 deb: &bridged,
+                flake: &BTreeMap::new(),
             },
         );
         let d = page.row(Kind::Deb).unwrap();
@@ -713,6 +748,7 @@ mod tests {
                 flatpak: &[],
                 appimage: &appimage,
                 deb: &deb,
+                flake: &BTreeMap::new(),
             },
         );
         let d = page.row(Kind::Deb).unwrap();

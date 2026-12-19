@@ -2224,6 +2224,321 @@ fn a_command_with_no_link_runs_in_the_sandbox_named_after_its_folder() {
     form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
 
+// ---- M49: apps from a project's own flake ---------------------------------
+
+const PENGVIN_URL: &str = "git+https://iris.radicle.network/z2K8fticzSEZb5PF9YDFk2GHY3V3b.git";
+const PENGVIN_REV: &str = "9293224623de3e6800214d2cdaad20cc475cdb5d";
+const PENGVIN_NEW: &str = "6d2163310c9f7ae9d1e3b2e879c561ee0ae8510c";
+const PENGVIN_CMD: &str = "PATH=\"$HOME/.radicle/bin:$PATH\" rad clone --scope followed --timeout 90s --signed-refs-feature-level parent rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b PengVIn && ./PengVIn/install.sh";
+
+fn meta(rev: &str, when: u64) -> serde_json::Value {
+    serde_json::json!({
+        "description": "PengVIn: the title on Linux over patched RADV",
+        "lastModified": when,
+        "locked": {"rev": rev, "narHash": "sha256-8bL1LAQNq3B2I1f8jW4zVi+q2+T+by00DWG73eTKMdY="}
+    })
+}
+
+/// PengVIn's flake as the stand-in: its answers (from the real ones, Dec
+/// 18), a built package with one program and no menu entry, and its
+/// branches. `build_ok` false makes every build fail.
+fn flake_fixture(dir: &std::path::Path, build_ok: bool) {
+    let fake = dir.join("flake-fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    let out = dir.join("store/pengvin-0.3.0");
+    std::fs::create_dir_all(out.join("bin")).unwrap();
+    gm_system::write_script(&out.join("bin/pengvin"), "#!/bin/sh\n").unwrap();
+    let show = serde_json::json!({"packages":{"x86_64-linux":{
+        "pengvin":{"description":"PengVIn runner","name":"pengvin-0.3.0","type":"derivation"},
+        "default":{"description":"PengVIn runner","name":"pengvin-0.3.0","type":"derivation"}}}});
+    let locked = |rev: &str| format!("{PENGVIN_URL}?rev={rev}");
+    std::fs::write(
+        fake.join("metadata.json"),
+        serde_json::json!({
+            PENGVIN_URL: meta(PENGVIN_REV, 1797625735),
+            format!("{PENGVIN_URL}?ref=unstable"): meta(PENGVIN_NEW, 1797700000),
+            "git+https://codeberg.org/o/plain": "noflake",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        fake.join("show.json"),
+        serde_json::json!({ locked(PENGVIN_REV): show, locked(PENGVIN_NEW): show }).to_string(),
+    )
+    .unwrap();
+    let result = if build_ok {
+        out.display().to_string()
+    } else {
+        "fail".into()
+    };
+    std::fs::write(
+        fake.join("build.json"),
+        serde_json::json!({
+            format!("{}#default", locked(PENGVIN_REV)): result,
+            format!("{}#pengvin", locked(PENGVIN_NEW)): result,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        fake.join("branches.json"),
+        serde_json::json!({"https://iris.radicle.network/z2K8fticzSEZb5PF9YDFk2GHY3V3b.git": ["main", "unstable"]})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+fn flake_choice(ui: &Ui) -> adw::AlertDialog {
+    settle("the flake choice", || {
+        ui.apps.flake_choice.borrow().is_some()
+    });
+    ui.apps.flake_choice.borrow().clone().unwrap()
+}
+
+fn flake_review(ui: &Ui) -> Rc<crate::flake_ui::ReviewForm> {
+    settle("the flake review", || {
+        ui.apps.flake_review.borrow().is_some()
+    });
+    ui.apps.flake_review.borrow().clone().unwrap()
+}
+
+#[gtk::test]
+fn pengvins_command_installs_from_its_own_flake() {
+    let (ui, _, dir) = window_with_apps("m49-install", "no-device\n");
+    flake_fixture(&dir, true);
+    command_dialog(&ui, PENGVIN_CMD);
+    // A2: its own recipe first (no NixOS version), the script as the other way.
+    let choice = flake_choice(&ui);
+    assert_eq!(choice.heading().unwrap(), "“PengVIn” has its own recipe");
+    let flake: adw::ActionRow = find_named(choice.upcast_ref(), "flake-choice-flake").unwrap();
+    assert_eq!(
+        flake.subtitle().unwrap(),
+        "Builds on this computer from the project's own recipe. Not checked by NixOS."
+    );
+    assert!(find_named::<adw::ActionRow>(choice.upcast_ref(), "flake-choice-script").is_some());
+    assert!(find_named::<adw::ActionRow>(choice.upcast_ref(), "flake-choice-nixos").is_none());
+    assert!(shown_text(choice.upcast_ref()).contains("Radicle's own signature check isn't done"));
+    choice.emit_by_name::<()>("response", &[&"continue"]);
+    // B4, C1: built here, then the review.
+    let r = flake_review(&ui);
+    assert_eq!(r.dialog.heading().unwrap(), "Install “PengVIn”?");
+    let text = shown_text(r.dialog.upcast_ref());
+    assert!(
+        r.dialog
+            .body()
+            .starts_with("Built here in under a minute. Adds 45 MB"),
+        "{}",
+        r.dialog.body()
+    );
+    assert!(
+        text.contains("From iris.radicle.network · PengVIn"),
+        "{text}"
+    );
+    assert!(text.contains("Written by the project's developers. NixOS hasn't checked it."));
+    assert!(text.contains("Radicle's own signature check isn't done here"));
+    assert!(!text.contains("its own settings"), "no nixConfig here");
+    // C2: no menu entry in the package, so Gimbal offers one.
+    assert!(r.menu.as_ref().unwrap().is_active());
+    assert_eq!(r.programs, ["pengvin"]);
+    r.menu_args.set_text("gui");
+    r.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let apps = gm_system::installed(&dir).unwrap();
+    let f = apps.flake("flake-pengvin").expect("installed");
+    assert_eq!(f.url, PENGVIN_URL);
+    assert_eq!(f.rev, PENGVIN_REV);
+    assert_eq!(f.attr, "default");
+    assert_eq!(f.last_modified, 1797625735);
+    let m = f.menu.as_ref().unwrap();
+    assert_eq!(
+        (m.name.as_str(), m.program.as_str()),
+        ("PengVIn", "pengvin")
+    );
+    assert_eq!(m.args, ["gui"]);
+    assert!(app_titles(&ui).contains(&"PengVIn".to_string()));
+}
+
+#[gtk::test]
+fn a_repo_without_a_flake_goes_to_the_sandbox_offer() {
+    let (ui, _, dir) = window_with_apps("m49-noflake", "no-device\n");
+    flake_fixture(&dir, true);
+    command_dialog(
+        &ui,
+        "git clone https://codeberg.org/o/plain.git && ./plain/install.sh",
+    );
+    settle("the sandbox offer", || ui.apps.unknown.borrow().is_some());
+    assert!(ui.apps.flake_choice.borrow().is_none());
+}
+
+#[gtk::test]
+fn a_flake_that_doesnt_build_changes_nothing() {
+    let (ui, _, dir) = window_with_apps("m49-fails", "no-device\n");
+    flake_fixture(&dir, false);
+    command_dialog(&ui, "rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b");
+    let choice = flake_choice(&ui);
+    // From the description, as there's no folder in a bare id.
+    assert_eq!(choice.heading().unwrap(), "“PengVIn” has its own recipe");
+    assert!(find_named::<adw::ActionRow>(choice.upcast_ref(), "flake-choice-script").is_none());
+    choice.emit_by_name::<()>("response", &[&"continue"]);
+    settle("the failed dialog", || {
+        ui.apps.flake_failed.borrow().is_some()
+    });
+    let d = ui.apps.flake_failed.borrow().clone().unwrap();
+    assert_eq!(d.heading().unwrap(), "PengVIn didn't build");
+    assert!(
+        d.body()
+            .starts_with("Nothing on your computer has changed. The build said: error: builder"),
+        "{}",
+        d.body()
+    );
+    assert!(
+        d.body().contains("flake-logs/flake-pengvin-"),
+        "{}",
+        d.body()
+    );
+    assert!(gm_system::installed(&dir).unwrap().flakes.is_empty());
+    d.emit_by_name::<()>("response", &[&"ok"]);
+}
+
+#[gtk::test]
+fn stop_stops_a_flake_build() {
+    let (ui, _, dir) = window_with_apps("m49-stop", "no-device\n");
+    flake_fixture(&dir, true);
+    command_dialog(&ui, "rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b");
+    flake_choice(&ui).emit_by_name::<()>("response", &[&"continue"]);
+    settle("the build", || ui.apps.flake_build.borrow().is_some());
+    let b = ui.apps.flake_build.borrow().clone().unwrap();
+    assert!(
+        b.dialog
+            .body()
+            .contains("Nothing on your computer changes yet")
+    );
+    b.dialog.emit_by_name::<()>("response", &[&"stop"]);
+    assert!(b.cancel.is_cancelled());
+    settle("the stopped dialog", || {
+        ui.apps.flake_failed.borrow().is_some()
+    });
+    let d = ui.apps.flake_failed.borrow().clone().unwrap();
+    assert_eq!(d.heading().unwrap(), "You stopped PengVIn's build");
+    assert!(ui.apps.flake_review.borrow().is_none());
+    assert!(gm_system::installed(&dir).unwrap().flakes.is_empty());
+}
+
+#[gtk::test]
+fn a_flake_app_updates_by_commit_and_follows_a_branch() {
+    let (ui, _, dir) = window_with_apps_then("m49-update", "no-device\n", |dir| {
+        let entry = gm_core::apps::FlakeApp {
+            id: "flake-pengvin".into(),
+            name: "PengVIn".into(),
+            url: PENGVIN_URL.into(),
+            r#ref: String::new(),
+            rev: "0000000000000000000000000000000000000001".into(),
+            nar_hash: "sha256-8bL1LAQNq3B2I1f8jW4zVi+q2+T+by00DWG73eTKMdY=".into(),
+            last_modified: 1797000000,
+            attr: "pengvin".into(),
+            menu: Some(gm_core::apps::FlakeMenu {
+                name: "PengVIn".into(),
+                program: "pengvin".into(),
+                args: vec!["gui".into()],
+                icon: String::new(),
+            }),
+            instead_of: String::new(),
+        };
+        let apps = gm_core::apps::Apps {
+            flakes: vec![entry],
+            ..Default::default()
+        };
+        std::fs::write(dir.join("apps.json"), apps.to_json()).unwrap();
+    });
+    flake_fixture(&dir, true);
+    // The default branch has a later commit; the stand-in builds only the
+    // `pengvin` package at the new one, so the update keeps its package.
+    std::fs::write(
+        dir.join("flake-fake/build.json"),
+        serde_json::json!({
+            format!("{PENGVIN_URL}?rev={PENGVIN_REV}#pengvin"): dir.join("store/pengvin-0.3.0").display().to_string(),
+            format!("{PENGVIN_URL}?rev={PENGVIN_NEW}#pengvin"): dir.join("store/pengvin-0.3.0").display().to_string(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // D1: the check says a later commit is there.
+    crate::pinned_ui::check_pinned(&ui.apps, "flake-pengvin".into(), "PengVIn".into());
+    settle("the check", || {
+        ui.apps.pinned_checks.borrow().contains_key("flake-pengvin")
+    });
+    let line = ui.apps.pinned_checks.borrow()["flake-pengvin"].check.line();
+    assert_eq!(line, "Update available: 0000000 → 9293224");
+    assert_eq!(
+        crate::flake_ui::found_versions(&ui.apps)
+            .get("flake-pengvin")
+            .map(String::as_str),
+        Some("9293224")
+    );
+    // D3: built, reviewed as an update, installed; the menu entry stays.
+    crate::flake_ui::update(&ui.apps, "flake-pengvin");
+    let r = flake_review(&ui);
+    assert_eq!(r.dialog.heading().unwrap(), "Update “PengVIn”?");
+    assert!(r.menu.is_none(), "an update keeps its menu entry");
+    r.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let f = gm_system::installed(&dir).unwrap().flakes[0].clone();
+    assert_eq!(f.rev, PENGVIN_REV);
+    assert_eq!(f.menu.unwrap().args, ["gui"]);
+    // D4: follow `unstable`: its newest commit.
+    crate::flake_ui::follow_branch(&ui.apps, "flake-pengvin");
+    settle("the branch list", || {
+        ui.apps.flake_branch.borrow().is_some()
+    });
+    let d = ui.apps.flake_branch.borrow().clone().unwrap();
+    let drop = d
+        .extra_child()
+        .unwrap()
+        .downcast::<gtk::DropDown>()
+        .unwrap();
+    assert_eq!(drop.selected(), 0, "main first");
+    drop.set_selected(1);
+    d.emit_by_name::<()>("response", &[&"follow"]);
+    let r = flake_review(&ui);
+    assert!(shown_text(r.dialog.upcast_ref()).contains("branch unstable"));
+    r.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let f = gm_system::installed(&dir).unwrap().flakes[0].clone();
+    assert_eq!(
+        (f.r#ref.as_str(), f.rev.as_str()),
+        ("unstable", PENGVIN_NEW)
+    );
+}
+
+#[gtk::test]
+fn a_rewritten_history_isnt_offered() {
+    let f = gm_core::apps::FlakeApp {
+        id: "flake-x".into(),
+        name: "X".into(),
+        url: PENGVIN_URL.into(),
+        r#ref: String::new(),
+        rev: PENGVIN_NEW.into(),
+        nar_hash: "sha256-8bL1LAQNq3B2I1f8jW4zVi+q2+T+by00DWG73eTKMdY=".into(),
+        last_modified: 1797700000,
+        attr: "default".into(),
+        menu: None,
+        instead_of: String::new(),
+    };
+    let m = gm_core::flake::parse_metadata(&meta(PENGVIN_REV, 1797625735).to_string()).unwrap();
+    let r = crate::flake_ui::check_result(&f, &m);
+    assert!(
+        r.check.line().contains("rewrote its history"),
+        "{}",
+        r.check.line()
+    );
+    let same = gm_core::flake::parse_metadata(&meta(PENGVIN_NEW, 1797700000).to_string()).unwrap();
+    assert_eq!(
+        crate::flake_ui::check_result(&f, &same).check.line(),
+        "Up to date (6d21633)"
+    );
+}
+
 #[gtk::test]
 fn the_welcome_offers_hermes_as_a_desktop_app_or_terminal_only() {
     let (ui, _, _dir) = window_with_apps_then("welcome-hermes-ways", "no-device\n", |_| {});

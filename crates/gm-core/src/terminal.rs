@@ -389,7 +389,7 @@ pub enum Choice {
 }
 
 fn page_of(app: &App, have: &Have<'_>) -> page::Page {
-    let (appimage, deb) = (BTreeMap::new(), BTreeMap::new());
+    let (appimage, deb, flake) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     page::build(
         app,
         have,
@@ -397,6 +397,7 @@ fn page_of(app: &App, have: &Have<'_>) -> page::Page {
             flatpak: &[],
             appimage: &appimage,
             deb: &deb,
+            flake: &flake,
         },
     )
 }
@@ -441,6 +442,7 @@ pub fn kind_words(kind: Kind) -> &'static str {
         Kind::AppImage => "AppImage",
         Kind::Flatpak => "Flatpak",
         Kind::Translated => "packages for an install command",
+        Kind::Flake => "app from its project's own recipe",
     }
 }
 
@@ -716,7 +718,8 @@ pub fn thing_id(thing: &Thing) -> &str {
         | Thing::Recipe(id)
         | Thing::Translated(id)
         | Thing::AppImage(id)
-        | Thing::Flatpak(id) => id,
+        | Thing::Flatpak(id)
+        | Thing::Flake(id) => id,
     }
 }
 
@@ -726,6 +729,7 @@ fn thing_key(thing: &Thing) -> &'static str {
         Thing::Nix(_) => "nixos",
         Thing::Recipe(_) => "recipe",
         Thing::Translated(_) => "command",
+        Thing::Flake(_) => "flake",
         Thing::AppImage(_) => "appimage",
         Thing::Flatpak(_) => "flatpak",
     }
@@ -737,6 +741,7 @@ pub fn thing_kind(thing: &Thing) -> Kind {
         Thing::Nix(_) => Kind::Nix,
         Thing::Recipe(_) => Kind::Recipe,
         Thing::Translated(_) => Kind::Translated,
+        Thing::Flake(_) => Kind::Flake,
         Thing::AppImage(_) => Kind::AppImage,
         Thing::Flatpak(_) => Kind::Flatpak,
     }
@@ -749,6 +754,7 @@ fn version_of(thing: &Thing, have: &Have<'_>) -> String {
         Thing::Nix(attr) => a.nix(attr).map(|n| n.version.clone()),
         Thing::AppImage(id) => a.appimage(id).map(|i| i.version.clone()),
         Thing::Flatpak(id) => have.flatpak(id).map(|f| f.version.clone()),
+        Thing::Flake(id) => a.flake(id).map(|f| f.version()),
         Thing::Recipe(_) | Thing::Translated(_) => None,
     }
     .unwrap_or_default()

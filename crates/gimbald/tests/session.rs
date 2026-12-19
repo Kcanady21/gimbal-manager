@@ -4745,3 +4745,78 @@ fn a_watcher_hears_gimbald_go_away() {
     assert!(gone, "Gone after gimbald exited");
     s.wait_exits(1, Duration::from_secs(3));
 }
+
+// ---- M49: apps from a project's own flake ---------------------------------
+
+fn flake_app(rev: &str, when: u64) -> gm_core::apps::FlakeApp {
+    gm_core::apps::FlakeApp {
+        id: "flake-pengvin".into(),
+        name: "PengVIn".into(),
+        url: "git+https://iris.radicle.network/z2K8fticzSEZb5PF9YDFk2GHY3V3b.git".into(),
+        r#ref: String::new(),
+        rev: rev.into(),
+        nar_hash: "sha256-8bL1LAQNq3B2I1f8jW4zVi+q2+T+by00DWG73eTKMdY=".into(),
+        last_modified: when,
+        attr: "pengvin".into(),
+        menu: Some(gm_core::apps::FlakeMenu {
+            name: "PengVIn".into(),
+            program: "pengvin".into(),
+            args: vec!["gui".into()],
+            icon: String::new(),
+        }),
+        instead_of: "rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b".into(),
+    }
+}
+
+#[test]
+fn flake_apps_are_checked_installed_staged_and_removed() {
+    let s = Setup::new("flakes");
+    let old = "9293224623de3e6800214d2cdaad20cc475cdb5d";
+    let new = "6d2163310c9f7ae9d1e3b2e879c561ee0ae8510c";
+    let ok = s.with(async |c| c.install_flake(&flake_app(old, 100), |_| {}).await.unwrap());
+    assert!(ok.ok, "{}", ok.message);
+    assert_eq!(
+        ok.message,
+        "Installed PengVIn from its project's own recipe."
+    );
+    assert_eq!(s.apps().flake("flake-pengvin").unwrap().rev, old);
+
+    // Each field is checked; nothing changes when one fails.
+    type Spoil = fn(&mut gm_core::apps::FlakeApp);
+    let bad: [(Spoil, &str); 4] = [
+        (|a| a.url = "path:/etc".into(), "only installs flakes from"),
+        (|a| a.rev = "main".into(), "full commit id"),
+        (|a| a.attr = "a b".into(), "package name"),
+        (
+            |a| a.menu.as_mut().unwrap().args = vec!["gui;reboot".into()],
+            "menu entry",
+        ),
+    ];
+    for (spoil, says) in bad {
+        let mut a = flake_app(old, 100);
+        a.id = "flake-other".into();
+        spoil(&mut a);
+        let refused = s.with(async |c| c.install_flake(&a, |_| {}).await.unwrap());
+        assert!(!refused.ok);
+        assert!(refused.message.contains(says), "{}", refused.message);
+    }
+    assert_eq!(s.apps().flakes.len(), 1);
+
+    // D2: only a later commit of an installed app is staged.
+    let earlier = flake_app(new, 50);
+    let staged_none = s.with(async |c| c.stage_flakes(&[earlier], |_| {}).await.unwrap());
+    assert!(!staged_none.ok, "{}", staged_none.message);
+    let later = flake_app(new, 200);
+    let staged_ok = s.with(async |c| c.stage_flakes(&[later], |_| {}).await.unwrap());
+    assert!(staged_ok.ok, "{}", staged_ok.message);
+    assert_eq!(staged(&s).flakes[0].rev, new);
+    // Installing that commit by hand takes it out of the staged list.
+    let by_hand = s.with(async |c| c.install_flake(&flake_app(new, 200), |_| {}).await.unwrap());
+    assert!(by_hand.ok);
+    assert_eq!(by_hand.message, "Updated PengVIn.");
+    assert!(staged(&s).flakes.is_empty());
+
+    let removed = s.with(async |c| c.remove("flake-pengvin", |_| {}).await.unwrap());
+    assert!(removed.ok, "{}", removed.message);
+    assert!(s.apps().flakes.is_empty());
+}

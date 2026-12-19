@@ -2353,6 +2353,19 @@ async fn lookup_search(source: &Source, term: &str) -> Vec<Candidate> {
     }
 }
 
+/// `lookup_check` for the flake choice screen (M49 A2).
+pub(crate) async fn lookup_check_pub(
+    source: &Source,
+    attr: &str,
+) -> Option<gm_system::assistant::Checked> {
+    lookup_check(source, attr).await
+}
+
+/// A section heading, as the reviews use.
+pub(crate) fn heading_pub(text: &str) -> gtk::Label {
+    heading(text)
+}
+
 /// What Gimbal OS's nixpkgs says about an attribute. The stand-in reads
 /// `assistant-fake/known.json` (attribute -> name, free, broken).
 async fn lookup_check(source: &Source, attr: &str) -> Option<gm_system::assistant::Checked> {

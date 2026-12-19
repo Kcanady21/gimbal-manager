@@ -79,6 +79,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::AppImage => "appimage",
         Kind::Flatpak => "flatpak",
         Kind::Translated => "translated",
+        Kind::Flake => "flake",
     }
 }
 
@@ -305,6 +306,7 @@ fn build_model(page: &AppsPage, ap: &AppPage) -> Page {
     let flatpak = crate::flatpak_ui::pending_updates(page);
     let appimage = appimage_versions(page);
     let deb = deb_infos(page);
+    let flake = crate::flake_ui::found_versions(page);
     with_have(page, |have| {
         model::build(
             &app,
@@ -313,6 +315,7 @@ fn build_model(page: &AppsPage, ap: &AppPage) -> Page {
                 flatpak: &flatpak,
                 appimage: &appimage,
                 deb: &deb,
+                flake: &flake,
             },
         )
     })
@@ -437,6 +440,19 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
             let b = button("Move models…", "maya-move".into(), false);
             let p = page.clone();
             b.connect_clicked(move |_| crate::maya_setup_ui::move_models(&p));
+            row.add_suffix(&b);
+        }
+        // M49 D3, D4: a flake app's update (built here first) and its branch.
+        if k.kind == Kind::Flake {
+            if matches!(k.state, State::UpdateAvailable(_)) {
+                let b = button("Update", format!("update-{name}"), true);
+                let (p, id) = (page.clone(), k.id.clone());
+                b.connect_clicked(move |_| crate::flake_ui::update(&p, &id));
+                row.add_suffix(&b);
+            }
+            let b = button("Follow branch…", format!("flake-branch-{name}"), false);
+            let (p, id) = (page.clone(), k.id.clone());
+            b.connect_clicked(move |_| crate::flake_ui::follow_branch(&p, &id));
             row.add_suffix(&b);
         }
         if let State::UpdateAvailable(v) = &k.state
@@ -1366,6 +1382,21 @@ fn launcher(page: &AppsPage, ap: &AppPage, k: &KindRow) -> Option<Launcher> {
         Kind::Flatpak => Some(Launcher::Flatpak(k.id.clone())),
         Kind::AppImage => Some(Launcher::AppImage(k.id.clone())),
         Kind::Translated => None,
+        // M49: the menu entry Gimbal made, or the package's own.
+        Kind::Flake => {
+            let f = page.apps.borrow().flake(&k.id).cloned()?;
+            let program = f
+                .menu
+                .as_ref()
+                .map(|m| m.program.clone())
+                .unwrap_or_default();
+            gm_system::desktop::find(
+                &applications_dir(page),
+                &[f.id.as_str(), f.attr.as_str()],
+                &program,
+            )
+            .map(Launcher::Desktop)
+        }
         Kind::Nix => {
             let n = app.nix.as_ref()?;
             gm_system::desktop::find(

@@ -54,6 +54,8 @@ pub enum Switch {
     Nix,
     Recipe,
     Translated,
+    /// M49: an app from its project's own flake.
+    Flake,
 }
 
 impl Switch {
@@ -65,6 +67,9 @@ impl Switch {
             }
             Switch::Deb | Switch::AppImage => {
                 "Downloads its updates once a week, from early Saturday; they install with your next Gimbal OS update."
+            }
+            Switch::Flake => {
+                "Looks for new commits of its project once a week, from early Saturday, and builds them here; they install with your next Gimbal OS update. When off, it stays at the commit it has until you update it."
             }
             Switch::Nix | Switch::Recipe | Switch::Translated => {
                 "Gets new versions with Gimbal OS updates. When off, it stays at the version it has until you update it."
@@ -92,6 +97,7 @@ pub fn switch_for(kind: crate::page::Kind, id: &str) -> Option<Switch> {
         Kind::Recipe => Some(Switch::Recipe),
         Kind::Nix => Some(Switch::Nix),
         Kind::Translated => Some(Switch::Translated),
+        Kind::Flake => Some(Switch::Flake),
     }
 }
 
@@ -372,6 +378,10 @@ pub struct Staged {
     pub debs: Vec<DebApp>,
     #[serde(default)]
     pub appimages: Vec<AppImageApp>,
+    /// M49 D2: flake apps at a newer commit, built by the weekly run as the
+    /// user first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flakes: Vec<crate::apps::FlakeApp>,
 }
 
 /// An app update the prepared system includes.
@@ -418,7 +428,7 @@ impl Staged {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.debs.is_empty() && self.appimages.is_empty()
+        self.debs.is_empty() && self.appimages.is_empty() && self.flakes.is_empty()
     }
 
     /// Every staged id.
@@ -427,7 +437,14 @@ impl Staged {
             .iter()
             .map(|d| d.id.clone())
             .chain(self.appimages.iter().map(|a| a.id.clone()))
+            .chain(self.flakes.iter().map(|f| f.id.clone()))
             .collect()
+    }
+
+    /// Adds or replaces a flake app's update (M49 D2).
+    pub fn put_flake(&mut self, app: crate::apps::FlakeApp) {
+        self.flakes.retain(|f| f.id != app.id);
+        self.flakes.push(app);
     }
 
     /// Adds or replaces a `.deb` update.
@@ -445,6 +462,7 @@ impl Staged {
     pub fn remove(&mut self, id: &str) {
         self.debs.retain(|d| d.id != id);
         self.appimages.retain(|a| a.id != id);
+        self.flakes.retain(|f| f.id != id);
     }
 
     /// Only what's still an update of an installed app: an app removed or
@@ -469,6 +487,12 @@ impl Staged {
                 })
                 .cloned()
                 .collect(),
+            flakes: self
+                .flakes
+                .iter()
+                .filter(|s| apps.flake(&s.id).is_some_and(|f| flake_newer(s, f)))
+                .cloned()
+                .collect(),
         }
     }
 
@@ -490,8 +514,24 @@ impl Staged {
                 .filter(|a| has(&a.id, &a.version))
                 .cloned()
                 .collect(),
+            flakes: self
+                .flakes
+                .iter()
+                .filter(|f| has(&f.id, &f.version()))
+                .cloned()
+                .collect(),
         }
     }
+}
+
+/// A flake app's staged update is still one (M49 D1): the same flake and
+/// package, another commit, and a later one by its commit time (a commit
+/// that isn't later reads as a rewritten history, never taken by itself).
+pub fn flake_newer(new: &crate::apps::FlakeApp, installed: &crate::apps::FlakeApp) -> bool {
+    new.url == installed.url
+        && new.attr == installed.attr
+        && new.rev != installed.rev
+        && new.last_modified > installed.last_modified
 }
 
 /// Puts the staged updates into `apps` as an app's own Update would (the
@@ -539,6 +579,25 @@ pub fn merge(apps: &mut Apps, staged: &Staged, pinned: &[String]) -> Vec<ReadyAp
         });
         apps.upsert_appimage(new);
     }
+    // M49 D2: the new commit, with the installed entry's name, menu and
+    // branch kept.
+    for s in staged.flakes.iter().filter(|f| !pinned_set(&f.id)) {
+        let Some(old) = apps.flake(&s.id).cloned() else {
+            continue;
+        };
+        let new = crate::apps::FlakeApp {
+            rev: s.rev.clone(),
+            nar_hash: s.nar_hash.clone(),
+            last_modified: s.last_modified,
+            ..old
+        };
+        ready.push(ReadyApp {
+            id: new.id.clone(),
+            name: new.name.clone(),
+            version: new.version(),
+        });
+        apps.upsert_flake(new);
+    }
     ready
 }
 
@@ -555,6 +614,53 @@ mod tests {
     use super::*;
     use crate::apps::Mode;
     use crate::page::Kind;
+
+    // M49 D2: a flake app's staged commit goes in with its menu and
+    // branch kept; an earlier one, another package, or a pinned app don't.
+    #[test]
+    fn a_staged_flake_commit_is_merged_like_an_update() {
+        use crate::apps::{FlakeApp, FlakeMenu};
+        let app = |rev: &str, when: u64| FlakeApp {
+            id: "flake-x".into(),
+            name: "X".into(),
+            url: "github:o/x".into(),
+            r#ref: "unstable".into(),
+            rev: rev.into(),
+            nar_hash: "sha256-8bL1LAQNq3B2I1f8jW4zVi+q2+T+by00DWG73eTKMdY=".into(),
+            last_modified: when,
+            attr: "x".into(),
+            menu: Some(FlakeMenu {
+                name: "X".into(),
+                program: "x".into(),
+                args: vec![],
+                icon: String::new(),
+            }),
+            instead_of: String::new(),
+        };
+        let old = "1111111111111111111111111111111111111111";
+        let new = "2222222222222222222222222222222222222222";
+        let mut apps = Apps {
+            flakes: vec![app(old, 10)],
+            ..Default::default()
+        };
+        let mut staged = Staged::default();
+        let mut s = app(new, 20);
+        s.menu = None;
+        s.r#ref = String::new();
+        staged.put_flake(s);
+        assert!(merge(&mut apps.clone(), &staged, &["flake-x".into()]).is_empty());
+        let ready = merge(&mut apps, &staged, &[]);
+        assert_eq!(ready[0].version, "2222222");
+        let f = apps.flake("flake-x").unwrap();
+        assert_eq!((f.rev.as_str(), f.r#ref.as_str()), (new, "unstable"));
+        assert!(f.menu.is_some(), "the installed entry's menu stays");
+        assert_eq!(staged.only(&ready).flakes.len(), 1);
+        // Not later, or another package: not an update.
+        assert!(!flake_newer(&app(new, 5), &app(old, 10)));
+        let mut other = app(new, 20);
+        other.attr = "y".into();
+        assert!(!flake_newer(&other, &app(old, 10)));
+    }
 
     #[test]
     fn a_missing_or_broken_file_means_the_defaults() {

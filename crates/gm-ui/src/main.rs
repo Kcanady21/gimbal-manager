@@ -20,6 +20,7 @@ mod drives_page;
 mod exit_node_cmd;
 mod export_page;
 mod firewall_page;
+mod flake_ui;
 mod flatpak_ui;
 mod graphics_page;
 mod history_page;
