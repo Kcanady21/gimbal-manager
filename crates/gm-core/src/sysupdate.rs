@@ -406,6 +406,44 @@ pub struct Prepared {
     /// didn't build (M41, decision 5): "Update now" starts from these.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub held: crate::versions::Held,
+    /// Not built because the moment wasn't right (M38 U3): Library and the
+    /// update icon say why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Skipped>,
+}
+
+/// Why the nightly prepare didn't build at all (M38 U3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Skipped {
+    /// The computer ran on its battery.
+    Battery,
+    /// The connection was metered.
+    Metered,
+    /// Anything else (tests; a newer gimbald's reason).
+    #[serde(other)]
+    Other,
+}
+
+impl Skipped {
+    /// The prepare's own words for it ("Not now: on battery. …").
+    pub fn reason(self) -> &'static str {
+        match self {
+            Skipped::Battery => "on battery",
+            Skipped::Metered => "the connection is metered",
+            Skipped::Other => "not now (test)",
+        }
+    }
+}
+
+/// "Not prepared last night: the computer was on battery. …" (M38 U3).
+pub fn skipped_message(s: Skipped) -> String {
+    let why = match s {
+        Skipped::Battery => ": the computer was on battery",
+        Skipped::Metered => ": the connection was metered",
+        Skipped::Other => "",
+    };
+    format!("Not prepared last night{why}. It tries again tonight, or install it now.")
 }
 
 /// The derivations a build log says failed (`error: builder for
@@ -487,6 +525,39 @@ pub fn ready_text(system: bool, apps: usize, firmware: usize) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skipped_prepare_says_why() {
+        assert_eq!(
+            skipped_message(Skipped::Battery),
+            "Not prepared last night: the computer was on battery. It tries again tonight, or install it now."
+        );
+        assert_eq!(
+            skipped_message(Skipped::Metered),
+            "Not prepared last night: the connection was metered. It tries again tonight, or install it now."
+        );
+        assert_eq!(
+            skipped_message(Skipped::Other),
+            "Not prepared last night. It tries again tonight, or install it now."
+        );
+        // Recorded in state.json; an unknown reason still reads.
+        let p: Prepared = serde_json::from_str(r#"{"rev":"abc1234","skipped":"metered"}"#).unwrap();
+        assert_eq!(p.skipped, Some(Skipped::Metered));
+        let p: Prepared =
+            serde_json::from_str(r#"{"rev":"abc1234","skipped":"solar-flare"}"#).unwrap();
+        assert_eq!(p.skipped, Some(Skipped::Other));
+        let text = serde_json::to_string(&Prepared {
+            skipped: Some(Skipped::Battery),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(text.contains(r#""skipped":"battery""#), "{text}");
+        assert!(
+            !serde_json::to_string(&Prepared::default())
+                .unwrap()
+                .contains("skipped")
+        );
+    }
 
     #[test]
     fn the_kernel_message_names_both_versions_or_a_new_build() {

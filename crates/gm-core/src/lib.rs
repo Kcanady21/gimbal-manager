@@ -73,6 +73,7 @@ pub mod tailscale;
 pub mod terminal;
 pub mod theming;
 pub mod translate;
+pub mod update_icon;
 pub mod users;
 pub mod versions;
 pub mod vpn;

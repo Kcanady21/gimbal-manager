@@ -446,19 +446,21 @@ fn now() -> i64 {
 /// Whether it costs nothing noticeable to build now: on AC, not metered.
 /// Free space is checked after the dry run, against the update's own size
 /// (M37). The tests' file `not-now` says no.
-async fn moment_ok(job: &Job) -> Result<(), String> {
+async fn moment_ok(job: &Job) -> Result<(), su::Skipped> {
     let c = job.config();
     if c.test_session {
-        return if c.state_dir.join("not-now").exists() {
-            Err("not now (test)".into())
-        } else {
-            Ok(())
+        // The tests' file says which reason, if it names one.
+        return match std::fs::read_to_string(c.state_dir.join("not-now")) {
+            Ok(t) if t.trim() == "battery" => Err(su::Skipped::Battery),
+            Ok(t) if t.trim() == "metered" => Err(su::Skipped::Metered),
+            Ok(_) => Err(su::Skipped::Other),
+            Err(_) => Ok(()),
         };
     }
     // AC power: a mains supply online, or no battery of the computer's own
     // (a controller's or a mouse's doesn't count).
     if !gm_core::power::on_ac_power(std::path::Path::new("/sys/class/power_supply")) {
-        return Err("on battery".into());
+        return Err(su::Skipped::Battery);
     }
     use gio::prelude::*;
     let metered = job
@@ -479,7 +481,7 @@ async fn moment_ok(job: &Job) -> Result<(), String> {
         .and_then(|v| v.get::<u32>())
         .is_some_and(|m| m == 1 || m == 3);
     if metered {
-        return Err("the connection is metered".into());
+        return Err(su::Skipped::Metered);
     }
     Ok(())
 }
@@ -541,8 +543,24 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
         });
     }
     if let Err(why) = moment_ok(job).await {
+        // M38 U3: recorded, so Library and the update icon can say why. A
+        // system already prepared for this version stays as it is.
+        if !(state.rev == rev && state.ok) {
+            write_state(
+                &c,
+                &Prepared {
+                    rev: rev.clone(),
+                    time: now(),
+                    apps: ready.clone(),
+                    message: su::skipped_message(why),
+                    skipped: Some(why),
+                    ..Prepared::default()
+                },
+            );
+        }
         return Ok(format!(
-            "Not now: {why}. Gimbal tries again tomorrow night."
+            "Not now: {}. Gimbal tries again tomorrow night.",
+            why.reason()
         ));
     }
     let at = origin.at(&rev);
@@ -577,6 +595,7 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
         apps,
         left_out,
         held: Default::default(),
+        skipped: None,
     };
     if let Some(kernel) = dry.kernel.clone() {
         let msg = kernel_message(&kernel, &running_kernel(&c));

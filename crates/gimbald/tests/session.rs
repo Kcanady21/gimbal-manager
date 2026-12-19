@@ -1384,12 +1384,31 @@ fn a_prepare_builds_the_next_system_and_the_update_uses_it() {
 fn a_prepare_records_a_kernel_a_failed_import_and_the_wrong_moment() {
     let s = updating("prepare-record");
     std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
-    std::fs::write(s.dir.join("state/not-now"), "").unwrap();
+    std::fs::write(s.dir.join("state/not-now"), "battery").unwrap();
     let later = s.with(async |c| c.prepare(|_| {}).await.unwrap());
-    assert!(
-        later.ok && later.message.starts_with("Not now:"),
-        "{}",
-        later.message
+    assert_eq!(
+        later.message,
+        "Not now: on battery. Gimbal tries again tomorrow night."
+    );
+    assert!(later.ok);
+    // M38 U3: the skip is recorded with its reason.
+    let skipped = prepared(&s);
+    assert_eq!(skipped.skipped, Some(gm_core::sysupdate::Skipped::Battery));
+    assert!(!skipped.ok);
+    assert_eq!(skipped.rev, NEW);
+    assert_eq!(
+        skipped.message,
+        "Not prepared last night: the computer was on battery. It tries again tonight, or install it now."
+    );
+    std::fs::write(s.dir.join("state/not-now"), "metered").unwrap();
+    let metered = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(
+        metered.message,
+        "Not now: the connection is metered. Gimbal tries again tomorrow night."
+    );
+    assert_eq!(
+        prepared(&s).skipped,
+        Some(gm_core::sysupdate::Skipped::Metered)
     );
     std::fs::remove_file(s.dir.join("state/not-now")).unwrap();
 

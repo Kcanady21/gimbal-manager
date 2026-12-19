@@ -547,6 +547,8 @@ pub struct SystemUi {
     pub show_firmware: gtk::Button,
     /// Opens Settings → About (set by the window).
     pub on_firmware: RefCell<Option<Box<dyn Fn()>>>,
+    /// "Show an icon in the bar when updates are ready" (M38 U6).
+    pub update_icon: adw::SwitchRow,
     pub state: RefCell<SystemState>,
     /// Bumped by each read, so a slow `git ls-remote` can't overwrite a
     /// newer answer.
@@ -651,6 +653,13 @@ impl SystemUi {
         firmware.set_subtitle("Firmware is updated from Settings → About.");
         firmware.set_visible(false);
         firmware.set_widget_name("library-firmware");
+        // M38 U6: the tray icon that stays while updates wait.
+        let update_icon = adw::SwitchRow::builder()
+            .title("Show an icon in the bar when updates are ready")
+            .subtitle("It stays until the updates are installed.")
+            .active(true)
+            .build();
+        update_icon.set_widget_name("library-update-icon");
         let advanced = adw::ExpanderRow::builder().title("Advanced").build();
         advanced.add_row(&apply_row);
         let group = adw::PreferencesGroup::builder().title("Gimbal OS").build();
@@ -661,6 +670,7 @@ impl SystemUi {
         group.add(&kernel);
         group.add(&space);
         group.add(&firmware);
+        group.add(&update_icon);
         group.add(&advanced);
         SystemUi {
             group,
@@ -686,6 +696,7 @@ impl SystemUi {
             firmware,
             show_firmware,
             on_firmware: RefCell::default(),
+            update_icon,
             state: RefCell::default(),
             generation: std::cell::Cell::new(0),
         }
@@ -712,6 +723,13 @@ pub fn connect(page: &Rc<AppsPage>) {
             f();
         }
     });
+    page.system
+        .update_icon
+        .set_active(!crate::indicator::switched_off(&page.source));
+    let source = page.source.clone();
+    page.system.update_icon.connect_active_notify(move |row| {
+        crate::indicator::set_switched_on(&source, row.is_active())
+    });
     let p = page.clone();
     page.system.show_firmware.connect_clicked(move |_| {
         if let Some(f) = p.system.on_firmware.borrow().as_ref() {
@@ -720,14 +738,14 @@ pub fn connect(page: &Rc<AppsPage>) {
     });
 }
 
-fn lock_path(source: &Source) -> PathBuf {
+pub(crate) fn lock_path(source: &Source) -> PathBuf {
     match source {
         Source::System => PathBuf::from("/etc/nixos/flake.lock"),
         Source::Fake(dir) => dir.join("flake.lock"),
     }
 }
 
-fn state_path(source: &Source) -> PathBuf {
+pub(crate) fn state_path(source: &Source) -> PathBuf {
     match source {
         Source::System => PathBuf::from("/var/lib/gimbal/prepared/state.json"),
         Source::Fake(dir) => dir.join("prepared").join("state.json"),
@@ -773,6 +791,35 @@ pub(crate) fn needs_space(source: &Source, rev: &str) -> bool {
         .filter(|p| p.rev == rev)
         .and_then(|p| p.space)
         .is_some_and(|s| s.short(free_now(source)))
+}
+
+/// The installed Gimbal OS, from `flake.lock`.
+pub(crate) fn installed(source: &Source) -> Option<Locked> {
+    std::fs::read_to_string(lock_path(source))
+        .ok()
+        .and_then(|t| su::parse_lock(&t))
+}
+
+/// Gimbal OS's line for the update icon (M38): what the nightly prepare
+/// did for `rev`, the newer version.
+pub(crate) fn os_line(source: &Source, rev: &str) -> gm_core::update_icon::OsLine {
+    let record = prepared(source).filter(|p| p.rev == rev);
+    let free = free_now(source);
+    let space = record
+        .as_ref()
+        .and_then(|p| p.space)
+        .filter(|s| s.short(free))
+        .map(|s| {
+            su::space_prepare_message(su::Space {
+                need: s.need,
+                free: free.unwrap_or(s.free),
+            })
+        });
+    let kernel = record
+        .as_ref()
+        .and_then(|p| p.kernel.as_ref())
+        .map(|k| su::kernel_message(k, &running_kernel(source)));
+    gm_core::update_icon::OsLine::from_record(record.as_ref(), space, kernel)
 }
 
 /// The running kernel's version ("7.3.6").
@@ -1058,6 +1105,10 @@ pub fn draw(page: &Rc<AppsPage>) {
             prepared_text(p)
         )),
         (Some(_), Some(p)) if p.ok => Some(prepared_text(p)),
+        // M38 U3: the prepare didn't run last night, and why.
+        (Some(_), Some(p)) if p.skipped.is_some() => Some(su::skipped_message(
+            p.skipped.unwrap_or(su::Skipped::Other),
+        )),
         (Some(_), _) => Some(
             "It will be downloaded and built during the update. That can take a while; the computer stays usable."
                 .to_string(),

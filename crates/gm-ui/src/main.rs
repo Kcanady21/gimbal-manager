@@ -24,6 +24,7 @@ mod flake_ui;
 mod flatpak_ui;
 mod graphics_page;
 mod history_page;
+mod indicator;
 mod keyboard_page;
 mod library_page;
 mod local_ai_calib;
@@ -291,6 +292,10 @@ fn main() -> glib::ExitCode {
     }
     if args.first().is_some_and(|a| a == "--notify-updates") {
         return weekly::notify(&args);
+    }
+    // M38: the update icon in the bar's tray. No window.
+    if args.first().is_some_and(|a| a == "--update-indicator") {
+        return indicator::run(&args);
     }
     // M39: `gimbal install|remove|search|list|try` (gimbal-nix's `gimbal`
     // command hands them here). No window, no display.

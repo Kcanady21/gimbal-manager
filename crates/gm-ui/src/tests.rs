@@ -4481,6 +4481,49 @@ fn the_library_row_shows_the_publishing_jobs_result() {
     assert!(!s.job.is_visible());
 }
 
+/// M38 U3 + U6: a prepare skipped for the battery says why in the Library,
+/// and the update icon's switch writes its off file (in the stand-in
+/// folder) and takes it away again.
+#[gtk::test]
+fn a_skipped_prepare_says_why_and_the_update_icon_has_a_switch() {
+    let (ui, _, dir) = window_with_apps_then("library-skipped", "no-device\n", |dir| {
+        system_fixture(dir, NEW_REV);
+        std::fs::create_dir_all(dir.join("prepared")).unwrap();
+        std::fs::write(
+            dir.join("prepared/state.json"),
+            format!(
+                r#"{{"rev":"{NEW_REV}","time":1,"ok":false,"skipped":"battery","message":"x"}}"#
+            ),
+        )
+        .unwrap();
+    });
+    let s = &ui.apps.system;
+    system_lines(&ui);
+    assert!(s.prepared.is_visible());
+    assert_eq!(
+        s.prepared.title(),
+        "Not prepared last night: the computer was on battery. It tries again tonight, or install it now."
+    );
+    assert!(s.update.is_visible(), "install it now");
+    // The icon's line says the same.
+    assert_eq!(
+        crate::library_page::os_line(&ui.apps.source, NEW_REV).words(),
+        "Not prepared last night: the computer was on battery. It tries again tonight, or install it now."
+    );
+
+    let off = dir.join(gm_core::update_icon::OFF_FILE);
+    assert!(s.update_icon.is_active(), "on by default");
+    assert_eq!(
+        s.update_icon.title(),
+        "Show an icon in the bar when updates are ready"
+    );
+    s.update_icon.set_active(false);
+    assert!(off.exists());
+    assert!(crate::indicator::switched_off(&ui.apps.source));
+    s.update_icon.set_active(true);
+    assert!(!off.exists());
+}
+
 /// M37: the nightly prepare stopped for space. The Library says so while
 /// it's still short, with "Free up space…" to Settings → Storage; "Update
 /// now" stopping for space says so too.

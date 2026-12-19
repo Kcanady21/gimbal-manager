@@ -890,12 +890,51 @@ fn apps_waiting(choices: &gm_core::auto_update::Choices) -> usize {
 /// A newer Gimbal OS than the installed one (`git ls-remote`, as the
 /// Library tab asks): its commit.
 async fn system_waiting() -> Option<String> {
-    let current = std::fs::read_to_string("/etc/nixos/flake.lock")
-        .ok()
-        .and_then(|t| gm_core::sysupdate::parse_lock(&t))?;
-    match crate::library_page::latest(&crate::apps_page::Source::System, Some(&current)).await {
+    let source = crate::apps_page::Source::System;
+    let current = crate::library_page::installed(&source)?;
+    match crate::library_page::latest(&source, Some(&current)).await {
         crate::library_page::Latest::Known(rev) if rev != current.rev => Some(rev),
         _ => None,
+    }
+}
+
+/// Everything waiting, given the newer Gimbal OS (if any): the Saturday
+/// notice and the update icon both count with this (M38), so they never
+/// disagree. The tests' stand-in folder says how many apps and devices in
+/// `apps-waiting` and `firmware-waiting`.
+pub(crate) async fn waiting_from(
+    source: &crate::apps_page::Source,
+    newer: Option<String>,
+) -> gm_core::update_icon::Waiting {
+    let (apps, firmware) = match source {
+        crate::apps_page::Source::Fake(dir) => {
+            let n = |f: &str| {
+                std::fs::read_to_string(dir.join(f))
+                    .ok()
+                    .and_then(|t| t.trim().parse().ok())
+                    .unwrap_or(0)
+            };
+            (n("apps-waiting"), n("firmware-waiting"))
+        }
+        crate::apps_page::Source::System => (
+            apps_waiting(&choices()),
+            // Firmware waiting, from fwupd's hourly check (M15 AF4).
+            gm_system::firmware::waiting().await.len(),
+        ),
+    };
+    // The nightly prepare stopped for space, and it's still short (M37).
+    let needs_space = newer
+        .as_deref()
+        .is_some_and(|rev| crate::library_page::needs_space(source, rev));
+    let os = newer
+        .as_deref()
+        .map(|rev| crate::library_page::os_line(source, rev));
+    gm_core::update_icon::Waiting {
+        newer,
+        apps,
+        firmware,
+        needs_space,
+        os,
     }
 }
 
@@ -992,7 +1031,7 @@ fn wait_then_open(bus: &gio::DBusConnection, id: u32, flag: &'static str) {
 /// Starts Gimbal Manager on the Library tab, as its own transient user
 /// service: a child of this run would be stopped with the timer's unit when
 /// the run ends (seen in the build VM). Falls back to a plain start.
-fn open_with(flag: &str) {
+pub(crate) fn open_with(flag: &str) {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gimbal-manager"));
     let detached = std::process::Command::new("systemd-run")
         .args(["--user", "--collect", "--quiet", "--"])
@@ -1044,22 +1083,17 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     let ctx = glib::MainContext::new();
-    let newer = ctx
-        .with_thread_default(|| ctx.block_on(system_waiting()))
-        .ok()
-        .flatten();
-    let system = newer.is_some();
-    // The nightly prepare stopped for space, and it's still short (M37).
-    let needs_space = newer.as_deref().is_some_and(|rev| {
-        crate::library_page::needs_space(&crate::apps_page::Source::System, rev)
-    });
+    let waiting = ctx
+        .with_thread_default(|| {
+            ctx.block_on(async {
+                let newer = system_waiting().await;
+                waiting_from(&crate::apps_page::Source::System, newer).await
+            })
+        })
+        .unwrap_or_default();
+    let system = waiting.newer.is_some();
+    let needs_space = waiting.needs_space;
     let choices = choices();
-    let apps = apps_waiting(&choices);
-    // Firmware waiting, from fwupd's hourly check (M15 AF4).
-    let firmware = ctx
-        .with_thread_default(|| ctx.block_on(gm_system::firmware::waiting()))
-        .map(|w| w.len())
-        .unwrap_or(0);
     // What the window updated, what failed and what's ready with the next
     // Gimbal OS update: one line, in the same notification (M40, D5).
     // A Maya update recorded by 0.48's weekly run counts too.
@@ -1076,7 +1110,7 @@ pub fn notify(args: &[String]) -> glib::ExitCode {
             .filter(|a| !choices.off.iter().any(|o| o == &a.id))
             .map(|a| a.name)
             .collect();
-    let ready = gm_core::sysupdate::ready_text(system, apps, firmware);
+    let ready = waiting.title();
     let anything_ready = ready.is_some();
     let failed: Vec<String> = week.failed.iter().map(|f| f.name.clone()).collect();
     let line = if week.updated.is_empty() && failed.is_empty() {
