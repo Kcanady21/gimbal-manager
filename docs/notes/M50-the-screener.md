@@ -104,3 +104,12 @@ item). All local, not pushed.
 goes (560 s, against about 230 s of work in three parts at once), so 20-second
 waits sometimes run out in tests that have nothing to do with the change. In
 three parts the whole suite takes 1 min 44 s with no timeouts.
+
+## Released
+
+Dec 21 (Kyle: "Release M50"): Gimbal Manager 0.72.0 (tag `39d9fd0`) and Gimbal Files 0.4.0 (tag `b38c51b`), gimbal-nix main=stable=`679038a`, cache `cda92fc` (14 paths, verified).
+- Every check passed on both release commits; gm-ui's tests in three parts.
+- gimbal-nix's M50 commit is `36678b2` after rebasing onto two weekly
+  updates. Kyle's system built from the release.
+- The packaged app was run on a private headless Mango before `stable`
+  moved: pasta, strace and grim come from its own wrapper.
