@@ -166,6 +166,63 @@ pub fn content_paths(listing: &str) -> Vec<String> {
         .collect()
 }
 
+/// The files in a `dpkg-deb --contents` listing that run as their owner or
+/// group (setuid, setgid: an `s` in the mode), without the leading `./`
+/// (M50 C2). Electron's `chrome-sandbox` is left out: every Electron app
+/// ships it setuid, and Gimbal drops it (lib/deb-app.nix).
+pub fn setuid_paths(listing: &str) -> Vec<String> {
+    let modes: Vec<&str> = listing.lines().collect();
+    let paths = content_paths(listing);
+    let files: Vec<&&str> = modes.iter().filter(|l| !l.starts_with('d')).collect();
+    files
+        .iter()
+        .zip(paths)
+        .filter(|(l, _)| {
+            l.split_whitespace().next().is_some_and(|m| {
+                m.len() >= 10 && (m.as_bytes()[3] == b's' || m.as_bytes()[6] == b's')
+            })
+        })
+        .map(|(_, p)| p)
+        .filter(|p| !p.ends_with("chrome-sandbox"))
+        .collect()
+}
+
+/// The lines of maintainer scripts that do something (comments and blank
+/// lines left out), each with its script's name in front (M50 C2: read,
+/// never run).
+pub fn script_lines(scripts: &[(String, String)]) -> Vec<String> {
+    scripts
+        .iter()
+        .flat_map(|(name, text)| {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(move |l| format!("{name}: {l}"))
+        })
+        .take(2000)
+        .collect()
+}
+
+#[cfg(test)]
+mod setuid_tests {
+    use super::*;
+
+    #[test]
+    fn setuid_files_are_found_and_chrome_sandbox_left_out() {
+        let listing = "drwxr-xr-x root/root 0 2026-01-01 00:00 ./opt/x/
+                       -rwsr-xr-x root/root 10 2026-01-01 00:00 ./opt/x/chrome-sandbox
+                       -rwxr-sr-x root/root 10 2026-01-01 00:00 ./usr/lib/x/helper
+                       -rwxr-xr-x root/root 10 2026-01-01 00:00 ./usr/bin/x
+";
+        assert_eq!(setuid_paths(listing), ["usr/lib/x/helper"]);
+        let lines = script_lines(&[(
+            "postinst".into(),
+            "#!/bin/sh\n\nset -e\n# hi\nldconfig\n".replace("\\n", "\n"),
+        )]);
+        assert_eq!(lines, ["postinst: set -e", "postinst: ldconfig"]);
+    }
+}
+
 /// A `.deb` that only adds a download source for apt (P5f, F1), like
 /// Proton VPN's `protonvpn-stable-release`: every file is apt plumbing (a
 /// sources or list file, a keyring, documentation) and there's at least one

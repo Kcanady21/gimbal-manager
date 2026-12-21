@@ -405,6 +405,20 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
         subtitle.push_str(&crate::pinned_ui::suffix(page, sw, &k.id, &k.version));
         subtitle.push_str(&crate::pinned_ui::result_suffix(page, sw, &k.id));
     }
+    // M50 F1: the screener's result when it was installed.
+    if k.state.installed() {
+        let screened_kind = match k.kind {
+            Kind::Deb => Some(gm_core::screen::Kind::Deb),
+            Kind::AppImage => Some(gm_core::screen::Kind::AppImage),
+            Kind::Flake => Some(gm_core::screen::Kind::Flake),
+            _ => None,
+        };
+        if let Some(sk) = screened_kind
+            && let Some(saved) = crate::screen_ui::kept(page, sk, &k.id)
+        {
+            subtitle.push_str(&format!("\n{}", gm_core::screen::checked_line(&saved)));
+        }
+    }
     let row = adw::ExpanderRow::builder()
         .title(&k.title)
         .subtitle(subtitle)

@@ -148,6 +148,22 @@ impl Io {
     }
 
     /// "Install uv? [Y/n]": Enter is yes.
+    /// A question whose answer is no unless "y" is typed.
+    fn ask_first_no(&self, question: &str) -> bool {
+        {
+            let mut out = self.out.borrow_mut();
+            let _ = write!(out, "{question} [y/N] ");
+            let _ = out.flush();
+        }
+        matches!(
+            self.read_line()
+                .as_deref()
+                .map(|l| l.trim().to_lowercase())
+                .as_deref(),
+            Some("y" | "yes")
+        )
+    }
+
     fn ask(&self, question: &str) -> bool {
         {
             let mut out = self.out.borrow_mut();
@@ -202,8 +218,27 @@ pub async fn run(args: &[String], env: &Env, io: &Io) -> u8 {
                 channel: channel.unwrap_or_else(|| crate::versions::default(&env.settings_path)),
                 channel_given: channel.is_some(),
             };
+            let target = t::with_folders(target, |f| {
+                let p = match f.strip_prefix("~/") {
+                    Some(rest) => env.home.join(rest),
+                    None => PathBuf::from(f),
+                };
+                p.is_dir()
+            });
             match target {
                 Target::Name(name) => job.install_name(&name, prefer).await,
+                Target::Folder(folder) => {
+                    let path = match folder.strip_prefix("~/") {
+                        Some(rest) => env.home.join(rest),
+                        None => PathBuf::from(&folder),
+                    };
+                    let path = std::fs::canonicalize(&path).unwrap_or(path);
+                    job.io.say(&t::folder_line(&folder));
+                    job.open_manager(
+                        &["--install-folder", &path.to_string_lossy()],
+                        "Store → Install from a command",
+                    )
+                }
                 Target::File(file) => {
                     let path = match file.strip_prefix("~/") {
                         Some(rest) => env.home.join(rest),
@@ -413,6 +448,31 @@ struct Job<'a> {
 
 impl Job<'_> {
     /// Asks, unless `--yes`; with no one to ask, says how to go on.
+    /// M50: Gimbal's own checks of a file (the trial launch is Gimbal
+    /// Manager's), said before the question. Warning signs always ask,
+    /// `--yes` or not.
+    fn screened(
+        &self,
+        file: &Path,
+        mut input: gm_core::screen::Input,
+        index: &gm_core::nixindex::Index,
+    ) -> bool {
+        input.published =
+            crate::screened::github_published(input.sources.first().map(String::as_str), file);
+        let s = gm_core::screen::check(&input, &gm_core::screen::known_publishers(index));
+        for line in t::screened_lines(&s) {
+            self.io.say(&line);
+        }
+        if s.label != gm_core::screen::Label::Warning {
+            return true;
+        }
+        if !self.io.interactive {
+            self.io.say(t::WARNING_REFUSED);
+            return false;
+        }
+        self.io.ask_first_no(t::WARNING_QUESTION)
+    }
+
     fn confirm(&self, question: &str) -> bool {
         if self.yes {
             self.io.say(question.trim_end_matches('?'));
@@ -722,6 +782,19 @@ impl Job<'_> {
             } else {
                 format!(" {}", p.meta.version)
             };
+            let from = if url.is_empty() {
+                p.url.clone()
+            } else {
+                Some(url.to_string())
+            };
+            let input = gm_core::screen::Input::from_link(
+                gm_core::screen::Kind::AppImage,
+                &p.meta.name,
+                from.as_deref(),
+            );
+            if !self.screened(path, input, &nix) {
+                return EXIT_REFUSED;
+            }
             if !self.confirm(&format!(
                 "Add {}{version} to your apps (AppImage)?",
                 p.meta.name
@@ -792,6 +865,21 @@ impl Job<'_> {
         }
         if let Some(problem) = &preview.problem {
             self.io.say(problem);
+            return EXIT_REFUSED;
+        }
+        let from = if url.is_empty() {
+            crate::appimage::origin_url(path)
+        } else {
+            Some(url.to_string())
+        };
+        let input = gm_core::screen::Input::from_deb(
+            &c.package,
+            from.as_deref(),
+            &preview.files,
+            &preview.setuid,
+            &preview.script_text,
+        );
+        if !self.screened(path, input, &nix) {
             return EXIT_REFUSED;
         }
         if !self.confirm(&format!(

@@ -91,6 +91,7 @@ fn index_of(c: Channel) -> u32 {
 
 /// Saves the default when the row changes.
 pub fn connect(page: &Rc<AppsPage>) {
+    crate::screen_ui::connect_try_row(page);
     page.versions_row
         .set_selected(index_of(default_channel(page)));
     let p = page.clone();

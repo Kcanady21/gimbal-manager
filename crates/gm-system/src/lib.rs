@@ -26,13 +26,16 @@ pub mod graphics;
 pub mod keyboard;
 pub mod local_ai;
 pub mod maya;
+pub mod netrec;
 pub mod other_apps;
 pub mod pointer;
 pub mod power;
 pub mod printers;
 pub mod privacy;
+pub mod project_folder;
 pub mod restore;
 pub mod sandbox;
+pub mod screened;
 pub mod screenshots;
 pub mod sharing;
 pub mod sound;
@@ -42,6 +45,7 @@ pub mod tailscale;
 pub mod terminal;
 pub mod theming;
 pub mod timedate;
+pub mod trial;
 pub mod udisks;
 pub mod users;
 pub mod versions;
@@ -974,6 +978,11 @@ pub struct Preview {
     /// `./`; directories left out. Used to spot a `.deb` that only adds an
     /// apt source (P5f, F1).
     pub files: Vec<String>,
+    /// M50 C2: the maintainer scripts' text, (name, text), read and never
+    /// run.
+    pub script_text: Vec<(String, String)>,
+    /// M50 C2: files that run as their owner or group (setuid, setgid).
+    pub setuid: Vec<String>,
 }
 
 /// Reads a `.deb` with `dpkg-deb` (blocking: call it off the main thread).
@@ -996,13 +1005,33 @@ pub fn inspect_deb(path: &Path, dpkg_deb: &str) -> Result<Preview, String> {
     let control = gm_core::deb::parse_control(&run(&["--field"])?);
     let scripts = gm_core::deb::maintainer_scripts(&run(&["--info"])?);
     let problem = gm_core::deb::check(&control).err();
-    let files = gm_core::deb::content_paths(&run(&["--contents"])?);
+    let listing = run(&["--contents"])?;
+    let files = gm_core::deb::content_paths(&listing);
+    let setuid = gm_core::deb::setuid_paths(&listing);
+    // `dpkg-deb --info FILE NAME` prints one control member.
+    let script_text = scripts
+        .iter()
+        .filter_map(|name| {
+            let out = std::process::Command::new(dpkg_deb)
+                .arg("--info")
+                .arg(path)
+                .arg(name)
+                .output()
+                .ok()?;
+            out.status.success().then(|| {
+                let text = String::from_utf8_lossy(&out.stdout);
+                (name.clone(), text.chars().take(256 * 1024).collect())
+            })
+        })
+        .collect();
     Ok(Preview {
         control,
         size,
         scripts,
         problem,
         files,
+        script_text,
+        setuid,
     })
 }
 

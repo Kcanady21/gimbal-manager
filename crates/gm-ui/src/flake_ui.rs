@@ -584,7 +584,29 @@ fn start_build(page: &Rc<AppsPage>, plan: Plan) {
         match result {
             Ok(out) => {
                 let (total, extra) = sizes(&p.source, &out).await;
-                show_review(&p, plan, out, seconds, total, extra);
+                // M50: the built app's trial and the screener's label.
+                let input = gm_core::screen::Input::from_link(
+                    gm_core::screen::Kind::Flake,
+                    &plan.app.name,
+                    Some(&plan.app.url),
+                );
+                let mut o =
+                    crate::screen_ui::screen_built(&p, input, Ok(out.clone()), &plan.app.name)
+                        .await;
+                // F2: an update worse than what's installed says so.
+                if plan.update
+                    && let Some(old) =
+                        crate::screen_ui::kept(&p, gm_core::screen::Kind::Flake, &plan.app.id)
+                    && let Some(why) = gm_core::screen::worse(
+                        Some(&old.screened),
+                        &old.hosts,
+                        &o.screened,
+                        &gm_core::screen::hosts_of(&o.connections),
+                    )
+                {
+                    o.notes.insert(0, why);
+                }
+                show_review(&p, plan, out, seconds, total, extra, Some(o));
             }
             Err(why) => {
                 let saved = save_log(&p, &plan.app, &lines.borrow());
@@ -656,6 +678,8 @@ pub struct ReviewForm {
     pub programs: Vec<String>,
     pub menu_args: gtk::Entry,
     pub icon: String,
+    /// M50: the screener's result.
+    pub screen: Option<crate::screen_ui::Outcome>,
 }
 
 impl ReviewForm {
@@ -713,6 +737,7 @@ fn show_review(
     seconds: u64,
     total: u64,
     extra: u64,
+    screen: Option<crate::screen_ui::Outcome>,
 ) {
     let app = plan.app.clone();
     let programs = gm_system::flake::programs(&out);
@@ -743,6 +768,9 @@ fn show_review(
         .build();
     dialog.set_widget_name("flake-review");
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    if let Some(o) = &screen {
+        content.append(&crate::screen_ui::section(page, o));
+    }
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
@@ -879,21 +907,40 @@ fn show_review(
         programs,
         menu_args,
         icon,
+        screen,
     });
     let (p, f) = (page.clone(), form.clone());
     dialog.connect_response(None, move |_, response| {
         p.flake_review.replace(None);
         if response == "install" {
-            let id = f.app.id.clone();
-            let p2 = p.clone();
-            crate::apps_page::run_then(
+            let (p1, f1) = (p.clone(), f.clone());
+            crate::screen_ui::confirm_install(
                 &p,
-                Job::Flake(f.entry()),
-                Some(Box::new(move |_, ok| {
-                    if ok {
-                        p2.pinned_checks.borrow_mut().remove(&id);
+                f.screen.as_ref().map(|o| &o.screened),
+                &f.app.name,
+                move || {
+                    let id = f1.app.id.clone();
+                    if let Some(o) = &f1.screen {
+                        crate::screen_ui::keep(
+                            &p1,
+                            gm_core::screen::Kind::Flake,
+                            &id,
+                            o,
+                            &f1.app.version(),
+                        );
                     }
-                })),
+                    let p2 = p1.clone();
+                    crate::apps_page::run_then(
+                        &p1,
+                        Job::Flake(f1.entry()),
+                        Some(Box::new(move |_, ok| {
+                            if ok {
+                                p2.pinned_checks.borrow_mut().remove(&id);
+                            }
+                        })),
+                    );
+                },
+                || {},
             );
         }
     });

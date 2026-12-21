@@ -637,6 +637,9 @@ mod tests {
             asked_other_linux: false,
             stopped_with: vec![],
             home_needed: vec![],
+            connections: vec![],
+            network: crate::sandbox::Network::Unknown,
+            ran: vec![],
         };
         let t = translate(&report.system_lines, &index());
         let v = report_json(&report, &t);

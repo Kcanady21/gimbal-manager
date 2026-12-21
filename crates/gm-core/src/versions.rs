@@ -81,6 +81,14 @@ pub struct Settings {
     /// app not in this list has a newer version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_now: Vec<String>,
+    /// M50 B7: "Try the app before installing it": the screener's trial
+    /// launch (on unless turned off).
+    #[serde(default = "yes")]
+    pub try_apps: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn latest() -> Channel {
@@ -93,6 +101,7 @@ impl Default for Settings {
             version: SCHEMA,
             install_versions: Channel::Latest,
             not_now: Vec::new(),
+            try_apps: true,
         }
     }
 }

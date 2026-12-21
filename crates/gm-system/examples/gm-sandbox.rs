@@ -10,6 +10,9 @@
 //! gm-sandbox --with ATTR ... COMMAND
 //!   puts Gimbal OS packages on the run's PATH, as the review's "Try again
 //!   with …" does (M48 B2); repeat it.
+//! gm-sandbox --trial SECONDS COMMAND
+//!   after the install, runs the app it made for SECONDS on a hidden screen
+//!   and prints what it connected to and wrote (M50 B).
 //! gm-sandbox --answer TEXT ... COMMAND
 //!   answers the installer's questions in order (repeat it); a question with
 //!   no answer left gets the default (Enter alone) (P6d A7). The answer
@@ -154,6 +157,7 @@ fn main() -> ExitCode {
     let mut as_json = false;
     let mut answers: std::collections::VecDeque<String> = Default::default();
     let mut with: Vec<String> = Vec::new();
+    let mut trial_seconds: u64 = 0;
     while let Some(a) = args.first().cloned() {
         match a.as_str() {
             "--distro" if args.len() > 1 => {
@@ -179,6 +183,10 @@ fn main() -> ExitCode {
             }
             "--with" if args.len() > 1 => {
                 with.push(args[1].clone());
+                args.drain(..2);
+            }
+            "--trial" if args.len() > 1 => {
+                trial_seconds = args[1].parse().unwrap_or(gm_system::trial::SECONDS);
                 args.drain(..2);
             }
             _ => break,
@@ -290,6 +298,68 @@ fn main() -> ExitCode {
     }
     let mut r = sb::collect(&work, &places, ending, &output);
     r.answers = control.answers();
+    if trial_seconds > 0 {
+        match gm_system::trial::what_to_start(&work, &places, &r) {
+            None => println!("trial: nothing to start"),
+            Some(program) => {
+                println!("trial: starting {}", program.join(" "));
+                let t = ctx.block_on(gm_system::trial::launch(
+                    &work,
+                    &places,
+                    &program,
+                    trial_seconds,
+                    std::rc::Rc::default(),
+                ));
+                println!(
+                    "trial: ran {} s, quit {}, network {:?}, picture {:?}, failed {:?}, screen {:?}",
+                    t.ran_for, t.quit, t.network, t.picture, t.failed, t.no_screen
+                );
+                let said =
+                    std::fs::read_to_string(work.record().join("trial-output")).unwrap_or_default();
+                for l in said.lines().take(12) {
+                    println!("trial said: {l}");
+                }
+                for f in &t.new_files {
+                    println!("trial wrote: ~/{f}");
+                }
+                for l in &t.looked_for {
+                    println!("trial opened: {l}");
+                }
+                let raw = std::fs::read_to_string(gm_system::netrec::strace_path(
+                    &work.record(),
+                    gm_core::netrec::Phase::Trial,
+                ))
+                .unwrap_or_default();
+                for l in raw
+                    .lines()
+                    .filter(|l| l.contains("/.ssh") || l.contains("/.gnupg"))
+                    .take(8)
+                {
+                    println!("trial strace: {l}");
+                }
+                for l in &t.ran {
+                    println!("trial ran: {l}");
+                }
+                r.connections.extend(t.connections);
+                r.ran.extend(t.ran);
+                r.looked_for.extend(t.looked_for);
+                for f in t.new_files {
+                    r.copy.push(gm_core::sandbox::Entry {
+                        path: f,
+                        kind: gm_core::sandbox::EntryKind::File {
+                            size: 0,
+                            executable: false,
+                        },
+                    });
+                }
+                if let Some(p) = &t.picture {
+                    let keep = std::env::temp_dir().join("gm-sandbox-trial.png");
+                    let _ = std::fs::copy(p, &keep);
+                    println!("trial picture kept: {}", keep.display());
+                }
+            }
+        }
+    }
     let index_path =
         std::env::var("GM_SANDBOX_INDEX").unwrap_or_else(|_| gm_core::nixindex::PATH.to_string());
     let index =
@@ -398,6 +468,37 @@ fn main() -> ExitCode {
     }
     for h in &r.home_needed {
         println!("needs from the real home: {h}");
+    }
+    // M50: what it connected to, and the screener's label.
+    match &r.network {
+        gm_core::sandbox::Network::Recorded => println!("network: recorded"),
+        gm_core::sandbox::Network::NotRecorded(why) => println!("network: not recorded ({why})"),
+        gm_core::sandbox::Network::Unknown => println!("network: unknown"),
+    }
+    for c in &r.connections {
+        println!(
+            "connected: {}:{} x{}{}{}",
+            c.host,
+            c.port,
+            c.count,
+            if c.programs.is_empty() {
+                String::new()
+            } else {
+                format!(" by {}", c.programs.join(", "))
+            },
+            if c.bare { " (no name)" } else { "" }
+        );
+    }
+    let name = gm_core::sandbox::app_name(&r, command, &sb::menu_names(&work, &r));
+    let input =
+        gm_core::screen::Input::from_report(gm_core::screen::Kind::Command, &name, command, &r);
+    let screened = gm_core::screen::check(&input, &gm_core::screen::Known::default());
+    println!("label: {}", screened.label.title());
+    for reason in &screened.reasons {
+        println!("  reason: {}", reason.text);
+        for e in &reason.evidence {
+            println!("    {e}");
+        }
     }
     for (line, verdict) in translation.lines {
         println!("translated: {verdict:?} <- {line}");

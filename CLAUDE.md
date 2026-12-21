@@ -97,7 +97,13 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     mango = which Mango socket `mmsg` should use: the variable, else the
                     compositor at the other end of the Wayland socket (SO_PEERCRED), never
                     a newer test copy (M43; gimbal-accents, gm-system, gimbal-portal and
-                    `gimbal-client mango-socket` use it).
+                    `gimbal-client mango-socket` use it);
+                    screen = M50's screener: the label (Warning signs, Not yet known, Known
+                    publisher) from fixed checks, the assistant only ever stricter; netrec =
+                    what a run connected to, from pasta's capture and strace; protected = the
+                    places malware is after; project_folder = a project cloned by hand
+                    (gm-system's netrec, trial, screened, project_folder run them; gm-ui's
+                    screen_ui.rs shows them).
                     No GTK, no D-Bus.
 crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md AI-D11): no
                     GTK, no glib. Finding models (scan.rs: GGUF headers through gguf.rs,

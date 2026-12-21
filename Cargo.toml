@@ -50,7 +50,7 @@ wayland-protocols = { version = "=0.32.13", features = ["client", "unstable"] }
 xkbcommon = { version = "=0.8.0", default-features = false }
 cairo-rs = { version = "=0.22.11", features = ["png"] }
 pangocairo = "=0.22.9"
-rustix = { version = "=1.1.6", features = ["fs", "event", "net"] }
+rustix = { version = "=1.1.6", features = ["fs", "event", "net", "process"] }
 # The director (gimbal-ai serve, AI4): tokio 1.54.2 + hyper 1.13.1 with
 # hyper-util 0.1.22, http-body-util 0.1.5 and bytes 1.12.2 (all MIT). It
 # holds many waiting connections, streams answers through as they come and

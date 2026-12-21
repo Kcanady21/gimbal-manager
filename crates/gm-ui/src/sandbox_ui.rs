@@ -127,6 +127,8 @@ pub struct ReviewForm {
     /// M48 C1: the Gimbal OS packages the run had on its PATH ("Try again
     /// with …" or the assistant's), each with whether to keep it.
     pub needed: Vec<(String, gtk::CheckButton)>,
+    /// M50: the screener's result, shown at the top.
+    pub screen: Option<crate::screen_ui::Outcome>,
 }
 
 /// A line under "What Gimbal can't do yet", and what the user chose for it.
@@ -341,6 +343,18 @@ pub fn start_with(page: &Rc<AppsPage>, command: &str, distro: Distro, extra: Ext
     work.extra_path = extra.path;
     work.extra_packages = extra.packages;
     work.round = extra.round.max(1);
+    // M50 G2: an unpublished project folder's copy, where its command
+    // expects it.
+    let folder = page.from_folder.borrow().clone();
+    if let Some((src, cmd)) = folder
+        && cmd == command
+    {
+        let rel = gm_system::project_folder::place_in_home(&src, &places.home);
+        if let Err(e) = sb::copy_into_home(&work, &src, &rel) {
+            sb::discard(&places, &work);
+            return set_note(page, &e, true);
+        }
+    }
     let heading = match page.command_app.borrow().as_deref() {
         Some(app) => format!("Trying {app}'s installer in a sandbox"),
         None => "Trying the installer in a sandbox".to_string(),
@@ -536,9 +550,37 @@ pub fn start_with(page: &Rc<AppsPage>, command: &str, distro: Distro, extra: Ext
                 match report {
                     Ok(mut report) => {
                         report.answers = control.answers();
+                        // M50: a finished run's app is tried and judged
+                        // before its review; an unfinished one is never
+                        // installed, so it isn't.
+                        let screen = if report.ending == Ending::Finished {
+                            let name = p.command_app.borrow().clone().unwrap_or_else(|| {
+                                gm_core::sandbox::app_name(
+                                    &report,
+                                    &work.command,
+                                    &sb::menu_names(&work, &report),
+                                )
+                            });
+                            let kind = if p
+                                .from_folder
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|(_, c)| *c == work.command)
+                            {
+                                gm_core::screen::Kind::Folder
+                            } else {
+                                gm_core::screen::Kind::Command
+                            };
+                            Some(
+                                crate::screen_ui::screen_run(&p, &work, &mut report, kind, &name)
+                                    .await,
+                            )
+                        } else {
+                            None
+                        };
                         let saved = check_saved(&p, &report.system_lines).await;
                         p.busy.set(false);
-                        show_review(&p, work, report, saved)
+                        show_review(&p, work, report, saved, screen)
                     }
                     Err(_) => {
                         p.busy.set(false);
@@ -782,7 +824,13 @@ fn mono(text: &str, css: &str) -> gtk::Label {
 /// Whether the script seems to want another Linux.
 /// The review: what the run did, what Install copies, and what Gimbal
 /// can't do yet.
-pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: SavedCheck) {
+pub fn show_review(
+    page: &Rc<AppsPage>,
+    work: Work,
+    report: Report,
+    saved: SavedCheck,
+    screen: Option<crate::screen_ui::Outcome>,
+) {
     // The Store's name when the run came from a Store page, else the
     // project's (M47).
     let name = page.command_app.borrow().clone().unwrap_or_else(|| {
@@ -843,6 +891,10 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         .prefer_wide_layout(true)
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    // M50 E: the screener's label, reasons, hosts and picture, first.
+    if let Some(o) = &screen {
+        content.append(&crate::screen_ui::section(page, o));
+    }
 
     // M47: the name it's listed under, which the person can change.
     let name_row = adw::EntryRow::builder()
@@ -1217,6 +1269,7 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
         saved: saved_rows,
         unsettled,
         needed,
+        screen,
     });
     for (i, u) in form.unsettled.iter().enumerate() {
         let f = Rc::downgrade(&form);
@@ -1275,7 +1328,18 @@ pub fn show_review(page: &Rc<AppsPage>, work: Work, report: Report, saved: Saved
     dialog.connect_response(None, move |_, response| {
         p.review.replace(None);
         match response {
-            "install" => install(&p, &f),
+            // M50 E4: warning signs ask a second time.
+            "install" => {
+                let (p2, f2) = (p.clone(), f.clone());
+                let (p3, f3) = (p.clone(), f.clone());
+                crate::screen_ui::confirm_install(
+                    &p,
+                    f.screen.as_ref().map(|o| &o.screened),
+                    &f.name(),
+                    move || install(&p2, &f2),
+                    move || sb::discard(&p3.source.places(), &f3.work),
+                );
+            }
             "again" => {
                 sb::discard(&places, &f.work);
                 let d = Distro::ALL
@@ -2221,6 +2285,16 @@ fn translated_id(page: &Rc<AppsPage>, form: &ReviewForm, link: &str) -> String {
 /// (password, rebuild), one after another; the home-folder files only once
 /// they all worked.
 fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
+    // M50 F1: the screener's result is kept with the app.
+    if let Some(o) = &form.screen {
+        let id = sb::record_id(
+            &page.source.places(),
+            &form.work.command,
+            &form.report,
+            &form.name(),
+        );
+        crate::screen_ui::keep(page, o.kind, &id, o, "");
+    }
     let link = gm_core::command::parse(&form.work.command)
         .urls
         .first()
@@ -2800,20 +2874,25 @@ fn home_row(page: &Rc<AppsPage>, app: &HomeApp) -> adw::ActionRow {
         .unwrap_or_else(|| "a command".to_string());
     let r = adw::ActionRow::builder()
         .title(&app.name)
-        .subtitle(format!(
-            "From {from} · {} {} in your home folder{}",
-            app.files.len(),
-            if app.files.len() == 1 {
-                "file"
-            } else {
-                "files"
-            },
-            if app.installed.is_empty() {
-                String::new()
-            } else {
-                format!(" · installed {}", app.installed)
-            }
-        ))
+        .subtitle(
+            format!(
+                "From {from} · {} {} in your home folder{}",
+                app.files.len(),
+                if app.files.len() == 1 {
+                    "file"
+                } else {
+                    "files"
+                },
+                if app.installed.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · installed {}", app.installed)
+                }
+            ) + &crate::screen_ui::kept(page, gm_core::screen::Kind::Command, &app.id)
+                .map(|s| format!("\n{}", gm_core::screen::checked_line(&s)))
+                .unwrap_or_default(),
+        )
+        .subtitle_lines(0)
         .tooltip_text(&app.command)
         .use_markup(false)
         .build();
@@ -3288,5 +3367,102 @@ pub fn show_choices(page: &Rc<AppsPage>) {
         p.choices_dialog.replace(None);
     });
     page.choices_dialog.replace(Some(dialog.clone()));
+    present(page, &dialog);
+}
+
+// ---- A project folder cloned by hand (M50 G) -------------------------------
+
+/// `gimbal install FOLDER` and Gimbal Files' "Install with Gimbal
+/// Manager…": a published folder goes as its clone command (or M49's flake
+/// offer), one with unpublished changes runs its installer from a copy.
+pub fn open_folder(page: &Rc<AppsPage>, folder: &std::path::Path) {
+    set_note(page, "", false);
+    let p = page.clone();
+    let dir = folder.to_path_buf();
+    glib::spawn_future_local(async move {
+        let d = dir.clone();
+        let facts = gio::spawn_blocking(move || gm_system::project_folder::facts(&d))
+            .await
+            .unwrap_or_default();
+        folder_plan(&p, &dir, &facts, None);
+    });
+}
+
+fn folder_plan(
+    page: &Rc<AppsPage>,
+    dir: &std::path::Path,
+    facts: &gm_core::project_folder::Facts,
+    chosen: Option<&str>,
+) {
+    use gm_core::project_folder::{Plan, local_command, plan};
+    match plan(facts, chosen) {
+        Plan::Command(cmd) => crate::apps_page::check_command(page, &cmd),
+        Plan::Local(script) => {
+            let rel = gm_system::project_folder::place_in_home(dir, &page.source.places().home);
+            let cmd = local_command(&rel, &script);
+            page.command_app.replace(Some(facts.name.clone()));
+            page.from_folder
+                .replace(Some((dir.to_path_buf(), cmd.clone())));
+            start(page, &cmd, Distro::ThisSystem);
+        }
+        Plan::Choose(scripts) => choose_script(page, dir, facts, &scripts),
+        Plan::Nothing => set_note(
+            page,
+            "Gimbal didn't find an installer in this folder.",
+            true,
+        ),
+    }
+}
+
+/// Several installer scripts (G3): which one, with the README's install
+/// lines.
+fn choose_script(
+    page: &Rc<AppsPage>,
+    dir: &std::path::Path,
+    facts: &gm_core::project_folder::Facts,
+    scripts: &[String],
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Which installer in “{}”?", facts.name))
+        .body("This folder has more than one installer script. Gimbal tries the one you pick in the sandbox first.")
+        .close_response("cancel")
+        .default_response("go")
+        .build();
+    dialog.set_widget_name("folder-scripts");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let list = boxed();
+    let mut first: Option<gtk::CheckButton> = None;
+    let mut checks = Vec::new();
+    for s in scripts {
+        let check = gtk::CheckButton::new();
+        match &first {
+            Some(f) => check.set_group(Some(f)),
+            None => {
+                check.set_active(true);
+                first = Some(check.clone());
+            }
+        }
+        let r = row(s, "");
+        r.add_prefix(&check);
+        r.set_activatable_widget(Some(&check));
+        list.append(&r);
+        checks.push((s.clone(), check));
+    }
+    content.append(&list);
+    let lines = gm_core::project_folder::readme_install_lines(&facts.readme);
+    if !lines.is_empty() {
+        content.append(&heading("Its README says to install with"));
+        content.append(&mono(&lines.join("\n"), "dim-label"));
+    }
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("go", "Try it");
+    dialog.set_response_appearance("go", adw::ResponseAppearance::Suggested);
+    let (p, dir, facts) = (page.clone(), dir.to_path_buf(), facts.clone());
+    dialog.connect_response(Some("go"), move |_, _| {
+        if let Some((s, _)) = checks.iter().find(|(_, c)| c.is_active()) {
+            folder_plan(&p, &dir, &facts, Some(s));
+        }
+    });
     present(page, &dialog);
 }

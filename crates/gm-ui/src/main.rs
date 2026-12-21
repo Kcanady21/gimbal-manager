@@ -44,6 +44,7 @@ mod privacy_page;
 mod r_setup_ui;
 mod remote_signin;
 mod sandbox_ui;
+mod screen_ui;
 mod search_ui;
 mod sharing_page;
 mod shortcuts_page;
@@ -185,7 +186,7 @@ fn own_flags_removed(args: Vec<String>) -> Vec<String> {
         "--welcome",
         "--welcome-at-login",
     ];
-    const WITH_VALUE: &[&str] = &["--install-command", "--welcome-app"];
+    const WITH_VALUE: &[&str] = &["--install-command", "--install-folder", "--welcome-app"];
     let mut out = Vec::new();
     let mut skip = false;
     for a in args {
@@ -219,12 +220,25 @@ fn install_command(ui: &window::Ui, text: &str) {
     apps_page::check_command(&ui.apps, text);
 }
 
+/// Shows the Store and checks a project folder (`gimbal install FOLDER`,
+/// Gimbal Files).
+fn install_folder(ui: &window::Ui, folder: &str) {
+    ui.tabs.set_visible_child_name("store");
+    ui.window.present();
+    sandbox_ui::open_folder(&ui.apps, std::path::Path::new(folder));
+}
+
 /// Opens what `args` ask for: a tab, a Settings page, the welcome, or just
 /// the main window.
 fn activate(app: &adw::Application, ui: &std::rc::Rc<window::Ui>, args: &[String]) {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if let Some(text) = value_of(args, "--install-command") {
         install_command(ui, &text);
+        return;
+    }
+    // M50 G: a project folder cloned by hand.
+    if let Some(folder) = value_of(args, "--install-folder") {
+        install_folder(ui, &folder);
         return;
     }
     if let Some(id) = value_of(args, "--welcome-app") {
@@ -612,6 +626,17 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&welcome_apps);
+    // `app.install-folder` (M50 G): the same for a project folder.
+    let folder = gio::SimpleAction::new("install-folder", Some(glib::VariantTy::STRING));
+    let weak = app.downgrade();
+    folder.connect_activate(move |_, parameter| {
+        if let Some(app) = weak.upgrade()
+            && let Some(path) = parameter.and_then(|p| p.get::<String>())
+        {
+            install_folder(&ui(&app), &path);
+        }
+    });
+    app.add_action(&folder);
     // `app.install-command`: the Store's Install from a command, filled in
     // (M39: `gimbal install https://…/install.sh`).
     let install = gio::SimpleAction::new("install-command", Some(glib::VariantTy::STRING));
@@ -757,6 +782,13 @@ fn main() -> glib::ExitCode {
     }
     // M39: what `gimbal install` hands to the window, in a Gimbal Manager
     // that's already open.
+    if let Some(path) = value_of(&args, "--install-folder")
+        && app.register(gio::Cancellable::NONE).is_ok()
+        && app.is_remote()
+    {
+        app.activate_action("install-folder", Some(&path.to_variant()));
+        return glib::ExitCode::SUCCESS;
+    }
     if let Some(text) = value_of(&args, "--install-command")
         && app.register(gio::Cancellable::NONE).is_ok()
         && app.is_remote()

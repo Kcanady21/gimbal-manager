@@ -120,7 +120,7 @@ pub async fn build(
     locked: &str,
     attr: &str,
     cancel: &gio::Cancellable,
-    mut on_line: impl FnMut(&str),
+    on_line: impl FnMut(&str),
 ) -> Result<PathBuf, String> {
     let installable = format!("{locked}#{attr}");
     let a = argv(
@@ -133,6 +133,37 @@ pub async fn build(
             &installable,
         ],
     );
+    build_with(a, cancel, on_line).await
+}
+
+/// `build` for a Nix expression (`nix build --impure --expr`): M50 B3's
+/// trial build of an imported .deb or AppImage.
+pub async fn build_expr(
+    nix: &str,
+    expr: &str,
+    cancel: &gio::Cancellable,
+    on_line: impl FnMut(&str),
+) -> Result<PathBuf, String> {
+    let a = argv(
+        nix,
+        &["build"],
+        &[
+            "--no-link",
+            "--print-out-paths",
+            "--print-build-logs",
+            "--impure",
+            "--expr",
+            expr,
+        ],
+    );
+    build_with(a, cancel, on_line).await
+}
+
+async fn build_with(
+    a: Vec<&str>,
+    cancel: &gio::Cancellable,
+    mut on_line: impl FnMut(&str),
+) -> Result<PathBuf, String> {
     let args: Vec<&OsStr> = a.iter().map(OsStr::new).collect();
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,

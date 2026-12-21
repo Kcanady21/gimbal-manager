@@ -37,6 +37,8 @@ pub const INSTALL_SCRIPTS: &str = "install-scripts";
 pub const UPDATE_SOURCES: &str = "update-sources";
 /// The Ask page (AI8d): questions about this computer.
 pub const ASK: &str = "ask";
+/// The screener's second look at an install's trial (M50 D1).
+pub const SCREEN_INSTALLS: &str = "screen-installs";
 
 /// Every agentic function, in the order the page lists them.
 pub const FUNCTIONS: &[Function] = &[
@@ -51,6 +53,12 @@ pub const FUNCTIONS: &[Function] = &[
         title: "Find where apps publish updates",
         line: "For an imported .deb Gimbal doesn't know. Sends the app's name, package and version. Gimbal checks what it finds before you save it.",
         uses_web: true,
+    },
+    Function {
+        id: SCREEN_INSTALLS,
+        title: "Check what installers do",
+        line: "Reads what an installer and the app did in their trial: commands, downloads, connections and files. Sends that record to the assistant you chose.",
+        uses_web: false,
     },
     Function {
         id: ASK,

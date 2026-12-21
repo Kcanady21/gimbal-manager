@@ -813,6 +813,47 @@ pub struct Report {
     /// M48 D1: folders in the person's real home it looked for or named,
     /// which the sandbox doesn't show (`~/.radicle`), set by gm-system.
     pub home_needed: Vec<String>,
+    /// M50 A: what it connected to, set by gm-system from the run's
+    /// capture (and Part B's trial launch, with its own phase).
+    pub connections: Vec<crate::netrec::Connection>,
+    /// M50 A: whether its connections were recorded.
+    pub network: Network,
+    /// M50 C: the commands it ran, from the trace (the newest
+    /// `MAX_RAN`), for the checks and as their evidence.
+    pub ran: Vec<String>,
+}
+
+/// Whether a run's connections were recorded (M50 A).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Network {
+    /// Not known yet (a report read from somewhere else).
+    #[default]
+    Unknown,
+    Recorded,
+    /// Why not, in words ("pasta isn't installed").
+    NotRecorded(String),
+}
+
+/// The most traced commands a report keeps (M50 C).
+pub const MAX_RAN: usize = 2000;
+
+/// The commands a trace shows (`+ curl …`, `++ uname -m`), each once in a
+/// row, the newest `MAX_RAN`.
+pub fn ran(trace: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in trace.lines() {
+        let Some(rest) = l.strip_prefix('+') else {
+            continue;
+        };
+        let cmd = rest.trim_start_matches('+').trim();
+        if cmd.is_empty() || out.last().is_some_and(|x| x == cmd) {
+            continue;
+        }
+        out.push(cmd.chars().take(400).collect());
+    }
+    let cut = out.len().saturating_sub(MAX_RAN);
+    out.drain(..cut);
+    out
 }
 
 /// One question the installer asked during the run, and its answer.
@@ -1061,6 +1102,9 @@ pub fn report(found: Found) -> Report {
         asked_other_linux: false,
         stopped_with: Vec::new(),
         home_needed: Vec::new(),
+        connections: Vec::new(),
+        network: Network::Unknown,
+        ran: ran(found.trace),
     };
     let mut entries = found.entries;
     entries.sort_by(|a, b| a.path.cmp(&b.path));

@@ -31,7 +31,7 @@ use gm_core::homeapps::{self, HomeApp, HomeApps, ShellLines};
 use gm_core::sandbox::{self, Distro, Ending, Entry, EntryKind, Report};
 
 /// Where the sandbox looks from inside.
-const INSIDE: &str = "/run/gimbal-sandbox";
+pub(crate) const INSIDE: &str = "/run/gimbal-sandbox";
 
 /// The longest a run may take.
 pub const TIME_LIMIT: Duration = Duration::from_secs(15 * 60);
@@ -579,7 +579,16 @@ fn mirror(args: &mut Vec<String>, dir: &Path, skip: &[&str]) {
 }
 
 /// bubblewrap's arguments, then the command run by the traced bash.
-pub fn argv(work: &Work, places: &Places) -> Result<Vec<String>, String> {
+/// `dns`: the resolver the sandbox must use instead of the system's (M50
+/// A: the system's is on loopback, which pasta's network can't reach).
+/// `extra`: more bubblewrap arguments, after the home folder's (M50 B's
+/// trial launch: its hidden screen).
+pub fn argv(
+    work: &Work,
+    places: &Places,
+    dns: Option<&str>,
+    extra: &[String],
+) -> Result<Vec<String>, String> {
     let bwrap = system_program("bwrap")
         .ok_or("Bubblewrap (bwrap) isn't installed, so Gimbal Manager can't run a sandbox.")?;
     let bash = system_program("bash").ok_or("bash isn't installed.")?;
@@ -596,6 +605,16 @@ pub fn argv(work: &Work, places: &Places) -> Result<Vec<String>, String> {
         ]
         .map(String::from),
     );
+    // The person's own user inside, always: pasta's network (M50 A) maps
+    // them to root, and installers and apps refuse to run as root, or do
+    // something else there.
+    a.extend([
+        "--unshare-user".into(),
+        "--uid".into(),
+        rustix::process::getuid().as_raw().to_string(),
+        "--gid".into(),
+        rustix::process::getgid().as_raw().to_string(),
+    ]);
     for top in ["/usr", "/opt", "/nix"] {
         if Path::new(top).is_dir() {
             a.extend(["--ro-bind".into(), top.into(), top.into()]);
@@ -625,6 +644,11 @@ pub fn argv(work: &Work, places: &Places) -> Result<Vec<String>, String> {
     let mut replaced: Vec<&str> = work.distro.etc_files().iter().map(|(n, _)| *n).collect();
     if work.distro.os_release().is_some() {
         replaced.push("os-release");
+    }
+    if let Some(d) = dns {
+        fs::write(work.etc().join("resolv.conf"), format!("nameserver {d}\n"))
+            .map_err(|e| err("couldn't make the sandbox", e))?;
+        replaced.push("resolv.conf");
     }
     a.extend(["--dir".into(), "/etc".into()]);
     mirror(&mut a, Path::new("/etc"), &replaced);
@@ -699,6 +723,7 @@ pub fn argv(work: &Work, places: &Places) -> Result<Vec<String>, String> {
         "--chdir".into(),
         s(&places.home),
     ]);
+    a.extend(extra.iter().cloned());
 
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let user = env("USER").unwrap_or_else(|| glib::user_name().to_string_lossy().into_owned());
@@ -818,6 +843,11 @@ impl Control {
             self.notes
                 .borrow_mut()
                 .extend(still_running(pid, record.as_deref()));
+            // pasta, strace and bubblewrap's children don't all go with
+            // their parent (M50 A).
+            if let Some(pid) = pid {
+                crate::netrec::kill_tree(pid);
+            }
             c.force_exit();
         }
     }
@@ -926,7 +956,7 @@ fn still_running(pid: Option<i32>, record: Option<&Path>) -> Vec<String> {
                     .collect();
                 let first = words.first()?;
                 let name = first.rsplit('/').next().unwrap_or(first);
-                if matches!(name, "bwrap" | "script") {
+                if matches!(name, "bwrap" | "script" | "pasta" | "strace") {
                     return None;
                 }
                 Some(format!("  {}", shorten(&words.join(" "), 200)))
@@ -955,7 +985,7 @@ fn still_running(pid: Option<i32>, record: Option<&Path>) -> Vec<String> {
 
 /// Every process under `root` (not `root` itself), oldest first, from
 /// /proc's parent ids.
-fn descendants(root: i32) -> Vec<i32> {
+pub(crate) fn descendants(root: i32) -> Vec<i32> {
     let parents: Vec<(i32, i32)> = fs::read_dir("/proc")
         .map(|d| {
             d.filter_map(|e| {
@@ -997,7 +1027,18 @@ pub async fn run(
     control: Rc<Control>,
     mut line: impl FnMut(&str),
 ) -> Result<(Ending, String), String> {
-    let argv = argv(work, places)?;
+    // M50 A: a network of its own, recorded. Without pasta it runs as
+    // before, on the computer's network, and the review says so.
+    let recorder = crate::netrec::start(&work.record(), gm_core::netrec::Phase::Install);
+    let mut argv = argv(
+        work,
+        places,
+        recorder.as_ref().ok().and_then(|r| r.dns.as_deref()),
+        &[],
+    )?;
+    if let Ok(r) = &recorder {
+        argv = r.prefix.iter().cloned().chain(argv).collect();
+    }
     let args: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
     let child = gio::Subprocess::newv(
         &args,
@@ -1199,6 +1240,16 @@ pub async fn run(
         id.remove();
     }
     control.child.replace(None);
+    match recorder {
+        Ok(r) => {
+            r.finish().await;
+        }
+        Err(why) => crate::netrec::save_status(
+            &work.record(),
+            gm_core::netrec::Phase::Install,
+            &gm_core::sandbox::Network::NotRecorded(why),
+        ),
+    }
     let ending = if control.timed_out.get() {
         Ending::TimedOut
     } else if control.stopped.get() {
@@ -1213,7 +1264,7 @@ pub async fn run(
     Ok((ending, output))
 }
 
-fn read_capped(path: &Path, max: u64, from_end: bool) -> String {
+pub(crate) fn read_capped(path: &Path, max: u64, from_end: bool) -> String {
     let Ok(mut f) = fs::File::open(path) else {
         return String::new();
     };
@@ -1228,7 +1279,7 @@ fn read_capped(path: &Path, max: u64, from_end: bool) -> String {
 }
 
 /// Every file, folder and link under `root`, relative to it.
-fn walk(root: &Path) -> Vec<Entry> {
+pub(crate) fn walk(root: &Path) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut todo = vec![PathBuf::new()];
     while let Some(rel) = todo.pop() {
@@ -1308,9 +1359,15 @@ pub fn collect(work: &Work, places: &Places, ending: Ending, output: &str) -> Re
         .looked_for
         .iter_mut()
         .chain(report.stopped_with.iter_mut())
+        .chain(report.ran.iter_mut())
     {
         *l = l.replace(&format!("{home_str}/"), "~/");
     }
+    // M50 A: what it connected to.
+    let (network, connections) =
+        crate::netrec::load(&work.record(), gm_core::netrec::Phase::Install);
+    report.network = network;
+    report.connections = connections;
     // M48 A1: the programs it asked about that the run's PATH didn't have.
     report.not_found = sandbox::checked_tools(&trace)
         .into_iter()
@@ -1584,6 +1641,11 @@ pub fn install(
 /// Deletes exactly the files an app was recorded with, its folders when
 /// they're empty, and its lines in shell files.
 pub fn remove(places: &Places, id: &str) -> Result<HomeApp, String> {
+    // M50 F1: its screener result goes with it.
+    crate::screened::forget(
+        &crate::screened::path(&places.data),
+        &gm_core::screen::key(gm_core::screen::Kind::Command, id),
+    );
     let mut record = read_record(places)?;
     let app = record
         .remove(id)
@@ -1738,6 +1800,17 @@ pub fn fake_run(work: &Work, fixture: &Path) -> Result<String, String> {
         }
     }
     Ok(fs::read_to_string(fixture.join("output")).unwrap_or_default())
+}
+
+/// Copies a project folder into the sandbox's home at `rel` (M50 G2: a
+/// folder with unpublished changes runs its installer from this copy; the
+/// real folder is never shown to the sandbox).
+pub fn copy_into_home(work: &Work, from: &Path, rel: &str) -> Result<(), String> {
+    let to = work.home().join(rel);
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| err("couldn't copy the folder", e))?;
+    }
+    copy_tree(from, &to).map_err(|e| err("couldn't copy the folder", e))
 }
 
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {

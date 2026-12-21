@@ -35,6 +35,38 @@ pub enum Target {
     Name(String),
     File(String),
     Link(String),
+    /// M50 G1: a project folder cloned by hand (`./PengVIn`), told apart
+    /// from a file by `with_folders`.
+    Folder(String),
+}
+
+/// `target`'s file, when it names an existing folder, as a folder.
+pub fn with_folders(t: Target, is_dir: impl Fn(&str) -> bool) -> Target {
+    match t {
+        Target::File(f) if is_dir(&f) => Target::Folder(f),
+        t => t,
+    }
+}
+
+/// The screener's result before `gimbal install FILE` asks (M50 E).
+pub fn screened_lines(s: &crate::screen::Screened) -> Vec<String> {
+    let mut out = vec![format!("{}. {}", s.label.title(), s.line(false))];
+    for r in &s.reasons {
+        out.push(format!("  - {}", r.text));
+        out.extend(r.evidence.iter().take(2).map(|e| format!("      {e}")));
+    }
+    out
+}
+
+pub const WARNING_QUESTION: &str =
+    "Gimbal saw things in this file that malware does. Install it anyway?";
+pub const WARNING_REFUSED: &str = "Gimbal saw things in this file that malware does, so it isn't installed without being asked. Run it in a terminal to decide.";
+
+/// What `gimbal install FOLDER` says before opening Gimbal Manager.
+pub fn folder_line(folder: &str) -> String {
+    format!(
+        "{folder} is a project folder: Gimbal Manager checks its installer before anything is installed."
+    )
 }
 
 /// A file or link, by its name.
@@ -1556,5 +1588,32 @@ mod tests {
             "curl -fsSL https://astral.sh/uv/install.sh | sh"
         );
         assert_eq!(fit("short", 80), "short");
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn an_existing_folder_is_a_folder_and_files_stay_files() {
+        let dirs = |f: &str| f == "./PengVIn" || f == "~/src/x";
+        assert_eq!(
+            with_folders(target("./PengVIn"), dirs),
+            Target::Folder("./PengVIn".into())
+        );
+        assert_eq!(
+            with_folders(target("~/src/x"), dirs),
+            Target::Folder("~/src/x".into())
+        );
+        assert_eq!(
+            with_folders(target("./x.deb"), dirs),
+            Target::File("./x.deb".into())
+        );
+        assert_eq!(
+            with_folders(target("gimp"), dirs),
+            Target::Name("gimp".into())
+        );
+        assert!(folder_line("./PengVIn").starts_with("./PengVIn is a project folder"));
     }
 }

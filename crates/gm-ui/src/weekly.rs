@@ -337,6 +337,23 @@ pub fn run(args: &[String]) -> glib::ExitCode {
 /// built as the user (nothing installs), then handed to gimbald for the
 /// next Gimbal OS update. A build that fails is recorded for the week and
 /// the installed commit stays.
+/// M50 F2: why an update is held, when Gimbal's own checks of the new
+/// version come out worse than the installed version's kept result. The
+/// weekly run doesn't ask the assistant: nobody is there to see it, and it
+/// may be a paid service.
+fn held_by_screener(
+    kind: gm_core::screen::Kind,
+    id: &str,
+    input: &gm_core::screen::Input,
+) -> Option<String> {
+    let places = gm_system::sandbox::Places::user();
+    let kept = gm_system::screened::load(&gm_system::screened::path(&places.data))
+        .remove(&gm_core::screen::key(kind, id))?;
+    let known = gm_core::screen::known_publishers(&crate::apps_page::Source::System.index());
+    let new = gm_core::screen::check(input, &known);
+    gm_core::screen::worse(Some(&kept.screened), &[], &new, &[])
+}
+
 async fn stage_flakes(
     apps: &gm_core::apps::Apps,
     choices: &gm_core::auto_update::Choices,
@@ -732,6 +749,33 @@ async fn stage_auto(
                 .await
                 .unwrap_or_else(|_| Err("Reading the download failed.".into()))
         };
+        // M50 F2: an update that checks worse than the installed version
+        // is held, with the reason on its Library row; the app's page can
+        // still update it.
+        if checked.is_ok() {
+            let (f, url) = (file.clone(), available.url.clone());
+            let input = gio::spawn_blocking(move || {
+                gm_system::inspect_deb(&f, "dpkg-deb").ok().map(|p| {
+                    gm_core::screen::Input::from_deb(
+                        &p.control.package,
+                        Some(&url),
+                        &p.files,
+                        &p.setuid,
+                        &p.script_text,
+                    )
+                })
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(why) =
+                input.and_then(|i| held_by_screener(gm_core::screen::Kind::Deb, &d.id, &i))
+            {
+                println!("{}: held: {why}", d.id);
+                week.failed(&d.id, &name, &why);
+                continue;
+            }
+        }
         match checked {
             Ok(version) => {
                 println!("{}: downloaded {version} (checked)", d.id);
@@ -778,6 +822,23 @@ async fn stage_auto(
                 .await
                 .unwrap_or_else(|_| Err("Reading the download failed.".into()))
         };
+        if let Ok(p) = &checked
+            && p.meta.id == a.id
+            && let Some(why) = held_by_screener(
+                gm_core::screen::Kind::AppImage,
+                &a.id,
+                &gm_core::screen::Input::from_link(
+                    gm_core::screen::Kind::AppImage,
+                    &a.name,
+                    Some(&available.url),
+                ),
+            )
+        {
+            println!("{}: held: {why}", a.id);
+            let _ = std::fs::remove_file(&file);
+            week.failed(&a.id, &a.name, &why);
+            continue;
+        }
         match checked {
             Ok(p) if p.meta.id == a.id => {
                 println!("{}: downloaded {} (checked)", a.id, p.meta.version);

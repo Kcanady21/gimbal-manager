@@ -438,6 +438,8 @@ fn a_deb_previews_with_the_trust_note_and_installs() {
     );
     assert!(form.nix.is_none() && form.use_nix.is_none());
     assert_eq!(form.preview.scripts, ["postinst"]);
+    // M50: the .deb waits for its check.
+    settle("the screener's check", || form.screen.borrow().is_some());
     assert!(form.dialog.is_response_enabled("install"));
     form.dialog.emit_by_name::<()>("response", &[&"install"]);
     let outcome = finish(&ui);
@@ -3657,6 +3659,10 @@ fn an_appimage_runs_once_without_installing_anything() {
     let form = appimage_preview(&ui, &file);
     assert_eq!(form.dialog.heading().unwrap(), "Run or add “Example Tool”?");
     assert_eq!(form.dialog.default_response().unwrap(), "run");
+    // M50: Add waits for the check; Run once doesn't.
+    assert!(!form.dialog.is_response_enabled("add"));
+    assert!(form.dialog.is_response_enabled("run"));
+    settle("the screener's check", || form.screen.borrow().is_some());
     assert!(form.dialog.is_response_enabled("add"));
     assert_eq!(form.preview.meta.publisher, "Example Inc");
     assert!(form.nix.is_none());
@@ -21700,4 +21706,314 @@ fn speech_models_have_their_own_heading_with_remove_only() {
                 .as_ref()
                 == Some(&l.models_list)
     }));
+}
+
+// ---- M50: the screener ------------------------------------------------------
+
+/// The review's screener widgets.
+fn screen_label(form: &crate::sandbox_ui::ReviewForm) -> String {
+    let d: gtk::Widget = form.dialog.clone().upcast();
+    find_named::<adw::ActionRow>(&d, "screen-label")
+        .expect("the screener's label")
+        .title()
+        .to_string()
+}
+
+fn named_all(w: &gtk::Widget, name: &str) -> Vec<gtk::Widget> {
+    let mut all = Vec::new();
+    all_widgets(w, &mut all);
+    all.into_iter()
+        .filter(|c| c.widget_name() == name)
+        .collect()
+}
+
+/// Runs the sandbox fixture's demo installer to its review.
+fn screened_review(ui: &Ui) -> Rc<crate::sandbox_ui::ReviewForm> {
+    command_dialog(ui, "curl -fsSL https://demo.example/install.sh | bash");
+    let offer = ui.apps.unknown.borrow().clone().unwrap();
+    offer.emit_by_name::<()>("response", &[&"sandbox"]);
+    review(ui)
+}
+
+#[gtk::test]
+fn a_run_is_tried_judged_and_warning_signs_ask_twice() {
+    let (ui, _, dir) = window_with_apps("m50-warn", "no-device\n");
+    sandbox_fixture(&dir);
+    // The app, in its trial: a tunnel service, and itself at login.
+    std::fs::write(
+        dir.join("trial-fake.json"),
+        serde_json::json!({
+            "connections": [
+                {"host": "x.duckdns.org", "port": 443, "count": 2, "programs": ["demo"], "phase": "trial"},
+                {"host": "demo.example", "port": 443, "count": 1, "programs": ["curl"], "phase": "trial"}
+            ],
+            "newFiles": [".config/autostart/demo.desktop"],
+            "ran": ["demo --daemon"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let form = screened_review(&ui);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("trial-started.txt")).unwrap(),
+        dir.join("home/.demo/bin/demo").display().to_string(),
+        "its command was started"
+    );
+    let o = form.screen.clone().expect("the screener's result");
+    assert_eq!(o.screened.label, gm_core::screen::Label::Warning);
+    assert_eq!(screen_label(&form), "Warning signs found");
+    let d: gtk::Widget = form.dialog.clone().upcast();
+    let reasons: Vec<String> = named_all(&d, "screen-reason")
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::ExpanderRow>().ok())
+        .map(|r| r.title().to_string())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("x.duckdns.org"))
+            && reasons.iter().any(|r| r.contains("start when you log in")),
+        "{reasons:?}"
+    );
+    let hosts: Vec<String> = named_all(&d, "screen-host")
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::ActionRow>().ok())
+        .map(|r| format!("{} | {}", r.title(), r.subtitle().unwrap_or_default()))
+        .collect();
+    assert!(
+        hosts.contains(&"demo.example | 1 time · by curl · where it came from".to_string()),
+        "{hosts:?}"
+    );
+    let tried: gtk::Label = find_named(&d, "screen-tried").unwrap();
+    assert!(
+        tried.label().starts_with("The app ran for 60 seconds"),
+        "{}",
+        tried.label()
+    );
+    // Install asks again; Don't install installs nothing.
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    let confirm = ui
+        .window
+        .visible_dialog()
+        .and_downcast::<adw::AlertDialog>()
+        .expect("the second ask");
+    assert_eq!(confirm.widget_name(), "screen-confirm");
+    assert_eq!(confirm.heading().unwrap(), "Install “demo” anyway?");
+    confirm.emit_by_name::<()>("response", &[&"cancel"]);
+    spin();
+    assert!(!dir.join("home/.demo").exists(), "nothing installed");
+    assert!(!form.work.dir.exists(), "the run is deleted");
+}
+
+#[gtk::test]
+fn a_plain_run_installs_at_once_and_keeps_its_result() {
+    let (ui, _, dir) = window_with_apps("m50-keep", "no-device\n");
+    sandbox_fixture(&dir);
+    let form = screened_review(&ui);
+    assert_eq!(screen_label(&form), "Not yet known to Gimbal");
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    settle("the copy", || dir.join("home/.demo").exists());
+    let kept = gm_system::screened::load(&dir.join("data/screened.json"));
+    let (key, saved) = kept.iter().next().expect("a kept result");
+    assert!(key.starts_with("command:"), "{key}");
+    assert_eq!(saved.screened.label, gm_core::screen::Label::Unknown);
+    // The Library's row says when it was checked.
+    settle("the Library row", || {
+        rows(&ui.apps.home_list)
+            .iter()
+            .any(|r| r.subtitle().is_some_and(|s| s.contains("Checked ")))
+    });
+}
+
+#[gtk::test]
+fn with_the_switch_off_the_app_isnt_tried() {
+    let (ui, _, dir) = window_with_apps("m50-off", "no-device\n");
+    sandbox_fixture(&dir);
+    assert!(ui.apps.try_row.is_active(), "on by default");
+    ui.apps.try_row.set_active(false);
+    let s = gm_core::versions::Settings::parse(Some(
+        &std::fs::read_to_string(dir.join("settings.json")).unwrap(),
+    ))
+    .0;
+    assert!(!s.try_apps);
+    let form = screened_review(&ui);
+    assert!(!dir.join("trial-started.txt").exists());
+    let d: gtk::Widget = form.dialog.clone().upcast();
+    let tried: gtk::Label = find_named(&d, "screen-tried").unwrap();
+    assert_eq!(
+        tried.label(),
+        "The app wasn't tried: turned off in Library → When you install an app."
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn skip_ends_the_trial_and_the_review_says_so() {
+    let (ui, _, dir) = window_with_apps("m50-skip", "no-device\n");
+    sandbox_fixture(&dir);
+    std::fs::write(dir.join("trial-fake.json"), r#"{"millis": 15000}"#).unwrap();
+    command_dialog(&ui, "curl -fsSL https://demo.example/install.sh | bash");
+    let offer = ui.apps.unknown.borrow().clone().unwrap();
+    offer.emit_by_name::<()>("response", &[&"sandbox"]);
+    settle("the trial", || crate::screen_ui::current_trial().is_some());
+    let t = crate::screen_ui::current_trial().unwrap();
+    assert_eq!(t.heading().unwrap(), "Trying “demo”");
+    t.emit_by_name::<()>("response", &[&"skip"]);
+    let form = review(&ui);
+    let d: gtk::Widget = form.dialog.clone().upcast();
+    let tried: gtk::Label = find_named(&d, "screen-tried").unwrap();
+    assert_eq!(tried.label(), "The app wasn't tried: skipped.");
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn an_app_that_quits_at_once_isnt_called_tried() {
+    let (ui, _, dir) = window_with_apps("m50-quit", "no-device\n");
+    sandbox_fixture(&dir);
+    std::fs::write(
+        dir.join("trial-fake.json"),
+        r#"{"quit": true, "seconds": 0}"#,
+    )
+    .unwrap();
+    let form = screened_review(&ui);
+    let o = form.screen.clone().unwrap();
+    assert_eq!(o.tried, crate::screen_ui::Tried::Quit(0));
+    assert!(
+        o.tried
+            .words()
+            .starts_with("The app quit by itself after 0 seconds")
+    );
+    assert!(
+        o.screened
+            .line(o.tried.ran())
+            .ends_with("seen in what it checked.")
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn the_assistant_can_only_make_the_label_stricter() {
+    let (ui, _, dir) = window_with_apps("m50-ai", "no-device\n");
+    sandbox_fixture(&dir);
+    // "Known" can't make a run Gimbal doesn't know any better.
+    failure_assistant(&dir, "{}");
+    std::fs::write(
+        dir.join("assistant-fake/screen.json"),
+        r#"{"label":"known","reasons":[]}"#,
+    )
+    .unwrap();
+    let form = screened_review(&ui);
+    assert_eq!(screen_label(&form), "Not yet known to Gimbal");
+    let request =
+        std::fs::read_to_string(dir.join("assistant-fake/last-screen-request.txt")).unwrap();
+    assert!(
+        request.contains("untrusted")
+            && request.contains("1: source: https://demo.example/install.sh"),
+        "{request}"
+    );
+    assert!(
+        !request.contains(&dir.join("home").display().to_string()),
+        "the home is written ~"
+    );
+    let d: gtk::Widget = form.dialog.clone().upcast();
+    assert!(find_named::<gtk::Label>(&d, "agent-screen-note").is_some());
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    // No answer: Gimbal's own check, and the review says so.
+    std::fs::remove_file(dir.join("assistant-fake/screen.json")).unwrap();
+    let form = screened_review(&ui);
+    assert_eq!(screen_label(&form), "Not yet known to Gimbal");
+    let o = form.screen.clone().unwrap();
+    assert!(
+        o.notes
+            .iter()
+            .any(|n| n.starts_with("The assistant didn't answer")),
+        "{:?}",
+        o.notes
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    // A warning with real evidence counts; a made-up one is left out.
+    std::fs::write(
+        dir.join("assistant-fake/screen.json"),
+        r#"{"label":"warning","reasons":[
+            {"text":"It fetches its installer from a site with no publisher named.","lines":[1],"quote":"demo.example"},
+            {"text":"Made up.","lines":[999],"quote":"x"}]}"#,
+    )
+    .unwrap();
+    let form = screened_review(&ui);
+    assert_eq!(screen_label(&form), "Warning signs found");
+    let o = form.screen.clone().unwrap();
+    assert_eq!(o.screened.reasons.len(), 1);
+    assert!(o.screened.reasons[0].by_assistant);
+    assert!(
+        o.notes
+            .iter()
+            .any(|n| n.contains("1 reason Gimbal couldn't find")),
+        "{:?}",
+        o.notes
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}
+
+#[gtk::test]
+fn a_project_folder_with_local_changes_runs_from_a_copy() {
+    let (ui, _, dir) = window_with_apps("m50-folder", "no-device\n");
+    sandbox_fixture(&dir);
+    let project = dir.join("home/src/Demo");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(project.join("install.sh"), "#!/bin/sh\necho hi\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "x"]);
+    git(&["remote", "add", "origin", "https://example.com/demo.git"]);
+    std::fs::write(project.join("install.sh"), "#!/bin/sh\necho changed\n").unwrap();
+    crate::sandbox_ui::open_folder(&ui.apps, &project);
+    let form = review(&ui);
+    assert_eq!(form.work.command, "cd ~/src/Demo && ./install.sh");
+    assert_eq!(
+        std::fs::read_to_string(form.work.home().join("src/Demo/install.sh")).unwrap(),
+        "#!/bin/sh\necho changed\n",
+        "the copy is the folder as it is"
+    );
+    let o = form.screen.clone().unwrap();
+    assert_eq!(o.kind, gm_core::screen::Kind::Folder);
+    assert!(o.notes[0].starts_with("This folder has changes that aren't published"));
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    // Nothing to install: said plainly.
+    let empty = dir.join("home/src/Empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    crate::sandbox_ui::open_folder(&ui.apps, &empty);
+    settle("the note", || {
+        ui.apps.note.label() == "Gimbal didn't find an installer in this folder."
+    });
+}
+
+#[gtk::test]
+fn a_debs_preview_shows_its_check_and_its_scripts_are_read() {
+    let (ui, _, dir) = window_with_apps("m50-deb", "no-device\n");
+    let path = deb(&dir, "demo-tool", "1.0", "amd64", true);
+    let form = preview(&ui, &path);
+    let d: gtk::Widget = form.dialog.clone().upcast();
+    settle("the check", || form.screen.borrow().is_some());
+    let o = form.screen.borrow().clone().unwrap();
+    // No trial build in the fake: only the file was checked.
+    assert!(
+        matches!(o.tried, crate::screen_ui::Tried::Couldnt(_)),
+        "{:?}",
+        o.tried
+    );
+    assert_eq!(o.screened.label, gm_core::screen::Label::Unknown);
+    assert!(find_named::<adw::ActionRow>(&d, "screen-label").is_some());
+    assert!(form.dialog.is_response_enabled("install"));
+    assert_eq!(form.preview.script_text[0].0, "postinst");
+    form.dialog.force_close();
 }

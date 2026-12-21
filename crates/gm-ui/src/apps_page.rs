@@ -173,6 +173,11 @@ pub struct PreviewForm {
     pub recipe: Option<(String, nixindex::Recipe)>,
     pub use_recipe: Option<gtk::CheckButton>,
     pub apt_only: bool,
+    /// M50: where the screener's result goes, the result once it's in,
+    /// and the check's build, stopped when the preview closes.
+    pub screen_box: gtk::Box,
+    pub screen: RefCell<Option<crate::screen_ui::Outcome>>,
+    pub screen_cancel: gio::Cancellable,
 }
 
 /// The open AppImage preview (P5a, B6-B8).
@@ -184,6 +189,10 @@ pub struct AppImageForm {
     /// Set when the index has this app: the NixOS-version choice (B7).
     pub nix: Option<nixindex::Entry>,
     pub use_nix: Option<gtk::CheckButton>,
+    /// M50: as `PreviewForm`'s.
+    pub screen_box: gtk::Box,
+    pub screen: RefCell<Option<crate::screen_ui::Outcome>>,
+    pub screen_cancel: gio::Cancellable,
 }
 
 /// The open progress dialog.
@@ -273,6 +282,11 @@ pub struct AppsPage {
     #[cfg_attr(not(test), allow(dead_code))]
     pub versions_list: gtk::ListBox,
     pub versions_card: gtk::ListBox,
+    /// M50 B7: "Try the app before installing it", in the same list.
+    pub try_row: adw::SwitchRow,
+    /// M50 G: the folder an unpublished project's installer runs from (a
+    /// copy goes in the sandbox), and that run's command.
+    pub from_folder: RefCell<Option<(std::path::PathBuf, String)>>,
     pub checking: std::cell::Cell<bool>,
     pub from_command: gtk::Button,
     pub command: RefCell<Option<Rc<CommandForm>>>,
@@ -433,6 +447,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .build();
     auto_all_row.add_suffix(&auto_all);
     let (versions_row, versions_list, versions_card) = crate::versions_ui::widgets();
+    let try_row = crate::screen_ui::try_row(&versions_list);
     let auto_all_list = gtk::ListBox::new();
     auto_all_list.add_css_class("boxed-list");
     auto_all_list.set_selection_mode(gtk::SelectionMode::None);
@@ -626,6 +641,8 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         versions_row,
         versions_list,
         versions_card,
+        try_row,
+        from_folder: RefCell::new(None),
         checking: std::cell::Cell::new(false),
         from_command,
         command: RefCell::default(),
@@ -2332,6 +2349,19 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
         }
     }
 
+    // M50: the screener's check of the .deb itself, at the top.
+    let screen_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let checks_deb = !apt_only && preview.problem.is_none();
+    if checks_deb {
+        screen_box.append(&crate::screen_ui::checking_row(
+            if crate::screen_ui::trying(page) {
+                "Gimbal builds it as you, then runs it for a minute on a hidden screen to see what it connects to."
+            } else {
+                "Gimbal reads its setup scripts and files."
+            },
+        ));
+        content.prepend(&screen_box);
+    }
     if !apt_only {
         let trust = small(
             "The .deb doesn't come from Gimbal OS. It will run with your account's access to your files, so only install apps from publishers you trust.",
@@ -2381,13 +2411,17 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
         recipe,
         use_recipe,
         apt_only,
+        screen_box,
+        screen: RefCell::new(None),
+        screen_cancel: gio::Cancellable::new(),
     });
     // A .deb that can't be installed may still have a NixOS version or a
-    // recipe; an apt-source file installs only through them.
+    // recipe; an apt-source file installs only through them. The .deb
+    // itself waits for its check (M50).
     let can_install = |f: &PreviewForm| {
         let other = f.use_nix.as_ref().is_some_and(|b| b.is_active())
             || f.use_recipe.as_ref().is_some_and(|b| b.is_active());
-        other || (f.preview.problem.is_none() && !f.apt_only)
+        other || (f.preview.problem.is_none() && !f.apt_only && f.screen.borrow().is_some())
     };
     if !search_only {
         dialog.set_response_enabled("install", can_install(&form));
@@ -2406,10 +2440,67 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
             }
         });
     }
+    if checks_deb {
+        let p = page.clone();
+        let f = Rc::downgrade(&form);
+        let (path, preview) = (form.path.clone(), form.preview.clone());
+        let cancel = form.screen_cancel.clone();
+        glib::spawn_future_local(async move {
+            let c = &preview.control;
+            let from = gm_system::appimage::origin_url(&path);
+            let mut input = gm_core::screen::Input::from_deb(
+                &c.package,
+                from.as_deref(),
+                &preview.files,
+                &preview.setuid,
+                &preview.script_text,
+            );
+            input.published = crate::screen_ui::published(from, &path).await;
+            let built = if crate::screen_ui::trying(&p) {
+                let entry = serde_json::json!({
+                    "id": c.package,
+                    "version": c.version,
+                    "depends": c.depends,
+                    "mode": "patch",
+                });
+                crate::screen_ui::build_for_trial(
+                    &p,
+                    "deb",
+                    &path,
+                    &gm_core::deb::store_file_name(c),
+                    entry,
+                    &cancel,
+                )
+                .await
+            } else {
+                Err(String::new())
+            };
+            if cancel.is_cancelled() {
+                return;
+            }
+            let built = match built {
+                Err(e) if e.is_empty() => {
+                    let o = crate::screen_ui::judge(
+                        &p,
+                        input,
+                        crate::screen_ui::Tried::Off,
+                        None,
+                        vec![],
+                    )
+                    .await;
+                    return finish_deb_check(&p, &f, o);
+                }
+                b => b,
+            };
+            let o = crate::screen_ui::screen_built(&p, input, built, &c.package).await;
+            finish_deb_check(&p, &f, o);
+        });
+    }
     let p = page.clone();
     let f = form.clone();
     dialog.connect_response(None, move |_, response| {
         p.preview.replace(None);
+        f.screen_cancel.cancel();
         if response == "search" {
             search_store(&p, &store_words(&f.preview.control));
             return;
@@ -2439,11 +2530,54 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
                     channel: crate::versions_ui::default_channel(&p),
                 },
             ),
-            _ => run(&p, Job::Deb(f.path.clone(), f.preview.clone())),
+            _ => {
+                // M50 E4, F1: warning signs ask again; the result is kept.
+                let screen = f.screen.borrow().clone();
+                let screened = screen.as_ref().map(|o| o.screened.clone());
+                let (p2, f2) = (p.clone(), f.clone());
+                crate::screen_ui::confirm_install(
+                    &p,
+                    screened.as_ref(),
+                    &f.preview.control.package,
+                    move || {
+                        if let Some(o) = &screen {
+                            let c = &f2.preview.control;
+                            crate::screen_ui::keep(
+                                &p2,
+                                gm_core::screen::Kind::Deb,
+                                &c.package,
+                                o,
+                                &c.version,
+                            );
+                        }
+                        run(&p2, Job::Deb(f2.path.clone(), f2.preview.clone()))
+                    },
+                    || {},
+                );
+            }
         }
     });
     page.preview.replace(Some(form));
     present(page, &dialog);
+}
+
+/// The .deb's check is in (M50): its result at the top, and Install on.
+fn finish_deb_check(
+    page: &Rc<AppsPage>,
+    form: &std::rc::Weak<PreviewForm>,
+    o: crate::screen_ui::Outcome,
+) {
+    let Some(f) = form.upgrade() else {
+        return;
+    };
+    crate::screen_ui::fill(page, &f.screen_box, &o);
+    f.screen.replace(Some(o));
+    let other = f.use_nix.as_ref().is_some_and(|b| b.is_active())
+        || f.use_recipe.as_ref().is_some_and(|b| b.is_active());
+    f.dialog.set_response_enabled(
+        "install",
+        other || (f.preview.problem.is_none() && !f.apt_only),
+    );
 }
 
 /// What to search the Store for, from an apt-source `.deb` (F1): its
@@ -2570,6 +2704,19 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
         ));
         use_nix = Some(nix_check);
     }
+    // M50: the screener's check, at the top; Add waits for it.
+    let screen_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let checks = preview.problem.is_none();
+    if checks {
+        screen_box.append(&crate::screen_ui::checking_row(
+            if crate::screen_ui::trying(page) {
+                "Gimbal builds it as you, then runs it for a minute on a hidden screen to see what it connects to."
+            } else {
+                "Gimbal checks where it came from."
+            },
+        ));
+        content.prepend(&screen_box);
+    }
     content.append(&small(
         "The AppImage doesn't come from Gimbal OS. It runs with your account's access to your files, so only run apps from publishers you trust. Run once starts it without installing anything; Add to apps installs it so it's in your apps and comes back on a new computer.",
         "warning",
@@ -2582,18 +2729,67 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
     dialog.add_response("add", "Add to apps and run");
     dialog.add_response("run", "Run once");
     dialog.set_response_appearance("run", adw::ResponseAppearance::Suggested);
-    dialog.set_response_enabled("add", preview.problem.is_none());
+    dialog.set_response_enabled("add", false);
     let form = Rc::new(AppImageForm {
         dialog: dialog.clone(),
         preview,
         path,
         nix,
         use_nix,
+        screen_box,
+        screen: RefCell::new(None),
+        screen_cancel: gio::Cancellable::new(),
     });
+    if checks {
+        let p = page.clone();
+        let f = Rc::downgrade(&form);
+        let (path, preview) = (form.path.clone(), form.preview.clone());
+        let cancel = form.screen_cancel.clone();
+        glib::spawn_future_local(async move {
+            let m = &preview.meta;
+            let mut input = gm_core::screen::Input::from_link(
+                gm_core::screen::Kind::AppImage,
+                &m.name,
+                preview.url.as_deref(),
+            );
+            input.published = crate::screen_ui::published(preview.url.clone(), &path).await;
+            let o = if crate::screen_ui::trying(&p) {
+                let entry = serde_json::json!({
+                    "id": m.id,
+                    "name": m.name,
+                    "version": m.version,
+                    "publisher": m.publisher,
+                    "summary": m.summary,
+                });
+                let built = crate::screen_ui::build_for_trial(
+                    &p,
+                    "appimage",
+                    &path,
+                    &gm_core::appimage::store_file_name(&m.id, &m.version),
+                    entry,
+                    &cancel,
+                )
+                .await;
+                if cancel.is_cancelled() {
+                    return;
+                }
+                crate::screen_ui::screen_built(&p, input, built, &m.name).await
+            } else {
+                crate::screen_ui::judge(&p, input, crate::screen_ui::Tried::Off, None, vec![]).await
+            };
+            if let Some(f) = f.upgrade() {
+                crate::screen_ui::fill(&p, &f.screen_box, &o);
+                f.screen.replace(Some(o));
+                f.dialog
+                    .set_response_enabled("add", f.preview.problem.is_none());
+            }
+        });
+    }
     let p = page.clone();
     let f = form.clone();
     dialog.connect_response(None, move |_, response| {
         p.appimage_preview.replace(None);
+        f.screen_cancel.cancel();
         match response {
             "run" => match run_once(&p, &f.path) {
                 Ok(()) => set_note(&p, &format!("Starting {}…", f.preview.meta.name), false),
@@ -2612,7 +2808,31 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
                             channel: crate::versions_ui::default_channel(&p),
                         },
                     ),
-                    _ => add_appimage_and_run(&p, &f.path, f.preview.clone()),
+                    _ => {
+                        // M50 E4, F1.
+                        let screen = f.screen.borrow().clone();
+                        let screened = screen.as_ref().map(|o| o.screened.clone());
+                        let (p2, f2) = (p.clone(), f.clone());
+                        crate::screen_ui::confirm_install(
+                            &p,
+                            screened.as_ref(),
+                            &f.preview.meta.name,
+                            move || {
+                                if let Some(o) = &screen {
+                                    let m = &f2.preview.meta;
+                                    crate::screen_ui::keep(
+                                        &p2,
+                                        gm_core::screen::Kind::AppImage,
+                                        &m.id,
+                                        o,
+                                        &m.version,
+                                    );
+                                }
+                                add_appimage_and_run(&p2, &f2.path, f2.preview.clone())
+                            },
+                            || {},
+                        );
+                    }
                 }
             }
             _ => {}
@@ -4723,6 +4943,7 @@ fn copy(text: &str) {
 /// known yet" note.
 pub fn check_command(page: &Rc<AppsPage>, text: &str) {
     page.command_app.replace(None);
+    page.from_folder.replace(None);
     check_command_for(page, text);
 }
 

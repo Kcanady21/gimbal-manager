@@ -34,13 +34,16 @@
         # The UI tests need a display; scripts/check.sh runs them.
         doCheck = false;
         # The Apps tab's preview reads .deb files with dpkg-deb, unprivileged.
+        # M50: pasta records the sandbox's connections, strace which
+        # program made each, grim takes the trial's picture, git reads a
+        # project folder.
         # Install commands run in a bubblewrap sandbox, with curl and wget
         # for the scripts (they're on the sandbox's PATH too). The assistant
         # (P6c3) sends requests with curl and keeps its key with secret-tool.
         # An AppImage's preview is read with unsquashfs (P5a); "Run once"
         # uses the system's appimage-run (programs.appimage), from the PATH.
         preFixup = ''
-          gappsWrapperArgs+=(--prefix PATH : "${lib.makeBinPath [ pkgs.dpkg pkgs.squashfsTools pkgs.bubblewrap pkgs.curl pkgs.wget pkgs.bashInteractive pkgs.libsecret ]}")
+          gappsWrapperArgs+=(--prefix PATH : "${lib.makeBinPath [ pkgs.dpkg pkgs.squashfsTools pkgs.bubblewrap pkgs.curl pkgs.wget pkgs.bashInteractive pkgs.libsecret pkgs.passt pkgs.strace pkgs.grim pkgs.gitMinimal ]}")
           # Settings → Keyboard's layout list (M6): xkeyboard-config's own,
           # since an installed system has none on its path.
           gappsWrapperArgs+=(--set-default GIMBAL_EVDEV_LST "${pkgs.xkeyboard_config}/share/X11/xkb/rules/evdev.lst")
