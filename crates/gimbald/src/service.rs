@@ -182,6 +182,10 @@ const XML: &str = r#"
       <arg type="a(ss)" name="apps" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
+    <method name="SetRooms">
+      <arg type="s" name="changes" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
     <method name="UpdatePinned">
       <arg type="s" name="id" direction="in"/>
       <arg type="s" name="rev" direction="in"/>
@@ -693,6 +697,7 @@ impl Daemon {
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
             "StageUpdates" | "StageFlakes" => polkit::STAGE_UPDATES,
             "SetPinned" => polkit::PIN_APPS,
+            "SetRooms" => polkit::SET_ROOMS,
             _ => polkit::MANAGE_APPS,
         };
         match self.authorized(sender, action).await {
@@ -794,6 +799,9 @@ impl Daemon {
                     apps.push((id, op));
                 }
                 Work::SetPinned(apps)
+            }
+            "SetRooms" => {
+                Work::SetRooms(params.child_value(0).str().unwrap_or_default().to_string())
             }
             "UpdatePinned" => Work::UpdatePinned(
                 params.child_value(0).str().unwrap_or_default().to_string(),
@@ -1155,6 +1163,7 @@ impl Daemon {
                     Err(e) => Err(e),
                 }
             }
+            Work::SetRooms(changes) => crate::rooms::set(&mut job, &changes),
             Work::UpdatePinned(id, rev, nar_hash, version) => {
                 crate::pinned::update_pinned(&mut job, &id, &rev, &nar_hash, &version).await
             }
@@ -1165,7 +1174,13 @@ impl Daemon {
                 crate::many::install_many(&mut job, packages, files, &user, &updated_by).await
             }
             Work::StageUpdates(files) => crate::staged::stage(&mut job, files).await,
-            Work::Remove(app, user) => remove(&mut job, &app, user.as_deref()).await,
+            Work::Remove(app, user) => {
+                let done = remove(&mut job, &app, user.as_deref()).await;
+                if done.is_ok() {
+                    crate::rooms::forget(&mut job, &app);
+                }
+                done
+            }
             Work::SetDebMode(app, mode) => set_deb_mode(&mut job, &app, &mode).await,
             Work::Apply => apply(&mut job).await,
             Work::Update(keep_kernel) => crate::update::update(&mut job, keep_kernel).await,
@@ -1280,6 +1295,7 @@ enum Work {
     /// M45: (id, operation) pairs, written to `apps-pinned.json` and system
     /// Flatpak masks; no rebuild.
     SetPinned(Vec<(String, crate::pinned::PinOp)>),
+    SetRooms(String),
     /// M45: a pinned app to a newer package set, then a rebuild.
     UpdatePinned(String, String, String, String),
     /// Packages (kind, id, track), files, the calling user (M29) and the

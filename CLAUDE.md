@@ -103,7 +103,9 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     what a run connected to, from pasta's capture and strace; protected = the
                     places malware is after; project_folder = a project cloned by hand
                     (gm-system's netrec, trial, screened, project_folder run them; gm-ui's
-                    screen_ui.rs shows them).
+                    screen_ui.rs shows them); rooms = M51's rooms: modes, rooms.json, what's
+                    hidden and caught, the words; lockers = command apps in a folder of their
+                    own: launchers, the tools they bring and their NixOS packages.
                     No GTK, no D-Bus.
 crates/gimbal-ai    Local AI's library, the start of the director (SCOPE-AI.md AI-D11): no
                     GTK, no glib. Finding models (scan.rs: GGUF headers through gguf.rs,
@@ -220,7 +222,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     ~/.local/share/flatpak/overrides/global, `--apply-theming` (M25);
                     auto_update.rs: auto-update.json and the week's record, written whole
                     (M40); versions.rs: settings.json (M41's default) and the held
-                    file; local_ai.rs: the cards' ROCm targets (kfd), the home folder's
+                    file; room.rs and src/bin/gimbal-room (M51: `run APP -- PROGRAM`: the
+                    bubblewrap view, the filtered bus, the scope, notices, the log, caught
+                    files); local_ai.rs: the cards' ROCm targets (kfd), the home folder's
                     snapshots, a models folder by the subvolume rule, Strata's data_dir
                     (AI2)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
@@ -250,6 +254,8 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     held.rs (M41: SetChannels, and holding back a most-up-to-date
                     app that doesn't build in Update now and the prepare, in
                     apps-held.json beside apps.json);
+                    watch.rs (M51: `gimbald watch`, gimbal-watcher.service: fanotify marks
+                    on a room's own mounts); rooms.rs (SetRooms, no rebuild);
                     sharing.rs (M21: SetSharing writes sharing.json and rebuilds;
                     SetSharingPassword sets the caller's Samba password with smbpasswd,
                     the password on an fd);
@@ -347,7 +353,8 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     and Maya switched on and hands .debs/AppImages to gimbald), the
                     app page's "Update automatically" (M40), versions_ui.rs (M41: the
                     Library's "When you install an app", the card, held notices; the
-                    app page's version rows are in app_page.rs). `--library` opens the Library tab.
+                    app page's version rows are in app_page.rs), room_ui.rs (M51: an app's
+                    room, `--room APP`, Library marks, Privacy's Rooms group). `--library` opens the Library tab.
 crates/gimbal-portal  the Background portal's backend (M23): a session-bus service started by
                     D-Bus (org.freedesktop.impl.portal.desktop.gimbal-manager): GetAppState from
                     mmsg's client list, RunningApplicationsChanged, NotifyBackground as a
@@ -356,7 +363,8 @@ crates/gimbal-accents  hold a key for accents (M7): a Wayland input method (inpu
                     virtual-keyboard-v1, xkbcommon), the popup drawn with cairo and Pango; a
                     user service from gimbal-nix; no GTK
 nix/                gimbald's NixOS module (with gimbal-restore-<user>, M24) and its NixOS VM
-                    test (checks.gimbald); gimbal-ai.nix, the director's user unit (AI4); both
+                    test (checks.gimbald), rooms-test.nix (checks.rooms, M51), the
+                    xdg-dbus-proxy patch; gimbal-ai.nix, the director's user unit (AI4); both
                     in nixosModules.default
 packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions;
                     portal/: gimbal-portal's portal file and D-Bus service (M23)

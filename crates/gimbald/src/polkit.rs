@@ -58,6 +58,9 @@ pub const STAGE_UPDATES: &str = "io.github.kcanady21.gimbal.stage-updates";
 /// no rebuild and no download. The module's rule lets wheel members do it
 /// without a password; anyone else gets the usual password.
 pub const PIN_APPS: &str = "io.github.kcanady21.gimbal.pin-apps";
+/// Change an app's room (M51). Always a password: a room app can call
+/// gimbald too.
+pub const SET_ROOMS: &str = "io.github.kcanady21.gimbal.set-rooms";
 
 /// `AllowUserInteraction`: polkit may show the password prompt.
 const ALLOW_USER_INTERACTION: u32 = 1;

@@ -118,38 +118,101 @@ pub fn installed_usr_bin(sw_bin: &Path, programs: &[String]) -> Option<PathBuf> 
     })
 }
 
-/// bubblewrap's arguments for the view, then the program and its arguments.
-/// `bin` becomes `/usr/bin`; `os_release` (the Ubuntu file) is put over
+/// What the bridge adds to an app's room (M51 A1: one launcher): `bin`
+/// becomes `/usr/bin`; `os_release` (the Ubuntu file) is put over
 /// `os_target`, the real file `/etc/os-release` points at (bubblewrap
 /// can't mount onto a symlink, and NixOS's is one).
-pub fn view_args(
+pub fn room_args(
     bin: &Path,
     os_release: &Path,
     os_target: &Path,
     path: &str,
     app: &str,
-    program: &[String],
-) -> Vec<String> {
-    let mut a: Vec<String> = vec![
-        "--dev-bind".into(),
-        "/".into(),
-        "/".into(),
-        "--bind".into(),
-        bin.display().to_string(),
-        "/usr/bin".into(),
-        "--ro-bind".into(),
-        os_release.display().to_string(),
-        os_target.display().to_string(),
+) -> Vec<std::ffi::OsString> {
+    let mut a: Vec<std::ffi::OsString> = Vec::new();
+    a.extend(["--bind".into(), bin.into(), "/usr/bin".into()]);
+    a.extend(["--ro-bind".into(), os_release.into(), os_target.into()]);
+    a.extend([
         "--setenv".into(),
         "PATH".into(),
-        format!("/usr/bin:{path}"),
-        "--setenv".into(),
-        "GIMBAL_APT_BRIDGE".into(),
-        app.into(),
-        "--".into(),
-    ];
-    a.extend(program.iter().cloned());
+        format!("/usr/bin:{path}").into(),
+    ]);
+    a.extend(["--setenv".into(), "GIMBAL_APT_BRIDGE".into(), app.into()]);
     a
+}
+
+fn index() -> gm_core::nixindex::Index {
+    let path = std::env::var_os("GIMBAL_APT_BRIDGE_INDEX")
+        .map_or_else(|| PathBuf::from(gm_core::nixindex::PATH), PathBuf::from);
+    gm_core::nixindex::Index::parse(std::fs::read_to_string(path).ok().as_deref())
+}
+
+/// The bridge's part of an app's room, for the apps on gimbal-nix's list
+/// (`aptBridge`); nothing for the rest, or when it can't be made.
+pub fn for_room(app: &str, program: &[std::ffi::OsString]) -> Vec<std::ffi::OsString> {
+    if !index().apt_bridge.contains_key(app) {
+        return Vec::new();
+    }
+    // The stand-ins are `gimbal-apt-bridge`'s, beside this program.
+    let Some(me) = std::env::current_exe()
+        .ok()
+        .map(|p| p.with_file_name("gimbal-apt-bridge"))
+        .filter(|p| p.exists())
+    else {
+        return Vec::new();
+    };
+    let dir = view_dir(app);
+    let env = std::fs::canonicalize("/usr/bin/env").ok();
+    let os = match write_view(&dir, &me, app, env.as_deref()) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("gimbal-room: {e}");
+            return Vec::new();
+        }
+    };
+    // The app's own programs where Ubuntu has them (gimbal-nix lists them
+    // beside the bridged program).
+    if let Some(usr_bin) = program.first().and_then(|p| package_usr_bin(Path::new(p)))
+        && let Err(e) = sync_programs(&dir, &usr_bin)
+    {
+        eprintln!("gimbal-room: {e}");
+    }
+    let os_target = std::fs::canonicalize("/etc/os-release")
+        .or_else(|_| std::fs::canonicalize("/usr/lib/os-release"))
+        .unwrap_or_else(|_| PathBuf::from("/etc/os-release"));
+    after_room(app, program);
+    room_args(
+        &dir.join("bin"),
+        &os,
+        &os_target,
+        &std::env::var("PATH").unwrap_or_default(),
+        app,
+    )
+}
+
+/// Points a bridged launcher's autostart entry, which names the file it
+/// runs as, back at the command that starts it properly (AB2): before and
+/// after it runs.
+pub fn after_room(app: &str, program: &[std::ffi::OsString]) {
+    let index = index();
+    let Some(bridged) = index.apt_bridge.get(app) else {
+        return;
+    };
+    let store = program
+        .first()
+        .and_then(|p| store_dir(Path::new(p)))
+        .unwrap_or_else(|| PathBuf::from("/nix/store/-"));
+    let in_view: Vec<PathBuf> = bridged
+        .programs_or(app)
+        .iter()
+        .map(|p| Path::new("/usr/bin").join(p))
+        .collect();
+    fix_autostart(
+        &glib::user_config_dir().join("autostart"),
+        &store,
+        &in_view,
+        app,
+    );
 }
 
 /// The launcher's own autostart entry names the program it runs as
@@ -260,20 +323,19 @@ mod tests {
             std::fs::read_link(dir.join("bin/env")).unwrap(),
             Path::new("/nix/store/c-coreutils/bin/env")
         );
-        let a = view_args(
+        let a = room_args(
             &dir.join("bin"),
             &os,
             Path::new("/nix/store/abc-etc-os-release"),
             "/run/current-system/sw/bin",
             "artcraft-launcher",
-            &["/nix/store/l/libexec/gimbal-apt-bridge/artcraft-launcher".to_string()],
         );
+        let a: Vec<String> = a.iter().map(|w| w.to_string_lossy().into_owned()).collect();
         assert_eq!(
             a.join(" "),
             format!(
-                "--dev-bind / / --bind {} /usr/bin --ro-bind {} /nix/store/abc-etc-os-release \
-                 --setenv PATH /usr/bin:/run/current-system/sw/bin --setenv GIMBAL_APT_BRIDGE artcraft-launcher \
-                 -- /nix/store/l/libexec/gimbal-apt-bridge/artcraft-launcher",
+                "--bind {} /usr/bin --ro-bind {} /nix/store/abc-etc-os-release \
+                 --setenv PATH /usr/bin:/run/current-system/sw/bin --setenv GIMBAL_APT_BRIDGE artcraft-launcher",
                 dir.join("bin").display(),
                 os.display()
             )

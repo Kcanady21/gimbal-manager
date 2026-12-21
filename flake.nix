@@ -10,6 +10,13 @@
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (pkgs) lib;
 
+      # The rooms' filter for the session bus (M51 C): xdg-dbus-proxy with an
+      # `--open` mode, which allows everything but the names it's given.
+      # Upstream's own modes are unchanged.
+      dbus-proxy = pkgs.xdg-dbus-proxy.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ./nix/xdg-dbus-proxy-open.patch ];
+      });
+
       gimbal-manager = pkgs.rustPlatform.buildRustPackage {
         pname = "gimbal-manager";
         version = (lib.importTOML ./Cargo.toml).workspace.package.version;
@@ -61,6 +68,7 @@
         # then these, then PATH, so a director started outside its unit
         # still finds them.
         GIMBAL_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+        GIMBAL_DBUS_PROXY = "${dbus-proxy}/bin/xdg-dbus-proxy";
         GIMBAL_PASTA = "${pkgs.passt}/bin/pasta";
         GIMBAL_IP = "${pkgs.iproute2}/bin/ip";
         GIMBAL_SH = "${pkgs.bash}/bin/bash";
@@ -71,6 +79,9 @@
         UV_PYTHON_DOWNLOADS = "never";
         postFixup = ''
           mv -f "$out/bin/.gimbal-apt-bridge-wrapped" "$out/bin/gimbal-apt-bridge"
+          # The same for what starts apps in their rooms (M51): the wrapper's
+          # settings would reach every one of them.
+          mv -f "$out/bin/.gimbal-room-wrapped" "$out/bin/gimbal-room"
         '';
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \
@@ -109,6 +120,7 @@
         pname = "gm-apps";
         cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-apps" ];
         postInstall = "";
+        postFixup = "";
         installPhase = ''
           runHook preInstall
           install -Dm755 "$(find target -path '*/release/examples/gm-apps' -type f | head -1)" "$out/bin/gm-apps"
@@ -122,6 +134,7 @@
         pname = "gm-assistant";
         cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-assistant" ];
         postInstall = "";
+        postFixup = "";
         installPhase = ''
           runHook preInstall
           install -Dm755 "$(find target -path '*/release/examples/gm-assistant' -type f | head -1)" "$out/bin/gm-assistant"
@@ -134,6 +147,7 @@
         pname = "gm-sound";
         cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-sound" ];
         postInstall = "";
+        postFixup = "";
         installPhase = ''
           runHook preInstall
           install -Dm755 "$(find target -path '*/release/examples/gm-sound' -type f | head -1)" "$out/bin/gm-sound"
@@ -146,6 +160,7 @@
         pname = "gm-bluetooth";
         cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-bluetooth" ];
         postInstall = "";
+        postFixup = "";
         installPhase = ''
           runHook preInstall
           install -Dm755 "$(find target -path '*/release/examples/gm-bluetooth' -type f | head -1)" "$out/bin/gm-bluetooth"
@@ -158,6 +173,7 @@
         pname = "gm-net";
         cargoBuildFlags = [ "-p" "gm-network" "--example" "gm-net" ];
         postInstall = "";
+        postFixup = "";
         installPhase = ''
           runHook preInstall
           install -Dm755 "$(find target -path '*/release/examples/gm-net' -type f | head -1)" "$out/bin/gm-net"
@@ -168,6 +184,7 @@
         pname = "gm-sandbox";
         cargoBuildFlags = [ "-p" "gm-system" "--example" "gm-sandbox" ];
         postInstall = "";
+        postFixup = "";
         installPhase = ''
           runHook preInstall
           install -Dm755 "$(find target -path '*/release/examples/gm-sandbox' -type f | head -1)" "$out/bin/gm-sandbox"
@@ -192,10 +209,17 @@
       };
       nixosModules.gimbald = import ./nix/gimbald.nix { gimbalManager = gimbal-manager; };
       nixosModules.gimbal-ai = import ./nix/gimbal-ai.nix { gimbalManager = gimbal-manager; };
-      checks.${system}.gimbald = import ./nix/gimbald-test.nix {
-        inherit pkgs;
-        gimbaldModule = self.nixosModules.default;
-        inherit gm-apps;
+      checks.${system} = {
+        gimbald = import ./nix/gimbald-test.nix {
+          inherit pkgs;
+          gimbaldModule = self.nixosModules.default;
+          inherit gm-apps;
+        };
+        # Rooms (M51), with the watcher as root.
+        rooms = import ./nix/rooms-test.nix {
+          inherit pkgs;
+          gimbaldModule = self.nixosModules.default;
+        };
       };
     };
 }

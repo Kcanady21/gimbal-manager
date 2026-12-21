@@ -84,6 +84,31 @@ in
     environment.systemPackages = [ cfg.package ];
     services.dbus.packages = [ cfg.package ];
 
+    # M51: which hidden places an app opens while its room only records.
+    # gimbald itself exits when idle, so this is a service of its own. It
+    # needs one capability (fanotify), writes nothing and has no network.
+    systemd.services.gimbal-watcher = {
+      description = "Gimbal: watches what apps in recording rooms open";
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        ExecStart = "${cfg.package}/bin/gimbald watch";
+        Restart = "on-failure";
+        RestartSec = 5;
+        RuntimeDirectory = "gimbal-watcher";
+        RuntimeDirectoryMode = "0755";
+        CapabilityBoundingSet = [ "CAP_SYS_ADMIN" "CAP_DAC_READ_SEARCH" ];
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        PrivateNetwork = true;
+        PrivateTmp = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        ProtectControlGroups = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        MemoryMax = "256M";
+      };
+    };
+
     systemd.services.gimbald = {
       description = "Gimbal OS system service (installs apps, rebuilds the system)";
       # Started by D-Bus activation on the first call. It exits on its own

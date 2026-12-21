@@ -43,6 +43,7 @@ mod printers_page;
 mod privacy_page;
 mod r_setup_ui;
 mod remote_signin;
+mod room_ui;
 mod sandbox_ui;
 mod screen_ui;
 mod search_ui;
@@ -186,7 +187,12 @@ fn own_flags_removed(args: Vec<String>) -> Vec<String> {
         "--welcome",
         "--welcome-at-login",
     ];
-    const WITH_VALUE: &[&str] = &["--install-command", "--install-folder", "--welcome-app"];
+    const WITH_VALUE: &[&str] = &[
+        "--install-command",
+        "--install-folder",
+        "--room",
+        "--welcome-app",
+    ];
     let mut out = Vec::new();
     let mut skip = false;
     for a in args {
@@ -228,6 +234,14 @@ fn install_folder(ui: &window::Ui, folder: &str) {
     sandbox_ui::open_folder(&ui.apps, std::path::Path::new(folder));
 }
 
+/// Shows the Library and an app's room (`--room APP`, a room notice's
+/// button, M51).
+fn show_room(ui: &window::Ui, app: &str) {
+    ui.tabs.set_visible_child_name("library");
+    ui.window.present();
+    room_ui::open_by_id(&ui.apps, app);
+}
+
 /// Opens what `args` ask for: a tab, a Settings page, the welcome, or just
 /// the main window.
 fn activate(app: &adw::Application, ui: &std::rc::Rc<window::Ui>, args: &[String]) {
@@ -239,6 +253,10 @@ fn activate(app: &adw::Application, ui: &std::rc::Rc<window::Ui>, args: &[String
     // M50 G: a project folder cloned by hand.
     if let Some(folder) = value_of(args, "--install-folder") {
         install_folder(ui, &folder);
+        return;
+    }
+    if let Some(id) = value_of(args, "--room") {
+        show_room(ui, &id);
         return;
     }
     if let Some(id) = value_of(args, "--welcome-app") {
@@ -637,6 +655,17 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&folder);
+    // `app.room` (M51): an app's room.
+    let room = gio::SimpleAction::new("room", Some(glib::VariantTy::STRING));
+    let weak = app.downgrade();
+    room.connect_activate(move |_, parameter| {
+        if let Some(app) = weak.upgrade()
+            && let Some(id) = parameter.and_then(|p| p.get::<String>())
+        {
+            show_room(&ui(&app), &id);
+        }
+    });
+    app.add_action(&room);
     // `app.install-command`: the Store's Install from a command, filled in
     // (M39: `gimbal install https://…/install.sh`).
     let install = gio::SimpleAction::new("install-command", Some(glib::VariantTy::STRING));
@@ -787,6 +816,13 @@ fn main() -> glib::ExitCode {
         && app.is_remote()
     {
         app.activate_action("install-folder", Some(&path.to_variant()));
+        return glib::ExitCode::SUCCESS;
+    }
+    if let Some(id) = value_of(&args, "--room")
+        && app.register(gio::Cancellable::NONE).is_ok()
+        && app.is_remote()
+    {
+        app.activate_action("room", Some(&id.to_variant()));
         return glib::ExitCode::SUCCESS;
     }
     if let Some(text) = value_of(&args, "--install-command")

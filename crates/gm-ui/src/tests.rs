@@ -805,6 +805,8 @@ fn a_sandbox_run_is_reviewed_installed_listed_and_removed() {
     assert_eq!(form.shell.len(), 1);
     assert!(form.shell[0].is_active());
     assert!(!dir.join("home/.demo").exists(), "nothing installed yet");
+    // As before M51: copied into the home folder.
+    form.own_folder.set_active(false);
     form.dialog.emit_by_name::<()>("response", &[&"install"]);
     settle("the install", || {
         ui.apps.note.label().starts_with("Installed")
@@ -866,6 +868,9 @@ fn the_review_names_the_app_and_the_library_renames_it() {
         form.name_row.set_text(name);
         assert_eq!(form.dialog.heading().unwrap(), format!("Install “{name}”?"));
         assert!(form.dialog.is_response_enabled("install"));
+        if form.own_folder.is_sensitive() {
+            form.own_folder.set_active(false);
+        }
         form.dialog.emit_by_name::<()>("response", &[&"install"]);
         let want = format!("Installed {name} in your home folder.");
         settle("the install", || ui.apps.note.label().starts_with(&want));
@@ -1099,6 +1104,8 @@ fn needed_lines_are_ticked_even_without_the_file_but_not_a_new_bash_profile() {
         shown_text(form.dialog.upcast_ref())
             .contains("making one would stop bash reading ~/.profile")
     );
+    // They're only added when it's copied into the home folder (M51).
+    form.own_folder.set_active(false);
     form.dialog.emit_by_name::<()>("response", &[&"install"]);
     settle("the install", || {
         ui.apps.note.label().starts_with("Installed")
@@ -1340,6 +1347,8 @@ fn a_sandbox_run_sets_up_its_recipe_first_then_copies_its_files() {
     assert_eq!(form.recipes.len(), 1);
     assert!(form.recipes[0].2.is_active());
 
+    // As before M51: copied into the home folder.
+    form.own_folder.set_active(false);
     form.dialog.emit_by_name::<()>("response", &[&"install"]);
     // The recipe's job first...
     assert!(finish(&ui).ok);
@@ -1424,6 +1433,8 @@ fn apt_packages_install_after_the_recipe_and_before_the_files() {
     form.recipes[0].2.set_active(true);
     packages.set_active(true);
 
+    // As before M51: copied into the home folder.
+    form.own_folder.set_active(false);
     form.dialog.emit_by_name::<()>("response", &[&"install"]);
     assert!(finish(&ui).ok, "the recipe");
     // The next job's dialog replaces the first.
@@ -21810,7 +21821,9 @@ fn a_plain_run_installs_at_once_and_keeps_its_result() {
     let form = screened_review(&ui);
     assert_eq!(screen_label(&form), "Not yet known to Gimbal");
     form.dialog.emit_by_name::<()>("response", &[&"install"]);
-    settle("the copy", || dir.join("home/.demo").exists());
+    settle("the install", || {
+        ui.apps.note.label() == "Installed demo in a folder of its own."
+    });
     let kept = gm_system::screened::load(&dir.join("data/screened.json"));
     let (key, saved) = kept.iter().next().expect("a kept result");
     assert!(key.starts_with("command:"), "{key}");
@@ -22016,4 +22029,250 @@ fn a_debs_preview_shows_its_check_and_its_scripts_are_read() {
     assert!(form.dialog.is_response_enabled("install"));
     assert_eq!(form.preview.script_text[0].0, "postinst");
     form.dialog.force_close();
+}
+
+// ---- Rooms (M51) -----------------------------------------------------------
+
+fn rooms_of(dir: &std::path::Path) -> gm_core::rooms::Rooms {
+    gm_system::room::Dirs::at(dir).read_rooms()
+}
+
+fn room(ui: &Ui) -> Rc<crate::room_ui::RoomDialog> {
+    ui.apps.room.borrow().clone().expect("the room is open")
+}
+
+fn question(ui: &Ui) -> adw::AlertDialog {
+    room(ui).question.borrow().clone().expect("a question")
+}
+
+/// Every title and subtitle in the room's dialog, for reading.
+fn room_text(ui: &Ui) -> String {
+    let mut all = Vec::new();
+    all_widgets(room(ui).dialog.upcast_ref(), &mut all);
+    all.iter()
+        .filter_map(|w| w.clone().downcast::<gtk::Label>().ok())
+        .map(|l| l.label().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Part E: the default is a folder of its own; an update keeps it, and
+/// Remove says what goes.
+#[gtk::test]
+fn a_command_app_gets_a_folder_of_its_own() {
+    let (ui, _, dir) = window_with_apps("m51-locker", "no-device\n");
+    sandbox_fixture(&dir);
+    let home = dir.join("home");
+    let own = home.join(".local/share/gimbal/rooms/command-demo");
+    let install = |first: bool| {
+        command_dialog(&ui, "curl -fsSL https://demo.example/install.sh | bash");
+        let offer = ui.apps.unknown.borrow().clone().unwrap();
+        offer.emit_by_name::<()>("response", &[&"sandbox"]);
+        let form = review(&ui);
+        assert!(form.own_folder.is_active());
+        assert_eq!(form.own_folder.is_sensitive(), first, "it stays that way");
+        ui.apps.note.set_label("");
+        form.dialog.emit_by_name::<()>("response", &[&"install"]);
+        settle("the install", || {
+            ui.apps.note.label() == "Installed demo in a folder of its own."
+        });
+    };
+    install(true);
+    assert!(own.join("home/.demo/bin/demo").is_file());
+    assert!(!home.join(".demo").exists(), "nothing in the real home");
+    assert_eq!(
+        std::fs::read_to_string(home.join(".bashrc")).unwrap(),
+        "alias ll='ls -l'\n"
+    );
+    let start = std::fs::read_to_string(home.join(".local/bin/demo")).unwrap();
+    assert!(
+        start.contains("gimbal-room run command-demo -- "),
+        "{start}"
+    );
+    let row = rows(&ui.apps.home_list).remove(0);
+    assert!(
+        row.subtitle().unwrap().contains("in a folder of its own"),
+        "{:?}",
+        row.subtitle()
+    );
+    // What it saved is kept by an update.
+    std::fs::write(own.join("home/.demo/settings"), "mine").unwrap();
+    install(false);
+    assert!(own.join("home/.demo/settings").is_file());
+    assert_eq!(home_titles(&ui), ["demo"]);
+
+    // Its room: On or Off only.
+    let row = rows(&ui.apps.home_list).remove(0);
+    find_button(row.upcast_ref(), "room-home-demo")
+        .expect("Room…")
+        .emit_clicked();
+    let combo = room(&ui).mode.borrow().clone().unwrap();
+    assert_eq!(combo.model().unwrap().n_items(), 2);
+    assert_eq!(combo.selected(), 0, "on");
+    room(&ui).dialog.force_close();
+
+    let row = rows(&ui.apps.home_list).remove(0);
+    find_button(row.upcast_ref(), "remove-home-demo")
+        .unwrap()
+        .emit_clicked();
+    let confirm = ui.apps.remove_home.borrow().clone().unwrap();
+    assert!(confirm.body().contains("its whole folder"));
+    confirm.emit_by_name::<()>("response", &[&"remove"]);
+    assert!(!own.exists());
+    assert!(!home.join(".local/bin/demo").exists());
+}
+
+/// Parts D, F and G: watched first, then on with what the person allows;
+/// a caught change answered; a cancelled password changes nothing.
+#[gtk::test]
+fn a_room_is_read_turned_on_and_answered() {
+    let (ui, _, dir) = window_with_apps("m51-room", "no-device\n");
+    let d = gm_system::room::Dirs::at(&dir);
+    std::fs::create_dir_all(d.app("zoom")).unwrap();
+    let old = gm_system::room::now() - 15 * 86_400;
+    std::fs::write(
+        d.log("zoom"),
+        format!(
+            "{{\"at\":{old},\"kind\":\"place\",\"what\":\".ssh\",\"detail\":\"zoom\",\"blocked\":false}}\n{{\"at\":{old},\"kind\":\"bus\",\"what\":\"org.freedesktop.secrets\",\"blocked\":false}}\n"
+        ),
+    )
+    .unwrap();
+    let state = gm_system::room::State {
+        name: "Zoom".into(),
+        first_run: Some(old),
+        ..Default::default()
+    };
+    gm_system::room::write_state(&d, "zoom", &state).unwrap();
+
+    crate::room_ui::open_by_id(&ui.apps, "../zoom");
+    assert!(ui.apps.room.borrow().is_none(), "not an app's id");
+    crate::room_ui::open_by_id(&ui.apps, "zoom");
+    let r = room(&ui);
+    assert_eq!(r.name, "Zoom");
+    let text = room_text(&ui);
+    assert!(
+        text.contains("Gimbal is watching what Zoom reaches"),
+        "{text}"
+    );
+    assert!(text.contains("Opened your SSH keys · Allowed"), "{text}");
+
+    // Turning it on lists what it reached, each with Allow, none ticked.
+    let on: adw::ButtonRow = find_named(r.dialog.upcast_ref(), "room-turn-on").unwrap();
+    on.emit_by_name::<()>("activated", &[]);
+    let q = question(&ui);
+    assert_eq!(q.heading().unwrap(), "Turn on Zoom's room?");
+    let let_in: gtk::CheckButton = find_named(q.upcast_ref(), "room-let-keyring").unwrap();
+    let ssh: gtk::CheckButton = find_named(q.upcast_ref(), "room-let-.ssh").unwrap();
+    assert!(!let_in.is_active() && !ssh.is_active());
+    let_in.set_active(true);
+
+    // A cancelled password: as it was, and it says so.
+    std::fs::write(dir.join("rooms-fails"), "The password wasn't given.").unwrap();
+    q.emit_by_name::<()>("response", &[&"yes"]);
+    settle("the failure", || {
+        room_text(&ui).contains("password wasn't given")
+    });
+    assert_eq!(rooms_of(&dir).mode("zoom"), gm_core::rooms::Mode::Recording);
+    assert_eq!(room(&ui).mode.borrow().as_ref().unwrap().selected(), 1);
+    std::fs::remove_file(dir.join("rooms-fails")).unwrap();
+
+    let on: adw::ButtonRow = find_named(r.dialog.upcast_ref(), "room-turn-on").unwrap();
+    on.emit_by_name::<()>("activated", &[]);
+    let q = question(&ui);
+    let let_in: gtk::CheckButton = find_named(q.upcast_ref(), "room-let-keyring").unwrap();
+    let_in.set_active(true);
+    q.emit_by_name::<()>("response", &[&"yes"]);
+    settle("the room to be on", || {
+        rooms_of(&dir).mode("zoom") == gm_core::rooms::Mode::On
+    });
+    assert!(rooms_of(&dir).allows("zoom", gm_core::rooms::KEYRING));
+    assert!(!rooms_of(&dir).allows("zoom", ".ssh"));
+    settle("the exception", || {
+        room_text(&ui).contains("Your saved passwords")
+    });
+
+    // Off warns first; Cancel puts the row back.
+    room(&ui).mode.borrow().clone().unwrap().set_selected(2);
+    let q = question(&ui);
+    assert!(
+        q.body()
+            .contains("SSH keys, saved passwords and browser logins")
+    );
+    q.emit_by_name::<()>("response", &[&"cancel"]);
+    assert_eq!(room(&ui).mode.borrow().as_ref().unwrap().selected(), 0);
+    assert_eq!(rooms_of(&dir).mode("zoom"), gm_core::rooms::Mode::On);
+
+    // A caught autostart entry, allowed: it starts through the room.
+    let mut s = gm_system::room::read_state(&d, "zoom");
+    s.caught.push(gm_core::rooms::Caught {
+        path: ".config/autostart/zoom.desktop".into(),
+        text: "[Desktop Entry]\nExec=/opt/zoom/zoom --hide\n".into(),
+        at: old,
+        denied: false,
+    });
+    gm_system::room::write_state(&d, "zoom", &s).unwrap();
+    crate::room_ui::open_by_id(&ui.apps, "zoom");
+    let text = room_text(&ui);
+    assert!(
+        text.contains("Zoom wants to start when you log in."),
+        "{text}"
+    );
+    find_button(room(&ui).dialog.upcast_ref(), "room-answer-yes")
+        .unwrap()
+        .emit_clicked();
+    let real = std::fs::read_to_string(dir.join("home/.config/autostart/zoom.desktop")).unwrap();
+    assert!(
+        real.contains("gimbal-room run zoom -- /opt/zoom/zoom"),
+        "{real}"
+    );
+    assert!(!room_text(&ui).contains("wants to start"));
+}
+
+/// F1 and F3: the Library's mark, the app page's row, and Privacy's group.
+#[gtk::test]
+fn rooms_show_in_the_library_and_in_privacy() {
+    use gm_core::rooms::Mode;
+    let (ui, _, dir) = window_with_apps_then("m51-lists", "no-device\n", |d| {
+        std::fs::write(
+            d.join("apps.json"),
+            r#"{"version":1,"debs":[
+              {"id":"zoom","version":"6.1","file":"zoom_6.1_amd64.deb","sha256":"0","size":1,"summary":"Zoom","maintainer":"Zoom","depends":[],"mode":"patch"},
+              {"id":"claude-desktop","version":"1.0","file":"c_1.0_amd64.deb","sha256":"0","size":1,"summary":"Claude","maintainer":"Anthropic","depends":[],"mode":"patch"}
+            ],"nixpkgs":[],"recipes":[],"translated":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(d.join("rooms-running"), "").unwrap();
+    });
+    crate::apps_page::refresh(&ui.apps);
+    let w: gtk::Widget = ui.window.clone().upcast();
+    settle("the list", || app_titles(&ui).len() == 2);
+    let mark = find_button(&w, "room-mark-zoom").expect("Zoom is recorded");
+    assert_eq!(mark.label().unwrap(), "Room: recording");
+    assert!(
+        find_button(&w, "room-mark-claude-desktop").is_none(),
+        "a tool with a terminal stays outside, with nothing to say"
+    );
+    mark.emit_clicked();
+    assert_eq!(room(&ui).app, "zoom");
+    room(&ui).dialog.force_close();
+
+    let g = ui.privacy.rooms.clone();
+    crate::room_ui::fill(&ui.apps, &g);
+    assert_eq!(g.default.selected(), 0, "recording first");
+    settle("the pause switch", || g.pause.is_sensitive());
+    g.pause.set_active(true);
+    settle("the pause", || dir.join("rooms-paused").exists());
+    g.default.set_selected(1);
+    settle("the default", || rooms_of(&dir).default == Mode::On);
+    assert_eq!(rooms_of(&dir).mode("zoom"), Mode::On);
+    // An app with a choice of its own is listed.
+    std::fs::write(
+        dir.join("rooms.json"),
+        r#"{"schema":1,"default":"recording","apps":{"zoom":{"mode":"off","allow":[".ssh"]}}}"#,
+    )
+    .unwrap();
+    crate::room_ui::fill(&ui.apps, &g);
+    let (id, row) = g.apps.borrow()[0].clone();
+    assert_eq!(id, "zoom");
+    assert_eq!(row.subtitle().unwrap(), "Off · allowed: Your SSH keys");
 }

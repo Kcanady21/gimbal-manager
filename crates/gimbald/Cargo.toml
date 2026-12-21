@@ -13,6 +13,8 @@ serde_json.workspace = true
 gm-core.workspace = true
 gio.workspace = true
 glib.workspace = true
+nix.workspace = true
+rustix.workspace = true
 
 [dev-dependencies]
 gm-system.workspace = true

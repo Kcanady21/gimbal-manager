@@ -333,6 +333,8 @@ pub struct AppsPage {
     pub found_group: adw::PreferencesGroup,
     pub found_list: gtk::ListBox,
     pub remove_home: RefCell<Option<adw::AlertDialog>>,
+    /// An app's room, open (M51).
+    pub room: RefCell<Option<Rc<crate::room_ui::RoomDialog>>>,
     /// The Rename dialog for a command install, and its name row (M47).
     pub rename_home: RefCell<Option<(adw::AlertDialog, adw::EntryRow)>>,
     /// Saved choices (P6c3c): the Choose… dialog of an open review, and
@@ -572,7 +574,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     home_list.set_selection_mode(gtk::SelectionMode::None);
     let home_group = adw::PreferencesGroup::builder()
         .title("Installed by command")
-        .description("Installed into your home folder from an install command. Remove deletes exactly the files Gimbal copied in.")
+        .description("Installed from an install command, each in a folder of its own or copied into your home folder. Remove deletes that folder, or exactly the files Gimbal copied in.")
         .visible(false)
         .build();
     home_group.add(&home_list);
@@ -671,6 +673,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         found_group,
         found_list,
         remove_home: RefCell::default(),
+        room: RefCell::default(),
         rename_home: RefCell::default(),
         choose: RefCell::default(),
         choices_dialog: RefCell::default(),
@@ -1263,6 +1266,9 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
             let waiting = waiting_things(page);
             rows.sort_by_key(|(thing, _, _)| !waiting.contains(thing));
             for (thing, row, name) in rows {
+                if let Some(id) = crate::room_ui::room_of(&thing) {
+                    crate::room_ui::add_mark(page, &row, id, &name);
+                }
                 page.list.append(&row);
                 if let Some(extra) = pinned_extra_for(page, &apps, &thing, &name) {
                     page.list.append(&extra);
@@ -1750,6 +1756,10 @@ fn installed_row(
         }
         row
     });
+    // M51 F1: a room that isn't simply on.
+    for id in item.things.iter().filter_map(crate::room_ui::room_of) {
+        crate::room_ui::add_mark(page, &row, id, &item.app.name);
+    }
     row.set_activatable(true);
     let p = page.clone();
     let app = item.app.clone();

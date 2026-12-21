@@ -1,0 +1,387 @@
+--- a/dbus-proxy.c
++++ b/dbus-proxy.c
+@@ -59,6 +59,9 @@
+            "    --args=FD                    Read arguments from FD\n\n"
+            "Proxy Options:\n"
+            "    --filter                     Enable filtering\n"
++           "    --open                       Allow everything but the --refuse names (Gimbal)\n"
++           "    --watch-only                 As --open, but only report the --refuse names (Gimbal)\n"
++           "    --refuse=NAME                With --open: hide this name (NAME.* for a subtree)\n"
+            "    --log                        Turn on logging\n"
+            "    --sloppy-names               Report name changes for unique names\n"
+            "    --see=NAME                   Set 'see' policy for NAME\n"
+@@ -330,6 +333,31 @@
+           flatpak_proxy_set_filter (proxy, TRUE);
+           *args_i += 1;
+         }
++      else if (g_str_equal (arg, "--open") || g_str_equal (arg, "--watch-only"))
++        {
++          flatpak_proxy_set_open (proxy, g_str_equal (arg, "--watch-only"));
++          *args_i += 1;
++        }
++      else if (g_str_has_prefix (arg, "--refuse="))
++        {
++          g_autofree char *name = g_strdup (arg + strlen ("--refuse="));
++          gboolean wildcard = FALSE;
++
++          if (g_str_has_suffix (name, ".*"))
++            {
++              name[strlen (name) - 2] = 0;
++              wildcard = TRUE;
++            }
++
++          if (name[0] == ':' || !g_dbus_is_name (name))
++            {
++              g_printerr ("'%s' is not a valid dbus name\n", name);
++              return FALSE;
++            }
++
++          flatpak_proxy_add_policy (proxy, name, wildcard, FLATPAK_POLICY_NONE);
++          *args_i += 1;
++        }
+       else if (g_str_equal (arg, "--sloppy-names"))
+         {
+           /* This means we're reporting the name changes for all unique names,
+--- a/flatpak-proxy.c
++++ b/flatpak-proxy.c
+@@ -20,6 +20,7 @@
+ 
+ #include "config.h"
+ 
++#include <stdio.h>
+ #include <unistd.h>
+ #include <string.h>
+ 
+@@ -215,6 +216,7 @@
+   EXPECTED_REPLY_FAKE_LIST_NAMES,
+   EXPECTED_REPLY_LIST_NAMES,
+   EXPECTED_REPLY_REWRITE,
++  EXPECTED_REPLY_GET_NAME_OWNER,
+ } ExpectedReplyType;
+ 
+ typedef struct
+@@ -398,6 +400,11 @@
+ 
+   GHashTable *unique_id_policy;
+   GHashTable *unique_id_owned_names;
++
++  /* Open mode: GetNameOwner lookups of refused names still out. The client
++     isn't read until they're answered. */
++  guint       pending_refused;
++  gboolean    listing_names;
+ };
+ 
+ typedef struct
+@@ -418,6 +425,12 @@
+   gboolean       filter;
+   gboolean       sloppy_names;
+ 
++  /* Gimbal: everything may be talked to, except the names given with
++     --refuse (kept in filters, with policy NONE). watch_only reports them
++     and blocks nothing. */
++  gboolean       open;
++  gboolean       watch_only;
++
+   GHashTable    *filters;
+ };
+ 
+@@ -1898,6 +1911,112 @@
+ static Filter *match_all[FLATPAK_POLICY_OWN + 1] = { NULL };
+ 
+ 
++void
++flatpak_proxy_set_open (FlatpakProxy *proxy,
++                        gboolean      watch_only)
++{
++  proxy->open = TRUE;
++  proxy->filter = TRUE;
++  proxy->watch_only = watch_only;
++}
++
++/* The --refuse rule a well-known name falls under, or NULL. */
++static const char *
++refused_rule (FlatpakProxy *proxy, const char *source)
++{
++  g_autofree char *name = g_strdup (source);
++  gboolean exact_name_match = TRUE;
++  char *dot;
++
++  do
++    {
++      GList *l;
++
++      for (l = g_hash_table_lookup (proxy->filters, name); l != NULL; l = l->next)
++        {
++          Filter *filter = l->data;
++
++          if (filter->policy == FLATPAK_POLICY_NONE &&
++              (exact_name_match || filter->name_is_subtree))
++            return filter->name;
++        }
++
++      exact_name_match = FALSE;
++      dot = strrchr (name, '.');
++      if (dot != NULL)
++        *dot = 0;
++    }
++  while (dot != NULL);
++
++  return NULL;
++}
++
++/* The refused rule a destination or sender falls under: a well-known name,
++   or a unique id that owns (or ever owned) a refused name. */
++static const char *
++refused_peer (FlatpakProxyClient *client, const char *source)
++{
++  GList *l;
++
++  if (source == NULL)
++    return NULL;
++
++  if (source[0] != ':')
++    return refused_rule (client->proxy, source);
++
++  for (l = g_hash_table_lookup (client->unique_id_owned_names, source); l != NULL; l = l->next)
++    {
++      const char *rule = refused_rule (client->proxy, l->data);
++
++      if (rule != NULL)
++        return rule;
++    }
++
++  return NULL;
++}
++
++/* Tells whoever started the proxy that a refused name was asked for, once
++   for each name. */
++static void
++note_refused (FlatpakProxyClient *client, const char *rule)
++{
++  static GHashTable *noted = NULL;
++
++  if (rule == NULL)
++    return;
++  if (noted == NULL)
++    noted = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++  if (!g_hash_table_add (noted, g_strdup (rule)))
++    return;
++
++  g_print ("%s %s\n", client->proxy->watch_only ? "ASKED" : "REFUSED", rule);
++  fflush (stdout);
++}
++
++/* Open mode's policy. A unique id nothing is known about gets NONE: it may
++   belong to a refused name, so it has to be learned from the bus first (a
++   name's owner, or a message from it). */
++static FlatpakPolicy
++open_policy (FlatpakProxyClient *client, const char *source)
++{
++  if (!client->proxy->watch_only && refused_peer (client, source) != NULL)
++    return FLATPAK_POLICY_NONE;
++
++  if (source[0] == ':')
++    {
++      if (client->proxy->watch_only ||
++          g_hash_table_contains (client->unique_id_owned_names, source))
++        return FLATPAK_POLICY_OWN;
++      return GPOINTER_TO_UINT (g_hash_table_lookup (client->unique_id_policy, source));
++    }
++
++  /* The desktop's own names may be talked to, never taken. */
++  if (g_str_has_prefix (source, "org.freedesktop.") && !client->proxy->watch_only)
++    return FLATPAK_POLICY_TALK;
++
++  return FLATPAK_POLICY_OWN;
++}
++
+ static FlatpakPolicy
+ flatpak_proxy_client_get_max_policy_and_matched (FlatpakProxyClient *client,
+                                                  const char         *source,
+@@ -1924,6 +2043,15 @@
+       return FLATPAK_POLICY_TALK; /* All clients can talk to the bus itself */
+     }
+ 
++  if (client->proxy->open)
++    {
++      max_policy = open_policy (client, source);
++      if (max_policy > FLATPAK_POLICY_NONE && matched_filters)
++        *matched_filters = g_list_append (*matched_filters, match_all[max_policy]);
++
++      return max_policy;
++    }
++
+   if (source[0] == ':')
+     {
+       /* Default to the unique id policy, i.e. TALK for self, and SEE for trusted peers */
+@@ -2446,6 +2574,10 @@
+   name = g_variant_get_string (arg0, NULL);
+   new = g_variant_get_string (arg2, NULL);
+ 
++  if (client->proxy->open && name[0] != ':' && new[0] != 0 &&
++      refused_rule (client->proxy, name) != NULL)
++    flatpak_proxy_client_add_unique_id_owned_name (client, new, name);
++
+   if (flatpak_proxy_client_get_max_policy (client, name) >= FLATPAK_POLICY_SEE ||
+       (client->proxy->sloppy_names && name[0] == ':'))
+     {
+@@ -2588,6 +2720,7 @@
+           message = g_dbus_message_new_method_call ("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "GetNameOwner");
+           g_dbus_message_set_body (message, g_variant_new ("(s)", name));
+           queue_fake_message (client, message, EXPECTED_REPLY_FAKE_GET_NAME_OWNER);
++          client->pending_refused++;
+           g_hash_table_replace (client->get_owner_reply, GINT_TO_POINTER (client->last_fake_serial), g_strdup (name));
+ 
+           if (client->proxy->log_messages)
+@@ -2614,9 +2747,15 @@
+       /* Stop reading from the client, to avoid incoming messages fighting with the ListNames roundtrip.
+          We will start it again once we have handled the ListNames reply */
+       stop_reading (&client->client_side);
++      client->listing_names = TRUE;
+ 
+       /* Once we get the reply to this queue_wildcard_initial_name_ops() will be called and we continue there */
+     }
++  else if (client->proxy->open && client->pending_refused > 0)
++    {
++      /* Nothing from the client until the refused names' owners are known */
++      stop_reading (&client->client_side);
++    }
+ }
+ 
+ static void
+@@ -2645,12 +2784,15 @@
+       const char *name = names[i];
+ 
+       if (name[0] != ':' &&
+-          flatpak_proxy_client_get_max_policy (client, name) != FLATPAK_POLICY_NONE)
++          (client->proxy->open ?
++           refused_rule (client->proxy, name) != NULL :
++           flatpak_proxy_client_get_max_policy (client, name) != FLATPAK_POLICY_NONE))
+         {
+           /* Get the current owner of the name (if any) so we can apply policy to it */
+           GDBusMessage *message = g_dbus_message_new_method_call ("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "GetNameOwner");
+           g_dbus_message_set_body (message, g_variant_new ("(s)", name));
+           queue_fake_message (client, message, EXPECTED_REPLY_FAKE_GET_NAME_OWNER);
++          client->pending_refused++;
+           g_hash_table_replace (client->get_owner_reply, GINT_TO_POINTER (client->last_fake_serial), g_strdup (name));
+ 
+           if (client->proxy->log_messages)
+@@ -2711,6 +2853,18 @@
+           client->hello_serial = header->serial;
+         }
+ 
++      if (client->proxy->open && header->type == G_DBUS_MESSAGE_TYPE_METHOD_CALL)
++        {
++          if (!is_for_bus (header))
++            note_refused (client, refused_peer (client, header->destination));
++          else if (g_strcmp0 (header->member, "StartServiceByName") == 0 ||
++                   g_strcmp0 (header->member, "RequestName") == 0)
++            {
++              g_autofree char *asked = get_arg0_string (buffer);
++              note_refused (client, refused_peer (client, asked));
++            }
++        }
++
+       handler = get_dbus_method_handler (client, header);
+ 
+       switch (handler)
+@@ -2730,6 +2884,18 @@
+               break;
+             }
+ 
++          if (client->proxy->open && handler == HANDLE_FILTER_GET_OWNER_REPLY)
++            {
++              char *asked = get_arg0_string (buffer);
++              if (asked != NULL && asked[0] != ':')
++                {
++                  g_hash_table_replace (client->get_owner_reply, GINT_TO_POINTER (header->serial), asked);
++                  expecting_reply = EXPECTED_REPLY_GET_NAME_OWNER;
++                }
++              else
++                g_free (asked);
++            }
++
+           goto handle_pass;
+ 
+         case HANDLE_VALIDATE_MATCH:
+@@ -2931,7 +3097,9 @@
+               g_clear_pointer (&buffer, buffer_unref);
+ 
+               /* Start reading the clients requests now that we are done with the names */
+-              start_reading (&client->client_side);
++              client->listing_names = FALSE;
++              if (!client->proxy->open || client->pending_refused == 0)
++                start_reading (&client->client_side);
+               break;
+ 
+             case EXPECTED_REPLY_FAKE_GET_NAME_OWNER:
+@@ -2949,6 +3117,13 @@
+ 
+                 g_hash_table_remove (client->get_owner_reply, GINT_TO_POINTER (header->reply_serial));
+ 
++                if (client->pending_refused > 0)
++                  client->pending_refused--;
++                if (client->proxy->open && client->pending_refused == 0 &&
++                    !client->listing_names && client->client_side.in_source == NULL &&
++                    !client->client_side.closed)
++                  start_reading (&client->client_side);
++
+                 /* Don't forward fake replies to the app */
+                 if (client->proxy->log_messages)
+                   g_print ("*SKIPPED*\n");
+@@ -2956,6 +3131,23 @@
+                 break;
+               }
+ 
++            case EXPECTED_REPLY_GET_NAME_OWNER:
++              /* Open mode: the client asked who owns a name it may talk to.
++                 It gets the answer, and may talk to that id. */
++              {
++                char *requested_name = g_hash_table_lookup (client->get_owner_reply, GINT_TO_POINTER (header->reply_serial));
++
++                if (header->type == G_DBUS_MESSAGE_TYPE_METHOD_RETURN && requested_name != NULL)
++                  {
++                    g_autofree char *owner = get_arg0_string (buffer);
++                    if (owner != NULL)
++                      flatpak_proxy_client_add_unique_id_owned_name (client, owner, requested_name);
++                  }
++
++                g_hash_table_remove (client->get_owner_reply, GINT_TO_POINTER (header->reply_serial));
++                break;
++              }
++
+             case EXPECTED_REPLY_FILTER:
+               if (client->proxy->log_messages)
+                 g_print ("*SKIPPED*\n");
+@@ -3004,6 +3196,10 @@
+ 
+           policy = flatpak_proxy_client_get_max_policy_and_matched (client, header->sender, &filters);
+ 
++          if (client->proxy->open)
++            policy = (!client->proxy->watch_only && refused_peer (client, header->sender) != NULL) ?
++              FLATPAK_POLICY_NONE : FLATPAK_POLICY_OWN;
++
+           if (policy == FLATPAK_POLICY_OWN ||
+               (policy == FLATPAK_POLICY_TALK &&
+                any_filter_matches (filters, FILTER_TYPE_BROADCAST,
+@@ -3023,7 +3219,8 @@
+       /* We received and forwarded a message from a trusted peer. Make the policy for
+          this unique id SEE so that the client can track its lifetime. */
+       if (buffer && header->sender && header->sender[0] == ':')
+-        flatpak_proxy_client_update_unique_id_policy (client, header->sender, FLATPAK_POLICY_SEE);
++        flatpak_proxy_client_update_unique_id_policy (client, header->sender,
++                                                      client->proxy->open ? FLATPAK_POLICY_TALK : FLATPAK_POLICY_SEE);
+ 
+       /* Remember that the sandboxed client is allowed to send a single
+        * reply back to header->sender, marked "in reply to" header->serial. */
+--- a/flatpak-proxy.h
++++ b/flatpak-proxy.h
+@@ -47,6 +47,8 @@
+                                              gboolean      log);
+ void         flatpak_proxy_set_filter (FlatpakProxy *proxy,
+                                        gboolean      filter);
++void flatpak_proxy_set_open (FlatpakProxy *proxy,
++                             gboolean      watch_only);
+ void         flatpak_proxy_set_sloppy_names (FlatpakProxy *proxy,
+                                              gboolean      sloppy_names);
+ void         flatpak_proxy_add_policy (FlatpakProxy *proxy,

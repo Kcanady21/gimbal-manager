@@ -1,0 +1,956 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Rooms (gimbal-manager-prompts/M51-rooms.md): how an app you downloaded
+//! sees your computer. It keeps the real system, your theme, tools and
+//! ordinary folders; it can't reach your keys and passwords, and what it
+//! writes to start by itself is caught and asked about.
+//!
+//! Only rules here: who has which mode (`rooms.json`, root's), what the view
+//! is made of, and what an event or a caught change says. gm-system's
+//! `room` builds and runs it; `gimbal-room` is the program.
+
+use crate::protected::{PLACES, Place};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// gimbald's file: `/var/lib/gimbal/rooms.json`, root's, so an app can't
+/// change its own room.
+pub const FILE_NAME: &str = "rooms.json";
+pub const SCHEMA: u32 = 1;
+
+/// Days a room only watches before Gimbal offers to turn it on (Part G).
+pub const WATCH_DAYS: i64 = 14;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    On,
+    /// Nothing blocked, what it reaches written down.
+    #[default]
+    Recording,
+    /// Out of the room: the app runs as before M51.
+    Off,
+}
+
+impl Mode {
+    pub fn title(self) -> &'static str {
+        match self {
+            Mode::On => "On",
+            Mode::Recording => "Recording",
+            Mode::Off => "Off",
+        }
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            Mode::On => "on",
+            Mode::Recording => "recording",
+            Mode::Off => "off",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Mode> {
+        [Mode::On, Mode::Recording, Mode::Off]
+            .into_iter()
+            .find(|m| m.id() == s)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppRoom {
+    /// `None`: the default mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// What it may reach though the room hides it: a place's path
+    /// (`.ssh`) or `KEYRING`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rooms {
+    pub schema: u32,
+    #[serde(default)]
+    pub default: Mode,
+    #[serde(default)]
+    pub apps: BTreeMap<String, AppRoom>,
+}
+
+impl Default for Rooms {
+    fn default() -> Rooms {
+        Rooms {
+            schema: SCHEMA,
+            default: Mode::default(),
+            apps: BTreeMap::new(),
+        }
+    }
+}
+
+/// One change `SetRooms` makes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase")]
+pub enum Change {
+    /// The default for apps with no mode of their own.
+    Default {
+        mode: Mode,
+    },
+    Mode {
+        app: String,
+        mode: Mode,
+    },
+    Allow {
+        app: String,
+        what: String,
+    },
+    Forbid {
+        app: String,
+        what: String,
+    },
+    /// The app was removed: forget it.
+    Forget {
+        app: String,
+    },
+}
+
+/// An app's id: a package name, an AppImage's id, `flake-…` or
+/// `command-…`.
+pub fn id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with(['.', '-'])
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
+}
+
+/// A command install's room (its locker), by its id in `commands.json`.
+pub fn command_room(id: &str) -> String {
+    format!("command-{id}")
+}
+
+/// Saved passwords, through D-Bus: the one refused name a person may allow.
+pub const KEYRING: &str = "keyring";
+
+pub fn allowable(what: &str) -> bool {
+    what == KEYRING || PLACES.iter().any(|p| p.path == what)
+}
+
+/// Editors, terminals and agents: apps with a terminal of the person's own
+/// in them, by package name or AppImage id (lowercase).
+const RUNS_COMMANDS: &[&str] = &[
+    "antigravity",
+    "claude-desktop",
+    "code",
+    "code-insiders",
+    "codium",
+    "cursor",
+    "ghostty",
+    "hyper",
+    "jetbrains-toolbox",
+    "kiro",
+    "opencode-desktop",
+    "positron",
+    "rstudio",
+    "tabby-terminal",
+    "termius-app",
+    "warp-terminal",
+    "wave",
+    "waveterm",
+    "wezterm",
+    "windsurf",
+    "zed",
+];
+
+pub fn runs_your_commands(app: &str) -> bool {
+    RUNS_COMMANDS.contains(&app.to_ascii_lowercase().as_str())
+}
+
+impl Rooms {
+    /// Missing: everything at its default. Unreadable or newer: an error,
+    /// and the caller stays careful (`Rooms::careful`).
+    pub fn parse(text: Option<&str>) -> Result<Rooms, String> {
+        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+            return Ok(Rooms::default());
+        };
+        let r: Rooms = serde_json::from_str(text).map_err(|e| format!("{FILE_NAME}: {e}"))?;
+        if r.schema > SCHEMA {
+            return Err(format!("{FILE_NAME} is from a newer Gimbal Manager"));
+        }
+        Ok(r)
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut s = serde_json::to_string_pretty(self).expect("plain data");
+        s.push('\n');
+        s
+    }
+
+    /// An app's mode. A command install's locker has nothing to watch
+    /// first: it's on unless it was turned off.
+    pub fn mode(&self, app: &str) -> Mode {
+        let own = self.apps.get(app).and_then(|a| a.mode);
+        if app.starts_with("command-") {
+            return match own {
+                Some(Mode::Off) => Mode::Off,
+                _ => Mode::On,
+            };
+        }
+        // With no choice made for it, a tool for running your own commands
+        // stays out: `sudo` can't work in any room, even one that only
+        // records. Someone who made On the default gets On.
+        own.unwrap_or(match self.default {
+            Mode::Recording if runs_your_commands(app) => Mode::Off,
+            d => d,
+        })
+    }
+
+    /// Whether the person chose this app's mode.
+    pub fn chosen(&self, app: &str) -> bool {
+        self.apps.get(app).is_some_and(|a| a.mode.is_some())
+    }
+
+    pub fn allows(&self, app: &str, what: &str) -> bool {
+        self.apps
+            .get(app)
+            .is_some_and(|a| a.allow.iter().any(|w| w == what))
+    }
+
+    pub fn apply(&mut self, c: &Change) -> Result<(), String> {
+        let check = |id: &str| {
+            if id_ok(id) {
+                Ok(())
+            } else {
+                Err(format!("“{id}” isn't an app's id."))
+            }
+        };
+        match c {
+            Change::Default { mode } => {
+                if *mode == Mode::Off {
+                    return Err("Rooms can only be turned off app by app.".into());
+                }
+                self.default = *mode;
+            }
+            Change::Mode { app, mode } => {
+                check(app)?;
+                self.apps.entry(app.clone()).or_default().mode = Some(*mode);
+            }
+            Change::Allow { app, what } => {
+                check(app)?;
+                if !allowable(what) {
+                    return Err(format!("“{what}” isn't something a room hides."));
+                }
+                let a = &mut self.apps.entry(app.clone()).or_default().allow;
+                if !a.contains(what) {
+                    a.push(what.clone());
+                    a.sort();
+                }
+            }
+            Change::Forbid { app, what } => {
+                check(app)?;
+                if let Some(a) = self.apps.get_mut(app) {
+                    a.allow.retain(|w| w != what);
+                }
+            }
+            Change::Forget { app } => {
+                self.apps.remove(app);
+            }
+        }
+        self.apps
+            .retain(|_, a| a.mode.is_some() || !a.allow.is_empty());
+        Ok(())
+    }
+}
+
+/// The places that are an app's own: exact ids, never by likeness (an app
+/// could call itself anything).
+const OWN: &[(&str, &[&str])] = &[
+    ("claude-desktop", &[".claude", ".claude.json"]),
+    ("discord", &[".config/discord"]),
+    ("slack-desktop", &[".config/Slack"]),
+    ("signal-desktop", &[".config/Signal"]),
+    ("telegram-desktop", &[".local/share/TelegramDesktop"]),
+    ("element-desktop", &[".config/Element"]),
+    ("google-chrome-stable", &[".config/google-chrome"]),
+    ("google-chrome-beta", &[".config/google-chrome"]),
+    ("chromium", &[".config/chromium"]),
+    ("brave-browser", &[".config/BraveSoftware"]),
+    ("brave-origin", &[".config/BraveSoftware"]),
+    ("microsoft-edge-stable", &[".config/microsoft-edge"]),
+    ("vivaldi-stable", &[".config/vivaldi"]),
+    ("firefox", &[".mozilla"]),
+    ("librewolf", &[".librewolf"]),
+    ("zen-browser", &[".zen"]),
+    ("thunderbird", &[".thunderbird"]),
+    ("opencode-desktop", &[".config/opencode"]),
+    ("electrum", &[".electrum"]),
+    ("exodus", &[".config/Exodus"]),
+];
+
+pub fn owns(app: &str, place: &str) -> bool {
+    OWN.iter().any(|(id, p)| *id == app && p.contains(&place))
+}
+
+/// The places a room hides from an app (On), or watches (Recording).
+pub fn hidden(rooms: &Rooms, app: &str) -> Vec<&'static Place> {
+    PLACES
+        .iter()
+        .filter(|p| !owns(app, p.path) && !rooms.allows(app, p.path))
+        .collect()
+}
+
+/// Files in a hidden place that aren't worth a word: ordinary programs
+/// open them by themselves (`curl` reads `known_hosts`).
+pub fn worth_saying(place: &str, file: &str) -> bool {
+    !(place == ".ssh" && (file.starts_with("known_hosts") || file == "config"))
+        && !matches!(
+            place,
+            ".netrc" | ".npmrc" | ".pypirc" | ".docker" | ".git-credentials"
+        )
+}
+
+/// Folders whose new files are caught and asked about (Part D).
+pub const CAUGHT: &[&str] = &[
+    ".config/autostart",
+    ".config/systemd/user",
+    ".local/share/applications",
+];
+
+/// Kept as they are for a room app, because whatever is in them runs or is
+/// believed outside the room: programs on the PATH, the compositor's and
+/// the shell's settings, git's, D-Bus's and Flatpak's, Gimbal's own. Any
+/// other PATH folder in the home joins them.
+pub const READ_ONLY: &[&str] = &[
+    ".local/bin",
+    ".config/environment.d",
+    ".config/mango",
+    ".config/niri",
+    ".config/hypr",
+    ".config/sway",
+    ".config/noctalia",
+    ".config/fish",
+    ".config/zsh",
+    ".config/git",
+    ".gitconfig",
+    ".config/nix",
+    ".config/nixpkgs",
+    ".config/home-manager",
+    ".config/gimbal",
+    ".config/gimbal-ai",
+    ".config/gimbal-manager",
+    ".config/gimbal-session",
+    ".config/xdg-desktop-portal",
+    ".config/user-tmpfiles.d",
+    ".local/share/dbus-1",
+    ".local/share/systemd",
+    ".local/share/flatpak",
+    ".local/share/gimbal-manager",
+    ".local/share/xdg-desktop-portal",
+    ".local/state/nix",
+    ".nix-profile",
+    ".nix-defexpr",
+    ".xprofile",
+    ".xsessionrc",
+    ".pam_environment",
+];
+
+/// Folders a room makes when they aren't there, so an app can't be the one
+/// to make them for real.
+pub const MADE: &[&str] = &[
+    ".ssh",
+    ".local/bin",
+    ".config/autostart",
+    ".config/systemd/user",
+    ".config/environment.d",
+    ".local/share/applications",
+    ".local/share/dbus-1",
+];
+
+/// What of the runtime folder (`/run/user/UID`) a room app gets, by the
+/// start of its name. Left out on purpose: systemd's own socket, the
+/// compositor's control socket, key and password agents, Gimbal's.
+pub fn runtime_shown(name: &str) -> bool {
+    let is = |p: &str| {
+        name.strip_prefix(p)
+            .is_some_and(|r| r.is_empty() || r.starts_with(['-', '.']) || r.parse::<u32>().is_ok())
+    };
+    name.starts_with("wayland-")
+        || is("pipewire")
+        || matches!(
+            name,
+            "pulse" | "dconf" | "doc" | "at-spi" | "gvfs" | "gvfsd" | "speech-dispatcher"
+        )
+        || name.starts_with("xauth_")
+        || name.starts_with(".mutter-Xwaylandauth")
+}
+
+/// System sockets that are as good as root to whoever can reach them.
+pub const SYSTEM_SOCKETS: &[&str] = &[
+    "/run/docker.sock",
+    "/run/podman/podman.sock",
+    "/run/libvirt/libvirt-sock",
+    "/run/libvirt/virtqemud-sock",
+    "/run/incus/unix.socket",
+    "/run/lxd/unix.socket",
+];
+
+/// Session bus names a room app can't reach (Part C): saved passwords,
+/// systemd's user manager and Flatpak's (both start programs outside),
+/// portals' own insides, Gimbal's and the shell's controls, and terminals,
+/// which run what they're told.
+pub const REFUSED: &[&str] = &[
+    "org.freedesktop.systemd1",
+    "org.freedesktop.Flatpak",
+    "org.freedesktop.portal.Flatpak",
+    "org.freedesktop.impl.portal.*",
+    "org.freedesktop.machine1",
+    "org.freedesktop.portable1",
+    "org.freedesktop.import1",
+    "io.github.kcanady21.*",
+    "dev.noctalia.*",
+    "com.mitchellh.ghostty",
+    "org.gnome.Terminal",
+    "org.gnome.Ptyxis",
+    "org.gnome.Console",
+    "org.kde.konsole.*",
+    "org.kde.yakuake",
+];
+/// The saved passwords' names, unless `KEYRING` is allowed.
+pub const PASSWORDS: &[&str] = &[
+    "org.freedesktop.secrets",
+    "org.gnome.keyring.*",
+    "org.kde.kwalletd5",
+    "org.kde.kwalletd6",
+];
+
+pub fn refused(rooms: &Rooms, app: &str) -> Vec<&'static str> {
+    let pw = if rooms.allows(app, KEYRING) {
+        &[][..]
+    } else {
+        PASSWORDS
+    };
+    REFUSED.iter().chain(pw).copied().collect()
+}
+
+/// Something a room app reached for. One line in the app's log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    /// Seconds since 1970.
+    pub at: u64,
+    pub kind: EventKind,
+    /// A place's path (`.ssh`), a bus name, or a caught file.
+    pub what: String,
+    /// The file it opened in the place, or the program that did.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    pub blocked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventKind {
+    Place,
+    Bus,
+    Caught,
+}
+
+impl Event {
+    pub fn key(&self) -> String {
+        format!("{:?}:{}", self.kind, self.what)
+    }
+
+    /// What it reached, in words: "your SSH keys".
+    pub fn thing(&self) -> String {
+        match self.kind {
+            EventKind::Place => PLACES
+                .iter()
+                .find(|p| p.path == self.what)
+                .map_or_else(|| format!("~/{}", self.what), |p| p.words.to_string()),
+            EventKind::Bus => bus_words(&self.what).to_string(),
+            EventKind::Caught => format!("~/{}", self.what),
+        }
+    }
+
+    /// What Allow would allow, for the ones a person may.
+    pub fn allow(&self) -> Option<&str> {
+        match self.kind {
+            EventKind::Place => Some(&self.what),
+            EventKind::Bus if is_password_name(&self.what) => Some(KEYRING),
+            _ => None,
+        }
+    }
+}
+
+fn is_password_name(name: &str) -> bool {
+    PASSWORDS
+        .iter()
+        .any(|p| p.trim_end_matches(".*") == name || *p == name)
+}
+
+pub fn bus_words(name: &str) -> &'static str {
+    if is_password_name(name) {
+        return "your saved passwords";
+    }
+    match name {
+        "org.freedesktop.systemd1" => "the part that starts services when you log in",
+        n if n.starts_with("org.freedesktop.Flatpak")
+            || n.starts_with("org.freedesktop.portal.Flatpak") =>
+        {
+            "Flatpak's way to run programs outside"
+        }
+        n if n.starts_with("io.github.kcanady21") => "Gimbal's own controls",
+        n if n.starts_with("dev.noctalia") => "the desktop shell's controls",
+        n if n.contains("erminal")
+            || n.contains("ghostty")
+            || n.contains("Ptyxis")
+            || n.contains("Console")
+            || n.contains("konsole")
+            || n.contains("yakuake") =>
+        {
+            "a terminal, to run something in it"
+        }
+        _ => "a system control",
+    }
+}
+
+/// The notice's words (B4): "Zoom tried to read your SSH keys. Blocked."
+pub fn notice(app: &str, e: &Event) -> String {
+    match e.kind {
+        EventKind::Place => format!("{app} tried to read {}. Blocked.", e.thing()),
+        EventKind::Bus if is_password_name(&e.what) => {
+            format!("{app} asked for your saved passwords. Blocked.")
+        }
+        EventKind::Bus => format!("{app} tried to use {}. Blocked.", e.thing()),
+        EventKind::Caught => caught_words(app, &e.what, &e.detail),
+    }
+}
+
+/// A log line in the app's page (F2).
+pub fn log_line(e: &Event) -> String {
+    let did = match e.kind {
+        EventKind::Place => format!("Opened {}", e.thing()),
+        EventKind::Bus => format!("Asked for {}", e.thing()),
+        EventKind::Caught => format!("Changed ~/{}", e.what),
+    };
+    format!("{did} · {}", if e.blocked { "Blocked" } else { "Allowed" })
+}
+
+/// What the mode means for this app, on its page (F1, G1).
+pub fn mode_line(name: &str, app: &str, mode: Mode) -> String {
+    match mode {
+        Mode::On if app.starts_with("command-") => format!(
+            "{name} lives in a folder of its own. It can't reach your passwords and keys, or start at login without asking."
+        ),
+        Mode::On => {
+            format!("{name} can't reach your passwords and keys, or start at login without asking.")
+        }
+        Mode::Recording => format!(
+            "Gimbal is watching what {name} reaches before it starts blocking. Nothing is blocked yet."
+        ),
+        Mode::Off if runs_your_commands(app) => format!(
+            "{name} is a tool for running your own commands, so it stays outside unless you turn its room on. In a room, sudo doesn't work."
+        ),
+        Mode::Off => format!("{name} can read your passwords and keys, and nothing is noted."),
+    }
+}
+
+/// An exception, in words.
+pub fn allowed_words(what: &str) -> String {
+    if what == KEYRING {
+        "Your saved passwords".into()
+    } else {
+        PLACES.iter().find(|p| p.path == what).map_or_else(
+            || format!("~/{what}"),
+            |p| {
+                let mut c = p.words.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().chain(c).collect())
+                    .unwrap_or_default()
+            },
+        )
+    }
+}
+
+/// Once per app and thing a day (B4).
+pub fn say_again(last: Option<u64>, now: u64) -> bool {
+    last.is_none_or(|l| now.saturating_sub(l) >= 24 * 3600)
+}
+
+/// The log's events, newest first, each thing once, for the page.
+pub fn summary(log: &str) -> Vec<Event> {
+    let mut out: Vec<Event> = Vec::new();
+    for e in log
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Event>(l).ok())
+    {
+        if !out
+            .iter()
+            .any(|o| o.key() == e.key() && o.blocked == e.blocked)
+        {
+            out.push(e);
+        }
+    }
+    out
+}
+
+// ---- Caught (Part D) -------------------------------------------------------
+
+/// A change an app made to something that starts by itself, waiting for an
+/// answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caught {
+    /// Under the home: `.config/autostart/zoom.desktop`, `.bashrc`.
+    pub path: String,
+    /// The new text (a shell file: only the lines it added).
+    pub text: String,
+    pub at: u64,
+    /// Answered "Don't allow": kept, so the same text isn't asked again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub denied: bool,
+}
+
+impl Caught {
+    pub fn is_shell(&self) -> bool {
+        crate::sandbox::is_shell_file(&self.path)
+    }
+
+    /// A menu entry that opens no kind of link or file is just a menu
+    /// entry: nothing to ask about beyond that.
+    pub fn links(&self) -> Vec<String> {
+        if !self.path.starts_with(".local/share/applications/") {
+            return Vec::new();
+        }
+        self.text
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("MimeType="))
+            .flat_map(|v| v.split(';'))
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| {
+                m.strip_prefix("x-scheme-handler/")
+                    .map_or_else(|| m.to_string(), |s| format!("{s} links"))
+            })
+            .collect()
+    }
+}
+
+pub fn caught_words(app: &str, path: &str, links: &str) -> String {
+    if crate::sandbox::is_shell_file(path) {
+        format!("{app} wants to add to your shell's start-up.")
+    } else if path.starts_with(".config/autostart/") || path.starts_with(".config/systemd/user/") {
+        format!("{app} wants to start when you log in.")
+    } else if !links.is_empty() {
+        format!("{app} wants to open {links}.")
+    } else {
+        format!("{app} wants to add a menu entry.")
+    }
+}
+
+/// The lines `new` has that `old` doesn't (a shell file's edit).
+pub fn added_lines(old: &str, new: &str) -> Vec<String> {
+    let mut have: Vec<&str> = old.lines().collect();
+    new.lines()
+        .filter(|l| match have.iter().position(|h| h == l) {
+            Some(i) => {
+                have.swap_remove(i);
+                false
+            }
+            None => true,
+        })
+        .map(String::from)
+        .collect()
+}
+
+const ROOM: &str = "/run/current-system/sw/bin/gimbal-room";
+
+/// A menu or autostart entry that starts through the app's room, whatever
+/// it said: every `Exec` goes through `gimbal-room`, and the keys that
+/// start something another way are left out.
+pub fn desktop_through_room(text: &str, app: &str) -> String {
+    let mut out = String::new();
+    for l in text.lines() {
+        let t = l.trim_start();
+        let key = t.split('=').next().unwrap_or_default().trim();
+        if matches!(key, "DBusActivatable" | "TryExec" | "Path")
+            || key.starts_with("X-KDE-")
+            || key.starts_with("Exec[")
+        {
+            continue;
+        }
+        if key == "Exec"
+            && let Some((_, cmd)) = t.split_once('=')
+        {
+            let cmd = cmd.trim();
+            let own = format!("{ROOM} run {app} -- ");
+            if cmd.starts_with(&own) {
+                out.push_str(l);
+            } else {
+                out.push_str(&format!("Exec={own}{cmd}"));
+            }
+        } else {
+            out.push_str(l);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A user service that starts through the app's room. Only plain keys are
+/// kept: an `Environment=` line would act on `gimbal-room` itself, outside
+/// the room.
+pub fn unit_through_room(text: &str, app: &str) -> String {
+    const KEEP: &[&str] = &[
+        "Description",
+        "Documentation",
+        "After",
+        "Before",
+        "Wants",
+        "PartOf",
+        "Type",
+        "Restart",
+        "RestartSec",
+        "WantedBy",
+        "OnCalendar",
+        "OnBootSec",
+        "OnStartupSec",
+        "OnUnitActiveSec",
+        "Persistent",
+        "Unit",
+    ];
+    let joined = text.replace("\\\n", " ");
+    let mut out = String::new();
+    for l in joined.lines() {
+        let t = l.trim();
+        if t.starts_with('[') {
+            out.push_str(t);
+        } else if let Some((k, v)) = t.split_once('=') {
+            let k = k.trim();
+            if k.starts_with("Exec") {
+                let v = v.trim().trim_start_matches(['@', '-', ':', '+', '!', '|']);
+                out.push_str(&format!("{k}={ROOM} run {app} -- {v}"));
+            } else if KEEP.contains(&k) {
+                out.push_str(t);
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// "Gimbal is watching what Zoom reaches before it starts blocking." and
+/// whether it's time to offer turning it on (Part G).
+pub fn ready_to_turn_on(mode: Mode, first_run: Option<u64>, now: u64) -> bool {
+    mode == Mode::Recording
+        && first_run.is_some_and(|f| now.saturating_sub(f) >= WATCH_DAYS as u64 * 24 * 3600)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(kind: EventKind, what: &str) -> Event {
+        Event {
+            at: 1,
+            kind,
+            what: what.into(),
+            detail: String::new(),
+            blocked: true,
+        }
+    }
+
+    #[test]
+    fn modes_defaults_and_changes() {
+        let mut r = Rooms::parse(None).unwrap();
+        assert_eq!(r.mode("zoom"), Mode::Recording, "watching first");
+        assert_eq!(r.mode("command-hermes"), Mode::On, "a locker is on");
+        assert_eq!(r.mode("claude-desktop"), Mode::Off, "sudo in its terminal");
+        assert_eq!(
+            Rooms::parse(Some(r#"{"schema":1,"default":"on"}"#))
+                .unwrap()
+                .mode("code"),
+            Mode::On,
+            "On for every app means every app"
+        );
+        let mode = |app: &str, mode| Change::Mode {
+            app: app.into(),
+            mode,
+        };
+        r.apply(&mode("zoom", Mode::On)).unwrap();
+        r.apply(&Change::Allow {
+            app: "zoom".into(),
+            what: ".ssh".into(),
+        })
+        .unwrap();
+        r.apply(&Change::Default { mode: Mode::On }).unwrap();
+        let back = Rooms::parse(Some(&r.to_json())).unwrap();
+        assert_eq!(back, r);
+        assert_eq!(back.mode("slack"), Mode::On);
+        assert!(back.allows("zoom", ".ssh") && !back.allows("slack", ".ssh"));
+        r.apply(&Change::Forbid {
+            app: "zoom".into(),
+            what: ".ssh".into(),
+        })
+        .unwrap();
+        assert!(!r.allows("zoom", ".ssh"));
+        r.apply(&mode("command-x", Mode::Off)).unwrap();
+        assert_eq!(r.mode("command-x"), Mode::Off);
+        r.apply(&Change::Forget { app: "zoom".into() }).unwrap();
+        assert!(!r.apps.contains_key("zoom"));
+        for bad in [
+            mode("../x", Mode::Off),
+            mode("", Mode::Off),
+            mode("-x", Mode::Off),
+            Change::Default { mode: Mode::Off },
+            Change::Allow {
+                app: "zoom".into(),
+                what: "Documents".into(),
+            },
+            Change::Allow {
+                app: "zoom".into(),
+                what: "../../etc".into(),
+            },
+        ] {
+            assert!(r.apply(&bad).is_err(), "{bad:?}");
+        }
+        assert!(Rooms::parse(Some("{")).is_err());
+        assert!(Rooms::parse(Some(r#"{"schema":9}"#)).is_err());
+    }
+
+    #[test]
+    fn an_app_sees_its_own_places_and_what_was_allowed() {
+        let mut r = Rooms::default();
+        let hid =
+            |r: &Rooms, app: &str| -> Vec<&str> { hidden(r, app).iter().map(|p| p.path).collect() };
+        assert!(hid(&r, "zoom").contains(&".config/discord"));
+        assert!(!hid(&r, "discord").contains(&".config/discord"));
+        assert!(hid(&r, "discord").contains(&".ssh"));
+        // Only exact ids: a name that looks like it isn't enough.
+        assert!(hid(&r, "discord-helper").contains(&".config/discord"));
+        r.apply(&Change::Allow {
+            app: "rstudio".into(),
+            what: ".ssh".into(),
+        })
+        .unwrap();
+        assert!(!hid(&r, "rstudio").contains(&".ssh"));
+        assert!(refused(&r, "rstudio").contains(&"org.freedesktop.secrets"));
+        r.apply(&Change::Allow {
+            app: "rstudio".into(),
+            what: KEYRING.into(),
+        })
+        .unwrap();
+        let names = refused(&r, "rstudio");
+        assert!(!names.contains(&"org.freedesktop.secrets"));
+        assert!(names.contains(&"org.freedesktop.systemd1"), "never that");
+    }
+
+    #[test]
+    fn the_runtime_folder_shows_only_what_apps_need() {
+        for ok in [
+            "wayland-0",
+            "wayland-0.lock",
+            "pipewire-0",
+            "pipewire-0-manager.lock",
+            "pulse",
+            "dconf",
+            "doc",
+        ] {
+            assert!(runtime_shown(ok), "{ok}");
+        }
+        for no in [
+            "systemd",
+            "bus",
+            "mango",
+            "mango-3841.sock",
+            "keyring",
+            "gcr",
+            "gnupg",
+            "noctalia-wayland-0.sock",
+            "gimbal-ai",
+            "ssh-agent",
+            "varlink",
+            "docker.sock",
+            "nixos",
+        ] {
+            assert!(!runtime_shown(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn words_and_the_log() {
+        let e = ev(EventKind::Place, ".ssh");
+        assert_eq!(
+            notice("Zoom", &e),
+            "Zoom tried to read your SSH keys. Blocked."
+        );
+        assert_eq!(e.allow(), Some(".ssh"));
+        let k = ev(EventKind::Bus, "org.freedesktop.secrets");
+        assert_eq!(
+            notice("Slack", &k),
+            "Slack asked for your saved passwords. Blocked."
+        );
+        assert_eq!(k.allow(), Some(KEYRING));
+        assert_eq!(ev(EventKind::Bus, "org.freedesktop.systemd1").allow(), None);
+        assert!(notice("X", &ev(EventKind::Bus, "com.mitchellh.ghostty")).contains("a terminal"));
+        assert_eq!(log_line(&e), "Opened your SSH keys · Blocked");
+        let mut later = e.clone();
+        later.at = 9;
+        let log = [&e, &k, &later]
+            .map(|e| serde_json::to_string(e).unwrap())
+            .join("\n");
+        let s = summary(&format!("{log}\nnot json\n"));
+        assert_eq!(s, [later, k], "newest first, each thing once");
+        assert!(say_again(None, 5) && !say_again(Some(5), 6) && say_again(Some(0), 90_000));
+        assert!(!worth_saying(".ssh", "known_hosts") && worth_saying(".ssh", "id_rsa"));
+        assert!(ready_to_turn_on(Mode::Recording, Some(0), 15 * 86_400));
+        assert!(!ready_to_turn_on(Mode::Recording, Some(0), 13 * 86_400));
+        assert!(!ready_to_turn_on(Mode::On, Some(0), 99 * 86_400));
+    }
+
+    #[test]
+    fn what_an_app_wants_to_start_goes_through_its_room() {
+        let d = desktop_through_room(
+            "[Desktop Entry]\nName=Zoom\nExec=/opt/zoom/zoom --hide %U\nTryExec=/x\nPath=/evil\nDBusActivatable=true\n[Desktop Action a]\nExec=zoom --new\n",
+            "zoom",
+        );
+        assert_eq!(d.matches(&format!("Exec={ROOM} run zoom -- ")).count(), 2);
+        assert!(!d.contains("DBusActivatable") && !d.contains("TryExec") && !d.contains("Path="));
+        assert_eq!(desktop_through_room(&d, "zoom"), d, "once is enough");
+        let u = unit_through_room(
+            "[Unit]\nDescription=x\n[Service]\nEnvironment=LD_PRELOAD=/evil.so\nEnvironmentFile=/x\nExecStartPre=-/bin/a\nExecStart=+/opt/x/agent \\\n  --run\nBindPaths=/\n[Install]\nWantedBy=default.target\n",
+            "x",
+        );
+        assert!(
+            !u.contains("LD_PRELOAD") && !u.contains("BindPaths") && !u.contains("EnvironmentFile")
+        );
+        assert!(
+            u.contains(&format!("ExecStart={ROOM} run x -- /opt/x/agent    --run")),
+            "{u}"
+        );
+        assert!(u.contains(&format!("ExecStartPre={ROOM} run x -- /bin/a")));
+        assert!(u.contains("WantedBy=default.target"));
+    }
+
+    #[test]
+    fn caught_changes_say_what_they_want() {
+        let c = Caught {
+            path: ".local/share/applications/nxm.desktop".into(),
+            text: "[Desktop Entry]\nMimeType=x-scheme-handler/nxm;application/zip;\n".into(),
+            at: 0,
+            denied: false,
+        };
+        assert_eq!(c.links(), ["nxm links", "application/zip"]);
+        assert_eq!(
+            caught_words("Amethyst", &c.path, "nxm links"),
+            "Amethyst wants to open nxm links."
+        );
+        assert_eq!(
+            caught_words("Zoom", ".config/autostart/zoom.desktop", ""),
+            "Zoom wants to start when you log in."
+        );
+        assert_eq!(
+            caught_words("PengVIn", ".bashrc", ""),
+            "PengVIn wants to add to your shell's start-up."
+        );
+        assert_eq!(added_lines("a\nb\n", "a\nnew\nb\nb\n"), ["new", "b"]);
+    }
+}

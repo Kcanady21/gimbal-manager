@@ -38,6 +38,10 @@ pub struct HomeApp {
     pub dirs: Vec<String>,
     #[serde(default)]
     pub shell: Vec<ShellLines>,
+    /// It lives in a folder of its own (M51 E): `files` are its launchers
+    /// and menu entries, and Remove deletes the folder too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locker: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +207,7 @@ mod tests {
                 lines: vec!["export PATH=$HOME/.opencode/bin:$PATH".into()],
                 created: false,
             }],
+            locker: false,
         });
         let again = HomeApps::parse(Some(&apps.to_json())).unwrap();
         assert_eq!(again, apps);

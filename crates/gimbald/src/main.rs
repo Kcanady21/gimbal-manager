@@ -27,12 +27,14 @@ mod pinned;
 mod polkit;
 mod power;
 mod restore;
+mod rooms;
 mod run;
 mod service;
 mod sharing;
 mod staged;
 mod update;
 mod users;
+mod watch;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -303,6 +305,19 @@ fn main() -> ExitCode {
             }
             Config::system()
         }
+        [word] if word == "watch" => {
+            if !running_as_root() {
+                eprintln!("gimbald: watch runs as root (gimbal-watcher.service starts it).");
+                return ExitCode::FAILURE;
+            }
+            return match watch::run(std::path::Path::new("/run/gimbal-watcher/socket")) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("gimbald watch: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         [flag] if flag == "--test-session" => {
             if running_as_root() {
                 eprintln!("gimbald: --test-session skips polkit and is refused as root.");
@@ -317,7 +332,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("usage: gimbald [--test-session]");
+            eprintln!("usage: gimbald [watch | --test-session]");
             return ExitCode::FAILURE;
         }
     };

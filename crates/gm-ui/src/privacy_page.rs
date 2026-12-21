@@ -40,6 +40,9 @@ pub struct App {
 pub struct PrivacyPage {
     pub root: gtk::Widget,
     fake: Option<PathBuf>,
+    library: Rc<AppsPage>,
+    /// M51 F3.
+    pub rooms: Rc<crate::room_ui::RoomsGroup>,
     pub apps_group: adw::PreferencesGroup,
     pub app_rows: RefCell<Vec<(String, adw::ActionRow)>>,
     pub apps: RefCell<Vec<App>>,
@@ -132,13 +135,16 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<PrivacyPage> {
     status.set_widget_name("pv-status");
     loc_group.add(&status);
 
+    let rooms = crate::room_ui::group(&apps);
     let page = adw::PreferencesPage::new();
-    for g in [&apps_group, &history, &cleanup, &loc_group] {
+    for g in [&rooms.group, &apps_group, &history, &cleanup, &loc_group] {
         page.add(g);
     }
     let pp = Rc::new(PrivacyPage {
         root: page.upcast(),
         fake,
+        library: apps,
+        rooms,
         apps_group,
         app_rows: RefCell::default(),
         apps: RefCell::default(),
@@ -252,6 +258,7 @@ fn fake_permissions(dir: &Path, app: &FakeApp, store: &Store) -> Permissions {
 pub fn refresh(page: &Rc<PrivacyPage>) {
     let n = page.reads.get() + 1;
     page.reads.set(n);
+    crate::room_ui::fill(&page.library, &page.rooms);
     let keys = read_keys(page);
     let recent = std::fs::read_to_string(recent_path(page)).unwrap_or_default();
     let days = std::fs::read_to_string(trash_path(page))

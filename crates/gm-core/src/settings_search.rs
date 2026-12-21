@@ -512,6 +512,18 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "privacy",
+        "Rooms",
+        "Apps you haven't set",
+        "room block watch passwords keys ssh downloaded apps",
+    ),
+    s(
+        "privacy",
+        "Rooms",
+        "Pause room apps",
+        "freeze stop downloaded apps",
+    ),
+    s(
+        "privacy",
         "History",
         "Remember recently used files",
         "recent",

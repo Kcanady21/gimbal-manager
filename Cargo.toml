@@ -51,6 +51,8 @@ xkbcommon = { version = "=0.8.0", default-features = false }
 cairo-rs = { version = "=0.22.11", features = ["png"] }
 pangocairo = "=0.22.9"
 rustix = { version = "=1.1.6", features = ["fs", "event", "net", "process"] }
+# nix (MIT): fanotify, which rustix doesn't have, for gimbald's watcher (M51).
+nix = { version = "=0.32.0", default-features = false, features = ["fanotify"] }
 # The director (gimbal-ai serve, AI4): tokio 1.54.2 + hyper 1.13.1 with
 # hyper-util 0.1.22, http-body-util 0.1.5 and bytes 1.12.2 (all MIT). It
 # holds many waiting connections, streams answers through as they come and

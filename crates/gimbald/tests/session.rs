@@ -4287,6 +4287,61 @@ fn pinning_writes_the_pin_no_rebuild_and_beats_a_hold() {
     assert!(!o.ok);
 }
 
+/// M51: rooms are saved without a rebuild, all of a call's changes or
+/// none, and go with a removed app.
+#[test]
+fn rooms_are_saved_checked_and_forgotten() {
+    use gm_core::rooms::{Change, Mode, Rooms};
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new("m51-rooms");
+    let deb = s.deb("zoom", "1.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let path = s.dir.join("state/rooms.json");
+    let rooms = || Rooms::parse(std::fs::read_to_string(&path).ok().as_deref()).unwrap();
+    let before = rebuild_count(&s);
+    let mode = |app: &str, mode| Change::Mode {
+        app: app.into(),
+        mode,
+    };
+    let allow = |app: &str, what: &str| Change::Allow {
+        app: app.into(),
+        what: what.into(),
+    };
+    let set = |c: &[Change]| s.with(async |cl| cl.set_rooms(c, |_| {}).await.unwrap());
+    let o = set(&[
+        allow("zoom", ".ssh"),
+        mode("zoom", Mode::On),
+        mode("other", Mode::Off),
+    ]);
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(rebuild_count(&s), before, "no rebuild");
+    assert_eq!(rooms().mode("zoom"), Mode::On);
+    assert!(rooms().allows("zoom", ".ssh"));
+    let m = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(m & 0o777, 0o644, "everyone reads it");
+    // One bad change: none of them counts.
+    for bad in [
+        vec![mode("zoom", Mode::Off), allow("zoom", "Documents")],
+        vec![mode("zoom", Mode::Off), mode("../x", Mode::Off)],
+        vec![Change::Default { mode: Mode::Off }],
+        vec![],
+    ] {
+        assert!(!set(&bad).ok, "{bad:?}");
+        assert_eq!(rooms().mode("zoom"), Mode::On);
+    }
+    // Unreadable: left alone, not replaced by an empty one.
+    std::fs::write(&path, "not json").unwrap();
+    assert!(!set(&[mode("zoom", Mode::Off)]).ok);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+    std::fs::remove_file(&path).unwrap();
+    assert!(set(&[mode("zoom", Mode::Off), mode("other", Mode::Off)]).ok);
+    assert!(s.with(async |c| c.remove("zoom", |_| {}).await.unwrap()).ok);
+    assert!(!rooms().apps.contains_key("zoom") && rooms().apps.contains_key("other"));
+}
+
 #[test]
 fn pinning_pins_every_app_it_can_and_names_the_ones_it_couldnt() {
     const NIX: &str = "1111111111111111111111111111111111111111";

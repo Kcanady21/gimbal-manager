@@ -103,6 +103,11 @@ pub struct ReviewForm {
     /// "Name in the Library" (M47), filled with the app's name; empty
     /// turns Install off.
     pub name_row: adw::EntryRow,
+    /// A folder of its own (M51 E), or the home folder.
+    pub own_folder: adw::SwitchRow,
+    /// Tools it brought along: the package, and whether to install it for
+    /// the person too.
+    pub tools: Vec<(String, gtk::CheckButton)>,
     /// One per `report.shell`.
     pub shell: Vec<gtk::CheckButton>,
     pub distro: adw::ComboRow,
@@ -504,6 +509,14 @@ pub fn start_with(page: &Rc<AppsPage>, command: &str, distro: Distro, extra: Ext
 
     let p = page.clone();
     glib::spawn_future_local(async move {
+        // M51 E8: an app with a folder of its own is updated in a copy of
+        // it, so its installer finds itself installed.
+        let (pl, w) = (places.clone(), work.clone());
+        match gio::spawn_blocking(move || sb::seed_from_locker(&pl, &w)).await {
+            Ok(Ok(true)) => append(&form.log, "Working on a copy of the app's folder."),
+            Ok(Err(e)) => append(&form.log, &format!("Starting from an empty folder: {e}")),
+            _ => {}
+        }
         let l = form.log.clone();
         let on_line = move |line: &str| append(&l, line);
         let result = match &p.source {
@@ -896,6 +909,25 @@ pub fn show_review(
         content.append(&crate::screen_ui::section(page, o));
     }
 
+    // M51 E: a folder of its own, or the home folder for the person's own
+    // tools and what was copied there before.
+    let updates = sb::earlier_locker(&places, &work.command).is_some();
+    let copied = !updates && sb::earlier_copy(&places, &work.command, &report);
+    let reason = gm_core::lockers::home_reason(&report, &name);
+    let own_folder = adw::SwitchRow::builder()
+        .title("Keep it in a folder of its own")
+        .subtitle(match (&reason, copied) {
+            (_, true) => "It's in your home folder already, so it's updated there.".to_string(),
+            (Some(why), _) => format!("Off, because {why}"),
+            _ => "It sees that folder as your home, with your Documents and Downloads but none of your passwords or keys, and Remove deletes all of it. Off copies it into your home folder instead.".to_string(),
+        })
+        .subtitle_lines(0)
+        .use_markup(false)
+        .active(updates || !copied && reason.is_none())
+        .sensitive(!updates && !copied)
+        .build();
+    own_folder.set_widget_name("review-own-folder");
+
     // M47: the name it's listed under, which the person can change.
     let name_row = adw::EntryRow::builder()
         .title("Name in the Library")
@@ -905,11 +937,14 @@ pub fn show_review(
     if installs && verb.is_some() {
         let list = boxed();
         list.append(&name_row);
+        if report.installs_anything() {
+            list.append(&own_folder);
+        }
         content.append(&list);
     }
 
     if installs || !report.commands.is_empty() || !report.groups.is_empty() {
-        content.append(&heading("What it installs in your home folder"));
+        content.append(&heading("What it installs"));
         let list = boxed();
         let (commands, more) = report.shown_commands();
         for c in commands {
@@ -959,6 +994,13 @@ pub fn show_review(
             "dim-label",
         ));
     }
+    // Only what's copied into the home touches it.
+    let home_only = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    own_folder
+        .bind_property("active", &home_only, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
     if !report.replaces.is_empty() {
         let list: Vec<String> = report.replaces.iter().map(|p| format!("~/{p}")).collect();
         content.append(&small(
@@ -971,7 +1013,38 @@ pub fn show_review(
         ));
     }
 
-    let shell = shell_section(&content, &places, &report, &name);
+    let shell = shell_section(&home_only, &places, &report, &name);
+    content.append(&home_only);
+
+    // M51 E5: tools it brought along stay with it; the person can have
+    // them too.
+    let mut tools = Vec::new();
+    let brought = gm_core::lockers::brought_along(&report, &name);
+    if !brought.is_empty() {
+        let part = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        own_folder
+            .bind_property("active", &part, "visible")
+            .sync_create()
+            .build();
+        part.append(&heading("Tools it brought along"));
+        let list = boxed();
+        for (tool, attr) in brought {
+            let check = gtk::CheckButton::new();
+            let r = row(
+                &format!("Install {tool} for me too"),
+                &format!(
+                    "{name} keeps its own copy either way. Tick this to use {tool} in your terminal, from Gimbal OS's software."
+                ),
+            );
+            check.set_widget_name(&format!("review-tool-{tool}"));
+            r.add_prefix(&check);
+            r.set_activatable_widget(Some(&check));
+            list.append(&r);
+            tools.push((attr.to_string(), check));
+        }
+        part.append(&list);
+        content.append(&part);
+    }
 
     // What was answered during the run (P6d A3). Install copies this run's
     // results; nothing is asked again.
@@ -1257,6 +1330,8 @@ pub fn show_review(
         work,
         report,
         name_row,
+        own_folder,
+        tools,
         shell,
         distro,
         translation,
@@ -2270,15 +2345,18 @@ fn translated_id(page: &Rc<AppsPage>, form: &ReviewForm, link: &str) -> String {
                 .find(|t| !link.is_empty() && gm_core::command::normalize(&t.instead_of) == link)
                 .map(|t| t.id.clone())
         });
-    earlier.unwrap_or_else(|| {
-        let id = sb::record_id(
-            &page.source.places(),
-            &form.work.command,
-            &form.report,
-            &form.name(),
-        );
-        format!("command-{id}")
-    })
+    earlier.unwrap_or_else(|| format!("command-{}", home_id(page, form)))
+}
+
+/// The id the app gets in `commands.json`: a folder of its own has its own
+/// rule (M51).
+fn home_id(page: &Rc<AppsPage>, form: &ReviewForm) -> String {
+    let places = page.source.places();
+    if form.own_folder.is_active() {
+        sb::locker_id(&places, &form.work.command, &form.name())
+    } else {
+        sb::record_id(&places, &form.work.command, &form.report, &form.name())
+    }
 }
 
 /// Install: the chosen recipes, then the packages, through gimbald first
@@ -2287,12 +2365,7 @@ fn translated_id(page: &Rc<AppsPage>, form: &ReviewForm, link: &str) -> String {
 fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
     // M50 F1: the screener's result is kept with the app.
     if let Some(o) = &form.screen {
-        let id = sb::record_id(
-            &page.source.places(),
-            &form.work.command,
-            &form.report,
-            &form.name(),
-        );
+        let id = home_id(page, form);
         crate::screen_ui::keep(page, o.kind, &id, o, "");
     }
     let link = gm_core::command::parse(&form.work.command)
@@ -2338,6 +2411,14 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
             packages.push(attr.clone());
         }
     }
+    // M51 E5: the tools ticked for the person.
+    if form.own_folder.is_active() {
+        for (attr, check) in &form.tools {
+            if check.is_active() && !packages.contains(attr) {
+                packages.push(attr.clone());
+            }
+        }
+    }
     // The user's own (P6c3c): saved choices ticked, and lines chosen now.
     // Each line settled with something ticked is saved once the system
     // part worked (C1).
@@ -2381,6 +2462,7 @@ fn install(page: &Rc<AppsPage>, form: &ReviewForm) {
         work: form.work.clone(),
         report: form.report.clone(),
         name: form.name(),
+        own_folder: form.own_folder.is_active(),
         shell: form.shell.iter().map(|c| c.is_active()).collect(),
         save,
     };
@@ -2727,6 +2809,7 @@ struct CopyStep {
     work: Work,
     report: Report,
     name: String,
+    own_folder: bool,
     shell: Vec<bool>,
     /// The choices to save once the system part worked (P6c3c).
     save: Vec<Choice>,
@@ -2768,13 +2851,18 @@ fn copy_home(page: &Rc<AppsPage>, copy: CopyStep) {
         sb::discard(&places, &copy.work);
         return;
     }
-    let any_shell = copy.shell.iter().any(|b| *b);
+    let own_folder = copy.own_folder;
+    let any_shell = !own_folder && copy.shell.iter().any(|b| *b);
     let p = page.clone();
     page.install.set_sensitive(false);
     page.busy.set(true);
     set_note(
         page,
-        &format!("Copying {} into your home folder…", copy.name),
+        &if own_folder {
+            format!("Installing {}…", copy.name)
+        } else {
+            format!("Copying {} into your home folder…", copy.name)
+        },
         false,
     );
     glib::spawn_future_local(async move {
@@ -2787,9 +2875,15 @@ fn copy_home(page: &Rc<AppsPage>, copy: CopyStep) {
             ..
         } = copy;
         let w = work.clone();
-        let result = gio::spawn_blocking(move || sb::install(&pl, &w, &report, &name, &shell))
-            .await
-            .unwrap_or_else(|_| Err("Installing failed.".into()));
+        let result = gio::spawn_blocking(move || {
+            if own_folder {
+                sb::install_locker(&pl, &w, &report, &name)
+            } else {
+                sb::install(&pl, &w, &report, &name, &shell)
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err("Installing failed.".into()));
         sb::discard(&places, &work);
         p.install.set_sensitive(true);
         p.busy.set(false);
@@ -2800,7 +2894,11 @@ fn copy_home(page: &Rc<AppsPage>, copy: CopyStep) {
                 } else {
                     ""
                 };
-                let text = format!("Installed {} in your home folder.{more}", app.name);
+                let text = if own_folder {
+                    format!("Installed {} in a folder of its own.", app.name)
+                } else {
+                    format!("Installed {} in your home folder.{more}", app.name)
+                };
                 set_note(&p, &text, false);
                 crate::apps_page::confirm(&p, &text);
             }
@@ -2876,12 +2974,11 @@ fn home_row(page: &Rc<AppsPage>, app: &HomeApp) -> adw::ActionRow {
         .title(&app.name)
         .subtitle(
             format!(
-                "From {from} · {} {} in your home folder{}",
-                app.files.len(),
-                if app.files.len() == 1 {
-                    "file"
-                } else {
-                    "files"
+                "From {from} · {}{}",
+                match (app.locker, app.files.len()) {
+                    (true, _) => "in a folder of its own".to_string(),
+                    (_, 1) => "1 file in your home folder".to_string(),
+                    (_, n) => format!("{n} files in your home folder"),
                 },
                 if app.installed.is_empty() {
                     String::new()
@@ -2906,6 +3003,18 @@ fn home_row(page: &Rc<AppsPage>, app: &HomeApp) -> adw::ActionRow {
     let a = app.clone();
     rename.connect_clicked(move |_| ask_rename(&p, &a));
     r.add_suffix(&rename);
+    if app.locker {
+        let id = gm_core::rooms::command_room(&app.id);
+        crate::room_ui::add_mark(page, &r, &id, &app.name);
+        let b = gtk::Button::builder()
+            .label("Room…")
+            .valign(gtk::Align::Center)
+            .build();
+        b.set_widget_name(&format!("room-home-{}", app.id));
+        let (p, name) = (page.clone(), app.name.clone());
+        b.connect_clicked(move |_| crate::room_ui::open(&p, &id, &name));
+        r.add_suffix(&b);
+    }
     let button = gtk::Button::builder()
         .label("Remove")
         .valign(gtk::Align::Center)
@@ -2974,11 +3083,18 @@ fn confirm_remove(page: &Rc<AppsPage>, app: &HomeApp) {
     };
     let dialog = adw::AlertDialog::builder()
         .heading(format!("Remove “{}”?", app.name))
-        .body(format!(
-            "This deletes the {} {} Gimbal copied into your home folder{lines}. Files the app made later, like its settings, stay.",
-            app.files.len(),
-            if app.files.len() == 1 { "file" } else { "files" }
-        ))
+        .body(if app.locker {
+            format!(
+                "This deletes {} and its whole folder: its settings and anything it saved there. Files it saved in your Documents, Downloads and other ordinary folders stay.",
+                app.name
+            )
+        } else {
+            format!(
+                "This deletes the {} {} Gimbal copied into your home folder{lines}. Files the app made later, like its settings, stay.",
+                app.files.len(),
+                if app.files.len() == 1 { "file" } else { "files" }
+            )
+        })
         .default_response("cancel")
         .close_response("cancel")
         .build();
@@ -2993,7 +3109,12 @@ fn confirm_remove(page: &Rc<AppsPage>, app: &HomeApp) {
             return;
         }
         match sb::remove(&p.source.places(), &id) {
-            Ok(app) => set_note(&p, &format!("Removed {}.", app.name), false),
+            Ok(app) => {
+                set_note(&p, &format!("Removed {}.", app.name), false);
+                if app.locker {
+                    crate::room_ui::forget(&p, &gm_core::rooms::command_room(&app.id));
+                }
+            }
             Err(e) => set_note(&p, &e, true),
         }
         refresh_home(&p);

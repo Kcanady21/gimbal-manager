@@ -508,6 +508,10 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
     if matches!(k.kind, Kind::Nix | Kind::Recipe) {
         version_rows(page, ap, m, k, &row);
     }
+    // M51 F1: its room.
+    if k.state.installed() && matches!(k.kind, Kind::Deb | Kind::AppImage | Kind::Flake) {
+        row.add_row(&crate::room_ui::page_row(page, &k.id, &m.name));
+    }
     // M40, M45: every Library kind has "Update automatically" (off pins).
     if k.state.installed()
         && let Some(kind) = gm_core::auto_update::switch_for(k.kind, &k.id)

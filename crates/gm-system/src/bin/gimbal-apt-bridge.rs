@@ -62,80 +62,26 @@ fn main() -> ExitCode {
     }
 }
 
+/// The bridge is a part of the app's room now (M51): this stays for
+/// packages built before it.
 fn run(args: &[String]) -> ExitCode {
-    let (Some(app), Some("--")) = (args.first(), args.get(1).map(String::as_str)) else {
+    let (Some(app), Some("--"), true) = (
+        args.first(),
+        args.get(1).map(String::as_str),
+        args.len() > 2,
+    ) else {
         eprintln!("usage: gimbal-apt-bridge run APP -- PROGRAM [ARGS…]");
         return ExitCode::from(2);
     };
-    let program = &args[2..];
-    if program.is_empty() {
-        eprintln!("gimbal-apt-bridge: no program to run");
-        return ExitCode::from(2);
-    }
-    let index = index();
-    let Some(bridged) = index.apt_bridge.get(app) else {
+    if !index().apt_bridge.contains_key(app) {
         eprintln!("gimbal-apt-bridge: “{app}” isn't on Gimbal's bridge list");
         return ExitCode::from(2);
-    };
-    // Gimbal's package builds bubblewrap's path in (the flake's
-    // GIMBAL_BWRAP), since this program isn't wrapped: the wrapper's GTK
-    // settings would reach the launcher.
-    let built_in = option_env!("GIMBAL_BWRAP")
-        .map(PathBuf::from)
-        .filter(|p| p.exists());
-    let Some(bwrap) = built_in.or_else(|| gm_system::sandbox::system_program("bwrap")) else {
-        eprintln!("gimbal-apt-bridge: bubblewrap isn't installed");
-        return ExitCode::from(1);
-    };
-    let me = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("gimbal-apt-bridge: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let dir = gm_system::aptbridge::view_dir(app);
-    let env = std::fs::canonicalize("/usr/bin/env").ok();
-    let os = match gm_system::aptbridge::write_view(&dir, &me, app, env.as_deref()) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("gimbal-apt-bridge: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    // The app's own programs where Ubuntu has them (gimbal-nix lists them
-    // beside the bridged program).
-    if let Some(usr_bin) = gm_system::aptbridge::package_usr_bin(Path::new(&program[0]))
-        && let Err(e) = gm_system::aptbridge::sync_programs(&dir, &usr_bin)
-    {
-        eprintln!("gimbal-apt-bridge: {e}");
     }
-    let os_target = std::fs::canonicalize("/etc/os-release")
-        .or_else(|_| std::fs::canonicalize("/usr/lib/os-release"))
-        .unwrap_or_else(|_| PathBuf::from("/etc/os-release"));
-    let path = std::env::var("PATH").unwrap_or_default();
-    let a = gm_system::aptbridge::view_args(&dir.join("bin"), &os, &os_target, &path, app, program);
-
-    // The launcher's autostart entry names the file it runs as; point it
-    // back through the bridge before and after it runs (AB2).
-    let autostart = glib::user_config_dir().join("autostart");
-    let store = gm_system::aptbridge::store_dir(Path::new(&program[0]))
-        .unwrap_or_else(|| PathBuf::from("/nix/store/-"));
-    let in_view: Vec<PathBuf> = bridged
-        .programs_or(app)
-        .iter()
-        .map(|p| Path::new("/usr/bin").join(p))
-        .collect();
-    gm_system::aptbridge::fix_autostart(&autostart, &store, &in_view, app);
-    let status = std::process::Command::new(&bwrap).args(&a).status();
-    gm_system::aptbridge::fix_autostart(&autostart, &store, &in_view, app);
-    match status {
-        Ok(s) => code(s.code().unwrap_or(1)),
-        Err(e) => {
-            eprintln!("gimbal-apt-bridge: couldn't start bubblewrap: {e}");
-            ExitCode::from(1)
-        }
-    }
+    let program: Vec<std::ffi::OsString> = args[2..].iter().map(Into::into).collect();
+    let extra = gm_system::aptbridge::for_room(app, &program);
+    let c = gm_system::room::run(&gm_system::room::Dirs::user(), app, &program, extra);
+    gm_system::aptbridge::after_room(app, &program);
+    code(c)
 }
 
 /// Each call the app made, for finding out what it asks (`calls.log` in

@@ -34,6 +34,7 @@ pub mod printers;
 pub mod privacy;
 pub mod project_folder;
 pub mod restore;
+pub mod room;
 pub mod sandbox;
 pub mod screened;
 pub mod screenshots;
@@ -355,6 +356,17 @@ impl Client {
             .job_full("SetPinned", Some((actions.to_vec(),).to_variant()), &[], on)
             .await?;
         Ok(PinnedReply { outcome, failed })
+    }
+
+    /// M51 A4: changes who has which room, and what an app may reach.
+    pub async fn set_rooms(
+        &self,
+        changes: &[gm_core::rooms::Change],
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let json = serde_json::to_string(changes).map_err(|e| e.to_string())?;
+        self.job("SetRooms", Some((json,).to_variant()), &[], on)
+            .await
     }
 
     /// M45 (R4/B5): updates one pinned NixOS app, recipe or install

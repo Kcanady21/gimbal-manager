@@ -1455,6 +1455,29 @@ pub fn record_id(places: &Places, command: &str, report: &Report, name: &str) ->
         .unwrap_or_else(|| homeapps::slug(name))
 }
 
+/// The same for a locker (M51): the one this command made before, else a
+/// new id. An app copied into the home before M51 keeps its own record.
+pub fn locker_id(places: &Places, command: &str, name: &str) -> String {
+    if let Some(a) = earlier_locker(places, command) {
+        return a.id;
+    }
+    let record = read_record(places).unwrap_or_default();
+    let base = homeapps::slug(name);
+    let mut id = base.clone();
+    let mut n = 2;
+    while record.get(&id).is_some() {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+    id
+}
+
+/// Whether this command's app was copied into the home folder before (all
+/// were, before M51): it stays that way.
+pub fn earlier_copy(places: &Places, command: &str, report: &Report) -> bool {
+    earlier_record(&read_record(places).unwrap_or_default(), command, report).is_some()
+}
+
 fn earlier_record<'a>(record: &'a HomeApps, command: &str, report: &Report) -> Option<&'a HomeApp> {
     let link = |c: &str| {
         gm_core::command::parse(c)
@@ -1472,11 +1495,12 @@ fn earlier_record<'a>(record: &'a HomeApps, command: &str, report: &Report) -> O
     record
         .apps
         .iter()
-        .find(|a| this.is_some() && link(&a.command) == this)
+        .find(|a| !a.locker && this.is_some() && link(&a.command) == this)
         .or_else(|| {
             record
                 .apps
                 .iter()
+                .filter(|a| !a.locker)
                 .find(|a| a.files.iter().any(|f| files.contains(&f.as_str())))
         })
 }
@@ -1497,6 +1521,16 @@ pub fn rename(places: &Places, id: &str, name: &str) -> Result<HomeApp, String> 
     app.name = name.to_string();
     let app = app.clone();
     write_record(places, &record)?;
+    if app.locker {
+        // Its room's notices say the name too.
+        let d = room_dirs(places);
+        let room = gm_core::rooms::command_room(&app.id);
+        let state = crate::room::State {
+            name: app.name.clone(),
+            ..crate::room::read_state(&d, &room)
+        };
+        crate::room::write_state(&d, &room, &state)?;
+    }
     Ok(app)
 }
 
@@ -1632,10 +1666,264 @@ pub fn install(
         files,
         dirs: made_dirs,
         shell: shell_lines,
+        locker: false,
     };
     record.upsert(app.clone());
     write_record(places, &record)?;
     Ok(app)
+}
+
+fn room_dirs(places: &Places) -> crate::room::Dirs {
+    crate::room::Dirs {
+        home: places.home.clone(),
+        state: places.home.join(".local/share/gimbal/rooms"),
+        ..crate::room::Dirs::user()
+    }
+}
+
+/// A command install's room folder (M51 E).
+fn locker_dir(places: &Places, id: &str) -> Result<PathBuf, String> {
+    let room = gm_core::rooms::command_room(id);
+    if !gm_core::rooms::id_ok(&room) {
+        return Err("That isn't an app's id.".into());
+    }
+    Ok(places.home.join(".local/share/gimbal/rooms").join(room))
+}
+
+/// The recorded app this command installed before, when it lives in a
+/// locker.
+pub fn earlier_locker(places: &Places, command: &str) -> Option<HomeApp> {
+    let link = |c: &str| {
+        gm_core::command::parse(c)
+            .urls
+            .first()
+            .map(|u| gm_core::command::normalize(u))
+    };
+    let this = link(command);
+    read_record(places)
+        .ok()?
+        .apps
+        .into_iter()
+        .find(|a| a.locker && (a.command == command || this.is_some() && link(&a.command) == this))
+}
+
+/// An update (E8): the installer runs on a copy of the app's locker, so it
+/// finds itself installed. A copy that shares the disk's blocks where the
+/// drive can.
+pub fn seed_from_locker(places: &Places, work: &Work) -> Result<bool, String> {
+    let Some(app) = earlier_locker(places, &work.command) else {
+        return Ok(false);
+    };
+    let from = locker_dir(places, &app.id)?.join("home");
+    if !from.is_dir() {
+        return Ok(false);
+    }
+    let out = std::process::Command::new("cp")
+        .args(["-a", "--reflink=auto", "--"])
+        .arg(from.join("."))
+        .arg(work.home())
+        .output()
+        .map_err(|e| err("couldn't copy the app's folder", e))?;
+    if out.status.success() {
+        Ok(true)
+    } else {
+        Err(format!(
+            "couldn't copy the app's folder: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// Installs the reviewed run as a locker (M51 E1): the home it ran in
+/// becomes the app's, with a launcher for each command and its menu
+/// entries, which start through its room. Nothing else goes in the real
+/// home, and no shell file changes.
+pub fn install_locker(
+    places: &Places,
+    work: &Work,
+    report: &Report,
+    name: &str,
+) -> Result<HomeApp, String> {
+    let mut record = read_record(places)?;
+    let old = earlier_locker(places, &work.command);
+    let id = locker_id(places, &work.command, name);
+    let room = gm_core::rooms::command_room(&id);
+    let dir = locker_dir(places, &id)?;
+    let ours = |rel: &str| {
+        old.as_ref()
+            .is_some_and(|a| a.files.iter().any(|f| f == rel))
+    };
+
+    // What goes in the real home, checked before anything moves.
+    let home = &places.home;
+    let mut write: Vec<(String, String, bool)> = Vec::new();
+    for c in &report.shown_commands().0 {
+        let rel = format!(".local/bin/{}", c.name);
+        if fs::symlink_metadata(home.join(&rel)).is_ok() && !ours(&rel) {
+            return Err(format!(
+                "~/{rel} is in the way (another command has that name). Nothing was installed."
+            ));
+        }
+        let program = home.join(&c.path).display().to_string();
+        write.push((rel, gm_core::lockers::launcher(name, &room, &program), true));
+    }
+    let locker = dir.join("home");
+    for rel in &report.menu_entries {
+        if !rel.starts_with(".local/share/applications/") {
+            continue;
+        }
+        if fs::symlink_metadata(home.join(rel)).is_ok() && !ours(rel) {
+            return Err(format!("~/{rel} is in the way. Nothing was installed."));
+        }
+        let text = fs::read_to_string(work.home().join(rel)).unwrap_or_default();
+        let text = gm_core::rooms::desktop_through_room(&text, &room);
+        write.push((
+            rel.clone(),
+            icons_from_locker(&text, home, &work.home(), &locker),
+            false,
+        ));
+    }
+
+    // The home it ran in becomes the app's.
+    let before = dir.join("home.before");
+    fs::create_dir_all(&dir)
+        .and_then(|()| fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)))
+        .map_err(|e| err("couldn't make the app's folder", e))?;
+    if before.exists() {
+        discard_dir(&before).map_err(|e| err("couldn't clear an old folder", e))?;
+    }
+    if locker.exists() {
+        fs::rename(&locker, &before).map_err(|e| err("couldn't put the old one aside", e))?;
+    }
+    let back = |made: &[String]| {
+        for f in made {
+            let _ = fs::remove_file(home.join(f));
+        }
+        let _ = discard_dir(&locker);
+        let _ = fs::rename(&before, &locker);
+    };
+    let moved = fs::rename(work.home(), &locker).or_else(|_| copy_tree(&work.home(), &locker));
+    if let Err(e) = moved {
+        back(&[]);
+        return Err(format!(
+            "Couldn't make the app's folder: {e}. Nothing was installed."
+        ));
+    }
+    let mut made_dirs = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    for (rel, text, runs) in &write {
+        let to = home.join(rel);
+        let mut missing = Vec::new();
+        let mut parent = Path::new(rel).parent();
+        while let Some(d) = parent.filter(|d| !d.as_os_str().is_empty()) {
+            if !home.join(d).exists() {
+                missing.push(d.to_string_lossy().into_owned());
+            }
+            parent = d.parent();
+        }
+        missing.reverse();
+        let done = to
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| {
+                let _ = fs::remove_file(&to);
+                fs::write(&to, text)
+            })
+            .and_then(|()| {
+                fs::set_permissions(
+                    &to,
+                    fs::Permissions::from_mode(if *runs { 0o755 } else { 0o644 }),
+                )
+            });
+        made_dirs.extend(missing);
+        if let Err(e) = done {
+            back(&files);
+            return Err(format!(
+                "Couldn't write ~/{rel}: {e}. Nothing was installed."
+            ));
+        }
+        files.push(rel.clone());
+    }
+    if let Some(o) = &old {
+        for f in o.files.iter().filter(|f| !files.contains(f)) {
+            let _ = fs::remove_file(home.join(f));
+        }
+        made_dirs.extend(
+            o.dirs
+                .iter()
+                .filter(|d| !made_dirs.contains(d))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+    }
+    let (path, env) = gm_core::lockers::launch_settings(report, &home.display().to_string());
+    let d = room_dirs(places);
+    let state = crate::room::State {
+        name: name.to_string(),
+        path,
+        env,
+        ..crate::room::read_state(&d, &room)
+    };
+    if let Err(e) = crate::room::write_state(&d, &room, &state) {
+        back(&files);
+        return Err(e);
+    }
+    let _ = discard_dir(&before);
+    let app = HomeApp {
+        id,
+        name: name.to_string(),
+        command: work.command.clone(),
+        installed: today(),
+        files,
+        dirs: made_dirs,
+        shell: Vec::new(),
+        locker: true,
+    };
+    record.upsert(app.clone());
+    write_record(places, &record)?;
+    Ok(app)
+}
+
+/// A menu entry's icon, which now lives in the locker, by its full path.
+fn icons_from_locker(text: &str, home: &Path, ran_in: &Path, locker: &Path) -> String {
+    let mut out = String::new();
+    for l in text.lines() {
+        let icon = l.strip_prefix("Icon=").map(str::trim).and_then(|i| {
+            let rel = match Path::new(i).strip_prefix(home) {
+                Ok(r) => r.to_path_buf(),
+                Err(_) if i.contains('/') || i.is_empty() => return None,
+                Err(_) => {
+                    let mut found: Vec<PathBuf> = walk(&ran_in.join(".local/share/icons"))
+                        .into_iter()
+                        .map(|e| PathBuf::from(e.path))
+                        .filter(|p| p.file_stem().is_some_and(|s| s == i))
+                        .collect();
+                    // The largest: 512x512 sorts after 48x48 by number.
+                    found.sort_by_key(|p| {
+                        p.components()
+                            .filter_map(|c| {
+                                c.as_os_str()
+                                    .to_str()?
+                                    .split('x')
+                                    .next()?
+                                    .parse::<u32>()
+                                    .ok()
+                            })
+                            .max()
+                            .unwrap_or(0)
+                    });
+                    Path::new(".local/share/icons").join(found.pop()?)
+                }
+            };
+            ran_in.join(&rel).exists().then(|| locker.join(rel))
+        });
+        match icon {
+            Some(p) => out.push_str(&format!("Icon={}", p.display())),
+            None => out.push_str(l),
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// Deletes exactly the files an app was recorded with, its folders when
@@ -1650,6 +1938,12 @@ pub fn remove(places: &Places, id: &str) -> Result<HomeApp, String> {
     let app = record
         .remove(id)
         .ok_or_else(|| format!("“{id}” isn't in Gimbal's list."))?;
+    if app.locker {
+        let dir = locker_dir(places, &app.id)?;
+        if dir.exists() {
+            discard_dir(&dir).map_err(|e| err("couldn't delete its folder", e))?;
+        }
+    }
     for f in &app.files {
         let p = places.home.join(f);
         if fs::symlink_metadata(&p).is_ok_and(|m| !m.is_dir()) {
@@ -1818,6 +2112,10 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     for e in fs::read_dir(from)?.flatten() {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         let meta = fs::symlink_metadata(&src)?;
+        // A link that's there already is replaced, never written through.
+        if !meta.is_dir() && fs::symlink_metadata(&dst).is_ok_and(|m| m.is_symlink()) {
+            fs::remove_file(&dst)?;
+        }
         if meta.is_symlink() {
             std::os::unix::fs::symlink(fs::read_link(&src)?, &dst)?;
         } else if meta.is_dir() {
@@ -1877,6 +2175,113 @@ mod tests {
         };
         fs::create_dir_all(&p.home).unwrap();
         p
+    }
+
+    /// M51 E: the home it ran in becomes the app's; only launchers and
+    /// menu entries go in the real one; Remove takes all of it.
+    #[test]
+    fn a_locker_is_installed_updated_and_removed() {
+        let dir = std::env::temp_dir().join(format!("gm-locker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let places = Places {
+            home: dir.join("home"),
+            data: dir.join("home/.local/share/gimbal-manager"),
+            cache: dir.join("home/.cache/gimbal-manager"),
+        };
+        fs::create_dir_all(&places.home).unwrap();
+        fs::write(places.home.join(".bashrc"), "mine\n").unwrap();
+        let cmd = "curl -fsSL https://peng.example/install.sh | sh";
+        let run = |text: &str| {
+            let w = prepare(&places, cmd, Distro::ThisSystem).unwrap();
+            let seeded = seed_from_locker(&places, &w).unwrap();
+            let h = w.home();
+            fs::create_dir_all(h.join(".peng/bin")).unwrap();
+            fs::create_dir_all(h.join(".local/share/applications")).unwrap();
+            fs::create_dir_all(h.join(".local/share/icons/hicolor/48x48/apps")).unwrap();
+            write_exec(&h.join(".peng/bin/peng"), text).unwrap();
+            fs::write(
+                h.join(".local/share/icons/hicolor/48x48/apps/peng.png"),
+                "png",
+            )
+            .unwrap();
+            fs::write(
+                h.join(".local/share/applications/peng.desktop"),
+                "[Desktop Entry]\nName=PengVIn\nExec=peng gui %U\nIcon=peng\n",
+            )
+            .unwrap();
+            fs::write(h.join(".bashrc"), "export PATH=\"$HOME/.peng/bin:$PATH\"\n").unwrap();
+            let r = collect(&w, &places, Ending::Finished, "");
+            (w, r, seeded)
+        };
+        let (w, r, seeded) = run("v1");
+        assert!(!seeded);
+        let app = install_locker(&places, &w, &r, "PengVIn").unwrap();
+        assert!(app.locker && !w.home().exists(), "moved, not copied");
+        let room = dir.join("home/.local/share/gimbal/rooms/command-pengvin");
+        assert_eq!(
+            fs::read_to_string(room.join("home/.peng/bin/peng")).unwrap(),
+            "v1"
+        );
+        let start = fs::read_to_string(places.home.join(".local/bin/peng")).unwrap();
+        assert!(
+            start.contains("gimbal-room run command-pengvin -- "),
+            "{start}"
+        );
+        let menu =
+            fs::read_to_string(places.home.join(".local/share/applications/peng.desktop")).unwrap();
+        assert!(
+            menu.contains("gimbal-room run command-pengvin -- peng gui %U"),
+            "{menu}"
+        );
+        assert!(
+            menu.contains(&format!("Icon={}/home/.local/share/icons", room.display())),
+            "{menu}"
+        );
+        assert_eq!(
+            fs::read_to_string(places.home.join(".bashrc")).unwrap(),
+            "mine\n"
+        );
+        assert!(!places.home.join(".peng").exists());
+        let notes = fs::read_to_string(room.join("room.json")).unwrap();
+        assert!(notes.contains(".peng/bin"), "{notes}");
+        // What the app saved is there for the update, and after it.
+        fs::write(room.join("home/.peng/settings"), "kept").unwrap();
+        let (w, r, seeded) = run("v2");
+        assert!(seeded && w.home().join(".peng/settings").exists());
+        let app = install_locker(&places, &w, &r, "PengVIn").unwrap();
+        assert_eq!(app.id, "pengvin");
+        assert_eq!(
+            fs::read_to_string(room.join("home/.peng/bin/peng")).unwrap(),
+            "v2"
+        );
+        assert_eq!(
+            fs::read_to_string(room.join("home/.peng/settings")).unwrap(),
+            "kept"
+        );
+        assert!(!room.join("home.before").exists());
+        // A name that's taken stops it before anything changes.
+        fs::write(places.home.join(".local/bin/peng"), "someone else's").unwrap();
+        let mut rec = read_record(&places).unwrap();
+        rec.apps[0].files.clear();
+        write_record(&places, &rec).unwrap();
+        let (w, r, _) = run("v3");
+        assert!(
+            install_locker(&places, &w, &r, "PengVIn")
+                .unwrap_err()
+                .contains("in the way")
+        );
+        assert_eq!(
+            fs::read_to_string(room.join("home/.peng/bin/peng")).unwrap(),
+            "v2"
+        );
+        discard(&places, &w);
+        remove(&places, "pengvin").unwrap();
+        assert!(!room.exists());
+        assert_eq!(
+            fs::read_to_string(places.home.join(".local/bin/peng")).unwrap(),
+            "someone else's"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2457,6 +2862,7 @@ curl -fsS file:///etc/hostname -o ~/.demo/host
             files: vec![".local/share/applications/mine.desktop".into()],
             dirs: vec![],
             shell: vec![],
+            locker: false,
         });
         assert_eq!(
             found_in_home(&places, &record),
