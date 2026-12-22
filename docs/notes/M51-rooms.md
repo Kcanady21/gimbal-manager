@@ -2,7 +2,12 @@
 
 Built Dec 21, 2026 by Claude (Kyle: "Build M51"; the brief's five choices at
 their defaults, one exception below) from `gimbal-manager-prompts/M51-rooms.md`.
-Two repos: gimbal-manager and gimbal-nix (the wrappers). Local, not pushed.
+Two repos: gimbal-manager and gimbal-nix (the wrappers).
+
+**Released Dec 21, 2026 as 0.73.0** (Kyle: "Release M51"): tag `8b3762d`,
+gimbal-nix main = stable = `c14412b`, cache `407de3d`. Before the tag Kyle's
+whole system was built: all his .debs and Strata came out wrapped, and
+WordCraft and `craft-ai-mcp --stdio` ran in rooms from those packages.
 
 ## Step 0: what worked
 
