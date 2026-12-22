@@ -356,6 +356,7 @@ pub async fn judge(
         Kind::Folder => "a project folder's installer",
         Kind::Deb => ".deb package",
         Kind::AppImage => "AppImage",
+        Kind::Tar => "tar app",
         Kind::Flake => "a project's own Nix recipe (flake)",
     };
     let (screened, note) = second_look(page, &input, fixed, kind_words).await;

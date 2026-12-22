@@ -66,6 +66,7 @@ pub struct App {
     /// `apps.json`, and an install command's translated packages.
     pub deb: Option<String>,
     pub appimage: Option<String>,
+    pub tar: Option<String>,
     pub translated: Option<String>,
     /// M49: an app from its project's own flake.
     pub flake: Option<String>,
@@ -96,6 +97,7 @@ pub enum Thing {
     Recipe(String),
     Translated(String),
     AppImage(String),
+    Tar(String),
     Flatpak(String),
     /// M49: an app from its project's own flake.
     Flake(String),
@@ -121,6 +123,7 @@ impl Have<'_> {
             .chain(a.translated.iter().map(|t| Thing::Translated(t.id.clone())))
             .chain(a.flakes.iter().map(|f| Thing::Flake(f.id.clone())))
             .chain(a.appimages.iter().map(|i| Thing::AppImage(i.id.clone())))
+            .chain(a.tars.iter().map(|t| Thing::Tar(t.id.clone())))
             .chain(self.flatpaks.iter().map(|f| Thing::Flatpak(f.id.clone())))
             .collect()
     }
@@ -139,6 +142,7 @@ impl Have<'_> {
             Thing::Translated(id) => a.translated(id).is_some(),
             Thing::Flake(id) => a.flake(id).is_some(),
             Thing::AppImage(id) => a.appimage(id).is_some(),
+            Thing::Tar(id) => a.tar(id).is_some(),
             Thing::Flatpak(id) => self.flatpak(id).is_some(),
         }
     }
@@ -625,7 +629,7 @@ impl SearchIndex {
                     .or_else(|| self.appimage_attr.get(&name))
                     .and_then(|attr| self.by_attr.get(attr).copied())
             }
-            Thing::Translated(_) | Thing::Flake(_) => None,
+            Thing::Translated(_) | Thing::Flake(_) | Thing::Tar(_) => None,
         }
     }
 
@@ -685,6 +689,14 @@ impl SearchIndex {
                 App {
                     name: i.map(|i| i.name.clone()).unwrap_or(id.clone()),
                     summary: i.map(|i| i.summary.clone()).unwrap_or_default(),
+                    ..App::default()
+                }
+            }
+            Thing::Tar(id) => {
+                let t = a.tar(id);
+                App {
+                    name: t.map(|t| t.name.clone()).unwrap_or(id.clone()),
+                    summary: t.map(|t| t.summary.clone()).unwrap_or_default(),
                     ..App::default()
                 }
             }
@@ -777,6 +789,7 @@ impl SearchIndex {
                 match thing {
                     Thing::Deb(id) => item.app.deb = Some(id.clone()),
                     Thing::AppImage(id) => item.app.appimage = Some(id.clone()),
+                    Thing::Tar(id) => item.app.tar = Some(id.clone()),
                     Thing::Translated(id) => item.app.translated = Some(id.clone()),
                     Thing::Flake(id) => item.app.flake = Some(id.clone()),
                     _ => {}

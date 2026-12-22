@@ -269,6 +269,12 @@ pub fn app_files(apps: &Apps) -> Vec<AppFile> {
         size: a.size,
         name: a.name.clone(),
     }));
+    out.extend(apps.tars.iter().map(|t| AppFile {
+        file: t.file.clone(),
+        sha256: t.sha256.clone(),
+        size: t.size,
+        name: t.name.clone(),
+    }));
     out
 }
 

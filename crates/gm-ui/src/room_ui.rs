@@ -46,7 +46,7 @@ pub struct RoomDialog {
 /// The room of one installed thing: the id it runs under.
 pub fn room_of(t: &Thing) -> Option<&str> {
     match t {
-        Thing::Deb(id) | Thing::AppImage(id) | Thing::Flake(id) => Some(id),
+        Thing::Deb(id) | Thing::AppImage(id) | Thing::Tar(id) | Thing::Flake(id) => Some(id),
         _ => None,
     }
 }

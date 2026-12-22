@@ -85,6 +85,7 @@ fn name_of(apps: &Apps, id: &str) -> String {
                 .filter(|s| !s.is_empty())
         })
         .or_else(|| apps.appimage(id).map(|a| a.name.clone()))
+        .or_else(|| apps.tar(id).map(|t| t.name.clone()))
         .unwrap_or_else(|| id.to_string())
 }
 
@@ -94,6 +95,7 @@ fn installed(apps: &Apps, id: &str) -> bool {
         || apps.translated(id).is_some()
         || apps.deb(id).is_some()
         || apps.appimage(id).is_some()
+        || apps.tar(id).is_some()
 }
 
 /// The ids in `apps-pinned.json`.

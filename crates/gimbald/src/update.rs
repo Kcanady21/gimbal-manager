@@ -730,6 +730,9 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
                         if let Some(a) = installed.appimage(&r.id) {
                             merged.upsert_appimage(a.clone());
                         }
+                        if let Some(t) = installed.tar(&r.id) {
+                            merged.upsert_tar(t.clone());
+                        }
                     }
                     ready.retain(|r| !culprits.contains(r));
                     let ids: Vec<String> = culprits.iter().map(|r| r.id.clone()).collect();

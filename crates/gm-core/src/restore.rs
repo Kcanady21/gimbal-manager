@@ -354,6 +354,11 @@ pub fn merge_apps(
             out.appimages.push(a.clone());
         }
     }
+    for t in &incoming.tars {
+        if out.tar(&t.id).is_none() && have_file(&t.sha256) {
+            out.tars.push(t.clone());
+        }
+    }
     for n in &incoming.nixpkgs {
         if out.nix(&n.attr).is_none() {
             out.nixpkgs.push(n.clone());

@@ -69,6 +69,13 @@ bytes = "=1.12.2"
 # sha2 0.11.3 (MIT OR Apache-2.0): SHA-256 for the tailnet door's API key
 # (only its hash goes to the director, AI5).
 sha2 = "=0.11.3"
+# Pure-Rust tar readers (same crates and versions as Gimbal Files, M52):
+# tar archives are read streaming as the person, with no C libraries.
+tar = { version = "=0.4.46", default-features = false }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+lzma-rust2 = { version = "=0.26.0", default-features = false, features = ["std", "xz"] }
+bzip2 = "=0.6.1"
+ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 gm-core = { path = "crates/gm-core" }
 gimbal-ai = { path = "crates/gimbal-ai", default-features = false }
 gm-system = { path = "crates/gm-system" }

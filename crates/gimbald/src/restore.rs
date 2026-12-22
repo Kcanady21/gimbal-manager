@@ -203,6 +203,7 @@ pub async fn restore_choices(
                         .iter()
                         .map(|d| (&d.id, &d.sha256))
                         .chain(incoming.appimages.iter().map(|a| (&a.id, &a.sha256)))
+                        .chain(incoming.tars.iter().map(|t| (&t.id, &t.sha256)))
                         .any(|(id, s)| s == sha && ids.contains(id))
                 };
                 let merged = rs::merge_apps(&current, &incoming, &caller.name, &have);
@@ -217,6 +218,13 @@ pub async fn restore_choices(
                             .iter()
                             .map(|a| a.id.as_str())
                             .filter(|id| current.appimage(id).is_none()),
+                    )
+                    .chain(
+                        incoming
+                            .tars
+                            .iter()
+                            .map(|t| t.id.as_str())
+                            .filter(|id| current.tar(id).is_none()),
                     )
                     .filter(|id| !ids.iter().any(|i| i == id))
                     .count();
@@ -322,6 +330,12 @@ async fn receive_apps(
                 .appimages
                 .iter()
                 .map(|a| (a.id.clone(), a.file.clone(), a.sha256.to_ascii_lowercase())),
+        )
+        .chain(
+            incoming
+                .tars
+                .iter()
+                .map(|t| (t.id.clone(), t.file.clone(), t.sha256.to_ascii_lowercase())),
         )
         .collect();
     let incoming_dir = c.state_dir.join("incoming");

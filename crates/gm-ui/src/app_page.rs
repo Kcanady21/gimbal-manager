@@ -77,6 +77,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Recipe => "recipe",
         Kind::Deb => "deb",
         Kind::AppImage => "appimage",
+        Kind::Tar => "tar",
         Kind::Flatpak => "flatpak",
         Kind::Translated => "translated",
         Kind::Flake => "flake",
@@ -365,6 +366,7 @@ fn kind_of(row: &adw::ExpanderRow) -> Option<Kind> {
         Kind::Recipe,
         Kind::Deb,
         Kind::AppImage,
+        Kind::Tar,
         Kind::Flatpak,
         Kind::Translated,
     ]
@@ -410,6 +412,7 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
         let screened_kind = match k.kind {
             Kind::Deb => Some(gm_core::screen::Kind::Deb),
             Kind::AppImage => Some(gm_core::screen::Kind::AppImage),
+            Kind::Tar => Some(gm_core::screen::Kind::Tar),
             Kind::Flake => Some(gm_core::screen::Kind::Flake),
             _ => None,
         };
@@ -509,7 +512,8 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
         version_rows(page, ap, m, k, &row);
     }
     // M51 F1: its room.
-    if k.state.installed() && matches!(k.kind, Kind::Deb | Kind::AppImage | Kind::Flake) {
+    if k.state.installed() && matches!(k.kind, Kind::Deb | Kind::AppImage | Kind::Tar | Kind::Flake)
+    {
         row.add_row(&crate::room_ui::page_row(page, &k.id, &m.name));
     }
     // M40, M45: every Library kind has "Update automatically" (off pins).
@@ -1426,6 +1430,17 @@ fn launcher(page: &AppsPage, ap: &AppPage, k: &KindRow) -> Option<Launcher> {
         }
         Kind::Recipe | Kind::Deb => {
             gm_system::desktop::find(&applications_dir(page), &[k.id.as_str()], "")
+                .map(Launcher::Desktop)
+        }
+        Kind::Tar => {
+            let t = page.apps.borrow().tar(&k.id).cloned()?;
+            let d = t
+                .menu
+                .as_ref()
+                .map(|m| m.desktop_name.trim_end_matches(".desktop").to_string())
+                .unwrap_or_default();
+            let bin = gm_core::tarapp::bin_name(&t.program, &t.id);
+            gm_system::desktop::find(&applications_dir(page), &[d.as_str(), t.id.as_str()], &bin)
                 .map(Launcher::Desktop)
         }
     }

@@ -80,6 +80,7 @@ pub fn folder_line(folder: &str) -> String {
 pub enum FileKind {
     Deb,
     AppImage,
+    Tar,
     Script,
     Other,
 }
@@ -91,6 +92,8 @@ pub fn file_kind(name: &str) -> FileKind {
         FileKind::Deb
     } else if lower.ends_with(".appimage") {
         FileKind::AppImage
+    } else if crate::tarapp::has_tar_suffix(&lower) {
+        FileKind::Tar
     } else if lower.ends_with(".sh") {
         FileKind::Script
     } else {
@@ -478,6 +481,7 @@ pub fn kind_words(kind: Kind) -> &'static str {
         Kind::Recipe => "NixOS package, set up by Gimbal",
         Kind::Deb => ".deb",
         Kind::AppImage => "AppImage",
+        Kind::Tar => "tar app",
         Kind::Flatpak => "Flatpak",
         Kind::Translated => "packages for an install command",
         Kind::Flake => "app from its project's own recipe",
@@ -757,7 +761,8 @@ pub fn thing_id(thing: &Thing) -> &str {
         | Thing::Translated(id)
         | Thing::AppImage(id)
         | Thing::Flatpak(id)
-        | Thing::Flake(id) => id,
+        | Thing::Flake(id)
+        | Thing::Tar(id) => id,
     }
 }
 
@@ -769,6 +774,7 @@ fn thing_key(thing: &Thing) -> &'static str {
         Thing::Translated(_) => "command",
         Thing::Flake(_) => "flake",
         Thing::AppImage(_) => "appimage",
+        Thing::Tar(_) => "tar",
         Thing::Flatpak(_) => "flatpak",
     }
 }
@@ -781,6 +787,7 @@ pub fn thing_kind(thing: &Thing) -> Kind {
         Thing::Translated(_) => Kind::Translated,
         Thing::Flake(_) => Kind::Flake,
         Thing::AppImage(_) => Kind::AppImage,
+        Thing::Tar(_) => Kind::Tar,
         Thing::Flatpak(_) => Kind::Flatpak,
     }
 }
@@ -791,6 +798,7 @@ fn version_of(thing: &Thing, have: &Have<'_>) -> String {
         Thing::Deb(id) => a.deb(id).map(|d| d.version.clone()),
         Thing::Nix(attr) => a.nix(attr).map(|n| n.version.clone()),
         Thing::AppImage(id) => a.appimage(id).map(|i| i.version.clone()),
+        Thing::Tar(id) => a.tar(id).map(|t| t.version.clone()),
         Thing::Flatpak(id) => have.flatpak(id).map(|f| f.version.clone()),
         Thing::Flake(id) => a.flake(id).map(|f| f.version()),
         Thing::Recipe(_) | Thing::Translated(_) => None,

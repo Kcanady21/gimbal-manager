@@ -43,6 +43,7 @@ pub mod sound;
 pub mod startup;
 pub mod storage;
 pub mod tailscale;
+pub mod tarapp;
 pub mod terminal;
 pub mod theming;
 pub mod timedate;
@@ -52,6 +53,7 @@ pub mod users;
 pub mod versions;
 
 pub use appimage::{AppImagePreview, inspect_appimage, is_appimage};
+pub use tarapp::{TarPreview, inspect_tar, inspect_tar_cancel, is_tar};
 
 use std::path::{Path, PathBuf};
 
@@ -218,6 +220,20 @@ impl Client {
             .unwrap_or_default();
         let args = (glib::variant::Handle(0), url, name).to_variant();
         self.job("InstallAppImage", Some(args), &[&file], on).await
+    }
+
+    /// Installs (or replaces) the tar archive at `path` (M52). `fields_json`
+    /// holds the checked preview metadata; gimbald never opens the archive.
+    pub async fn install_tar(
+        &self,
+        path: &Path,
+        url: &str,
+        fields_json: &str,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("Couldn't open the file: {e}"))?;
+        let args = (glib::variant::Handle(0), url, fields_json).to_variant();
+        self.job("InstallTar", Some(args), &[&file], on).await
     }
 
     /// The welcome's starter apps in one rebuild (M29): `packages` as

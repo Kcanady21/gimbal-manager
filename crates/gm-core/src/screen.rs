@@ -124,6 +124,7 @@ pub enum Kind {
     Command,
     Deb,
     AppImage,
+    Tar,
     Flake,
     Folder,
 }
@@ -2232,6 +2233,7 @@ pub fn key(kind: Kind, id: &str) -> String {
         Kind::Command | Kind::Folder => "command",
         Kind::Deb => "deb",
         Kind::AppImage => "appimage",
+        Kind::Tar => "tar",
         Kind::Flake => "flake",
     };
     format!("{k}:{id}")

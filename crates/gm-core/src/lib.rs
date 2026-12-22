@@ -78,6 +78,7 @@ pub mod storage;
 pub mod switch;
 pub mod sysupdate;
 pub mod tailscale;
+pub mod tarapp;
 pub mod terminal;
 pub mod theming;
 pub mod translate;

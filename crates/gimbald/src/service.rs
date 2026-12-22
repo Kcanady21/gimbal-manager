@@ -161,6 +161,12 @@ const XML: &str = r#"
       <arg type="s" name="file_name" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
+    <method name="InstallTar">
+      <arg type="h" name="tar" direction="in"/>
+      <arg type="s" name="url" direction="in"/>
+      <arg type="s" name="fields" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
     <method name="InstallNixpkgs">
       <arg type="s" name="attr" direction="in"/>
       <arg type="s" name="instead_of" direction="in"/>
@@ -752,6 +758,22 @@ impl Daemon {
                 let name = params.child_value(2).str().unwrap_or_default().to_string();
                 Work::InstallAppImage(fd, url, name)
             }
+            "InstallTar" => {
+                let handle = params.child_value(0).get::<glib::variant::Handle>();
+                let url = params.child_value(1).str().unwrap_or_default().to_string();
+                let fd = handle.and_then(|h| {
+                    invocation
+                        .message()
+                        .unix_fd_list()
+                        .and_then(|list| list.get(h.0).ok())
+                });
+                let Some(fd) = fd else {
+                    invocation.return_dbus_error(ERROR_FAILED, "No file was passed.");
+                    return;
+                };
+                let fields = params.child_value(2).str().unwrap_or_default().to_string();
+                Work::InstallTar(fd, url, fields)
+            }
             "InstallNixpkgs" => {
                 let Some(channel) = channel_arg(&params.child_value(2)) else {
                     invocation.return_dbus_error(ERROR_FAILED, "Unknown version choice.");
@@ -1139,6 +1161,7 @@ impl Daemon {
             Work::InstallAppImage(fd, url, name) => {
                 install_appimage(&mut job, fd, &url, &name).await
             }
+            Work::InstallTar(fd, url, fields) => install_tar(&mut job, fd, &url, &fields).await,
             Work::InstallNix(attr, instead_of, channel) => {
                 install_nix(&mut job, &attr, &instead_of, channel).await
             }
@@ -1288,6 +1311,7 @@ enum Work {
     Prepare,
     Install(OwnedFd, String),
     InstallAppImage(OwnedFd, String, String),
+    InstallTar(OwnedFd, String, String),
     InstallNix(String, String, Channel),
     InstallRecipe(String, String, String, Channel),
     /// M41: (id, track) pairs, and whether to rebuild now.
@@ -1899,6 +1923,198 @@ async fn install_appimage(
     ))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TarFields {
+    id: String,
+    name: String,
+    version: String,
+    publisher: String,
+    #[serde(default)]
+    summary: String,
+    format: String,
+    program: String,
+    #[serde(default)]
+    menu: Option<gm_core::apps::TarMenu>,
+}
+
+fn bad_text(s: &str, max: usize) -> bool {
+    s.len() > max || s.chars().any(char::is_control)
+}
+
+fn validate_tar_fields(fields: &str) -> Result<TarFields, String> {
+    if fields.len() > 16 * 1024 {
+        return Err("The tar app description is too large.".into());
+    }
+    let f: TarFields =
+        serde_json::from_str(fields).map_err(|_| "Invalid tar app fields.".to_string())?;
+    if !gm_core::rooms::id_ok(&f.id) || f.id.len() > 100 {
+        return Err(format!("“{}” isn't a valid app id.", f.id));
+    }
+    if f.name.trim().is_empty() || bad_text(&f.name, 120) {
+        return Err("Invalid app name.".into());
+    }
+    if f.version.trim().is_empty() || bad_text(&f.version, 80) {
+        return Err("Invalid app version.".into());
+    }
+    if bad_text(&f.publisher, 200) {
+        return Err("Invalid publisher name.".into());
+    }
+    if bad_text(&f.summary, 400) {
+        return Err("Invalid summary.".into());
+    }
+    if !gm_core::tarapp::rel_path_ok(&f.program) {
+        return Err("Invalid program path inside the archive.".into());
+    }
+    if !matches!(
+        f.format.as_str(),
+        "tar" | "tar.gz" | "tar.xz" | "tar.bz2" | "tar.zst"
+    ) {
+        return Err("Unsupported archive format.".into());
+    }
+    if let Some(m) = &f.menu {
+        if bad_text(&m.name, 120) {
+            return Err("Invalid menu entry name.".into());
+        }
+        if !m.desktop_name.is_empty()
+            && gm_core::tarapp::safe_desktop_name(&m.desktop_name).as_deref()
+                != Some(m.desktop_name.as_str())
+        {
+            return Err("Invalid desktop entry file name.".into());
+        }
+        if !m.desktop.is_empty() && !gm_core::tarapp::rel_path_ok(&m.desktop) {
+            return Err("Invalid desktop file path inside the archive.".into());
+        }
+        if !m.icon.is_empty() && !gm_core::tarapp::rel_path_ok(&m.icon) {
+            return Err("Invalid icon path inside the archive.".into());
+        }
+        if !m.icon_asar.is_empty()
+            && (m.icon.is_empty() || !gm_core::tarapp::rel_path_ok(&m.icon_asar))
+        {
+            return Err("Invalid ASAR icon path inside the archive.".into());
+        }
+    }
+    Ok(f)
+}
+
+/// M52 T4: gimbald never opens the tar archive or runs a decompressor as
+/// root. It validates the fields, copies and hashes the file, stores it, and
+/// lets the Nix build unpack it inside its sandbox.
+async fn install_tar(
+    job: &mut Job,
+    fd: OwnedFd,
+    url: &str,
+    fields_json: &str,
+) -> Result<String, String> {
+    let config = job.d.config.clone();
+    let f = validate_tar_fields(fields_json)?;
+    let old_text = read_apps(&config)?;
+    let mut list = Apps::parse(old_text.as_deref())?;
+    if let Some(clash) = list.tar_id_clash(&f.id, &f.name) {
+        return Err(clash);
+    }
+
+    let incoming = config.state_dir.join("incoming");
+    std::fs::create_dir_all(&incoming).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&incoming, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    let received = incoming.join(format!("tar-job-{}", job.id()));
+    job.progress(0.05, "Reading the archive");
+    let size = receive(fd, received.clone()).await?;
+    if size > gm_core::tarapp::MAX_ARCHIVE_SIZE {
+        let _ = std::fs::remove_file(&received);
+        return Err(gm_core::tarapp::ERR_TOO_BIG.into());
+    }
+
+    let result = async {
+        let received_s = received.to_string_lossy().to_string();
+        let sum = run::checked(&["sha256sum", &received_s]).await?;
+        let sha256 = sum
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let fmt = match f.format.as_str() {
+            "tar" => gm_core::tarapp::TarFormat::Tar,
+            "tar.gz" => gm_core::tarapp::TarFormat::TarGz,
+            "tar.xz" => gm_core::tarapp::TarFormat::TarXz,
+            "tar.bz2" => gm_core::tarapp::TarFormat::TarBz2,
+            _ => gm_core::tarapp::TarFormat::TarZst,
+        };
+        let file = gm_core::tarapp::store_file_name(&f.id, &f.version, fmt);
+        let named = incoming.join(&file);
+        std::fs::rename(&received, &named).map_err(|e| e.to_string())?;
+        job.log(&format!(
+            "{} {} ({}) from {} ({} bytes, sha256 {sha256})",
+            f.name, f.version, f.id, f.publisher, size
+        ));
+        job.progress(0.1, "Adding the archive to the system");
+        let added = run::checked(&[
+            &config.nix_store,
+            "--add-fixed",
+            "sha256",
+            &named.to_string_lossy(),
+        ])
+        .await;
+        let _ = std::fs::remove_file(&named);
+        let store_path = added?.lines().last().unwrap_or_default().trim().to_string();
+        Ok::<_, String>((sha256, file, store_path))
+    }
+    .await;
+    let _ = std::fs::remove_file(&received);
+    let (sha256, file, store_path) = result?;
+
+    let old_root = std::fs::read_link(config.gcroots.join(&f.id))
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
+    set_root(&config, &f.id, Some(&store_path)).await?;
+    let mut app = gm_core::apps::TarApp {
+        id: f.id.clone(),
+        name: f.name.clone(),
+        version: f.version.clone(),
+        publisher: f.publisher.clone(),
+        summary: f.summary.clone(),
+        file,
+        sha256,
+        size,
+        url: clean_url(url),
+        mode: Mode::Patch,
+        program: f.program.clone(),
+        menu: f.menu.clone(),
+    };
+    list.upsert_tar(app.clone());
+    write_apps(&config, Some(&list.to_json()))?;
+    if rebuild(job).await? {
+        crate::pinned::mark_version(&config, &f.id, &f.version);
+        return Ok(format!("Installed {}, version {}.", f.name, f.version));
+    }
+    if job.blocker().is_some() {
+        write_apps(&config, old_text.as_deref())?;
+        set_root(&config, &f.id, old_root.as_deref()).await?;
+        return Err(format!(
+            "Couldn't install {}. Nothing was changed. The build log is under Details.",
+            f.name
+        ));
+    }
+    job.log("The patched build failed. Trying again in compatibility mode (FHS environment).");
+    app.mode = Mode::Fhs;
+    list.upsert_tar(app);
+    write_apps(&config, Some(&list.to_json()))?;
+    if rebuild(job).await? {
+        crate::pinned::mark_version(&config, &f.id, &f.version);
+        return Ok(format!(
+            "Installed {}, version {}, in compatibility mode.",
+            f.name, f.version
+        ));
+    }
+    write_apps(&config, old_text.as_deref())?;
+    set_root(&config, &f.id, old_root.as_deref()).await?;
+    Err(format!(
+        "Couldn't install {}. Nothing was changed. The build log is under Details.",
+        f.name
+    ))
+}
+
 /// The NixOS app for `attr`, if gimbald may install it (shared by
 /// `InstallNixpkgs` and `InstallMany`).
 pub(crate) fn nix_app(
@@ -1935,6 +2151,25 @@ pub(crate) fn nix_app(
             channel,
             ..NixApp::default()
         },
+        None if index
+            .tars
+            .values()
+            .any(|t| !t.attr.is_empty() && t.attr == attr) =>
+        {
+            let entry = index
+                .tars
+                .values()
+                .find(|t| !t.attr.is_empty() && t.attr == attr)
+                .expect("checked above");
+            NixApp {
+                attr: entry.attr.clone(),
+                name: entry.name.clone(),
+                version: version_for(&entry.version),
+                instead_of: instead_of.to_string(),
+                channel,
+                ..NixApp::default()
+            }
+        }
         None if index.needs_setup.iter().any(|a| a == attr) => {
             return Err(format!(
                 "“{attr}” needs more setup than installing a package, so Gimbal can't install it this way yet."
@@ -2243,6 +2478,9 @@ async fn remove(job: &mut Job, id: &str, user: Option<&str>) -> Result<String, S
     } else if let Some(app) = list.remove_appimage(id) {
         job.log(&format!("Removing the AppImage {} {}", app.id, app.version));
         // Its GC root goes after a good rebuild, as a .deb's does.
+        (app.name, true)
+    } else if let Some(app) = list.remove_tar(id) {
+        job.log(&format!("Removing the tar app {} {}", app.id, app.version));
         (app.name, true)
     } else if let Some(app) = list.remove_nix(id) {
         job.log(&format!(

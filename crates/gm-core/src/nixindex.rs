@@ -171,6 +171,10 @@ pub struct Index {
     /// (P5a, B7; gimbal-nix `lib/appimage-nixpkgs.nix`).
     #[serde(default)]
     pub appimages: BTreeMap<String, Entry>,
+    /// Tar app keys -> nixpkgs package, recipe, or built-in Gimbal app
+    /// (M52, T1; gimbal-nix `lib/tar-nixpkgs.nix`).
+    #[serde(default)]
+    pub tars: BTreeMap<String, TarEntry>,
     /// Flatpak app id -> the nixpkgs app (P5b, F12; gimbal-nix
     /// `lib/flathub-nixpkgs.nix`).
     #[serde(default)]
@@ -203,6 +207,31 @@ pub struct Index {
     pub programs: BTreeMap<String, String>,
 }
 
+/// One entry in `nixpkgs-apps.json`'s `tars` map (M52 T1): a NixOS package
+/// (`attr`), a verified recipe (`recipe`), or a built-in Gimbal package
+/// (`builtin`, such as `"zen"`).
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct TarEntry {
+    #[serde(default)]
+    pub attr: String,
+    #[serde(default)]
+    pub recipe: String,
+    #[serde(default)]
+    pub builtin: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default, rename = "latestVersion")]
+    pub latest_version: String,
+    #[serde(default)]
+    pub unfree: bool,
+    #[serde(default)]
+    pub pname: String,
+}
+
 impl Index {
     /// The index's text; an unreadable or missing index is empty (the check
     /// is then skipped, never an error).
@@ -217,6 +246,13 @@ impl Index {
         self.appimages
             .get(id)
             .or_else(|| self.appimages.get(&name.to_lowercase()))
+    }
+
+    /// The NixOS/recipe/built-in alternative for a tar app (M52 T1), trying
+    /// `keys` in order (each lowercased).
+    pub fn for_tar(&self, keys: &[String]) -> Option<&TarEntry> {
+        keys.iter()
+            .find_map(|k| self.tars.get(&k.to_ascii_lowercase()))
     }
 
     /// The nixpkgs app for a `.deb` package name.
@@ -240,6 +276,15 @@ impl Index {
             .chain(self.appimages.values())
             .chain(self.flathub.values())
             .find(|e| e.attr == attr)
+    }
+
+    /// Whether `attr` is allowed by any hand list, including `tars`.
+    pub fn has_attr(&self, attr: &str) -> bool {
+        self.by_attr(attr).is_some()
+            || self
+                .tars
+                .values()
+                .any(|t| !t.attr.is_empty() && t.attr == attr)
     }
 
     /// The recipe a pasted command's link stands for (`get.docker.com`):
@@ -329,6 +374,15 @@ pub fn comparison_line(deb_version: &str, nix_version: &str) -> &'static str {
         Some(Ordering::Greater) => "The .deb is newer.",
         Some(_) => "The NixOS version is as new or newer.",
         None => "Can't compare the versions.",
+    }
+}
+
+/// The same line for a tar archive's preview (M52, T1).
+pub fn tar_comparison_line(tar_version: &str, other_version: &str, other_label: &str) -> String {
+    match compare(tar_version, other_version) {
+        Some(Ordering::Greater) => "The tar file is newer.".into(),
+        Some(_) => format!("The {other_label} version is as new or newer."),
+        None => "Can't compare the versions.".into(),
     }
 }
 

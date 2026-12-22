@@ -16,6 +16,9 @@ allow = [
     "Unlicense",
     "ISC",
     "BSD-3-Clause",
+    # libbz2-rs-sys (bzip2's pure-Rust backend, for reading .tar.bz2): already
+    # allowed in Gimbal Files (Nov 29, 2026).
+    "bzip2-1.0.6",
 ]
 confidence-threshold = 0.8
 

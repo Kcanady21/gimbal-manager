@@ -222,6 +222,62 @@ pub struct Apps {
     /// Apps built from a project's own flake (M49); also schema 1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flakes: Vec<FlakeApp>,
+    /// Apps imported from tar archives (M52); also schema 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tars: Vec<TarApp>,
+}
+
+/// One app imported from a tar archive (M52-apps-from-a-tar.md). Stored like
+/// a `.deb` and an AppImage (T4): the archive is in the Nix store under `file`
+/// with a GC root, and gimbald never opens it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TarApp {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub publisher: String,
+    #[serde(default)]
+    pub summary: String,
+    /// The store file name: what the Nix build looks for.
+    pub file: String,
+    /// SHA-256 of the tar file, hex.
+    pub sha256: String,
+    pub size: u64,
+    /// Where it was downloaded from, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// `"patch"` or `"fhs"` (retries with `"fhs"` when patch mode fails).
+    #[serde(default)]
+    pub mode: Mode,
+    /// Relative path to the program to start, inside the unwrapped archive.
+    pub program: String,
+    /// Menu entry metadata; `None` for command-only installs with the menu switch off (T7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<TarMenu>,
+}
+
+/// Menu entry and icon location for a tar app (M52 Part B).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TarMenu {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Filename under `share/applications/` (e.g. `antigravity-app.desktop`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub desktop_name: String,
+    /// Relative path to a shipped `.desktop` file inside the tar, if any.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub desktop: String,
+    /// Relative path to the icon file (in the tar, or inside `icon_asar`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// Relative path to an Electron `.asar` archive holding `icon`, if any.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon_asar: String,
+    /// Whether this is an Electron app (Wayland Ozone env defaults).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub electron: bool,
 }
 
 /// One app built from a project's own flake (M49, C3): where it is, the
@@ -288,6 +344,7 @@ impl Default for Apps {
             translated: Vec::new(),
             appimages: Vec::new(),
             flakes: Vec::new(),
+            tars: Vec::new(),
         }
     }
 }
@@ -467,9 +524,56 @@ impl Apps {
             Some(format!(
                 "“{name}” is already installed from a .deb. Remove it first."
             ))
+        } else if self.tar(id).is_some()
+            || self.nix(id).is_some()
+            || self.translated(id).is_some()
+            || self.recipe(id).is_some()
+            || self.flake(id).is_some()
+        {
+            Some(format!(
+                "Another app called “{id}” is already installed. Remove it first."
+            ))
+        } else {
+            None
+        }
+    }
+
+    pub fn tar(&self, id: &str) -> Option<&TarApp> {
+        self.tars.iter().find(|t| t.id == id)
+    }
+
+    /// Adds or replaces (an update) the tar app with this id, sorted.
+    pub fn upsert_tar(&mut self, app: TarApp) -> Option<TarApp> {
+        let old = self
+            .tars
+            .iter()
+            .position(|t| t.id == app.id)
+            .map(|i| self.tars.remove(i));
+        self.tars.push(app);
+        self.tars.sort_by(|a, b| a.id.cmp(&b.id));
+        old
+    }
+
+    pub fn remove_tar(&mut self, id: &str) -> Option<TarApp> {
+        let i = self.tars.iter().position(|t| t.id == id)?;
+        Some(self.tars.remove(i))
+    }
+
+    /// `Remove(id)` looks an id up in every list, so a tar app may not take
+    /// an id another kind of app has.
+    pub fn tar_id_clash(&self, id: &str, name: &str) -> Option<String> {
+        if self.deb(id).is_some() {
+            Some(format!(
+                "“{name}” is already installed from a .deb. Remove it first."
+            ))
+        } else if self.appimage(id).is_some() {
+            Some(format!(
+                "“{name}” is already installed from an AppImage. Remove it first."
+            ))
         } else if self.nix(id).is_some()
             || self.translated(id).is_some()
             || self.recipe(id).is_some()
+            || self.flake(id).is_some()
         {
             Some(format!(
                 "Another app called “{id}” is already installed. Remove it first."

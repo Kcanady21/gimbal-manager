@@ -432,6 +432,11 @@ enum Call {
         path: PathBuf,
         url: String,
     },
+    Tar {
+        path: PathBuf,
+        url: String,
+        fields: String,
+    },
     Remove(String),
 }
 
@@ -515,6 +520,7 @@ impl Job<'_> {
             Call::Recipe { id, of, channel } => client.install_recipe(id, of, *channel, on).await,
             Call::Deb { path, url } => client.install_deb(path, url, on).await,
             Call::AppImage { path, url } => client.install_appimage(path, url, on).await,
+            Call::Tar { path, url, fields } => client.install_tar(path, url, fields, on).await,
             Call::Remove(id) => client.remove(id, on).await,
         };
         self.finish(&progress, result)
@@ -745,16 +751,140 @@ impl Job<'_> {
                 return EXIT_REFUSED;
             }
             FileKind::Other if crate::is_appimage(path) => FileKind::AppImage,
+            FileKind::Other if crate::is_tar(path) => FileKind::Tar,
             FileKind::Other if is_deb(path) => FileKind::Deb,
             FileKind::Other => {
                 self.io.say(&format!(
-                    "{name} isn't a .deb or an AppImage, the kinds of file Gimbal can install."
+                    "{name} isn't a .deb, an AppImage or a tar app, the kinds of file Gimbal can install."
                 ));
                 return EXIT_REFUSED;
             }
             k => k,
         };
         let nix = gm_core::nixindex::Index::parse(read(&self.env.index_path).as_deref());
+        if kind == FileKind::Tar {
+            let p = match crate::inspect_tar(path) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.io.say(&e);
+                    return EXIT_REFUSED;
+                }
+            };
+            if let Some(alt) = nix.for_tar(&p.info.match_keys).cloned() {
+                if !alt.builtin.is_empty() {
+                    let msg = format!(
+                        "{} is already built into Gimbal OS ({}). Install the tar file anyway?",
+                        alt.name, alt.version
+                    );
+                    if self.yes || !self.io.interactive || !self.io.ask(&msg) {
+                        self.io.say(&format!(
+                            "Gimbal OS already includes {} ({}).",
+                            alt.name, alt.version
+                        ));
+                        return EXIT_OK;
+                    }
+                } else if !alt.recipe.is_empty() {
+                    let question = format!(
+                        "{} has a Gimbal recipe ({}), which sets it up for Gimbal OS. Install that instead of the tar file?",
+                        alt.name, alt.version
+                    );
+                    let take = self.yes || (self.io.interactive && self.io.ask(&question));
+                    if take {
+                        self.io.say(t::REBUILD_LINE);
+                        return self
+                            .gimbald(Call::Recipe {
+                                id: alt.recipe,
+                                of: p.info.id,
+                                channel: self.channel,
+                            })
+                            .await;
+                    }
+                } else if !alt.attr.is_empty() {
+                    let entry = gm_core::nixindex::Entry {
+                        attr: alt.attr,
+                        name: alt.name,
+                        version: alt.version,
+                        description: alt.description,
+                        unfree: alt.unfree,
+                        latest_version: alt.latest_version,
+                        pname: alt.pname,
+                        ..Default::default()
+                    };
+                    if let Some(code) = self.instead(Some(entry), "the tar file", &p.info.id).await
+                    {
+                        return code;
+                    }
+                }
+            }
+            for note in &p.info.notes {
+                self.io.say(note);
+            }
+            let from = if url.is_empty() {
+                p.url.clone()
+            } else {
+                Some(url.to_string())
+            };
+            let input = gm_core::screen::Input::from_link(
+                gm_core::screen::Kind::Tar,
+                &p.info.name,
+                from.as_deref(),
+            );
+            if !self.screened(path, input, &nix) {
+                return EXIT_REFUSED;
+            }
+            let label = if p.info.command_only {
+                format!(
+                    "Add the command {} ({} {}) from this tar file?",
+                    gm_core::tarapp::bin_name(&p.info.program, &p.info.id),
+                    p.info.name,
+                    p.info.version
+                )
+            } else {
+                format!(
+                    "Add {} {} ({}) to your apps?",
+                    p.info.name, p.info.version, p.info.program
+                )
+            };
+            if !self.confirm(&label) {
+                return EXIT_REFUSED;
+            }
+            let menu = (!p.info.command_only).then(|| {
+                let (icon, icon_asar) = match &p.info.icon {
+                    Some(gm_core::tarapp::IconSource::File(s)) => (s.clone(), String::new()),
+                    Some(gm_core::tarapp::IconSource::Asar { asar, path }) => {
+                        (path.clone(), asar.clone())
+                    }
+                    None => (String::new(), String::new()),
+                };
+                gm_core::apps::TarMenu {
+                    name: p.info.name.clone(),
+                    desktop_name: p.info.desktop_name.clone(),
+                    desktop: p.info.shipped_desktop.clone().unwrap_or_default(),
+                    icon,
+                    icon_asar,
+                    electron: p.info.electron,
+                }
+            });
+            let fields = serde_json::json!({
+                "id": p.info.id,
+                "name": p.info.name,
+                "version": p.info.version,
+                "publisher": p.info.publisher,
+                "summary": p.info.summary,
+                "format": p.info.format.extension(),
+                "program": p.info.program,
+                "menu": menu,
+            })
+            .to_string();
+            let url = from.unwrap_or_default();
+            return self
+                .gimbald(Call::Tar {
+                    path: path.to_path_buf(),
+                    url,
+                    fields,
+                })
+                .await;
+        }
         if kind == FileKind::AppImage {
             let p = match crate::inspect_appimage(path, &self.env.unsquashfs) {
                 Ok(p) => p,

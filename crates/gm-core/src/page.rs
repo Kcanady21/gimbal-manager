@@ -20,6 +20,7 @@ pub enum Kind {
     Flake,
     Deb,
     AppImage,
+    Tar,
     Flatpak,
     /// An install command's packages (installed only).
     Translated,
@@ -107,6 +108,7 @@ impl KindRow {
             Kind::Recipe => Thing::Recipe(self.id.clone()),
             Kind::Deb => Thing::Deb(self.id.clone()),
             Kind::AppImage => Thing::AppImage(self.id.clone()),
+            Kind::Tar => Thing::Tar(self.id.clone()),
             Kind::Flatpak => Thing::Flatpak(self.id.clone()),
             Kind::Translated => Thing::Translated(self.id.clone()),
             Kind::Flake => Thing::Flake(self.id.clone()),
@@ -119,6 +121,7 @@ impl KindRow {
             Kind::Nix | Kind::Recipe => "the NixOS version",
             Kind::Deb => "the .deb",
             Kind::AppImage => "the AppImage",
+            Kind::Tar => "the tar app",
             Kind::Flatpak => "the Flatpak",
             Kind::Translated => "the install command's packages",
             Kind::Flake => "the project's own recipe",
@@ -315,6 +318,20 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
             Some(v) if *v != i.version => State::UpdateAvailable(v.clone()),
             _ => State::Installed,
         };
+        kinds.push(k);
+    }
+
+    if let Some(t) = app.tar.as_deref().and_then(|id| a.tar(id)) {
+        let mut k = row(Kind::Tar, &t.id);
+        k.version = t.version.clone();
+        k.title = "Tar archive".into();
+        k.subtitle = versioned(&t.version, "Install a newer tar file to update");
+        k.details = vec![
+            "Gimbal Manager can't check this app for updates.".into(),
+            format!("From {}", t.url.clone().unwrap_or(t.file.clone())),
+        ];
+        k.deb_check = DebCheck::Unknown;
+        k.state = State::Installed;
         kinds.push(k);
     }
 

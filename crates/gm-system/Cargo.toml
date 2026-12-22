@@ -20,6 +20,11 @@ wayland-protocols-wlr.workspace = true
 libpulse-binding.workspace = true
 libpulse-glib-binding.workspace = true
 rustix.workspace = true
+tar.workspace = true
+flate2.workspace = true
+lzma-rust2.workspace = true
+bzip2.workspace = true
+ruzstd.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true

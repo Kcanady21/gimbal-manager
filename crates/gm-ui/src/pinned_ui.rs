@@ -107,6 +107,9 @@ pub fn sync_choices(page: &Rc<AppsPage>) {
     for a in &apps.appimages {
         consider(&a.id, Switch::AppImage);
     }
+    for t in &apps.tars {
+        consider(&t.id, Switch::Tar);
+    }
     if !wanted.is_empty() {
         set_system_pins(page, &wanted);
     }
@@ -226,6 +229,8 @@ fn kind_of_installed(page: &AppsPage, id: &str) -> Option<Kind> {
         Some(Kind::Deb)
     } else if apps.appimage(id).is_some() {
         Some(Kind::AppImage)
+    } else if apps.tar(id).is_some() {
+        Some(Kind::Tar)
     } else if apps.nix(id).is_some() {
         Some(Kind::Nix)
     } else if apps.recipe(id).is_some() {
@@ -441,6 +446,7 @@ async fn check_kind(input: &CheckInput<'_>) -> PinnedResult {
                 Err(e) => failed(&e),
             }
         }
+        Kind::Tar => failed("Install a newer tar file to update this app."),
     }
 }
 
@@ -810,6 +816,7 @@ pub fn update_pinned(page: &Rc<AppsPage>, id: String, name: String) {
                 version,
             }
         }
+        Kind::Tar => return,
     };
     apps_page::run_then(
         page,
@@ -983,6 +990,7 @@ pub fn set_pin_side_effect(page: &Rc<AppsPage>, kind: Switch, id: &str, pinned: 
         | Switch::Translated
         | Switch::Deb
         | Switch::AppImage
+        | Switch::Tar
         | Switch::Maya => {
             set_system_pins(page, &[(id.to_string(), pinned)]);
         }

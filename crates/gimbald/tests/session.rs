@@ -1037,6 +1037,81 @@ fn appimages_gimbal_cant_install_or_that_clash_are_refused() {
     );
 }
 
+#[test]
+fn tar_install_replace_remove_and_rollback_and_bad_fields() {
+    let s = Setup::new("tar-flow");
+    let tar_path = s.dir.join("demo-1.0.tar.gz");
+    std::fs::write(&tar_path, b"\x1F\x8Bfake-tar-payload").unwrap();
+    let fields = |id: &str, name: &str, ver: &str, program: &str| {
+        serde_json::json!({
+            "id": id,
+            "name": name,
+            "version": ver,
+            "publisher": "Demo Co",
+            "summary": "A demo tar app",
+            "format": "tar.gz",
+            "program": program,
+            "menu": {
+                "name": name,
+                "desktopName": format!("{id}.desktop"),
+                "icon": "icon.png",
+            }
+        })
+        .to_string()
+    };
+
+    // Bad fields are refused without rebuilding or writing apps.json.
+    for bad in [
+        fields("../evil", "Evil", "1", "bin/app"),
+        fields("demo", "Demo", "1", "/etc/passwd"),
+        fields("demo", "Demo", "1", "bin/../../evil"),
+        fields("demo", "Bad\nName", "1", "bin/app"),
+        "{not json".to_string(),
+    ] {
+        let out = s.with(async |c| c.install_tar(&tar_path, "", &bad, |_| {}).await.unwrap());
+        assert!(!out.ok, "should refuse {bad}");
+    }
+    assert!(!s.dir.join("config/apps.json").exists());
+
+    // Install, replace, remove.
+    let f1 = fields("demo-tar", "Demo Tar", "1.0", "bin/demo");
+    let out = s.with(async |c| {
+        c.install_tar(&tar_path, "https://example.org/demo.tar.gz", &f1, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(out.ok, "{}", out.message);
+    assert_eq!(s.apps().tar("demo-tar").unwrap().version, "1.0");
+    assert!(s.root("demo-tar").is_some());
+
+    let f2 = fields("demo-tar", "Demo Tar", "1.1", "bin/demo");
+    let out = s.with(async |c| {
+        c.install_tar(&tar_path, "http://not-https/x", &f2, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(out.ok, "{}", out.message);
+    let t = s.apps().tar("demo-tar").cloned().unwrap();
+    assert_eq!((t.version.as_str(), t.url), ("1.1", None));
+
+    // Failed build puts everything back.
+    let before = std::fs::read_to_string(s.dir.join("config/apps.json")).unwrap();
+    let f_bad = fields("broken", "Broken", "1.0", "bin/broken");
+    let out = s.with(async |c| c.install_tar(&tar_path, "", &f_bad, |_| {}).await.unwrap());
+    assert!(!out.ok);
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("config/apps.json")).unwrap(),
+        before
+    );
+    assert!(s.root("broken").is_none());
+
+    // Remove.
+    let out = s.with(async |c| c.remove("demo-tar", |_| {}).await.unwrap());
+    assert!(out.ok, "{}", out.message);
+    assert!(s.apps().tars.is_empty());
+    assert!(s.root("demo-tar").is_none());
+}
+
 // ---- A new gimbald takes over (P1b) ---------------------------------------
 
 const NAME: &str = "io.github.kcanady21.Gimbal1";

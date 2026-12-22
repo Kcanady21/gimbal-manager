@@ -52,6 +52,7 @@ mod shortcuts_page;
 mod sound_page;
 mod startup_page;
 mod storage_page;
+mod tar_ui;
 mod time_page;
 mod users_page;
 mod versions_ui;

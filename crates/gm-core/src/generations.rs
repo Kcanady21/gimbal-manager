@@ -228,7 +228,7 @@ pub fn import_ids(apps_json: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for list in ["debs", "appimages"] {
+    for list in ["debs", "appimages", "tars"] {
         for app in v.get(list).and_then(|l| l.as_array()).into_iter().flatten() {
             if let Some(id) = app.get("id").and_then(|s| s.as_str())
                 && plain_id(id)
@@ -240,11 +240,11 @@ pub fn import_ids(apps_json: &str) -> Vec<String> {
     out
 }
 
-/// The store file name `apps.json` gives the import `id` (`debs` or
-/// `appimages`).
+/// The store file name `apps.json` gives the import `id` (`debs`,
+/// `appimages`, or `tars`).
 pub fn import_file_name(apps_json: &str, id: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(apps_json).ok()?;
-    ["debs", "appimages"].iter().find_map(|list| {
+    ["debs", "appimages", "tars"].iter().find_map(|list| {
         v.get(list)?
             .as_array()?
             .iter()

@@ -51,6 +51,7 @@ pub enum Switch {
     Maya,
     Deb,
     AppImage,
+    Tar,
     Nix,
     Recipe,
     Translated,
@@ -68,6 +69,7 @@ impl Switch {
             Switch::Deb | Switch::AppImage => {
                 "Downloads its updates once a week, from early Saturday; they install with your next Gimbal OS update."
             }
+            Switch::Tar => "Install a newer tar file to update this app.",
             Switch::Flake => {
                 "Looks for new commits of its project once a week, from early Saturday, and builds them here; they install with your next Gimbal OS update. When off, it stays at the commit it has until you update it."
             }
@@ -93,6 +95,7 @@ pub fn switch_for(kind: crate::page::Kind, id: &str) -> Option<Switch> {
         Kind::Flatpak => Some(Switch::Flatpak),
         Kind::Deb => Some(Switch::Deb),
         Kind::AppImage => Some(Switch::AppImage),
+        Kind::Tar => Some(Switch::Tar),
         Kind::Recipe if id == MAYA => Some(Switch::Maya),
         Kind::Recipe => Some(Switch::Recipe),
         Kind::Nix => Some(Switch::Nix),

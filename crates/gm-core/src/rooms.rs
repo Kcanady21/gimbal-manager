@@ -765,6 +765,11 @@ mod tests {
         assert_eq!(r.mode("command-hermes"), Mode::On, "a locker is on");
         assert_eq!(r.mode("claude-desktop"), Mode::Off, "sudo in its terminal");
         assert_eq!(
+            r.mode("antigravity"),
+            Mode::Off,
+            "antigravity tar id matches RUNS_COMMANDS"
+        );
+        assert_eq!(
             Rooms::parse(Some(r#"{"schema":1,"default":"on"}"#))
                 .unwrap()
                 .mode("code"),

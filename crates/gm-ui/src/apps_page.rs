@@ -235,6 +235,7 @@ pub struct AppsPage {
     pub empty: gtk::Label,
     pub install: gtk::Button,
     pub install_appimage: gtk::Button,
+    pub install_tar: gtk::Button,
     /// "Check for updates" (P5a part 2), shown when AppImages are installed.
     pub check_updates: gtk::Button,
     /// The AppImages' last update checks, by id.
@@ -422,6 +423,10 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .label("Install an AppImage…")
         .valign(gtk::Align::Center)
         .build();
+    let install_tar = gtk::Button::builder()
+        .label("Install a tar file…")
+        .valign(gtk::Align::Center)
+        .build();
     let check_updates = gtk::Button::builder()
         .label("Check for updates")
         .valign(gtk::Align::Center)
@@ -477,6 +482,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .halign(gtk::Align::End)
         .build();
     install_buttons.append(&from_command);
+    install_buttons.append(&install_tar);
     install_buttons.append(&install_appimage);
     install_buttons.append(&install);
     let pointer = gtk::Label::builder()
@@ -618,6 +624,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         empty,
         install,
         install_appimage,
+        install_tar,
         check_updates,
         updates: RefCell::default(),
         deb_checks: RefCell::default(),
@@ -732,6 +739,9 @@ pub fn build(source: Source) -> Rc<AppsPage> {
     let p = page.clone();
     page.install_appimage
         .connect_clicked(move |b| choose_file(&p, b, Kind::AppImage));
+    let p = page.clone();
+    page.install_tar
+        .connect_clicked(move |b| choose_file(&p, b, Kind::Tar));
     let p = page.clone();
     page.from_command.connect_clicked(move |_| open_command(&p));
     let p = page.clone();
@@ -1170,6 +1180,7 @@ fn pinned_extra_for(
     let (kind, id) = match thing {
         Thing::Deb(id) => (Switch::Deb, id.clone()),
         Thing::AppImage(id) => (Switch::AppImage, id.clone()),
+        Thing::Tar(id) => (Switch::Tar, id.clone()),
         Thing::Nix(id) => (Switch::Nix, id.clone()),
         Thing::Translated(id) => (Switch::Translated, id.clone()),
         Thing::Flake(id) => (Switch::Flake, id.clone()),
@@ -1255,6 +1266,13 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
                     a.name.clone(),
                 ));
             }
+            for t in &apps.tars {
+                rows.push((
+                    Thing::Tar(t.id.clone()),
+                    crate::tar_ui::tar_row(page, t),
+                    t.name.clone(),
+                ));
+            }
             for f in page.flatpaks.borrow().clone().iter() {
                 rows.push((
                     Thing::Flatpak(f.id.clone()),
@@ -1283,6 +1301,7 @@ pub(crate) fn draw(page: &Rc<AppsPage>) {
     let any = !apps.debs.is_empty()
         || !page.flatpaks.borrow().is_empty()
         || !apps.appimages.is_empty()
+        || !apps.tars.is_empty()
         || !apps.nixpkgs.is_empty()
         || !apps.recipes.is_empty()
         || !apps.translated.is_empty();
@@ -1687,6 +1706,7 @@ fn kinds_line(things: &[gm_core::search::Thing]) -> String {
             Thing::Nix(_) | Thing::Recipe(_) => (0, "NixOS"),
             Thing::Deb(_) => (1, ".deb"),
             Thing::AppImage(_) => (2, "AppImage"),
+            Thing::Tar(_) => (2, "Tar archive"),
             Thing::Flatpak(_) => (3, "Flatpak"),
             Thing::Translated(_) => (4, "install command"),
             Thing::Flake(_) => (0, "its project's own recipe"),
@@ -1719,6 +1739,7 @@ fn installed_row(
         [Thing::Recipe(id)] => apps.recipe(id).map(|r| recipe_row(page, r)),
         [Thing::Translated(id)] => apps.translated(id).map(|t| translated_row(page, t)),
         [Thing::AppImage(id)] => apps.appimage(id).map(|a| appimage_row(page, a)),
+        [Thing::Tar(id)] => apps.tar(id).map(|t| crate::tar_ui::tar_row(page, t)),
         [Thing::Flatpak(id)] => flatpaks
             .iter()
             .find(|f| f.id == *id)
@@ -1742,6 +1763,7 @@ fn installed_row(
                 let (kind, id) = match t {
                     Thing::Deb(id) => (gm_core::page::Kind::Deb, id),
                     Thing::AppImage(id) => (gm_core::page::Kind::AppImage, id),
+                    Thing::Tar(id) => (gm_core::page::Kind::Tar, id),
                     Thing::Flatpak(id) => (gm_core::page::Kind::Flatpak, id),
                     Thing::Recipe(id) => (gm_core::page::Kind::Recipe, id),
                     Thing::Nix(id) => (gm_core::page::Kind::Nix, id),
@@ -1772,7 +1794,7 @@ pub fn publisher(maintainer: &str) -> String {
     gm_core::apps::publisher(maintainer)
 }
 
-fn remove_button(page: &Rc<AppsPage>, id: &str, label: &str) -> gtk::Button {
+pub(crate) fn remove_button(page: &Rc<AppsPage>, id: &str, label: &str) -> gtk::Button {
     let button = gtk::Button::builder()
         .label("Remove")
         .valign(gtk::Align::Center)
@@ -2105,6 +2127,7 @@ fn appimage_row(page: &Rc<AppsPage>, a: &AppImageApp) -> adw::ActionRow {
 enum Kind {
     Deb,
     AppImage,
+    Tar,
 }
 
 fn choose_file(page: &Rc<AppsPage>, button: &gtk::Button, kind: Kind) {
@@ -2123,6 +2146,24 @@ fn choose_file(page: &Rc<AppsPage>, button: &gtk::Button, kind: Kind) {
             filter.add_mime_type("application/vnd.appimage");
             filter.add_mime_type("application/x-iso9660-appimage");
             "Choose an AppImage"
+        }
+        Kind::Tar => {
+            filter.set_name(Some("Tar archives"));
+            for pat in [
+                "*.tar.gz",
+                "*.tgz",
+                "*.tar.xz",
+                "*.txz",
+                "*.tar.bz2",
+                "*.tbz2",
+                "*.tbz",
+                "*.tar.zst",
+                "*.tzst",
+                "*.tar",
+            ] {
+                filter.add_pattern(pat);
+            }
+            "Choose a tar archive"
         }
     };
     let filters = gio::ListStore::new::<gtk::FileFilter>();
@@ -2147,6 +2188,8 @@ fn choose_file(page: &Rc<AppsPage>, button: &gtk::Button, kind: Kind) {
 pub fn open_file(page: &Rc<AppsPage>, path: &Path) {
     if gm_system::is_appimage(path) {
         open_appimage(page, path);
+    } else if gm_system::is_tar(path) {
+        crate::tar_ui::open_tar(page, path);
     } else if let Some(text) = crate::flatpak_ui::flatpakref_text(path) {
         crate::flatpak_ui::open_flatpakref(page, &text);
     } else {
@@ -3026,6 +3069,20 @@ pub enum Job {
     /// M49: an app from a project's own flake, built as the user first; or
     /// a newer commit of one (the same id).
     Flake(gm_core::apps::FlakeApp),
+    Tar {
+        path: PathBuf,
+        url: String,
+        name: String,
+        version: String,
+        id: String,
+        publisher: String,
+        summary: String,
+        size: u64,
+        format: String,
+        program: String,
+        add_menu: bool,
+        fields: String,
+    },
     Remove(String),
     /// A Flatpak from Flathub, through Flatpak itself (P5b, F7).
     InstallFlatpak {
@@ -3180,6 +3237,7 @@ impl Job {
             }
             Job::Deb(_, p) => format!("Installing {}", p.control.package),
             Job::AppImage(_, p) => format!("Installing {}", p.meta.name),
+            Job::Tar { name, .. } => format!("Installing {name}"),
             Job::UpdateAppImage {
                 name, available, ..
             } => format!("Updating {name} to version {}", available.version),
@@ -3316,6 +3374,20 @@ impl Job {
                 "{} is installed. Find it in your apps.",
                 p.meta.name
             )),
+            Job::Tar {
+                name,
+                add_menu,
+                program,
+                id,
+                ..
+            } => Some(if *add_menu {
+                format!("{name} is installed. Find it in your apps.")
+            } else {
+                format!(
+                    "{name} is installed. Run {} from a terminal.",
+                    gm_core::tarapp::bin_name(program, id)
+                )
+            }),
             Job::UpdateAppImage {
                 name, available, ..
             } => Some(format!(
@@ -3774,6 +3846,9 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
                 .install_appimage(path, p.url.as_deref().unwrap_or(""), on)
                 .await
         }
+        Job::Tar {
+            path, url, fields, ..
+        } => client.install_tar(path, url, fields, on).await,
         Job::UpdateAppImage {
             id,
             name,
@@ -4526,6 +4601,48 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
             Outcome {
                 ok: true,
                 message: format!("Installed {}, version {}.", m.name, m.version),
+            }
+        }
+        Job::Tar {
+            id,
+            name,
+            version,
+            publisher,
+            summary,
+            size,
+            url,
+            format,
+            program,
+            add_menu,
+            ..
+        } => {
+            let fmt = match format.as_str() {
+                "tar" => gm_core::tarapp::TarFormat::Tar,
+                "tar.gz" => gm_core::tarapp::TarFormat::TarGz,
+                "tar.xz" => gm_core::tarapp::TarFormat::TarXz,
+                "tar.bz2" => gm_core::tarapp::TarFormat::TarBz2,
+                _ => gm_core::tarapp::TarFormat::TarZst,
+            };
+            apps.upsert_tar(gm_core::apps::TarApp {
+                id: id.clone(),
+                name: name.clone(),
+                version: version.clone(),
+                publisher: publisher.clone(),
+                summary: summary.clone(),
+                file: gm_core::tarapp::store_file_name(id, version, fmt),
+                sha256: "00".repeat(32),
+                size: *size,
+                url: (!url.is_empty()).then(|| url.clone()),
+                mode: gm_core::apps::Mode::Patch,
+                program: program.clone(),
+                menu: add_menu.then(|| gm_core::apps::TarMenu {
+                    name: name.clone(),
+                    ..Default::default()
+                }),
+            });
+            Outcome {
+                ok: true,
+                message: format!("Installed {name}, version {version}."),
             }
         }
         Job::UpdateAppImage { id, available, .. } => match apps.appimage(id).cloned() {
