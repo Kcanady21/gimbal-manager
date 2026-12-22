@@ -21,6 +21,9 @@ libpulse-binding.workspace = true
 libpulse-glib-binding.workspace = true
 rustix.workspace = true
 
+[dev-dependencies]
+sha2.workspace = true
+
 # A terminal driver for gimbald, for the build VM.
 [[example]]
 name = "gm-apps"

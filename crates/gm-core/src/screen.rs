@@ -10,6 +10,7 @@
 use crate::netrec::{self, Connection, Phase};
 use crate::protected;
 use crate::sandbox::Report;
+use crate::setuid::{Finding, Verdict, chmods_in_line};
 use serde::{Deserialize, Serialize};
 
 /// Worst first: `min` of two labels is the stricter.
@@ -51,6 +52,26 @@ pub struct Reason {
     pub by_assistant: bool,
 }
 
+/// How loud a note is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Level {
+    /// Shown closed: there for whoever looks.
+    Info,
+    /// Shown, but not a warning sign.
+    Notice,
+}
+
+/// Something worth saying that isn't a reason: it never changes the label,
+/// for better or worse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub level: Level,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+}
+
 /// The result shown at the top of a review and kept with the app (Part F).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +79,8 @@ pub struct Screened {
     pub label: Label,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<Reason>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
     /// For Known publisher: who ("dl.google.com", "github.com/owner/repo").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_from: Option<String>,
@@ -207,8 +230,12 @@ pub struct Input {
     /// The end of its output, set by the caller (the report keeps only an
     /// unfinished run's last lines).
     pub output: String,
-    /// Package files that are setuid or setgid.
-    pub setuid: Vec<String>,
+    /// How many of `ran`'s first lines are maintainer scripts'.
+    pub script_lines: usize,
+    /// Package files that are setgid only.
+    pub setgid: Vec<String>,
+    /// Files the package makes setuid, each judged (setuid.rs).
+    pub setuid: Vec<Finding>,
     /// A GitHub release asset's SHA-256 matched what GitHub publishes
     /// (Some(true)), didn't (Some(false)), or wasn't checked.
     pub published: Option<bool>,
@@ -229,6 +256,8 @@ impl Input {
             connections: Vec::new(),
             capture_whole: true,
             output: String::new(),
+            script_lines: 0,
+            setgid: Vec::new(),
             setuid: Vec::new(),
             published: None,
         }
@@ -271,7 +300,8 @@ impl Input {
         name: &str,
         url: Option<&str>,
         files: &[String],
-        setuid: &[String],
+        setgid: &[String],
+        setuid: &[Finding],
         scripts: &[(String, String)],
     ) -> Input {
         let mut i = Input::new(Kind::Deb, name);
@@ -280,11 +310,13 @@ impl Input {
             .iter()
             .map(|f| format!("/{}", f.trim_start_matches('/')))
             .collect();
-        i.setuid = setuid
+        i.setgid = setgid
             .iter()
             .map(|f| format!("/{}", f.trim_start_matches('/')))
             .collect();
+        i.setuid = setuid.to_vec();
         i.ran = crate::deb::script_lines(scripts);
+        i.script_lines = i.ran.len();
         i
     }
 
@@ -863,6 +895,9 @@ fn own_place(input: &Input, place: &protected::Place) -> bool {
     })
 }
 
+/// The most setuid files named one by one.
+const MOST_SETUID: usize = 100;
+
 /// Gimbal's own checks (Part C).
 pub fn check(input: &Input, known: &Known) -> Screened {
     let mut reasons: Vec<Reason> = Vec::new();
@@ -999,14 +1034,16 @@ pub fn check(input: &Input, known: &Known) -> Screened {
     }
 
     // 5. Rights and system security.
-    for l in input.ran.iter().chain(&input.system_lines) {
+    for (n, l) in input.ran.iter().chain(&input.system_lines).enumerate() {
         let low = l.to_ascii_lowercase();
         for (pat, what) in PRIVILEGE {
             if low.contains(pat) {
                 add(format!("It {what}."), vec![l.clone()]);
             }
         }
-        if chmod_setuid_number(&low) {
+        // A maintainer script's setuid files are in `input.setuid`, by file.
+        let judged = n < input.script_lines && !chmods_in_line(l).is_empty();
+        if chmod_setuid_number(&low) && !judged {
             add(
                 "It makes a program run as its owner (setuid).".into(),
                 vec![l.clone()],
@@ -1036,10 +1073,39 @@ pub fn check(input: &Input, known: &Known) -> Screened {
             );
         }
     }
-    if !input.setuid.is_empty() {
+    if !input.setgid.is_empty() {
         add(
             "It brings programs that run as their owner (setuid).".into(),
-            input.setuid.clone(),
+            input.setgid.clone(),
+        );
+    }
+    let mut notes: Vec<Note> = Vec::new();
+    let mut more = 0;
+    for f in &input.setuid {
+        let level = match f.verdict {
+            Verdict::Verified(_) => Level::Info,
+            Verdict::Unverified => Level::Notice,
+            Verdict::Other => {
+                if more < MOST_SETUID {
+                    add(f.text(), f.evidence.clone());
+                }
+                more += 1;
+                continue;
+            }
+        };
+        notes.push(Note {
+            level,
+            text: f.text(),
+            evidence: f.evidence.iter().take(5).cloned().collect(),
+        });
+    }
+    if more > MOST_SETUID {
+        add(
+            format!(
+                "Installs {} more programs that start with someone else's privileges.",
+                more - MOST_SETUID
+            ),
+            Vec::new(),
         );
     }
 
@@ -1093,6 +1159,7 @@ pub fn check(input: &Input, known: &Known) -> Screened {
         return Screened {
             label: Label::Warning,
             reasons,
+            notes,
             known_from: None,
             matched: false,
             assistant: None,
@@ -1129,6 +1196,7 @@ pub fn check(input: &Input, known: &Known) -> Screened {
         Screened {
             label: Label::Known,
             reasons: Vec::new(),
+            notes,
             known_from: from,
             matched: input.published == Some(true),
             assistant: None,
@@ -1137,6 +1205,7 @@ pub fn check(input: &Input, known: &Known) -> Screened {
         Screened {
             label: Label::Unknown,
             reasons: Vec::new(),
+            notes,
             known_from: None,
             matched: false,
             assistant: None,
@@ -1206,8 +1275,11 @@ pub fn record_lines(input: &Input, home: &str, user: &str) -> Vec<String> {
     for f in input.files.iter().take(300) {
         push("file", f);
     }
-    for f in &input.setuid {
+    for f in &input.setgid {
         push("setuid file", f);
+    }
+    for f in input.setuid.iter().take(MOST_SETUID) {
+        push("setuid file", &format!("{} ({})", f.path, f.text()));
     }
     for l in &input.looked_for {
         push("looked for", l);
@@ -1733,7 +1805,7 @@ mod tests {
         ];
         assert_eq!(check(&i, &Known::default()).label, Label::Unknown);
         let mut i = Input::new(Kind::Deb, "x");
-        i.setuid = vec!["/opt/x/helper".into()];
+        i.setgid = vec!["/opt/x/helper".into()];
         assert_eq!(check(&i, &Known::default()).label, Label::Warning);
     }
 
@@ -1853,6 +1925,7 @@ mod tests {
         let known = Screened {
             label: Label::Known,
             reasons: vec![],
+            notes: vec![],
             known_from: Some("x.com".into()),
             matched: false,
             assistant: None,
@@ -1881,6 +1954,7 @@ mod tests {
             Some("https://dl.example.com/x.deb"),
             &["usr/bin/x".into(), "etc/xdg/autostart/x.desktop".into()],
             &[],
+            &[],
             &[("postinst".into(), "#!/bin/sh\nldconfig\n".into())],
         );
         assert_eq!(i.ran, ["postinst: ldconfig"]);
@@ -1890,6 +1964,7 @@ mod tests {
             "x",
             Some("https://dl.example.com/x.deb"),
             &["usr/bin/x".into()],
+            &[],
             &[],
             &[(
                 "postinst".into(),
@@ -1905,6 +1980,7 @@ mod tests {
             &["usr/bin/x".into()],
             &[],
             &[],
+            &[],
         );
         assert_eq!(check(&i, &k).label, Label::Known);
         let mut i = Input::from_link(Kind::AppImage, "y", None);
@@ -1912,6 +1988,64 @@ mod tests {
         i.add_trial(&[], &["true".into()], &[], &[], true);
         i.add_trial(&[], &[], &[".config/autostart/y.desktop".into()], &[], true);
         assert_eq!(check(&i, &k).label, Label::Warning);
+    }
+
+    #[test]
+    fn notes_never_change_the_label_and_setuid_files_are_one_reason_each() {
+        let finding = |path: &str, verdict: Verdict| Finding {
+            path: path.into(),
+            owner: "root".into(),
+            verdict,
+            evidence: vec![],
+        };
+        let deb = |setuid: &[Finding], script: &str| {
+            Input::from_deb(
+                "x",
+                None,
+                &[],
+                &[],
+                setuid,
+                &[("postinst".into(), script.into())],
+            )
+        };
+        let known = finding(
+            "/opt/X/chrome-sandbox",
+            Verdict::Verified(vec!["40.1.0".into()]),
+        );
+        let line = "chmod 4755 '/opt/X/chrome-sandbox' || true\n";
+        let s = check(&deb(std::slice::from_ref(&known), line), &Known::default());
+        assert_eq!((s.label, s.reasons.len()), (Label::Unknown, 0));
+        assert_eq!(s.notes[0].level, Level::Info);
+        let s = check(
+            &deb(
+                &[finding("/opt/X/chrome-sandbox", Verdict::Unverified)],
+                line,
+            ),
+            &Known::default(),
+        );
+        assert_eq!((s.label, s.notes[0].level), (Label::Unknown, Level::Notice));
+        // Another finding stands as it did.
+        let sudo = "echo 'x ALL=(ALL) ALL' > /etc/sudoers.d/x\n";
+        let alone = check(&deb(&[], sudo), &Known::default());
+        let both = check(&deb(&[known], &format!("{line}{sudo}")), &Known::default());
+        assert_eq!(alone.label, Label::Warning);
+        assert_eq!((alone.label, &alone.reasons), (both.label, &both.reasons));
+        // setgid by number is judged as before.
+        let s = check(&deb(&[], "chmod 2755 /opt/X/y\n"), &Known::default());
+        assert_eq!(
+            s.reasons[0].text,
+            "It makes a program run as its owner (setuid)."
+        );
+        // What the trial ran isn't a maintainer script's line.
+        let mut i = deb(&[], "true\n");
+        i.add_trial(&[], &["chmod 4755 /tmp/x".into()], &[], &[], true);
+        assert_eq!(check(&i, &Known::default()).label, Label::Warning);
+        let many: Vec<Finding> = (0..150)
+            .map(|n| finding(&format!("/opt/{n}"), Verdict::Other))
+            .collect();
+        let s = check(&deb(&many, ""), &Known::default());
+        assert_eq!(s.reasons.len(), 101);
+        assert!(s.reasons[100].text.contains("50 more"));
     }
 
     #[test]
@@ -2141,6 +2275,7 @@ mod saved_tests {
             screened: Screened {
                 label: Label::Unknown,
                 reasons: vec![],
+                notes: vec![],
                 known_from: None,
                 matched: false,
                 assistant: None,

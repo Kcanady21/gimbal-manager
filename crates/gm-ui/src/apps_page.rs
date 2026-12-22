@@ -2462,6 +2462,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
                 &c.package,
                 from.as_deref(),
                 &preview.files,
+                &preview.setgid,
                 &preview.setuid,
                 &preview.script_text,
             );

@@ -166,23 +166,34 @@ pub fn content_paths(listing: &str) -> Vec<String> {
         .collect()
 }
 
-/// The files in a `dpkg-deb --contents` listing that run as their owner or
-/// group (setuid, setgid: an `s` in the mode), without the leading `./`
-/// (M50 C2). Electron's `chrome-sandbox` is left out: every Electron app
-/// ships it setuid, and Gimbal drops it (lib/deb-app.nix).
-pub fn setuid_paths(listing: &str) -> Vec<String> {
-    let modes: Vec<&str> = listing.lines().collect();
-    let paths = content_paths(listing);
-    let files: Vec<&&str> = modes.iter().filter(|l| !l.starts_with('d')).collect();
-    files
-        .iter()
-        .zip(paths)
-        .filter(|(l, _)| {
-            l.split_whitespace().next().is_some_and(|m| {
-                m.len() >= 10 && (m.as_bytes()[3] == b's' || m.as_bytes()[6] == b's')
-            })
-        })
+/// The files in a `dpkg-deb --contents` listing whose mode has an `s` at
+/// one of `at` (3: setuid, 6: setgid) and at none of `not`.
+fn with_rights(listing: &str, at: usize, not: Option<usize>) -> Vec<String> {
+    let has = |l: &str, i: usize| {
+        l.split_whitespace()
+            .next()
+            .is_some_and(|m| m.len() >= 10 && matches!(m.as_bytes()[i], b's' | b'S'))
+    };
+    listing
+        .lines()
+        .filter(|l| !l.starts_with('d'))
+        .zip(content_paths(listing))
+        .filter(|(l, _)| has(l, at) && !not.is_some_and(|n| has(l, n)))
         .map(|(_, p)| p)
+        .collect()
+}
+
+/// The files that run as their owner (setuid), without the leading `./`.
+/// setuid.rs judges them, Electron's `chrome-sandbox` too.
+pub fn setuid_paths(listing: &str) -> Vec<String> {
+    with_rights(listing, 3, None)
+}
+
+/// The files that run with their group's rights only (setgid), without the
+/// leading `./` (M50 C2), `chrome-sandbox` left out.
+pub fn setgid_paths(listing: &str) -> Vec<String> {
+    with_rights(listing, 6, Some(3))
+        .into_iter()
         .filter(|p| !p.ends_with("chrome-sandbox"))
         .collect()
 }
@@ -208,13 +219,14 @@ mod setuid_tests {
     use super::*;
 
     #[test]
-    fn setuid_files_are_found_and_chrome_sandbox_left_out() {
+    fn setuid_and_setgid_files_are_found() {
         let listing = "drwxr-xr-x root/root 0 2026-01-01 00:00 ./opt/x/
                        -rwsr-xr-x root/root 10 2026-01-01 00:00 ./opt/x/chrome-sandbox
                        -rwxr-sr-x root/root 10 2026-01-01 00:00 ./usr/lib/x/helper
                        -rwxr-xr-x root/root 10 2026-01-01 00:00 ./usr/bin/x
 ";
-        assert_eq!(setuid_paths(listing), ["usr/lib/x/helper"]);
+        assert_eq!(setuid_paths(listing), ["opt/x/chrome-sandbox"]);
+        assert_eq!(setgid_paths(listing), ["usr/lib/x/helper"]);
         let lines = script_lines(&[(
             "postinst".into(),
             "#!/bin/sh\n\nset -e\n# hi\nldconfig\n".replace("\\n", "\n"),

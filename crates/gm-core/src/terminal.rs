@@ -55,6 +55,12 @@ pub fn screened_lines(s: &crate::screen::Screened) -> Vec<String> {
         out.push(format!("  - {}", r.text));
         out.extend(r.evidence.iter().take(2).map(|e| format!("      {e}")));
     }
+    for n in &s.notes {
+        out.push(match n.level {
+            crate::screen::Level::Notice => format!("  Notice: {}", n.text),
+            crate::screen::Level::Info => format!("  ({})", n.text.trim_end_matches('.')),
+        });
+    }
     out
 }
 

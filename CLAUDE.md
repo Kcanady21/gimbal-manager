@@ -99,7 +99,10 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     a newer test copy (M43; gimbal-accents, gm-system, gimbal-portal and
                     `gimbal-client mango-socket` use it);
                     screen = M50's screener: the label (Warning signs, Not yet known, Known
-                    publisher) from fixed checks, the assistant only ever stricter; netrec =
+                    publisher) from fixed checks, the assistant only ever stricter; setuid = the
+                    files a .deb makes setuid, Electron's sandbox helper told apart by
+                    data/electron-sandbox.json (its notes never change the label); maint =
+                    maintainer scripts read as shell, never run; netrec =
                     what a run connected to, from pasta's capture and strace; protected = the
                     places malware is after; project_folder = a project cloned by hand
                     (gm-system's netrec, trial, screened, project_folder run them; gm-ui's
@@ -370,7 +373,9 @@ packaging/          the .desktop file; gimbald's D-Bus policy, activation file a
                     portal/: gimbal-portal's portal file and D-Bus service (M23)
 scripts/            check.sh, headless.sh, check-starter-apps.sh (the welcome's sources: NixOS
                     apps and recipes evaluated through gimbal-nix's checks/apps.sh, Flathub,
-                    .deb sources, install commands; run before a release that changes them)
+                    .deb sources, install commands; run before a release that changes them),
+                    electron-sandbox-hashes.py (the table of Electron's chrome-sandbox files;
+                    run now and then for new releases)
 tests/fixtures/     the Mango config for headless.sh
 tests/assistant-bench/   the assistant providers' scored test (P6c3)
 tests/install-scripts/   real install scripts run in the build VM's sandbox, with expected

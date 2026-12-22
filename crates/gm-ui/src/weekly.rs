@@ -760,6 +760,7 @@ async fn stage_auto(
                         &p.control.package,
                         Some(&url),
                         &p.files,
+                        &p.setgid,
                         &p.setuid,
                         &p.script_text,
                     )

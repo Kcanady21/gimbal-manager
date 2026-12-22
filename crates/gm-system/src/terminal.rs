@@ -876,6 +876,7 @@ impl Job<'_> {
             &c.package,
             from.as_deref(),
             &preview.files,
+            &preview.setgid,
             &preview.setuid,
             &preview.script_text,
         );

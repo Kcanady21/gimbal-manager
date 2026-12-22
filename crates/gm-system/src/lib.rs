@@ -993,12 +993,52 @@ pub struct Preview {
     /// M50 C2: the maintainer scripts' text, (name, text), read and never
     /// run.
     pub script_text: Vec<(String, String)>,
-    /// M50 C2: files that run as their owner or group (setuid, setgid).
-    pub setuid: Vec<String>,
+    /// M50 C2: files that run with their group's rights only (setgid).
+    pub setgid: Vec<String>,
+    /// The files it makes setuid, each judged (gm-core's setuid.rs).
+    pub setuid: Vec<gm_core::setuid::Finding>,
+}
+
+/// The most of a maintainer script that's read, in characters.
+const LONGEST_SCRIPT: usize = 256 * 1024;
+
+/// The data archive's entries, read as `dpkg-deb` unpacks it to a pipe:
+/// nothing is written to disk. Takes seconds for a large app.
+fn deb_entries(path: &Path, dpkg_deb: &str) -> Result<Vec<gm_core::setuid::Entry>, String> {
+    use std::process::{Command, Stdio};
+    let mut unpack = Command::new(dpkg_deb)
+        .arg("--fsys-tarfile")
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let read = match unpack.stdout.take() {
+        Some(data) => gm_core::setuid::read_tar(std::io::BufReader::with_capacity(1 << 20, data)),
+        None => Err("no output".into()),
+    };
+    if read.is_err() {
+        let _ = unpack.kill();
+    }
+    let status = unpack.wait().map_err(|e| e.to_string())?;
+    let entries = read?;
+    status
+        .success()
+        .then_some(entries)
+        .ok_or_else(|| "dpkg-deb stopped early".into())
 }
 
 /// Reads a `.deb` with `dpkg-deb` (blocking: call it off the main thread).
 pub fn inspect_deb(path: &Path, dpkg_deb: &str) -> Result<Preview, String> {
+    inspect_deb_with(path, dpkg_deb, gm_core::setuid::Table::built_in())
+}
+
+/// The same with a table of its own, for tests.
+pub fn inspect_deb_with(
+    path: &Path,
+    dpkg_deb: &str,
+    table: &gm_core::setuid::Table,
+) -> Result<Preview, String> {
     let size = std::fs::metadata(path)
         .map_err(|e| format!("Couldn't read the file: {e}"))?
         .len();
@@ -1017,24 +1057,65 @@ pub fn inspect_deb(path: &Path, dpkg_deb: &str) -> Result<Preview, String> {
     let control = gm_core::deb::parse_control(&run(&["--field"])?);
     let scripts = gm_core::deb::maintainer_scripts(&run(&["--info"])?);
     let problem = gm_core::deb::check(&control).err();
-    let listing = run(&["--contents"])?;
-    let files = gm_core::deb::content_paths(&listing);
-    let setuid = gm_core::deb::setuid_paths(&listing);
     // `dpkg-deb --info FILE NAME` prints one control member.
-    let script_text = scripts
+    let texts: Vec<gm_core::maint::Script> = scripts
         .iter()
-        .filter_map(|name| {
+        .map(|name| {
             let out = std::process::Command::new(dpkg_deb)
                 .arg("--info")
                 .arg(path)
                 .arg(name)
                 .output()
-                .ok()?;
-            out.status.success().then(|| {
-                let text = String::from_utf8_lossy(&out.stdout);
-                (name.clone(), text.chars().take(256 * 1024).collect())
-            })
+                .ok()
+                .filter(|o| o.status.success());
+            let all = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+            let text: String = all
+                .iter()
+                .flat_map(|t| t.chars())
+                .take(LONGEST_SCRIPT)
+                .collect();
+            gm_core::maint::Script {
+                name: name.clone(),
+                whole: all.is_some_and(|a| a.len() == text.len()),
+                text,
+            }
         })
+        .collect();
+    // Each of these unpacks the whole data archive (seconds for a large
+    // app), so they run side by side. The second is needed only when a
+    // script or, seen in the first, a file's mode may make one setuid.
+    let (listing, entries) = std::thread::scope(|s| {
+        let early = texts
+            .iter()
+            .any(|t| t.text.contains("chmod"))
+            .then(|| s.spawn(|| deb_entries(path, dpkg_deb)));
+        let listing = run(&["--contents"]);
+        let entries = early.map(|e| e.join().unwrap_or_else(|_| Err("it failed".into())));
+        (listing, entries)
+    });
+    let listing = listing?;
+    let files = gm_core::deb::content_paths(&listing);
+    let setgid = gm_core::deb::setgid_paths(&listing);
+    let listed = gm_core::deb::setuid_paths(&listing);
+    let entries = match entries {
+        None if !listed.is_empty() => Some(deb_entries(path, dpkg_deb)),
+        e => e,
+    };
+    let setuid = entries.map_or_else(Vec::new, |entries| {
+        gm_core::setuid::find(
+            &gm_core::setuid::Package {
+                archive: entries.as_deref().map_err(String::as_str),
+                listed: &listed,
+                scripts: &texts,
+                arch: &control.architecture,
+            },
+            table,
+        )
+    });
+    let script_text = texts
+        .into_iter()
+        .filter(|s| s.whole || !s.text.is_empty())
+        .map(|s| (s.name, s.text))
         .collect();
     Ok(Preview {
         control,
@@ -1043,6 +1124,7 @@ pub fn inspect_deb(path: &Path, dpkg_deb: &str) -> Result<Preview, String> {
         problem,
         files,
         script_text,
+        setgid,
         setuid,
     })
 }

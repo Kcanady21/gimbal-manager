@@ -22031,6 +22031,43 @@ fn a_debs_preview_shows_its_check_and_its_scripts_are_read() {
     form.dialog.force_close();
 }
 
+/// Electron's sandbox helper: a notice in sight when it isn't a known
+/// release's, a closed row when it is, and the label left alone.
+#[gtk::test]
+fn setuid_notes_show_without_changing_the_label() {
+    use gm_core::screen::{Level, Note};
+    let (ui, _, dir) = window_with_apps("setuid-notes", "no-device\n");
+    let path = deb(&dir, "demo-tool", "1.0", "amd64", true);
+    let form = preview(&ui, &path);
+    settle("the check", || form.screen.borrow().is_some());
+    let mut o = form.screen.borrow().clone().unwrap();
+    form.dialog.force_close();
+    let note = |level, text: &str| Note {
+        level,
+        text: text.into(),
+        evidence: vec!["postinst: chmod 4755 /opt/X/chrome-sandbox".into()],
+    };
+    o.screened.notes = vec![
+        note(Level::Info, "Standard Electron sandbox helper."),
+        note(Level::Notice, "Looks like Electron's sandbox helper"),
+    ];
+    let b: gtk::Widget = crate::screen_ui::section(&ui.apps, &o).upcast();
+    let row = |name: &str| find_named::<adw::ExpanderRow>(&b, name).expect("its row");
+    assert_eq!(
+        row("screen-notice").title(),
+        "Looks like Electron's sandbox helper"
+    );
+    assert_eq!(row("screen-info").title(), "Also checked");
+    assert!(!row("screen-info").is_expanded());
+    assert!(named_all(&b, "screen-reason").is_empty());
+    assert_eq!(
+        find_named::<adw::ActionRow>(&b, "screen-label")
+            .unwrap()
+            .title(),
+        "Not yet known to Gimbal"
+    );
+}
+
 // ---- Rooms (M51) -----------------------------------------------------------
 
 fn rooms_of(dir: &std::path::Path) -> gm_core::rooms::Rooms {

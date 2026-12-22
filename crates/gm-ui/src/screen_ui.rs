@@ -431,6 +431,37 @@ fn label_icon(label: Label) -> &'static str {
     }
 }
 
+fn evidence_line(text: &str, monospace: bool) -> gtk::Label {
+    let l = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    if monospace {
+        l.add_css_class("monospace");
+    }
+    l
+}
+
+/// A closed row with the lines that show it inside.
+fn evidence_row(title: &str, evidence: &[String]) -> adw::ExpanderRow {
+    let row = adw::ExpanderRow::builder()
+        .title(title)
+        .title_lines(0)
+        .use_markup(false)
+        .build();
+    for e in evidence {
+        row.add_row(&evidence_line(e, true));
+    }
+    row
+}
+
 /// The top of a review (Part E): the label and its line, the reasons with
 /// their evidence, how the app was tried, what it connected to, and what
 /// it showed.
@@ -455,29 +486,33 @@ pub fn section(page: &Rc<AppsPage>, o: &Outcome) -> gtk::Box {
     head.add_prefix(&icon);
     list.append(&head);
     for r in &o.screened.reasons {
-        let row = adw::ExpanderRow::builder()
-            .title(&r.text)
-            .title_lines(0)
-            .use_markup(false)
-            .build();
+        let row = evidence_row(&r.text, &r.evidence);
         row.set_widget_name("screen-reason");
         if r.by_assistant {
             row.set_subtitle("The assistant's reason");
         }
-        for e in &r.evidence {
-            let l = gtk::Label::builder()
-                .label(e)
-                .xalign(0.0)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .selectable(true)
-                .margin_start(12)
-                .margin_end(12)
-                .margin_top(6)
-                .margin_bottom(6)
-                .build();
-            l.add_css_class("monospace");
-            row.add_row(&l);
+        list.append(&row);
+    }
+    // Neither changes the label: notices in sight, the rest closed.
+    let (notices, info): (Vec<&scr::Note>, Vec<&scr::Note>) = o
+        .screened
+        .notes
+        .iter()
+        .partition(|n| n.level == scr::Level::Notice);
+    for n in notices {
+        let row = evidence_row(&n.text, &n.evidence);
+        row.set_widget_name("screen-notice");
+        row.add_prefix(&gtk::Image::from_icon_name("dialog-information-symbolic"));
+        list.append(&row);
+    }
+    if !info.is_empty() {
+        let row = evidence_row("Also checked", &[]);
+        row.set_widget_name("screen-info");
+        for n in info {
+            let lines = std::iter::once(&n.text).chain(&n.evidence);
+            for (i, l) in lines.enumerate() {
+                row.add_row(&evidence_line(l, i > 0));
+            }
         }
         list.append(&row);
     }
