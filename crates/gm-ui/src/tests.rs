@@ -22545,3 +22545,283 @@ fn m52_tar_preview_refusal_cancel_nixos_first_command_unsure_install_remove() {
     crate::pinned_ui::sync_choices(&ui.apps);
     assert!(!ui.apps.pinned.borrow().contains_key("demo-tar-nopin"));
 }
+
+/// A tar app as it's recorded in `apps.json`.
+fn tar_entry(id: &str, version: &str, url: Option<&str>) -> gm_core::apps::TarApp {
+    gm_core::apps::TarApp {
+        id: id.into(),
+        name: format!("Tar {id}"),
+        version: version.into(),
+        publisher: "Demo Co".into(),
+        summary: String::new(),
+        file: format!("{id}-{version}.tar"),
+        sha256: "0".repeat(64),
+        size: 100,
+        url: url.map(String::from),
+        mode: gm_core::apps::Mode::Patch,
+        program: id.into(),
+        menu: None,
+    }
+}
+
+/// `o/r` on the stand-in GitHub published 2.0 with one Linux tar.
+const TAR_2: &str = "https://github.com/o/r/releases/download/v2.0/demo-linux-x86_64.tar";
+
+fn tar_apps(dir: &std::path::Path, tars: Vec<gm_core::apps::TarApp>) {
+    let release = serde_json::json!([{
+        "tag_name": "v2.0",
+        "assets": [{ "name": "demo-linux-x86_64.tar", "browser_download_url": TAR_2 }],
+    }])
+    .to_string();
+    let web = serde_json::json!({
+        "https://api.github.com/repos/o/r/releases?per_page=10": release,
+    });
+    std::fs::write(dir.join("web.json"), web.to_string()).unwrap();
+    let mut apps = gm_core::apps::Apps::default();
+    for t in tars {
+        apps.upsert_tar(t);
+    }
+    std::fs::write(dir.join("apps.json"), apps.to_json()).unwrap();
+}
+
+fn tar_kind(ap: &crate::app_page::AppPage) -> gm_core::page::KindRow {
+    ap.model
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .row(gm_core::page::Kind::Tar)
+        .cloned()
+        .unwrap()
+}
+
+/// M52 r2 G1, G2: **Update** keeps the link, the edited name, the chosen
+/// program and "no menu entry", and records the release's version even when
+/// the file names none.
+#[gtk::test]
+fn m52_a_tar_update_keeps_the_link_and_the_choices() {
+    let old = "https://github.com/o/r/releases/download/v1.0/demo-linux-x86_64.tar";
+    let (ui, _, dir) = window_with_apps_then("tar-update", "no-device\n", |dir| {
+        let mut t = tar_entry("demo", "1.0", Some(old));
+        t.name = "My demo".into();
+        t.program = "beta".into();
+        tar_apps(dir, vec![t]);
+    });
+    let elf = gm_core::tarapp::testing::elf_head(62);
+    let download = tar_fixture(
+        &dir,
+        "demo-linux-x86_64.tar",
+        &[
+            ("d/alpha", 0o755, &elf),
+            ("d/beta", 0o755, &elf),
+            ("d/demo.png", 0o644, b"png"),
+        ],
+    );
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    crate::apps_page::check_updates(&ui.apps, true);
+    settle("the check", || {
+        ui.apps.tar_checks.borrow().contains_key("demo")
+    });
+
+    let ap = open_installed(&ui, "My demo");
+    settle("the update", || {
+        find_button(ap.kinds.upcast_ref(), "update-tar").is_some()
+    });
+    assert_eq!(
+        tar_kind(&ap).state,
+        gm_core::page::State::UpdateAvailable("2.0".into())
+    );
+    find_button(ap.kinds.upcast_ref(), "update-tar")
+        .unwrap()
+        .emit_clicked();
+    let form = tar_form(&ui);
+    assert_eq!(form.name_entry.text(), "My demo");
+    assert_eq!(
+        crate::tar_ui::selected_program(&form).as_deref(),
+        Some("beta")
+    );
+    assert!(!form.menu_switch.as_ref().unwrap().is_active());
+    assert_eq!(form.preview.info.version, "2.0");
+    settle("install enabled", || {
+        form.dialog.is_response_enabled("install")
+    });
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let t = gm_system::installed(&dir)
+        .unwrap()
+        .tar("demo")
+        .cloned()
+        .unwrap();
+    assert_eq!((t.name.as_str(), t.version.as_str()), ("My demo", "2.0"));
+    assert_eq!(t.program, "beta");
+    assert_eq!(t.url.as_deref(), Some(TAR_2));
+    assert!(t.menu.is_none());
+
+    // Cancelled, the downloaded file goes and nothing changes.
+    crate::tar_ui::download_and_open_tar(
+        &ui.apps,
+        "demo",
+        "My demo",
+        gm_core::appimage_update::Available {
+            version: "3.0".into(),
+            url: TAR_2.into(),
+            file_name: "demo-linux-x86_64.tar".into(),
+            sha256: None,
+            sha1: None,
+            size: None,
+        },
+    );
+    let form = tar_form(&ui);
+    assert!(download.exists());
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(!download.exists());
+    assert_eq!(
+        gm_system::installed(&dir)
+            .unwrap()
+            .tar("demo")
+            .unwrap()
+            .version,
+        "2.0"
+    );
+}
+
+/// M52 r2 G2, G10: the app page's buttons, and an app whose version isn't
+/// known.
+#[gtk::test]
+fn m52_a_tar_app_is_told_where_to_check() {
+    let (ui, _, dir) = window_with_apps_then("tar-source", "no-device\n", |dir| {
+        tar_apps(
+            dir,
+            vec![
+                tar_entry("plain", "2.0", None),
+                tar_entry(
+                    "nameless",
+                    gm_core::tarapp::UNKNOWN_VERSION,
+                    Some("https://github.com/o/r"),
+                ),
+            ],
+        );
+    });
+    settle("the index", || ui.apps.search.index.borrow().is_some());
+    let ap = open_installed(&ui, "Tar plain");
+    let has = |name: &str| find_button(ap.kinds.upcast_ref(), name);
+    assert_eq!(tar_kind(&ap).deb_check, gm_core::page::DebCheck::Unknown);
+    assert!(has("check-tar-now").is_none() && has("forget-tar-source").is_none());
+
+    // Set where to check…: only a GitHub link can be saved.
+    has("set-tar-source").unwrap().emit_clicked();
+    settle("the source dialog", || ui.window.visible_dialog().is_some());
+    let d = ui
+        .window
+        .visible_dialog()
+        .and_downcast::<adw::AlertDialog>()
+        .unwrap();
+    let list = d
+        .extra_child()
+        .unwrap()
+        .first_child()
+        .and_downcast::<gtk::ListBox>()
+        .unwrap();
+    let entry = list
+        .row_at_index(0)
+        .and_downcast::<adw::EntryRow>()
+        .unwrap();
+    assert!(!d.is_response_enabled("save"));
+    entry.set_text("https://example.org/o/r");
+    assert!(!d.is_response_enabled("save"));
+    entry.set_text("https://github.com/o/r");
+    assert!(d.is_response_enabled("save"));
+    d.emit_by_name::<()>("response", &[&"save"]);
+    d.force_close();
+    settle("the first check", || {
+        ui.apps.note.label() == "Tar plain is up to date."
+    });
+    let saved = gm_system::deb_update::read_sources(&dir.join("deb-sources.json"));
+    assert!(saved.contains_key("plain"));
+    assert!(has("set-tar-source").is_none() && has("update-tar").is_none());
+
+    // Check now, then Forget source.
+    ui.apps.note.set_label("");
+    has("check-tar-now").unwrap().emit_clicked();
+    settle("the second check", || {
+        ui.apps.note.label() == "Tar plain is up to date."
+    });
+    has("forget-tar-source").unwrap().emit_clicked();
+    settle("the source is gone", || has("set-tar-source").is_some());
+    assert!(gm_system::deb_update::read_sources(&dir.join("deb-sources.json")).is_empty());
+
+    // An unknown version is said to be unknown, never "up to date".
+    let t = ui.apps.apps.borrow().tar("nameless").cloned().unwrap();
+    crate::tar_ui::check_tar_now(&ui.apps, t);
+    settle("the third check", || {
+        ui.apps.note.label()
+            == "Tar nameless: Version 2.0 is out. Gimbal doesn't know which one you have."
+    });
+    assert!(ui.apps.tar_checks.borrow()["nameless"].available.is_some());
+}
+
+/// M52 r2 G4, G5, G6: the trial shown is always the chosen program's, the
+/// switch names its command, and starts on when there's an icon.
+#[gtk::test]
+fn m52_the_trial_and_the_switch_follow_the_chosen_program() {
+    let (ui, _, dir) = window_with_apps("tar-follow", "no-device\n");
+    let elf = gm_core::tarapp::testing::elf_head(62);
+    let two = tar_fixture(
+        &dir,
+        "pack-1.0.tar",
+        &[("p/alpha", 0o755, &elf), ("p/beta", 0o755, &elf)],
+    );
+    crate::tar_ui::open_tar(&ui.apps, &two);
+    let form = tar_form(&ui);
+    settle("the first trial", || form.screen_done.get());
+    let sub = || form.menu_switch.as_ref().unwrap().subtitle().unwrap();
+    assert_eq!(sub(), "Adds a command");
+    let names: Vec<String> = form
+        .preview
+        .info
+        .candidates
+        .iter()
+        .map(|c| c.path.clone())
+        .collect();
+
+    // The guess is picked: its trial is already there.
+    form.program_row.set_selected(1);
+    assert!(form.screen_done.get());
+    assert_eq!(sub(), format!("Adds the command `{}`", names[0]));
+    // Away and straight back: the other's trial is dropped, not shown.
+    form.program_row.set_selected(2);
+    assert_eq!(sub(), format!("Adds the command `{}`", names[1]));
+    form.program_row.set_selected(1);
+    assert!(!form.screen_done.get());
+    assert!(!form.dialog.is_response_enabled("install"));
+    assert_eq!(form.trial_program.borrow().as_ref(), Some(&names[0]));
+    settle("the trial again", || form.screen_done.get());
+    assert_eq!(form.trial_program.borrow().as_ref(), Some(&names[0]));
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+
+    let icon = tar_fixture(
+        &dir,
+        "chat-1.0.tar",
+        &[("c/chat", 0o755, &elf), ("c/chat.png", 0o644, b"png")],
+    );
+    crate::tar_ui::open_tar(&ui.apps, &icon);
+    let form = tar_form(&ui);
+    assert!(form.menu_switch.as_ref().unwrap().is_active());
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+
+    let browser = tar_fixture(
+        &dir,
+        "zen.tar",
+        &[
+            ("zen/zen", 0o755, &elf),
+            (
+                "zen/application.ini",
+                0o644,
+                b"[App]\nVendor=Mozilla\nName=Zen\nVersion=1.26b\n",
+            ),
+        ],
+    );
+    crate::tar_ui::open_tar(&ui.apps, &browser);
+    let form = tar_form(&ui);
+    assert!(form.menu_switch.is_none());
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+}

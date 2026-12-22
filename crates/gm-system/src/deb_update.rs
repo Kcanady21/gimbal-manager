@@ -78,9 +78,16 @@ pub fn check_tar_github(app: &gm_core::apps::TarApp, repo: &str, fetch: Fetch<'_
             return check;
         }
     };
-    match upd::from_github_tar_releases(&body) {
+    // The installed file's own name, when it came from a download address.
+    let file = app
+        .url
+        .as_deref()
+        .and_then(|u| u.split(['?', '#']).next())
+        .and_then(|u| u.rsplit('/').next())
+        .filter(|n| gm_core::tarapp::has_tar_suffix(&n.to_ascii_lowercase()));
+    match upd::from_github_tar_releases(&body, file, &app.id) {
         Ok((tag, asset)) => {
-            if gm_core::debver::is_newer(&tag, &app.version) {
+            if gm_core::tarapp::worth_offering(&tag, &app.version) {
                 check.newer_version = Some(tag);
                 check.available = asset;
             }

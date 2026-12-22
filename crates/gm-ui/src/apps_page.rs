@@ -3134,6 +3134,8 @@ pub enum Job {
         program: String,
         add_menu: bool,
         fields: String,
+        /// Gimbal downloaded the file for an update, and deletes it after.
+        downloaded: bool,
     },
     Remove(String),
     /// A Flatpak from Flathub, through Flatpak itself (P5b, F7).
@@ -3899,8 +3901,19 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
                 .await
         }
         Job::Tar {
-            path, url, fields, ..
-        } => client.install_tar(path, url, fields, on).await,
+            path,
+            url,
+            fields,
+            downloaded,
+            ..
+        } => {
+            let result = client.install_tar(path, url, fields, on).await;
+            // Gimbal's own cache file: deleted, not trashed.
+            if *downloaded {
+                let _ = std::fs::remove_file(path);
+            }
+            result
+        }
         Job::UpdateAppImage {
             id,
             name,
@@ -4021,7 +4034,7 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
 }
 
 /// The downloads folder (as the user).
-fn downloads_dir() -> PathBuf {
+pub(crate) fn downloads_dir() -> PathBuf {
     glib::user_cache_dir()
         .join("gimbal-manager")
         .join("downloads")

@@ -432,49 +432,111 @@ fn is_tar_asset(name: &str) -> bool {
     .any(|ext| l.ends_with(ext))
 }
 
-/// Picks the release's matching Linux x86_64/amd64 tar asset, if any.
-fn any_amd64_tar(release: &serde_json::Value) -> Option<String> {
+/// A tar file name without its version: `foo-1.2-linux-x86_64.tar.gz` and
+/// `foo-2.0-linux-x86_64.tar.xz` are the same file of two releases.
+fn tar_name_shape(name: &str) -> Vec<String> {
+    let low = name.to_ascii_lowercase();
+    crate::tarapp::strip_suffix(&low)
+        .unwrap_or(&low)
+        .split(['-', '_', '.', ' ', '+'])
+        .filter(|w| {
+            let w = w.strip_prefix('v').unwrap_or(w);
+            !w.is_empty() && !w.starts_with(|c: char| c.is_ascii_digit())
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Words that say which computer or build a file is for, not which app.
+const BUILD_WORDS: &[&str] = &[
+    "linux", "linux64", "x86", "x64", "amd64", "unknown", "pc", "gnu", "glibc", "musl", "static",
+];
+
+/// Picks the release's tar for the installed app: the file named like the
+/// installed one (`installed_file`), else the one Linux x86-64 file that can
+/// be meant. More than one left means none is picked (M52 r2 G3).
+fn matching_tar(
+    release: &serde_json::Value,
+    installed_file: Option<&str>,
+    id: &str,
+) -> Option<String> {
     let names: Vec<String> = release
         .get("assets")?
         .as_array()?
         .iter()
         .filter_map(|a| a.get("name").and_then(|n| n.as_str()).map(String::from))
         .filter(|n| is_tar_asset(n))
+        .collect();
+    if let Some(file) = installed_file {
+        let shape = tar_name_shape(file);
+        let same: Vec<&String> = names
+            .iter()
+            .filter(|n| tar_name_shape(n) == shape)
+            .collect();
+        let ending = |n: &str| n.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        if let Some(n) = same
+            .iter()
+            .find(|n| ending(n) == ending(file))
+            .or(same.first())
+        {
+            return Some(n.to_string());
+        }
+    }
+    let has = |n: &str, words: &[&str]| {
+        let l = n.to_ascii_lowercase();
+        words.iter().any(|w| l.contains(w))
+    };
+    let mut left: Vec<String> = names
+        .into_iter()
         .filter(|n| {
-            let l = n.to_ascii_lowercase();
-            // Skip other OSes and other architectures and source/checksum files.
-            let bad = [
-                "arm64", "aarch64", "armhf", "armv7", "armv6", "i386", "i686", "riscv", "ppc64",
-                "s390", "darwin", "macos", "osx", "apple", "win32", "win64", "windows", "freebsd",
-                "openbsd", "netbsd", "source", "src", ".sha", ".sig", ".asc",
-            ];
-            !bad.iter().any(|b| l.contains(b))
+            // Other systems, other processors, source code, debug files.
+            !has(
+                n,
+                &[
+                    "arm64", "aarch64", "armhf", "armv7", "armv6", "i386", "i686", "ia32",
+                    "linux32", "riscv", "ppc64", "s390", "loong", "mips", "darwin", "macos", "osx",
+                    "apple", "win32", "win64", "windows", "freebsd", "openbsd", "netbsd",
+                    "android", "source", "src", "debug", "dbgsym", "symbols", "dsym",
+                ],
+            )
         })
         .collect();
-    // Prefer explicit x86_64/amd64 + linux, then explicit x86_64/amd64, then single Linux tar.
-    names
-        .iter()
-        .find(|n| {
-            let l = n.to_ascii_lowercase();
-            l.contains("linux")
-                && (l.contains("x86_64") || l.contains("amd64") || l.contains("x64"))
-        })
-        .or_else(|| {
-            names.iter().find(|n| {
-                let l = n.to_ascii_lowercase();
-                l.contains("x86_64") || l.contains("amd64")
-            })
-        })
-        .or_else(|| match names.as_slice() {
-            [one] if one.to_ascii_lowercase().contains("linux") => Some(one),
-            _ => None,
-        })
-        .cloned()
+    // Each step keeps what it can, and is skipped when it would leave none.
+    let mut keep = |test: &dyn Fn(&str) -> bool| {
+        let kept: Vec<String> = left.iter().filter(|n| test(n)).cloned().collect();
+        if !kept.is_empty() {
+            left = kept;
+        }
+    };
+    let x86 = |n: &str| has(n, &["x86_64", "amd64", "x64", "linux64"]);
+    keep(&|n| x86(n) && has(n, &["linux"]));
+    keep(&x86);
+    keep(&|n| {
+        let app: Vec<String> = tar_name_shape(n)
+            .into_iter()
+            .filter(|w| !BUILD_WORDS.contains(&w.as_str()))
+            .collect();
+        app.join("-") == id.to_ascii_lowercase()
+    });
+    keep(&|n| !has(n, &["musl"]));
+    let first = left.first()?;
+    // It has to say it's for this computer.
+    if !x86(first) && !has(first, &["linux"]) {
+        return None;
+    }
+    // The same file packed two ways (.tar.gz and .tar.xz) is one choice.
+    left.iter()
+        .all(|n| tar_name_shape(n) == tar_name_shape(first))
+        .then(|| first.clone())
 }
 
 /// The newest non-draft, non-prerelease GitHub release's version and optional
 /// matching Linux x86_64 tar asset. Returns `(version, Option<Available>)`.
-pub fn from_github_tar_releases(body: &str) -> Result<(String, Option<Available>), String> {
+pub fn from_github_tar_releases(
+    body: &str,
+    installed_file: Option<&str>,
+    id: &str,
+) -> Result<(String, Option<Available>), String> {
     let v: serde_json::Value =
         serde_json::from_str(body).map_err(|_| "GitHub's answer couldn't be read.".to_string())?;
     let releases = v.as_array().ok_or("GitHub's answer has no releases.")?;
@@ -492,11 +554,11 @@ pub fn from_github_tar_releases(body: &str) -> Result<(String, Option<Available>
         if tag.is_empty() {
             continue;
         }
-        let asset = any_amd64_tar(r).and_then(|name| {
+        let asset = matching_tar(r, installed_file, id).and_then(|name| {
             let mut a = exact_asset(r, &name)?;
-            if a.version.is_empty() {
-                a.version = tag.clone();
-            }
+            // One name for the release: the tag was compared with what's
+            // installed, so it's what the updated app is recorded as (G2).
+            a.version = tag.clone();
             Some(a)
         });
         return Ok((tag, asset));
@@ -662,6 +724,92 @@ pub fn weekly_go(m: &Moment) -> Result<(), &'static str> {
 
 #[cfg(test)]
 mod tests {
+    fn tar_release(names: &[&str]) -> String {
+        let assets: Vec<serde_json::Value> = names
+            .iter()
+            .map(|n| {
+                serde_json::json!({
+                    "name": n,
+                    "browser_download_url":
+                        format!("https://github.com/o/r/releases/download/v2.0/{n}"),
+                })
+            })
+            .collect();
+        serde_json::json!([{ "tag_name": "v2.0", "assets": assets }]).to_string()
+    }
+
+    /// M52 r2 G3.
+    #[test]
+    fn a_tar_apps_update_is_the_file_named_like_the_installed_one() {
+        let pick = |names: &[&str], installed: Option<&str>, id: &str| {
+            let (tag, a) = from_github_tar_releases(&tar_release(names), installed, id).unwrap();
+            assert_eq!(tag, "2.0");
+            a.map(|a| {
+                assert_eq!(a.version, "2.0");
+                a.file_name
+            })
+        };
+        let gnu = "foo-x86_64-unknown-linux-gnu.tar.gz";
+        let server = "foo-server-x86_64-unknown-linux-gnu.tar.gz";
+        let musl = "foo-x86_64-unknown-linux-musl.tar.gz";
+        // Two programs in one release: by the installed file, else the app.
+        assert_eq!(pick(&[server, gnu], Some(gnu), "foo").as_deref(), Some(gnu));
+        assert_eq!(
+            pick(&[server, gnu], Some(server), "foo").as_deref(),
+            Some(server)
+        );
+        assert_eq!(pick(&[server, gnu], None, "foo").as_deref(), Some(gnu));
+        assert_eq!(pick(&[server, gnu], None, "other"), None);
+        // The version in the name doesn't matter, a musl build stays musl.
+        assert_eq!(
+            pick(
+                &[
+                    "foo-2.0-linux-x86_64-debug.tar.gz",
+                    "foo-2.0-linux-x86_64.tar.gz"
+                ],
+                Some("foo-1.9.3-linux-x86_64.tar.gz"),
+                "foo"
+            )
+            .as_deref(),
+            Some("foo-2.0-linux-x86_64.tar.gz")
+        );
+        assert_eq!(pick(&[gnu, musl], Some(musl), "foo").as_deref(), Some(musl));
+        assert_eq!(pick(&[musl, gnu], None, "foo").as_deref(), Some(gnu));
+        // Debug files and other computers are never picked.
+        assert_eq!(
+            pick(
+                &["foo-2.0-linux-x64-debug.tar.gz", "foo-2.0-linux-x64.tar.gz"],
+                None,
+                "bar"
+            )
+            .as_deref(),
+            Some("foo-2.0-linux-x64.tar.gz")
+        );
+        assert_eq!(
+            pick(
+                &["foo-linux-aarch64.tar.gz", "foo-macos-x86_64.tar.gz"],
+                None,
+                "foo"
+            ),
+            None
+        );
+        // One file packed two ways; one file that names no system.
+        assert_eq!(
+            pick(
+                &["foo-linux-x64.tar.gz", "foo-linux-x64.tar.xz"],
+                Some("foo-linux-x64.tar.xz"),
+                "foo"
+            )
+            .as_deref(),
+            Some("foo-linux-x64.tar.xz")
+        );
+        assert_eq!(pick(&["foo-2.0.tar.gz"], None, "foo"), None);
+        assert_eq!(
+            pick(&["foo-2.0.tar.gz"], Some("foo-1.0.tar.gz"), "foo").as_deref(),
+            Some("foo-2.0.tar.gz")
+        );
+    }
+
     #[test]
     fn posits_latest_link_says_its_version() {
         // Where rstudio.org's latest stable .deb led on Dec 9, 2026.

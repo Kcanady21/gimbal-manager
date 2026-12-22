@@ -400,6 +400,41 @@ pub fn version_from_name(name: &str) -> Option<String> {
     None
 }
 
+/// The version of a tar that names none (M52 r2 G2).
+pub const UNKNOWN_VERSION: &str = "unknown";
+
+/// The version a tar's download address names: in the file's own name, else
+/// a GitHub release's tag (`…/releases/download/v1.33.0/zed-linux.tar.gz`),
+/// else a folder (M52 r2 G2).
+pub fn version_from_url(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let file = path.rsplit('/').next().unwrap_or("");
+    if let Some(v) = version_from_name(file) {
+        return Some(v);
+    }
+    if let Some((_, rest)) = path.split_once("/releases/download/") {
+        let tag = rest.split('/').next().unwrap_or("");
+        let v = tag.trim_start_matches(|c: char| !c.is_ascii_digit());
+        return (!v.is_empty()
+            && v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".+-_~".contains(c)))
+        .then(|| v.to_string());
+    }
+    crate::deb_update::version_in_url(path)
+}
+
+/// What to say when an app's own version isn't known (G2).
+pub fn unknown_version_line(found: &str) -> String {
+    format!("Version {found} is out. Gimbal doesn't know which one you have.")
+}
+
+/// Whether a release is worth offering to someone who has `installed`: a
+/// newer version, or any version when the installed one is unknown (G2).
+pub fn worth_offering(found: &str, installed: &str) -> bool {
+    !found.trim().is_empty()
+        && (installed == UNKNOWN_VERSION || crate::debver::is_newer(found, installed))
+}
+
 /// Derives `(id, display_name, version)` from a filename or top folder name.
 pub fn derive_from_name(raw: &str) -> (String, String, Option<String>) {
     let base = strip_suffix(raw).unwrap_or(raw);
@@ -830,18 +865,32 @@ fn pick_best_icon(pool: &[&String], heads: &BTreeMap<String, Vec<u8>>) -> Option
         .map(|s| (*s).clone())
 }
 
-fn exec_first_token(exec_val: &str) -> Option<String> {
-    let s = exec_val.trim();
-    if s.is_empty() {
-        return None;
+/// The file name of the program an `Exec=` line starts, looking past
+/// `env NAME=value …`. `lib/tar-desktop.py` in gimbal-nix rewrites the same
+/// lines (M52 r2 G9).
+fn exec_program_name(exec_val: &str) -> Option<String> {
+    let mut rest = exec_val.trim();
+    let mut after_env = false;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return None;
+        }
+        let (word, tail) = match rest.strip_prefix('"') {
+            Some(q) => q.split_once('"')?,
+            None => rest.split_once(char::is_whitespace).unwrap_or((rest, "")),
+        };
+        rest = tail;
+        if after_env && word.contains('=') {
+            continue;
+        }
+        let base = word.rsplit('/').next().unwrap_or(word);
+        if base == "env" && !after_env {
+            after_env = true;
+            continue;
+        }
+        return (!base.is_empty()).then(|| base.to_string());
     }
-    let first = if let Some(rest) = s.strip_prefix('"') {
-        rest.split('"').next()?
-    } else {
-        s.split_whitespace().next()?
-    };
-    let base = first.rsplit('/').next().unwrap_or(first);
-    (!base.is_empty()).then(|| base.to_string())
 }
 
 /// Checks refusal rules and selects program, identity, icon, and match keys.
@@ -1007,7 +1056,7 @@ pub fn analyze(
 
     let exec_names: BTreeSet<String> = app_desktops
         .iter()
-        .filter_map(|(_, kv)| desktop_key(kv, "Exec").and_then(|v| exec_first_token(&v)))
+        .filter_map(|(_, kv)| desktop_key(kv, "Exec").and_then(|v| exec_program_name(&v)))
         .collect();
 
     let has_real_app_candidate = cands.iter().any(|c| {
@@ -1022,7 +1071,11 @@ pub fn analyze(
     // Refusal rules (T2, M52 r1 F6): run when there are no candidates at all,
     // OR when no candidate is an x86-64 ELF and no shipped .desktop names one
     // (so source trees with an executable `configure` or icon themes with
-    // `build.sh` are refused instead of installed as a command).
+    // `build.sh` are refused instead of installed as a command). A script
+    // that can start may well bring libraries or programs for other
+    // computers, as Java apps do, so those two rules are only for archives
+    // with nothing to start (M52 r2 G8).
+    let nothing_to_start = cands.is_empty();
     let refuse_if_marked = || -> Option<String> {
         if has_deb {
             Some(ERR_HAS_DEB.into())
@@ -1034,13 +1087,13 @@ pub fn analyze(
             Some(ERR_ICON_THEME.into())
         } else if has_gtk_theme_dir || (font_count > 0 && font_count * 2 >= regular_count.max(1)) {
             Some(ERR_THEME_OR_FONTS.into())
-        } else if wrong_arch_count > 0 {
+        } else if nothing_to_start && wrong_arch_count > 0 {
             Some(ERR_WRONG_ARCH.into())
         } else if has_install_sh {
             Some(ERR_INSTALL_SH.into())
         } else if has_source_marker {
             Some(ERR_SOURCE_CODE.into())
-        } else if has_so {
+        } else if nothing_to_start && has_so {
             Some(ERR_LIBRARIES_ONLY.into())
         } else {
             None
@@ -1110,7 +1163,7 @@ pub fn analyze(
         .or_else(|| ini.map(|i| i.version.clone()).filter(|s| !s.is_empty()))
         .or(file_ver)
         .or_else(|| top_derived.as_ref().and_then(|(_, _, v)| v.clone()))
-        .unwrap_or_else(|| "unknown".into());
+        .unwrap_or_else(|| UNKNOWN_VERSION.into());
 
     let publisher = pkg
         .and_then(PackageJson::publisher)
@@ -1177,7 +1230,7 @@ pub fn analyze(
         let stem = base.strip_suffix(".sh").unwrap_or(base);
         let stem_low = stem.to_ascii_lowercase();
         let mut s = 0i32;
-        if exec_names.contains(stem) {
+        if exec_names.contains(stem) || exec_names.contains(base) {
             s += 20;
         }
         if stem_low == id || stem_low == desktop_stem_low || stem_low == file_id {
@@ -1318,7 +1371,9 @@ pub fn analyze(
         }
     }
 
-    let command_only = primary_desktop.is_none() && !electron;
+    // Firefox and its relatives (`application.ini`) ship no `.desktop` but do
+    // open windows (M52 r2 G6).
+    let command_only = primary_desktop.is_none() && !electron && ini.is_none();
     let has_own_updater = pkg.is_some_and(PackageJson::uses_electron_updater) || has_updater_bin;
 
     let mut notes = Vec::new();
@@ -1750,6 +1805,91 @@ mod tests {
         .unwrap();
         assert!(ok.command_only);
         assert_eq!(ok.program, "myscript.sh");
+    }
+
+    #[test]
+    fn g2_versions_from_the_download_address() {
+        let v = |u: &str| version_from_url(u);
+        let gh = "https://github.com/o/r/releases/download";
+        assert_eq!(
+            v(&format!("{gh}/v1.33.0/zed-linux-x86_64.tar.gz")).as_deref(),
+            Some("1.33.0")
+        );
+        assert_eq!(
+            v(&format!("{gh}/1.27.1b/zen.linux-x86_64.tar.xz")).as_deref(),
+            Some("1.27.1b")
+        );
+        assert_eq!(
+            v(&format!("{gh}/cli-v2.0/x-1.9-linux-x86_64.tar.gz")).as_deref(),
+            Some("1.9")
+        );
+        assert_eq!(v(&format!("{gh}/nightly/x-linux-x86_64.tar.gz")), None);
+        assert_eq!(
+            v("https://example.org/prod/7.2.5/app-linux.tar.gz").as_deref(),
+            Some("7.2.5")
+        );
+        assert_eq!(v("https://example.org/app-linux.tar.gz"), None);
+
+        assert!(worth_offering("1.33.0", UNKNOWN_VERSION));
+        assert!(worth_offering("2.0", "1.0"));
+        assert!(!worth_offering("1.0", "1.0"));
+        assert!(!worth_offering("", UNKNOWN_VERSION));
+    }
+
+    #[test]
+    fn g6_a_browser_with_application_ini_is_a_window_app() {
+        let files = [
+            file("zen", 0o755, 100, testing::elf_head(EM_X86_64)),
+            file("application.ini", 0o644, 100, Vec::new()),
+        ];
+        let sampled = SampledFiles {
+            app_ini: parse_app_ini("[App]\nVendor=Mozilla\nName=Zen\nVersion=1.26b\n"),
+            ..Default::default()
+        };
+        let read = |s: &SampledFiles| {
+            analyze("zen.tar.xz", 100, TarFormat::TarXz, None, &files, s).unwrap()
+        };
+        assert!(sampled.app_ini.is_some());
+        assert!(!read(&sampled).command_only);
+        assert!(read(&SampledFiles::default()).command_only);
+    }
+
+    #[test]
+    fn g8_a_script_app_with_libraries_is_accepted() {
+        let mut files = vec![
+            file("bin/japp", 0o755, 100, b"#!/bin/sh\nexec java".to_vec()),
+            file("lib/libnative.so", 0o644, 100, testing::elf_head(EM_X86_64)),
+            file("tools/helper-arm", 0o755, 100, testing::elf_head(183)),
+        ];
+        let read = |files: &[ScannedEntry]| {
+            analyze(
+                "japp-1.0.tar.gz",
+                100,
+                TarFormat::TarGz,
+                None,
+                files,
+                &SampledFiles::default(),
+            )
+        };
+        assert_eq!(read(&files).unwrap().program, "bin/japp");
+        // With no script left there's nothing to start: both rules hold.
+        files.remove(0);
+        assert_eq!(read(&files).unwrap_err(), ERR_WRONG_ARCH);
+        files.remove(1);
+        assert_eq!(read(&files).unwrap_err(), ERR_LIBRARIES_ONLY);
+    }
+
+    #[test]
+    fn g9_the_program_an_exec_line_starts() {
+        let p = |s: &str| exec_program_name(s);
+        assert_eq!(p("demo %U").as_deref(), Some("demo"));
+        assert_eq!(p("env FOO=1 BAR=x demo %U").as_deref(), Some("demo"));
+        assert_eq!(p("/usr/bin/env A=1 /opt/x/demo").as_deref(), Some("demo"));
+        assert_eq!(p("env \"A=b c\" demo").as_deref(), Some("demo"));
+        assert_eq!(p("\"/opt/e/My Demo\" --flag").as_deref(), Some("My Demo"));
+        assert_eq!(p("sh -c 'demo'").as_deref(), Some("sh"));
+        assert_eq!(p("env FOO=1"), None);
+        assert_eq!(p(""), None);
     }
 
     #[test]

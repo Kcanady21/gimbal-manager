@@ -34,7 +34,33 @@ pub struct TarForm {
     pub screen: RefCell<Option<crate::screen_ui::Outcome>>,
     pub screen_cancel: RefCell<gio::Cancellable>,
     pub screen_done: Cell<bool>,
-    pub tried_program: RefCell<Option<String>>,
+    /// The program of the trial that's running or shown (M52 r2 G4).
+    pub trial_program: RefCell<Option<String>>,
+    /// A file Gimbal downloaded for an update: deleted when it's done with.
+    downloaded: Option<PathBuf>,
+}
+
+/// A newer release Gimbal downloaded for a tar app that's installed.
+#[derive(Clone)]
+struct Update {
+    /// The installed app's id: the new file replaces that one.
+    id: String,
+    available: gm_core::appimage_update::Available,
+}
+
+/// Deletes a file Gimbal downloaded itself (its own cache, so not trashed).
+fn drop_download(file: Option<&Path>) {
+    if let Some(f) = file {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// "Adds the command …", for the program that's chosen (G5).
+fn command_line(program: Option<&str>, id: &str) -> String {
+    match program {
+        Some(p) => format!("Adds the command `{}`", tarapp::bin_name(p, id)),
+        None => "Adds a command".into(),
+    }
 }
 
 fn small(text: &str, class: &str) -> gtk::Label {
@@ -125,7 +151,12 @@ pub fn tar_row(page: &Rc<AppsPage>, t: &TarApp) -> adw::ActionRow {
     if let Some(c) = &check
         && let Some(v) = &c.newer_version
     {
-        if c.available.is_some() {
+        if t.version == tarapp::UNKNOWN_VERSION {
+            subtitle = format!(
+                "{kind_label} · from {publisher} · {}",
+                tarapp::unknown_version_line(v)
+            );
+        } else if c.available.is_some() {
             subtitle.push_str(&format!(" · Update available: version {v}"));
         } else {
             subtitle.push_str(&format!(
@@ -148,8 +179,8 @@ pub fn tar_row(page: &Rc<AppsPage>, t: &TarApp) -> adw::ActionRow {
         b.add_css_class("suggested-action");
         b.set_widget_name(&format!("update-tar-{}", t.id));
         let p = page.clone();
-        let name = t.name.clone();
-        b.connect_clicked(move |_| download_and_open_tar(&p, &name, av.clone()));
+        let (id, name) = (t.id.clone(), t.name.clone());
+        b.connect_clicked(move |_| download_and_open_tar(&p, &id, &name, av.clone()));
         row.add_suffix(&b);
     }
     row.add_suffix(&remove_button(page, &t.id, &t.name));
@@ -193,8 +224,8 @@ pub fn tar_app_buttons(page: &Rc<AppsPage>, m: &Page, k: &KindRow, row: &adw::Ex
                     .build();
                 b.add_css_class("suggested-action");
                 b.set_widget_name("update-tar");
-                let (p, name) = (page.clone(), m.name.clone());
-                b.connect_clicked(move |_| download_and_open_tar(&p, &name, av.clone()));
+                let (p, id, name) = (page.clone(), k.id.clone(), m.name.clone());
+                b.connect_clicked(move |_| download_and_open_tar(&p, &id, &name, av.clone()));
                 row.add_suffix(&b);
             } else if let Some(c) = page.tar_checks.borrow().get(&k.id)
                 && let Some(v) = &c.newer_version
@@ -263,11 +294,12 @@ pub fn check_tar_now(page: &Rc<AppsPage>, tar: TarApp) {
         if let Some(e) = &check.error {
             set_note(&p, e, true);
         } else if let Some(v) = &check.newer_version {
-            set_note(
-                &p,
-                &format!("Version {v} is available for {}.", tar.name),
-                false,
-            );
+            let line = if tar.version == tarapp::UNKNOWN_VERSION {
+                format!("{}: {}", tar.name, tarapp::unknown_version_line(v))
+            } else {
+                format!("Version {v} is available for {}.", tar.name)
+            };
+            set_note(&p, &line, false);
         } else {
             set_note(&p, &format!("{} is up to date.", tar.name), false);
         }
@@ -280,24 +312,42 @@ pub fn check_tar_now(page: &Rc<AppsPage>, tar: TarApp) {
 /// preview flow for it. Never installs automatically.
 pub fn download_and_open_tar(
     page: &Rc<AppsPage>,
+    id: &str,
     name: &str,
     available: gm_core::appimage_update::Available,
 ) {
-    let dir = glib::user_cache_dir()
-        .join("gimbal-manager")
-        .join("downloads");
     set_note(
         page,
         &format!("Downloading {name} {}…", available.version),
         false,
     );
     let p = page.clone();
+    let id = id.to_string();
     glib::spawn_future_local(async move {
-        match gm_system::appimage_update::download(&available, &dir, |_| {}).await {
-            Ok(path) => open_tar(&p, &path),
+        let file = match &p.source {
+            crate::apps_page::Source::System => {
+                let dir = crate::apps_page::downloads_dir();
+                gm_system::appimage_update::download(&available, &dir, |_| {}).await
+            }
+            // The tests' stand-in: the release's file is in their folder.
+            crate::apps_page::Source::Fake(dir) => Ok(dir.join(&available.file_name)),
+        };
+        match file {
+            Ok(path) => open_update(&p, &path, &id, available),
             Err(e) => set_note(&p, &e, true),
         }
     });
+}
+
+/// Opens the preview for a release downloaded to update the app `id`.
+fn open_update(
+    page: &Rc<AppsPage>,
+    path: &Path,
+    id: &str,
+    available: gm_core::appimage_update::Available,
+) {
+    let id = id.to_string();
+    open(page, path, Some(Update { id, available }));
 }
 
 /// Dialog asking for a GitHub repository link to check a tar app for updates.
@@ -369,6 +419,8 @@ fn run_screen(page: &Rc<AppsPage>, form: &Rc<TarForm>, program: String) {
     let cancel = gio::Cancellable::new();
     form.screen_cancel.replace(cancel.clone());
     form.screen_done.set(false);
+    form.trial_program
+        .replace(crate::screen_ui::trying(page).then(|| program.clone()));
     update_install_enabled(form);
     while let Some(c) = form.screen_box.first_child() {
         form.screen_box.remove(&c);
@@ -409,24 +461,16 @@ fn run_screen(page: &Rc<AppsPage>, form: &Rc<TarForm>, program: String) {
             if cancel.is_cancelled() {
                 return;
             }
-            (
-                Some(program.clone()),
-                crate::screen_ui::screen_built(&p, input, built, &info.name).await,
-            )
+            crate::screen_ui::screen_built(&p, input, built, &info.name).await
         } else {
-            (
-                None,
-                crate::screen_ui::judge(&p, input, crate::screen_ui::Tried::Off, None, vec![])
-                    .await,
-            )
+            crate::screen_ui::judge(&p, input, crate::screen_ui::Tried::Off, None, vec![]).await
         };
         if cancel.is_cancelled() {
             return;
         }
         if let Some(f) = f.upgrade() {
-            f.tried_program.replace(tried.0);
-            crate::screen_ui::fill(&p, &f.screen_box, &tried.1);
-            f.screen.replace(Some(tried.1));
+            crate::screen_ui::fill(&p, &f.screen_box, &tried);
+            f.screen.replace(Some(tried));
             f.screen_done.set(true);
             update_install_enabled(&f);
         }
@@ -436,6 +480,10 @@ fn run_screen(page: &Rc<AppsPage>, form: &Rc<TarForm>, program: String) {
 /// Opens a tar archive: shows "Reading the file…" with Cancel straight away
 /// while streaming the archive off the main thread.
 pub fn open_tar(page: &Rc<AppsPage>, path: &Path) {
+    open(page, path, None);
+}
+
+fn open(page: &Rc<AppsPage>, path: &Path, update: Option<Update>) {
     set_note(page, "", false);
     let cancelled = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicBool::new(false));
@@ -478,8 +526,9 @@ pub fn open_tar(page: &Rc<AppsPage>, path: &Path) {
     glib::spawn_future_local(async move {
         let file = path.clone();
         let stop = flag.clone();
+        let url = update.as_ref().map(|u| u.available.url.clone());
         let result = gio::spawn_blocking(move || {
-            gm_system::inspect_tar_cancel(&file, &|| stop.load(Ordering::Relaxed))
+            gm_system::inspect_tar_from(&file, url.as_deref(), &|| stop.load(Ordering::Relaxed))
         })
         .await
         .unwrap_or_else(|_| Err("Reading the tar file failed.".into()));
@@ -489,18 +538,38 @@ pub fn open_tar(page: &Rc<AppsPage>, path: &Path) {
         let was_cancelled = flag.load(Ordering::Relaxed);
         reading.force_close();
         p.tar_reading.replace(None);
+        let downloaded = update.is_some().then(|| path.clone());
         if was_cancelled {
+            drop_download(downloaded.as_deref());
             return;
         }
         match result {
-            Ok(preview) => show_tar_preview(&p, path, preview),
-            Err(e) => set_note(&p, &e, true),
+            Ok(mut preview) => {
+                // G1: it replaces the app it was downloaded for, as the
+                // release that was offered.
+                if let Some(u) = update {
+                    preview.info.id = u.id;
+                    preview.info.version = u.available.version;
+                }
+                show_tar_preview(&p, path, preview, downloaded);
+            }
+            Err(e) => {
+                drop_download(downloaded.as_deref());
+                set_note(&p, &e, true);
+            }
         }
     });
 }
 
-fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
+fn show_tar_preview(
+    page: &Rc<AppsPage>,
+    path: PathBuf,
+    preview: TarPreview,
+    downloaded: Option<PathBuf>,
+) {
     let info = &preview.info;
+    // G1: a newer file starts from what was chosen for the installed one.
+    let installed = page.apps.borrow().tar(&info.id).cloned();
     let index = page.source.index();
     let alt = index.for_tar(&info.match_keys).cloned();
     let size_text = glib::format_size(info.size);
@@ -527,7 +596,12 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
         let alt_check = gtk::CheckButton::new();
         let tar_check = gtk::CheckButton::new();
         tar_check.set_group(Some(&alt_check));
-        alt_check.set_active(true);
+        // An app that's already here from a tar stays one, unless asked.
+        if installed.is_some() {
+            tar_check.set_active(true);
+        } else {
+            alt_check.set_active(true);
+        }
 
         let (alt_title, alt_sub, other_label) = if !a.builtin.is_empty() {
             (
@@ -596,8 +670,18 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
             "Starts with"
         })
         .model(&model)
-        .selected(0)
         .build();
+    let kept = installed
+        .as_ref()
+        .and_then(|t| info.candidates.iter().position(|c| c.path == t.program));
+    program_row.set_selected(match kept {
+        Some(i) => (i + usize::from(info.ask_program)) as u32,
+        None => 0,
+    });
+    let chosen = match kept {
+        Some(i) => Some(info.candidates[i].path.clone()),
+        None => (!info.ask_program).then(|| info.program.clone()),
+    };
     program_row.set_widget_name("tar-program-row");
 
     // F10: when unsure, put "Starts with" above all other rows.
@@ -607,7 +691,7 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
 
     let name_entry = adw::EntryRow::builder()
         .title("Name")
-        .text(&info.name)
+        .text(installed.as_ref().map_or(&info.name, |t| &t.name))
         .build();
     details.append(&name_entry);
     for (k, v) in [
@@ -629,11 +713,15 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
 
     // T7 / F10: command-only switch to add a menu entry.
     let menu_switch = if info.command_only {
-        let bin = tarapp::bin_name(&info.program, &info.id);
+        // G6: an archive with an app's icon most likely opens a window.
+        let on = match &installed {
+            Some(t) => t.menu.is_some(),
+            None => info.icon.is_some(),
+        };
         let sw = adw::SwitchRow::builder()
             .title("Add a menu entry")
-            .subtitle(format!("Adds the command `{bin}`"))
-            .active(false)
+            .subtitle(command_line(chosen.as_deref(), &info.id))
+            .active(on)
             .build();
         sw.set_widget_name("tar-menu-switch");
         details.append(&sw);
@@ -657,7 +745,7 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
     dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
     dialog.set_response_enabled("install", false);
 
-    let initial_program = info.program.clone();
+    let initial_program = chosen.unwrap_or_else(|| info.program.clone());
     let form = Rc::new(TarForm {
         dialog: dialog.clone(),
         preview,
@@ -671,7 +759,8 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
         screen: RefCell::new(None),
         screen_cancel: RefCell::new(gio::Cancellable::new()),
         screen_done: Cell::new(false),
-        tried_program: RefCell::new(None),
+        trial_program: RefCell::new(None),
+        downloaded,
     });
 
     // F10: keep Install disabled until a program is chosen, and re-run the
@@ -682,9 +771,13 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
         form.program_row.connect_selected_notify(move |_| {
             let Some(f) = f.upgrade() else { return };
             update_install_enabled(&f);
-            if let Some(picked) = selected_program(&f)
+            let picked = selected_program(&f);
+            if let Some(sw) = &f.menu_switch {
+                sw.set_subtitle(&command_line(picked.as_deref(), &f.preview.info.id));
+            }
+            if let Some(picked) = picked
                 && crate::screen_ui::trying(&p)
-                && f.tried_program.borrow().as_deref() != Some(picked.as_str())
+                && f.trial_program.borrow().as_deref() != Some(picked.as_str())
             {
                 f.screen_cancel.borrow().cancel();
                 run_screen(&p, &f, picked);
@@ -705,10 +798,13 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
         }
         p.tar_form.replace(None);
         f.screen_cancel.borrow().cancel();
+        let alt_chosen = f.use_alt.as_ref().is_some_and(|b| b.is_active());
+        if response != "install" || alt_chosen {
+            drop_download(f.downloaded.as_deref());
+        }
         if response != "install" {
             return;
         }
-        let alt_chosen = f.use_alt.as_ref().is_some_and(|b| b.is_active());
         if alt_chosen && let Some(a) = &f.alt {
             if !a.builtin.is_empty() {
                 set_note(
@@ -763,7 +859,7 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
         let fields = fields_json(&f.preview, &name, &program, add_menu);
         let screen = f.screen.borrow().clone();
         let screened = screen.as_ref().map(|o| o.screened.clone());
-        let (p2, f2) = (p.clone(), f.clone());
+        let (p2, f2, f3) = (p.clone(), f.clone(), f.clone());
         let app_name = name.clone();
         crate::screen_ui::confirm_install(
             &p,
@@ -795,10 +891,11 @@ fn show_tar_preview(page: &Rc<AppsPage>, path: PathBuf, preview: TarPreview) {
                         program: program.clone(),
                         add_menu,
                         fields: fields.clone(),
+                        downloaded: f2.downloaded.is_some(),
                     },
                 );
             },
-            || {},
+            move || drop_download(f3.downloaded.as_deref()),
         );
     });
     page.tar_form.replace(Some(form.clone()));

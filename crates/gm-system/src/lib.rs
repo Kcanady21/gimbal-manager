@@ -53,7 +53,7 @@ pub mod users;
 pub mod versions;
 
 pub use appimage::{AppImagePreview, inspect_appimage, is_appimage};
-pub use tarapp::{TarPreview, inspect_tar, inspect_tar_cancel, is_tar};
+pub use tarapp::{TarPreview, inspect_tar, inspect_tar_cancel, inspect_tar_from, is_tar};
 
 use std::path::{Path, PathBuf};
 

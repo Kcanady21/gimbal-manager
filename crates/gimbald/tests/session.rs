@@ -3834,6 +3834,57 @@ fn the_terminal_checks_a_deb_and_warning_signs_always_ask() {
     assert_eq!(s.apps().deb("hello-app").unwrap().version, "2");
 }
 
+/// M52 r2 G10: two equal programs in a tar are a numbered question; the
+/// next version asks nothing and keeps the choice.
+#[test]
+fn the_terminal_asks_which_program_of_a_tar_to_start() {
+    let s = Setup::new("terminal-tar");
+    let pack = |version: &str| {
+        let root = s.dir.join(format!("pack-{version}"));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["alpha", "beta"] {
+            let p = root.join(name);
+            std::fs::write(&p, gm_core::tarapp::testing::elf_head(62)).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let tar = s.dir.join(format!("pack-{version}.tar"));
+        let ok = Command::new("tar")
+            .arg("-C")
+            .arg(&s.dir)
+            .arg("-cf")
+            .arg(&tar)
+            .arg(format!("pack-{version}"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        tar.to_string_lossy().to_string()
+    };
+    let one = pack("1.0");
+    for wrong in ["9\n", "0\n", "beta\n", "\n"] {
+        let (code, out) = s.gimbal_answering(&["install", &one], Some(wrong));
+        assert_ne!(code, 0, "{out}");
+        assert!(out.contains("No valid choice made."), "{out}");
+    }
+    assert!(s.apps().tar("pack").is_none());
+
+    let (code, out) = s.gimbal_answering(&["install", &one], Some("2\ny\n"));
+    assert_eq!(code, 0, "{out}");
+    let second = out
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("2. "))
+        .unwrap()
+        .to_string();
+    let t = s.apps().tar("pack").cloned().unwrap();
+    assert_eq!(t.program, second);
+    assert!(t.menu.is_none());
+
+    let (code, out) = s.gimbal(&["install", &pack("2.0"), "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    let t = s.apps().tar("pack").cloned().unwrap();
+    assert_eq!((t.version.as_str(), &t.program), ("2.0", &second));
+}
+
 #[test]
 fn the_terminal_installs_lists_and_removes_through_gimbald() {
     let s = Setup::new("terminal");

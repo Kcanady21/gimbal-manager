@@ -763,7 +763,8 @@ impl Job<'_> {
         };
         let nix = gm_core::nixindex::Index::parse(read(&self.env.index_path).as_deref());
         if kind == FileKind::Tar {
-            let p = match crate::inspect_tar(path) {
+            let known = Some(url).filter(|u| !u.is_empty());
+            let p = match crate::tarapp::inspect_tar_from(path, known, &|| false) {
                 Ok(p) => p,
                 Err(e) => {
                     self.io.say(&e);
@@ -832,7 +833,18 @@ impl Job<'_> {
             if !self.screened(path, input, &nix) {
                 return EXIT_REFUSED;
             }
-            let chosen_program = if p.info.ask_program && p.info.candidates.len() > 1 {
+            // A newer file starts from what was chosen for the installed one.
+            let installed = crate::installed(&self.env.config_dir)
+                .ok()
+                .and_then(|a| a.tar(&p.info.id).cloned());
+            let kept = installed
+                .as_ref()
+                .map(|t| t.program.clone())
+                .filter(|prog| p.info.candidates.iter().any(|c| c.path == *prog));
+            let app_name = installed.as_ref().map_or(&p.info.name, |t| &t.name).clone();
+            let chosen_program = if let Some(kept) = kept {
+                kept
+            } else if p.info.ask_program && p.info.candidates.len() > 1 {
                 let choices: Vec<String> = p
                     .info
                     .candidates
@@ -881,23 +893,30 @@ impl Job<'_> {
             } else {
                 p.info.program.clone()
             };
-            let label = if p.info.command_only {
+            // As in the window: an archive with an app's icon gets a menu
+            // entry unless it was installed without one (M52 r2 G6).
+            let add_menu = !p.info.command_only
+                || match &installed {
+                    Some(t) => t.menu.is_some(),
+                    None => p.info.icon.is_some(),
+                };
+            let label = if !add_menu {
                 format!(
                     "Add the command {} ({} {}) from this tar file?",
                     gm_core::tarapp::bin_name(&chosen_program, &p.info.id),
-                    p.info.name,
+                    app_name,
                     p.info.version
                 )
             } else {
                 format!(
                     "Add {} {} ({}) to your apps?",
-                    p.info.name, p.info.version, chosen_program
+                    app_name, p.info.version, chosen_program
                 )
             };
             if !self.confirm(&label) {
                 return EXIT_REFUSED;
             }
-            let menu = (!p.info.command_only).then(|| {
+            let menu = add_menu.then(|| {
                 let (icon, icon_asar) = match &p.info.icon {
                     Some(gm_core::tarapp::IconSource::File(s)) => (s.clone(), String::new()),
                     Some(gm_core::tarapp::IconSource::Asar { asar, path }) => {
@@ -906,7 +925,7 @@ impl Job<'_> {
                     None => (String::new(), String::new()),
                 };
                 gm_core::apps::TarMenu {
-                    name: p.info.name.clone(),
+                    name: app_name.clone(),
                     desktop_name: p.info.desktop_name.clone(),
                     desktop: p.info.shipped_desktop.clone().unwrap_or_default(),
                     icon,
@@ -916,7 +935,7 @@ impl Job<'_> {
             });
             let fields = serde_json::json!({
                 "id": p.info.id,
-                "name": p.info.name,
+                "name": app_name,
                 "version": p.info.version,
                 "publisher": p.info.publisher,
                 "summary": p.info.summary,

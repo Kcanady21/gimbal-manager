@@ -343,15 +343,14 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
                 let newer = info
                     .available
                     .as_deref()
-                    .filter(|v| crate::debver::is_newer(v, &t.version));
-                k.subtitle = versioned(
-                    &t.version,
-                    if newer.is_some() {
-                        "Newer version available"
-                    } else {
-                        "Checks GitHub releases for updates"
-                    },
-                );
+                    .filter(|v| crate::tarapp::worth_offering(v, &t.version));
+                k.subtitle = match newer {
+                    Some(v) if t.version == crate::tarapp::UNKNOWN_VERSION => {
+                        crate::tarapp::unknown_version_line(v)
+                    }
+                    Some(_) => versioned(&t.version, "Newer version available"),
+                    None => versioned(&t.version, "Checks GitHub releases for updates"),
+                };
                 k.details = vec![format!("Checked at {s}"), format!("From {from}")];
                 k.deb_check = DebCheck::Known(s.clone());
                 k.state = match newer {

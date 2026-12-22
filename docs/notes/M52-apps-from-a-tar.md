@@ -2,6 +2,8 @@
 
 Built Dec 22, 2026 across `gimbal-manager`, `gimbal-nix`, and `gimbal-files`.
 r1 review fixes (F1–F11 from `M52-r1-fixes.md`) completed Dec 22, 2026.
+r2 fixes (G1–G10 from `M52-r2-fixes.md`) built by Claude (Opus 5.6) the same day:
+see **r2** below; where the two differ, r2 is right.
 Committed locally; Kyle pushes. Releasing needs all three repos together.
 
 ## What changed (M52 + r1 fixes)
@@ -159,6 +161,54 @@ Checked every hit of `appimages` in `gm-core`, `gimbald`, and `gm-ui`:
 - Interactive end-to-end install inside the Gimbal OS build VM.
 - Live GitHub network request against a real tar release (update checking was verified against the fake web layer and unit tests; never auto-installs or auto-stages).
 - Full `scripts/headless.sh cargo test -p gm-ui -- --test-threads=1` for all 375 tests in one shot (only the 2 concurrent-load flakes were re-run single-threaded).
+
+## r2 (G1–G10)
+
+- **G1** `tar_ui::open_update`: a file Gimbal downloads keeps its address
+  (`gm_system::inspect_tar_from`), replaces the app it was downloaded for, and
+  is deleted from the cache afterwards (`Job::Tar { downloaded }`). A newer tar
+  starts from the installed app's name, program and menu switch, in the window
+  and the terminal; an app that's already here from a tar has "This tar file"
+  chosen, not the NixOS version.
+- **G2** `tarapp::version_from_url`, `UNKNOWN_VERSION`, `worth_offering`,
+  `unknown_version_line`. An updated app is recorded with the release's tag.
+- **G3** `deb_update::matching_tar`: the file named like the installed one,
+  else the only one that can be meant (Linux x86-64, the app's id, no debug
+  files, gnu before musl); otherwise none.
+- **G4, G5** `TarForm::trial_program` is set when a trial starts; the switch
+  names the chosen program's command.
+- **G6** `application.ini` means a window app; else the switch starts on when
+  there's an icon.
+- **G7** `scan_reader` reads GNU sparse files (its own format, PAX 0.x and 1.0)
+  and checks each header's checksum. What's skipped counts toward the 10 GiB.
+- **G8** "Only libraries" and "another type of computer" are only for archives
+  with nothing to start.
+- **G9** `lib/tar-desktop.py` keeps `env NAME=value`; through a shell or
+  another program only the file or link placeholder stays. `--test` checks it.
+- **G10** `absent` replaces `! grep` in `checks/tar-app-build.nix`; window
+  tests `m52_a_tar_update_keeps_the_link_and_the_choices`,
+  `m52_a_tar_app_is_told_where_to_check`,
+  `m52_the_trial_and_the_switch_follow_the_chosen_program`; terminal test
+  `the_terminal_asks_which_program_of_a_tar_to_start` against a real gimbald.
+
+### Run for r2
+
+- fmt, clippy, deny, release build: pass. 11 of 11 Electron helpers match.
+- All tests: 1,463 passed, 1 failed, 3 ignored. The one is gimbal-ai's
+  `assistant_models_lists_a_servers_models` (not touched here): it frees a
+  port and expects nothing to answer on it, and another test's server took it.
+  gimbal-ai's 277 tests passed three times in a row right after.
+- `real_downloads_match_expected_table --ignored`: ok.
+- `nix build .#checks.x86_64-linux.tar-app-build .#checks.x86_64-linux.trial-app`: ok.
+- 22 tars through `lib.trialApp`, patch and fhs, 44 of 44 built: Antigravity,
+  JetBrains Toolbox, Syncthing, Spotifast, Zen and 17 fixtures.
+- A `.deb`'s `.drv` is the same as on `b208617`, patch and fhs.
+- Antigravity and Zen, 35 s each on a private display: both show their welcome
+  window, nothing left running.
+
+Not run for r2: a real install through the system's gimbald, a real download
+through **Update** (the tests use a stand-in), and gimbal-files' check (no
+change there).
 
 ## Releasing
 
