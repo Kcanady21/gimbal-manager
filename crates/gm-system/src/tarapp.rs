@@ -12,12 +12,12 @@ use std::path::Path;
 use bzip2::read::MultiBzDecoder;
 use flate2::read::MultiGzDecoder;
 use gm_core::tarapp::{
-    self, ERR_DEVICE_FILE, ERR_NOT_TAR, ERR_TOO_BIG, ERR_TOO_MANY_ENTRIES, ERR_UNPACKED_TOO_BIG,
-    EntryKind, PackageJson, SampledFiles, ScannedEntry, TarFormat, TarInfo,
+    self, ERR_DEVICE_FILE, ERR_HEADER_TOO_BIG, ERR_NOT_TAR, ERR_TOO_BIG, ERR_TOO_MANY_ENTRIES,
+    ERR_UNPACKED_TOO_BIG, EntryKind, PackageJson, SampledFiles, ScannedEntry, TarFormat, TarInfo,
 };
 use lzma_rust2::XzReader;
 use ruzstd::decoding::StreamingDecoder;
-use tar::{Archive, EntryType};
+use tar::{EntryType, Header};
 
 /// What the preview shows about a tar archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,48 +100,212 @@ fn read_capped_bytes(r: &mut dyn Read, max: u64) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
+fn skip_exact(r: &mut dyn Read, mut n: u64) -> Result<(), String> {
+    let mut buf = [0u8; 8192];
+    while n > 0 {
+        let want = (n as usize).min(buf.len());
+        let got = r
+            .read(&mut buf[..want])
+            .map_err(|_| ERR_NOT_TAR.to_string())?;
+        if got == 0 {
+            return Err(ERR_NOT_TAR.into());
+        }
+        n -= got as u64;
+    }
+    Ok(())
+}
+
+fn read_exact_bounded(r: &mut dyn Read, n: u64) -> Result<Vec<u8>, String> {
+    if n > tarapp::MAX_META_HEADER {
+        return Err(ERR_HEADER_TOO_BIG.into());
+    }
+    let len = usize::try_from(n).map_err(|_| ERR_HEADER_TOO_BIG.to_string())?;
+    let mut out = vec![0u8; len];
+    let mut done = 0;
+    while done < len {
+        let got = r
+            .read(&mut out[done..])
+            .map_err(|_| ERR_NOT_TAR.to_string())?;
+        if got == 0 {
+            return Err(ERR_NOT_TAR.into());
+        }
+        done += got;
+    }
+    Ok(out)
+}
+
+fn skip_padding(r: &mut dyn Read, size: u64) -> Result<(), String> {
+    let rem = size % 512;
+    if rem != 0 {
+        skip_exact(r, 512 - rem)?;
+    }
+    Ok(())
+}
+
+/// Parses PAX extended header lines (`LEN KEY=VALUE\n`).
+fn parse_pax(bytes: &[u8]) -> (Option<String>, Option<String>, Option<u64>) {
+    let mut path = None;
+    let mut linkpath = None;
+    let mut size = None;
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let Some(sp) = bytes[pos..].iter().position(|&b| b == b' ') else {
+            break;
+        };
+        let Ok(len_str) = std::str::from_utf8(&bytes[pos..pos + sp]) else {
+            break;
+        };
+        let Ok(rec_len) = len_str.parse::<usize>() else {
+            break;
+        };
+        if rec_len == 0 || pos.saturating_add(rec_len) > bytes.len() {
+            break;
+        }
+        let rec = &bytes[pos + sp + 1..pos + rec_len];
+        let rec = rec.strip_suffix(b"\n").unwrap_or(rec);
+        if let Some(eq) = rec.iter().position(|&b| b == b'=') {
+            let key = &rec[..eq];
+            let val = &rec[eq + 1..];
+            match key {
+                b"path" => path = Some(String::from_utf8_lossy(val).into_owned()),
+                b"linkpath" => linkpath = Some(String::from_utf8_lossy(val).into_owned()),
+                b"size" => size = std::str::from_utf8(val).ok().and_then(|s| s.parse().ok()),
+                _ => {}
+            }
+        }
+        pos += rec_len;
+    }
+    (path, linkpath, size)
+}
+
+fn trim_nul(bytes: &[u8]) -> Vec<u8> {
+    match bytes.iter().position(|&b| b == 0) {
+        Some(i) => bytes[..i].to_vec(),
+        None => bytes.to_vec(),
+    }
+}
+
+/// Streams a tar archive block-by-block so GNU long names, GNU long links, and
+/// PAX headers are size-checked against `MAX_META_HEADER` *before* allocation
+/// (M52 r1 F7), and `pax_global_header` entries (e.g. `git archive`) are
+/// skipped cleanly (M52 r1 F5).
 fn scan_streaming(
     path: &Path,
     format: TarFormat,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(Option<String>, Vec<ScannedEntry>, SampledFiles), String> {
     let file = File::open(path).map_err(|e| format!("Couldn't read the file: {e}"))?;
-    let reader = decoder(format, file)?;
-    let mut archive = Archive::new(reader);
-    let iter = archive.entries().map_err(|_| ERR_NOT_TAR.to_string())?;
+    let mut reader = decoder(format, file)?;
+    scan_reader(&mut reader, cancel)
+}
 
+fn scan_reader(
+    mut reader: &mut dyn Read,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(Option<String>, Vec<ScannedEntry>, SampledFiles), String> {
     let mut entries = Vec::new();
     let mut sampled = SampledFiles::default();
     let mut total_unpacked: u64 = 0;
     let mut count = 0usize;
 
-    // Collect raw sampled data keyed by original normalized path; after
-    // unwrapping any lone top directory, we remap keys cleanly.
     let mut raw_desktops = Vec::new();
     let mut raw_pkg: Option<(String, PackageJson)> = None;
     let mut raw_asar: Option<(String, Vec<String>)> = None;
     let mut raw_app_ini: Option<(String, tarapp::AppIni)> = None;
     let mut raw_icon_heads = Vec::new();
 
-    for entry in iter {
+    let mut gnu_long_name: Option<String> = None;
+    let mut gnu_long_link: Option<String> = None;
+    let mut pax_path: Option<String> = None;
+    let mut pax_link: Option<String> = None;
+    let mut pax_size: Option<u64> = None;
+
+    let mut hdr_buf = [0u8; 512];
+    loop {
         if cancel() {
             return Err("Cancelled.".into());
         }
+        let got = read_up_to(&mut reader, &mut hdr_buf).map_err(|_| ERR_NOT_TAR.to_string())?;
+        if got == 0 {
+            break;
+        }
+        if got < 512 {
+            return Err(ERR_NOT_TAR.into());
+        }
+        if hdr_buf.iter().all(|&b| b == 0) {
+            break;
+        }
+        let header = Header::from_byte_slice(&hdr_buf);
+        let etype = header.entry_type();
+        let hdr_size = header.entry_size().map_err(|_| ERR_NOT_TAR.to_string())?;
+
+        // Metadata headers: enforce 1 MiB limit BEFORE allocating/reading (F7).
+        match etype {
+            EntryType::GNULongName
+            | EntryType::GNULongLink
+            | EntryType::XHeader
+            | EntryType::XGlobalHeader => {
+                count += 1;
+                if count > tarapp::MAX_ENTRIES {
+                    return Err(ERR_TOO_MANY_ENTRIES.into());
+                }
+                if hdr_size > tarapp::MAX_META_HEADER {
+                    return Err(ERR_HEADER_TOO_BIG.into());
+                }
+                total_unpacked = total_unpacked.saturating_add(hdr_size);
+                if total_unpacked > tarapp::MAX_UNPACKED_SIZE {
+                    return Err(ERR_UNPACKED_TOO_BIG.into());
+                }
+                let meta_bytes = read_exact_bounded(&mut reader, hdr_size)?;
+                skip_padding(&mut reader, hdr_size)?;
+                match etype {
+                    EntryType::GNULongName => {
+                        gnu_long_name =
+                            Some(String::from_utf8_lossy(&trim_nul(&meta_bytes)).into_owned());
+                    }
+                    EntryType::GNULongLink => {
+                        gnu_long_link =
+                            Some(String::from_utf8_lossy(&trim_nul(&meta_bytes)).into_owned());
+                    }
+                    EntryType::XHeader => {
+                        let (p, l, s) = parse_pax(&meta_bytes);
+                        if p.is_some() {
+                            pax_path = p;
+                        }
+                        if l.is_some() {
+                            pax_link = l;
+                        }
+                        if s.is_some() {
+                            pax_size = s;
+                        }
+                    }
+                    EntryType::XGlobalHeader => {
+                        // Skipped completely (matches GNU tar / git archive).
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            _ => {}
+        }
+
         count += 1;
         if count > tarapp::MAX_ENTRIES {
             return Err(ERR_TOO_MANY_ENTRIES.into());
         }
-        let mut entry = entry.map_err(|_| ERR_NOT_TAR.to_string())?;
-        let raw_path = entry.path_bytes().into_owned();
-        let raw_str = String::from_utf8_lossy(&raw_path).into_owned();
-        let Some(rel) = tarapp::normalize_entry_path(&raw_str).map_err(|e| e.to_string())? else {
-            continue;
-        };
-        if tarapp::is_macos_junk(&rel) {
-            continue;
-        }
-        let header = entry.header();
-        let etype = header.entry_type();
+
+        let size = pax_size.take().unwrap_or(hdr_size);
+        let raw_str = pax_path
+            .take()
+            .or_else(|| gnu_long_name.take())
+            .unwrap_or_else(|| {
+                String::from_utf8_lossy(&trim_nul(header.path_bytes().as_ref())).into_owned()
+            });
+        let raw_link = pax_link.take().or_else(|| gnu_long_link.take());
+        // Consume any leftover unused overrides.
+        gnu_long_name = None;
+        gnu_long_link = None;
+
         let kind = match etype {
             EntryType::Regular | EntryType::Continuous => EntryKind::File,
             EntryType::Directory => EntryKind::Dir,
@@ -151,66 +315,115 @@ fn scan_streaming(
             }
             _ => EntryKind::Other,
         };
-        if matches!(etype, EntryType::Symlink | EntryType::Link)
-            && let Some(link) = entry.link_name_bytes()
-        {
-            let target = String::from_utf8_lossy(&link);
-            tarapp::check_link_target(&rel, &target).map_err(|e| e.to_string())?;
-        }
-        let size = if kind == EntryKind::File {
-            entry.size()
-        } else {
-            0
-        };
-        total_unpacked = total_unpacked.saturating_add(size);
+
+        let file_size = if kind == EntryKind::File { size } else { 0 };
+        total_unpacked = total_unpacked.saturating_add(file_size);
         if total_unpacked > tarapp::MAX_UNPACKED_SIZE {
             return Err(ERR_UNPACKED_TOO_BIG.into());
         }
+
+        let Some(rel) = tarapp::normalize_entry_path(&raw_str).map_err(|e| e.to_string())? else {
+            if size > 0 {
+                skip_exact(&mut reader, size)?;
+                skip_padding(&mut reader, size)?;
+            }
+            continue;
+        };
+        if tarapp::is_macos_junk(&rel) {
+            if size > 0 {
+                skip_exact(&mut reader, size)?;
+                skip_padding(&mut reader, size)?;
+            }
+            continue;
+        }
+
+        if etype == EntryType::Symlink {
+            let target = raw_link.unwrap_or_else(|| {
+                header
+                    .link_name_bytes()
+                    .map(|b| String::from_utf8_lossy(&trim_nul(b.as_ref())).into_owned())
+                    .unwrap_or_default()
+            });
+            tarapp::check_link_target(&rel, &target).map_err(|e| e.to_string())?;
+        } else if etype == EntryType::Link {
+            let target = raw_link.unwrap_or_else(|| {
+                header
+                    .link_name_bytes()
+                    .map(|b| String::from_utf8_lossy(&trim_nul(b.as_ref())).into_owned())
+                    .unwrap_or_default()
+            });
+            tarapp::check_hardlink_target(&target).map_err(|e| e.to_string())?;
+        }
+
         let mode = header.mode().unwrap_or(0) & 0o777;
         let low = rel.to_ascii_lowercase();
         let mut head = Vec::new();
+        let mut consumed: u64 = 0;
 
-        if kind == EntryKind::File {
+        if kind == EntryKind::File && size > 0 {
             if low.ends_with(".desktop") && size <= (1 << 20) && rel.matches('/').count() <= 5 {
-                let bytes = read_capped_bytes(&mut entry, 1 << 20).map_err(|_| ERR_NOT_TAR)?;
+                let mut limited = (&mut reader).take(size);
+                let bytes = read_capped_bytes(&mut limited, 1 << 20).map_err(|_| ERR_NOT_TAR)?;
+                consumed = bytes.len() as u64;
                 raw_desktops.push((rel.clone(), String::from_utf8_lossy(&bytes).into_owned()));
             } else if low.ends_with("resources/app/package.json") && size <= tarapp::MAX_FILE_READ {
-                let bytes = read_capped_bytes(&mut entry, tarapp::MAX_FILE_READ)
+                let mut limited = (&mut reader).take(size);
+                let bytes = read_capped_bytes(&mut limited, tarapp::MAX_FILE_READ)
                     .map_err(|_| ERR_NOT_TAR)?;
+                consumed = bytes.len() as u64;
                 if let Ok(pkg) = serde_json::from_slice::<PackageJson>(&bytes) {
                     raw_pkg = Some((rel.clone(), pkg));
                 }
             } else if low.ends_with("resources/app.asar") {
-                if let Some((pkg, icons)) = read_asar_stream(&mut entry, size) {
+                let mut limited = (&mut reader).take(size);
+                let mut counter = CountingRead {
+                    inner: &mut limited,
+                    read: 0,
+                };
+                if let Some((pkg, icons)) = read_asar_stream(&mut counter, size) {
                     if let Some(p) = pkg {
                         raw_pkg = Some((rel.clone(), p));
                     }
                     raw_asar = Some((rel.clone(), icons));
                 }
+                consumed = counter.read;
             } else if low.ends_with("application.ini")
                 && size <= (1 << 20)
                 && rel.matches('/').count() <= 2
             {
-                let bytes = read_capped_bytes(&mut entry, 1 << 20).map_err(|_| ERR_NOT_TAR)?;
+                let mut limited = (&mut reader).take(size);
+                let bytes = read_capped_bytes(&mut limited, 1 << 20).map_err(|_| ERR_NOT_TAR)?;
+                consumed = bytes.len() as u64;
                 if let Some(ini) = tarapp::parse_app_ini(&String::from_utf8_lossy(&bytes)) {
                     raw_app_ini = Some((rel.clone(), ini));
                 }
             } else if low.ends_with(".png") {
                 let mut buf = [0u8; 24];
-                let got = read_up_to(&mut entry, &mut buf).unwrap_or(0);
+                let want = size.min(buf.len() as u64) as usize;
+                let got = read_up_to(&mut reader, &mut buf[..want]).unwrap_or(0);
+                consumed = got as u64;
                 head = buf[..got].to_vec();
                 raw_icon_heads.push((rel.clone(), head.clone()));
             } else if (mode & 0o111) != 0 && rel.matches('/').count() <= 4 {
                 let mut buf = [0u8; 64];
-                let got = read_up_to(&mut entry, &mut buf).unwrap_or(0);
+                let want = size.min(buf.len() as u64) as usize;
+                let got = read_up_to(&mut reader, &mut buf[..want]).unwrap_or(0);
+                consumed = got as u64;
                 head = buf[..got].to_vec();
             }
+        }
+
+        if size > consumed {
+            skip_exact(&mut reader, size - consumed)?;
+        }
+        if size > 0 {
+            skip_padding(&mut reader, size)?;
         }
 
         entries.push(ScannedEntry {
             path: rel,
             kind,
-            size,
+            size: file_size,
             mode,
             head,
         });
@@ -247,6 +460,19 @@ fn scan_streaming(
     }
 
     Ok((top_dir, entries, sampled))
+}
+
+struct CountingRead<'a> {
+    inner: &'a mut dyn Read,
+    read: u64,
+}
+
+impl Read for CountingRead<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        Ok(n)
+    }
 }
 
 /// Streams an ASAR archive to read its header, `package.json`, and top-level
@@ -497,6 +723,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "reads real ~/Downloads archives; run by hand with --ignored"]
     fn real_downloads_match_expected_table() {
         let home = std::env::var("HOME").unwrap_or_default();
         let dl = Path::new(&home).join("Downloads");
@@ -564,5 +791,160 @@ mod tests {
             assert!(p.info.has_vulkan_layer);
             assert!(p.info.notes.iter().any(|n| n.contains("Vulkan layer")));
         });
+    }
+
+    #[test]
+    fn f5_git_archive_macosx_and_hardlink_escape() {
+        let dir = std::env::temp_dir().join(format!("gm-tarapp-f5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. git archive style tar starting with pax_global_header should still unwrap top dir.
+        let mut ga = Builder::new(Vec::new());
+        let mut pax = Header::new_ustar();
+        pax.set_entry_type(EntryType::XGlobalHeader);
+        pax.set_mode(0o644);
+        let comment = b"52 comment=0123456789abcdef0123456789abcdef01234567\n";
+        pax.set_size(comment.len() as u64);
+        pax.set_cksum();
+        ga.append_data(&mut pax, "pax_global_header", &comment[..])
+            .unwrap();
+        append_dir(&mut ga, "repo-1.2.3");
+        append_file(
+            &mut ga,
+            "repo-1.2.3/mytool",
+            0o755,
+            &tarapp::testing::elf_head(62),
+        );
+        let p_ga = dir.join("repo-1.2.3.tar");
+        std::fs::write(&p_ga, finish_tar(ga)).unwrap();
+        let r = inspect_tar(&p_ga).unwrap();
+        assert_eq!(r.info.program, "mytool");
+
+        // 2. macOS __MACOSX and ._* junk ignored before top-dir check.
+        let mut mac = Builder::new(Vec::new());
+        append_dir(&mut mac, "__MACOSX");
+        append_file(&mut mac, "__MACOSX/._app", 0o644, b"junk");
+        append_file(&mut mac, "._top", 0o644, b"junk");
+        append_dir(&mut mac, "MacApp-2.0");
+        append_file(
+            &mut mac,
+            "MacApp-2.0/macapp",
+            0o755,
+            &tarapp::testing::elf_head(62),
+        );
+        append_file(&mut mac, "MacApp-2.0/._macapp", 0o644, b"junk");
+        let p_mac = dir.join("macapp-2.0.tar");
+        std::fs::write(&p_mac, finish_tar(mac)).unwrap();
+        let r = inspect_tar(&p_mac).unwrap();
+        assert_eq!(r.info.program, "macapp");
+
+        // 3. Hard link target resolves from archive root, so `../../evil` from `bin/x/y` escapes!
+        let mut hl = Builder::new(Vec::new());
+        let mut h = Header::new_gnu();
+        h.set_entry_type(EntryType::Link);
+        h.set_mode(0o755);
+        h.set_size(0);
+        h.set_cksum();
+        hl.append_link(&mut h, "bin/x/y", "../../evil").unwrap();
+        let p_hl = dir.join("hardlink-escape.tar");
+        std::fs::write(&p_hl, finish_tar(hl)).unwrap();
+        assert_eq!(inspect_tar(&p_hl).unwrap_err(), tarapp::ERR_UNSAFE_PATH);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f7_header_bomb_size_limit_entry_limit_and_device_file() {
+        let dir = std::env::temp_dir().join(format!("gm-tarapp-f7-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. GNU long name claiming 1.5 GiB refused immediately without reading/allocating it.
+        let mut bomb = Vec::new();
+        let mut h = Header::new_gnu();
+        h.set_entry_type(EntryType::GNULongName);
+        h.set_path("././@LongLink").unwrap();
+        h.set_mode(0o644);
+        h.set_size(1536 * 1024 * 1024); // 1.5 GiB
+        h.set_cksum();
+        bomb.extend_from_slice(h.as_bytes());
+        bomb.extend_from_slice(&[0u8; 1024]);
+        let p_bomb = dir.join("bomb.tar");
+        std::fs::write(&p_bomb, &bomb).unwrap();
+        assert_eq!(inspect_tar(&p_bomb).unwrap_err(), ERR_HEADER_TOO_BIG);
+
+        // 2. Claimed unpacked file size > 10 GiB refused immediately.
+        let mut big = Vec::new();
+        let mut h = Header::new_gnu();
+        h.set_entry_type(EntryType::Regular);
+        h.set_path("huge.bin").unwrap();
+        h.set_mode(0o644);
+        h.set_size(11 * 1024 * 1024 * 1024); // 11 GiB
+        h.set_cksum();
+        big.extend_from_slice(h.as_bytes());
+        big.extend_from_slice(&[0u8; 1024]);
+        let p_big = dir.join("huge.tar");
+        std::fs::write(&p_big, &big).unwrap();
+        assert_eq!(inspect_tar(&p_big).unwrap_err(), ERR_UNPACKED_TOO_BIG);
+
+        // 3. Device file refused.
+        for ty in [EntryType::Char, EntryType::Block, EntryType::Fifo] {
+            let mut dev = Vec::new();
+            let mut h = Header::new_gnu();
+            h.set_entry_type(ty);
+            h.set_path("devnode").unwrap();
+            h.set_mode(0o660);
+            h.set_size(0);
+            h.set_cksum();
+            dev.extend_from_slice(h.as_bytes());
+            dev.extend_from_slice(&[0u8; 1024]);
+            let p_dev = dir.join("dev.tar");
+            std::fs::write(&p_dev, &dev).unwrap();
+            assert_eq!(inspect_tar(&p_dev).unwrap_err(), ERR_DEVICE_FILE);
+        }
+
+        // 4. Entry count limit (> MAX_ENTRIES) refused without allocating 100 MB.
+        struct ManyEntries {
+            hdr: [u8; 512],
+            remaining: usize,
+            offset: usize,
+        }
+        impl Read for ManyEntries {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut written = 0;
+                while written < buf.len() && self.remaining > 0 {
+                    let take = (512 - self.offset).min(buf.len() - written);
+                    buf[written..written + take]
+                        .copy_from_slice(&self.hdr[self.offset..self.offset + take]);
+                    written += take;
+                    self.offset += take;
+                    if self.offset == 512 {
+                        self.offset = 0;
+                        self.remaining -= 1;
+                    }
+                }
+                Ok(written)
+            }
+        }
+        let mut h = Header::new_gnu();
+        h.set_entry_type(EntryType::Regular);
+        h.set_path("f").unwrap();
+        h.set_mode(0o644);
+        h.set_size(0);
+        h.set_cksum();
+        let mut hdr = [0u8; 512];
+        hdr.copy_from_slice(h.as_bytes());
+        let mut r = ManyEntries {
+            hdr,
+            remaining: tarapp::MAX_ENTRIES + 5,
+            offset: 0,
+        };
+        assert_eq!(
+            scan_reader(&mut r, &|| false).unwrap_err(),
+            ERR_TOO_MANY_ENTRIES
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

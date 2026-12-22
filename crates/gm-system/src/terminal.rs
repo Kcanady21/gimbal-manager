@@ -832,17 +832,66 @@ impl Job<'_> {
             if !self.screened(path, input, &nix) {
                 return EXIT_REFUSED;
             }
+            let chosen_program = if p.info.ask_program && p.info.candidates.len() > 1 {
+                let choices: Vec<String> = p
+                    .info
+                    .candidates
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| format!("  {}. {}", i + 1, c.path))
+                    .collect();
+                if self.yes || !self.io.interactive {
+                    self.io.say(&format!(
+                        "Gimbal isn't sure which program starts {}. Run without --yes in a terminal to choose one:",
+                        p.info.name
+                    ));
+                    for line in &choices {
+                        self.io.say(line);
+                    }
+                    return EXIT_REFUSED;
+                }
+                self.io.say(&format!(
+                    "Gimbal found more than one program in {}:",
+                    p.info.name
+                ));
+                for line in &choices {
+                    self.io.say(line);
+                }
+                let picked = {
+                    let mut out = self.io.out.borrow_mut();
+                    let _ = write!(
+                        out,
+                        "Which program starts it? [1-{}]: ",
+                        p.info.candidates.len()
+                    );
+                    let _ = out.flush();
+                    self.io.read_line()
+                };
+                match picked
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|i| p.info.candidates.get(i))
+                {
+                    Some(c) => c.path.clone(),
+                    None => {
+                        self.io.say("No valid choice made. Nothing was installed.");
+                        return EXIT_REFUSED;
+                    }
+                }
+            } else {
+                p.info.program.clone()
+            };
             let label = if p.info.command_only {
                 format!(
                     "Add the command {} ({} {}) from this tar file?",
-                    gm_core::tarapp::bin_name(&p.info.program, &p.info.id),
+                    gm_core::tarapp::bin_name(&chosen_program, &p.info.id),
                     p.info.name,
                     p.info.version
                 )
             } else {
                 format!(
                     "Add {} {} ({}) to your apps?",
-                    p.info.name, p.info.version, p.info.program
+                    p.info.name, p.info.version, chosen_program
                 )
             };
             if !self.confirm(&label) {
@@ -872,7 +921,7 @@ impl Job<'_> {
                 "publisher": p.info.publisher,
                 "summary": p.info.summary,
                 "format": p.info.format.extension(),
-                "program": p.info.program,
+                "program": chosen_program,
                 "menu": menu,
             })
             .to_string();
@@ -1311,5 +1360,66 @@ mod tests {
         assert_eq!(download_name("https://x.org/"), "download");
         assert_eq!(download_name("https://x.org/..%2F..%2Fetc"), "download");
         assert_eq!(download_name("https://x.org/a b;c.deb"), "abc.deb");
+    }
+
+    #[test]
+    fn f10_unsure_tar_refuses_with_yes_and_noninteractive_and_lists_choices() {
+        let dir = std::env::temp_dir().join(format!("gm-term-tar-f10-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tar_path = dir.join("pack-1.0.tar");
+        {
+            let f = std::fs::File::create(&tar_path).unwrap();
+            let mut b = tar::Builder::new(f);
+            let elf = gm_core::tarapp::testing::elf_head(62);
+            for name in ["pack-1.0/alpha", "pack-1.0/beta"] {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Regular);
+                h.set_mode(0o755);
+                h.set_size(elf.len() as u64);
+                h.set_cksum();
+                b.append_data(&mut h, name, &elf[..]).unwrap();
+            }
+            b.finish().unwrap();
+        }
+        let env = Env::fake(&dir, None);
+        let run = |yes: bool, interactive: bool, input: &str| {
+            let out = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
+            struct Shared(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+            impl Write for Shared {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    self.0.borrow_mut().extend_from_slice(buf);
+                    Ok(buf.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let io = Io::new(
+                Box::new(Shared(out.clone())),
+                Box::new(std::io::Cursor::new(input.as_bytes().to_vec())),
+                interactive,
+                100,
+            );
+            let mut args = vec!["install".to_string()];
+            if yes {
+                args.push("--yes".to_string());
+            }
+            args.push(tar_path.display().to_string());
+            let ctx = glib::MainContext::new();
+            let code = ctx
+                .with_thread_default(|| ctx.block_on(crate::terminal::run(&args, &env, &io)))
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.borrow()).to_string();
+            (code, text)
+        };
+        let (code, text) = run(true, true, "");
+        assert_eq!(code, EXIT_REFUSED, "{text}");
+        assert!(text.contains("alpha") && text.contains("beta"), "{text}");
+        let (code, text) = run(false, false, "");
+        assert_eq!(code, EXIT_REFUSED, "{text}");
+        assert!(text.contains("alpha") && text.contains("beta"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -22313,3 +22313,235 @@ fn rooms_show_in_the_library_and_in_privacy() {
     assert_eq!(id, "zoom");
     assert_eq!(row.subtitle().unwrap(), "Off · allowed: Your SSH keys");
 }
+
+// ---- M52 / r1: installing apps from a tar archive -------------------------
+
+fn tar_fixture(
+    dir: &std::path::Path,
+    file_name: &str,
+    entries: &[(&str, u32, &[u8])],
+) -> std::path::PathBuf {
+    // Minimal POSIX ustar writer so gm-ui doesn't need the `tar` crate.
+    let path = dir.join(file_name);
+    let mut out = Vec::new();
+    for (name, mode, data) in entries {
+        let mut h = [0u8; 512];
+        let nb = name.as_bytes();
+        h[..nb.len()].copy_from_slice(nb);
+        let write_oct = |buf: &mut [u8], val: u64| {
+            let s = format!("{:0width$o}\0", val, width = buf.len() - 1);
+            buf.copy_from_slice(s.as_bytes());
+        };
+        write_oct(&mut h[100..108], *mode as u64);
+        write_oct(&mut h[108..116], 0);
+        write_oct(&mut h[116..124], 0);
+        write_oct(&mut h[124..136], data.len() as u64);
+        write_oct(&mut h[136..148], 0);
+        h[148..156].fill(b' ');
+        h[156] = b'0';
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        let sum: u32 = h.iter().map(|&b| b as u32).sum();
+        let s = format!("{sum:06o}\0 ");
+        h[148..156].copy_from_slice(s.as_bytes());
+        out.extend_from_slice(&h);
+        out.extend_from_slice(data);
+        let rem = data.len() % 512;
+        if rem != 0 {
+            out.extend(std::iter::repeat_n(0u8, 512 - rem));
+        }
+    }
+    out.extend(std::iter::repeat_n(0u8, 1024));
+    std::fs::write(&path, out).unwrap();
+    path
+}
+
+fn tar_form(ui: &Ui) -> Rc<crate::tar_ui::TarForm> {
+    settle("the tar preview", || ui.apps.tar_form.borrow().is_some());
+    ui.apps.tar_form.borrow().clone().unwrap()
+}
+
+#[gtk::test]
+fn m52_tar_preview_refusal_cancel_nixos_first_command_unsure_install_remove() {
+    let (ui, _, dir) = window_with_apps("tar-m52", "no-device\n");
+    let elf = gm_core::tarapp::testing::elf_head(62);
+
+    // 1. F1: Good tar opens preview (regression test for force_close() race).
+    let good = tar_fixture(
+        &dir,
+        "demo-1.0.tar",
+        &[
+            ("demo-1.0/demo", 0o755, &elf),
+            (
+                "demo-1.0/demo.desktop",
+                0o644,
+                b"[Desktop Entry]\nType=Application\nName=Demo App\nExec=demo\n",
+            ),
+        ],
+    );
+    crate::tar_ui::open_tar(&ui.apps, &good);
+    let form = tar_form(&ui);
+    assert_eq!(form.dialog.heading().unwrap(), "Demo App");
+    assert!(form.menu_switch.is_none());
+    settle("install enabled", || {
+        form.dialog.is_response_enabled("install")
+    });
+    // Cancel leaves nothing installed.
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+    assert!(ui.apps.tar_form.borrow().is_none());
+    assert!(app_titles(&ui).is_empty());
+
+    // 2. F1: Refused tar shows its refusal sentence on the page (no preview).
+    let bad = tar_fixture(
+        &dir,
+        "src-1.0.tar",
+        &[
+            ("src-1.0/configure", 0o755, b"#!/bin/sh\necho hi"),
+            ("src-1.0/Makefile.in", 0o644, b""),
+        ],
+    );
+    crate::tar_ui::open_tar(&ui.apps, &bad);
+    settle("refusal note", || {
+        ui.apps
+            .note
+            .label()
+            .contains(gm_core::tarapp::ERR_SOURCE_CODE)
+    });
+    assert!(ui.apps.note.is_visible());
+    assert!(ui.apps.note.has_css_class("error"));
+    assert!(ui.apps.tar_form.borrow().is_none());
+
+    // 3. F1: Cancel during reading closes dialog and shows no preview.
+    let slow = tar_fixture(&dir, "slow-1.0.tar", &[("slow-1.0/tool", 0o755, &elf)]);
+    crate::tar_ui::open_tar(&ui.apps, &slow);
+    let reading = ui.apps.tar_reading.borrow().clone();
+    if let Some(reading) = reading {
+        reading.emit_by_name::<()>("response", &[&"cancel"]);
+    }
+    for _ in 0..20 {
+        glib::MainContext::default().iteration(false);
+    }
+    assert!(ui.apps.tar_form.borrow().is_none());
+
+    // 4. T7 / F10: Command-only tar shows "Add a menu entry" switch.
+    let cli = tar_fixture(
+        &dir,
+        "mytool-1.0.tar",
+        &[("mytool-1.0/mytool", 0o755, &elf)],
+    );
+    crate::tar_ui::open_tar(&ui.apps, &cli);
+    let form = tar_form(&ui);
+    assert!(form.menu_switch.is_some());
+    assert!(!form.menu_switch.as_ref().unwrap().is_active());
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+
+    // 5. F10: Unsure tar puts "Starts with" above other rows and keeps Install off until picked.
+    let two = tar_fixture(
+        &dir,
+        "pack-1.0.tar",
+        &[
+            ("pack-1.0/alpha", 0o755, &elf),
+            ("pack-1.0/beta", 0o755, &elf),
+        ],
+    );
+    crate::tar_ui::open_tar(&ui.apps, &two);
+    let form = tar_form(&ui);
+    assert!(
+        form.menu_switch.is_some(),
+        "F10: command-only switch with 2 programs"
+    );
+    settle("screen finished", || form.screen_done.get());
+    assert!(
+        !form.dialog.is_response_enabled("install"),
+        "Install stays disabled until a program is chosen"
+    );
+    assert_eq!(form.program_row.selected(), 0);
+    // "Starts with" is the first row of its ListBox (above Name).
+    let list = form
+        .program_row
+        .parent()
+        .unwrap()
+        .downcast::<gtk::ListBox>()
+        .unwrap();
+    assert_eq!(
+        list.row_at_index(0).unwrap().widget_name(),
+        "tar-program-row"
+    );
+    form.program_row.set_selected(1);
+    assert!(form.dialog.is_response_enabled("install"));
+    assert_eq!(
+        crate::tar_ui::selected_program(&form).as_deref(),
+        Some(form.preview.info.candidates[0].path.as_str())
+    );
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+
+    // 6. T1: NixOS choice is offered first when the index matches.
+    std::fs::write(
+        dir.join("nixpkgs-apps.json"),
+        r#"{"version":1,"tars":{"demo":{"attr":"demo-pkg","name":"Demo App","version":"1.2"}}}"#,
+    )
+    .unwrap();
+    crate::tar_ui::open_tar(&ui.apps, &good);
+    let form = tar_form(&ui);
+    assert!(form.use_alt.as_ref().unwrap().is_active());
+    form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
+
+    // 7. Install, Library row, no auto-update switch, and Remove (with clean index).
+    std::fs::write(dir.join("nixpkgs-apps.json"), r#"{"version":1}"#).unwrap();
+    crate::tar_ui::open_tar(&ui.apps, &good);
+    let form = tar_form(&ui);
+    settle("install enabled", || {
+        form.dialog.is_response_enabled("install")
+    });
+    form.dialog.emit_by_name::<()>("response", &[&"install"]);
+    assert!(finish(&ui).ok);
+    let apps = gm_system::installed(&dir).unwrap();
+    assert_eq!(apps.tars.len(), 1);
+    assert_eq!(apps.tars[0].id, "demo");
+    assert!(app_titles(&ui).contains(&"Demo App".to_string()));
+    // F8: no auto-update switch for tar apps.
+    let w: gtk::Widget = ui.window.clone().upcast();
+    assert!(find_button(&w, "auto-update-demo").is_none());
+    // Remove.
+    ui.apps.last_outcome.replace(None);
+    let rm = find_button(&w, "remove-demo").expect("Remove button on Library row");
+    rm.emit_clicked();
+    settle("remove dialog", || {
+        ui.window
+            .visible_dialog()
+            .and_then(|d| d.downcast::<adw::AlertDialog>().ok())
+            .and_then(|d| d.heading())
+            .is_some_and(|h| h.contains("Remove"))
+    });
+    let d = ui
+        .window
+        .visible_dialog()
+        .unwrap()
+        .downcast::<adw::AlertDialog>()
+        .unwrap();
+    d.emit_by_name::<()>("response", &[&"remove"]);
+    assert!(finish(&ui).ok);
+    settle("tar removed", || {
+        gm_system::installed(&dir).unwrap().tars.is_empty()
+    });
+
+    // F8: sync_choices must never pin a tar app.
+    let tar_entry = gm_core::apps::TarApp {
+        id: "demo-tar-nopin".into(),
+        name: "Demo Tar".into(),
+        version: "1.0".into(),
+        publisher: String::new(),
+        summary: String::new(),
+        file: "demo-tar-nopin-1.0.tar".into(),
+        sha256: "0".repeat(64),
+        size: 100,
+        url: Some("https://github.com/example/demo".into()),
+        mode: gm_core::apps::Mode::Patch,
+        program: "demo".into(),
+        menu: None,
+    };
+    ui.apps.apps.borrow_mut().upsert_tar(tar_entry);
+    ui.apps.auto.borrow_mut().set("demo-tar-nopin", false);
+    crate::pinned_ui::sync_choices(&ui.apps);
+    assert!(!ui.apps.pinned.borrow().contains_key("demo-tar-nopin"));
+}

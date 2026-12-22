@@ -167,6 +167,8 @@ pub struct Updates<'a> {
     pub appimage: &'a BTreeMap<String, String>,
     /// Imported `.deb`s by id (P5d).
     pub deb: &'a BTreeMap<String, DebInfo>,
+    /// Imported tar apps by id (M52 / F8).
+    pub tar: &'a BTreeMap<String, DebInfo>,
     /// M49: flake apps by id -> the newer commit found (short).
     pub flake: &'a BTreeMap<String, String>,
 }
@@ -325,13 +327,39 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
         let mut k = row(Kind::Tar, &t.id);
         k.version = t.version.clone();
         k.title = "Tar archive".into();
-        k.subtitle = versioned(&t.version, "Install a newer tar file to update");
-        k.details = vec![
-            "Gimbal Manager can't check this app for updates.".into(),
-            format!("From {}", t.url.clone().unwrap_or(t.file.clone())),
-        ];
-        k.deb_check = DebCheck::Unknown;
-        k.state = State::Installed;
+        let info = updates.tar.get(&t.id).cloned().unwrap_or_default();
+        let from = t.url.clone().unwrap_or(t.file.clone());
+        match &info.source {
+            None => {
+                k.subtitle = versioned(&t.version, "Install a newer tar file to update");
+                k.details = vec![
+                    "Gimbal Manager can't check this app for updates.".into(),
+                    format!("From {from}"),
+                ];
+                k.deb_check = DebCheck::Unknown;
+                k.state = State::Installed;
+            }
+            Some(s) => {
+                let newer = info
+                    .available
+                    .as_deref()
+                    .filter(|v| crate::debver::is_newer(v, &t.version));
+                k.subtitle = versioned(
+                    &t.version,
+                    if newer.is_some() {
+                        "Newer version available"
+                    } else {
+                        "Checks GitHub releases for updates"
+                    },
+                );
+                k.details = vec![format!("Checked at {s}"), format!("From {from}")];
+                k.deb_check = DebCheck::Known(s.clone());
+                k.state = match newer {
+                    Some(v) => State::UpdateAvailable(v.to_string()),
+                    None => State::Installed,
+                };
+            }
+        }
         kinds.push(k);
     }
 
@@ -539,6 +567,7 @@ mod tests {
                 flatpak: updates,
                 appimage: &appimage,
                 deb: &deb,
+                tar: &BTreeMap::new(),
                 flake: &BTreeMap::new(),
             },
         )
@@ -713,6 +742,7 @@ mod tests {
                 flatpak: &[],
                 appimage: &appimage,
                 deb: &deb,
+                tar: &BTreeMap::new(),
                 flake: &BTreeMap::new(),
             },
         );
@@ -739,6 +769,7 @@ mod tests {
                 flatpak: &[],
                 appimage: &appimage,
                 deb: &bridged,
+                tar: &BTreeMap::new(),
                 flake: &BTreeMap::new(),
             },
         );
@@ -765,6 +796,7 @@ mod tests {
                 flatpak: &[],
                 appimage: &appimage,
                 deb: &deb,
+                tar: &BTreeMap::new(),
                 flake: &BTreeMap::new(),
             },
         );

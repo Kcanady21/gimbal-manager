@@ -107,9 +107,6 @@ pub fn sync_choices(page: &Rc<AppsPage>) {
     for a in &apps.appimages {
         consider(&a.id, Switch::AppImage);
     }
-    for t in &apps.tars {
-        consider(&t.id, Switch::Tar);
-    }
     if !wanted.is_empty() {
         set_system_pins(page, &wanted);
     }
@@ -990,7 +987,6 @@ pub fn set_pin_side_effect(page: &Rc<AppsPage>, kind: Switch, id: &str, pinned: 
         | Switch::Translated
         | Switch::Deb
         | Switch::AppImage
-        | Switch::Tar
         | Switch::Maya => {
             set_system_pins(page, &[(id.to_string(), pinned)]);
         }

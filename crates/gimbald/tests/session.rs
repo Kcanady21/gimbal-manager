@@ -1112,6 +1112,70 @@ fn tar_install_replace_remove_and_rollback_and_bad_fields() {
     assert!(s.root("demo-tar").is_none());
 }
 
+#[test]
+fn tar_failed_update_keeps_old_file_clash_refused_and_fhs_retry() {
+    let s = Setup::new("tar-f11");
+    let tar1 = s.dir.join("demo-1.0.tar.gz");
+    let tar2 = s.dir.join("demo-2.0.tar.gz");
+    std::fs::write(&tar1, b"\x1F\x8Btar-payload-v1").unwrap();
+    std::fs::write(&tar2, b"\x1F\x8Btar-payload-v2").unwrap();
+    let fields = |id: &str, name: &str, ver: &str, program: &str| {
+        serde_json::json!({
+            "id": id,
+            "name": name,
+            "version": ver,
+            "publisher": "Demo Co",
+            "summary": "A demo tar app",
+            "format": "tar.gz",
+            "program": program,
+            "menu": {
+                "name": name,
+                "desktopName": format!("{id}.desktop"),
+                "icon": "icon.png",
+            }
+        })
+        .to_string()
+    };
+
+    // 1. Install v1.0, then fail an update to v2.0: old version AND stored file stay.
+    let f1 = fields("demo-tar", "Demo Tar", "1.0", "bin/demo");
+    let out = s.with(async |c| c.install_tar(&tar1, "", &f1, |_| {}).await.unwrap());
+    assert!(out.ok, "{}", out.message);
+    let old_app = s.apps().tar("demo-tar").cloned().unwrap();
+    let old_root = s.root("demo-tar").unwrap();
+
+    std::fs::write(s.dir.join("state/switch-fails"), b"1").unwrap();
+    let f2 = fields("demo-tar", "Demo Tar", "2.0", "bin/demo");
+    let out = s.with(async |c| c.install_tar(&tar2, "", &f2, |_| {}).await.unwrap());
+    assert!(!out.ok);
+    let _ = std::fs::remove_file(s.dir.join("state/switch-fails"));
+    let kept = s.apps().tar("demo-tar").cloned().unwrap();
+    assert_eq!(kept.version, "1.0");
+    assert_eq!(kept.sha256, old_app.sha256);
+    assert_eq!(kept.file, old_app.file);
+    assert_eq!(s.root("demo-tar").unwrap(), old_root);
+
+    // 2. Patch-mode build failure retries in compatibility mode (mode = "fhs").
+    let f_fhs = fields("needs-fhs", "Needs FHS", "1.0", "bin/app");
+    let out = s.with(async |c| c.install_tar(&tar1, "", &f_fhs, |_| {}).await.unwrap());
+    assert!(out.ok, "{}", out.message);
+    assert!(out.message.ends_with("in compatibility mode."));
+    assert_eq!(s.apps().tar("needs-fhs").unwrap().mode, Mode::Fhs);
+
+    // 3. An id already used by a .deb is refused.
+    let deb = s.deb("hello-app", "1", "amd64");
+    s.with(async |c| assert!(c.install_deb(&deb, "", |_| {}).await.unwrap().ok));
+    let f_clash = fields("hello-app", "Hello", "2.0", "bin/hello");
+    let out = s.with(async |c| c.install_tar(&tar1, "", &f_clash, |_| {}).await.unwrap());
+    assert!(!out.ok);
+    assert!(
+        out.message.contains("already installed from a .deb"),
+        "{}",
+        out.message
+    );
+    assert!(s.apps().tar("hello-app").is_none());
+}
+
 // ---- A new gimbald takes over (P1b) ---------------------------------------
 
 const NAME: &str = "io.github.kcanady21.Gimbal1";

@@ -298,6 +298,27 @@ fn deb_infos(page: &AppsPage) -> std::collections::BTreeMap<String, model::DebIn
         .collect()
 }
 
+fn tar_infos(page: &AppsPage) -> std::collections::BTreeMap<String, model::DebInfo> {
+    let saved = gm_system::deb_update::read_sources(&page.source.deb_sources());
+    let checks = page.tar_checks.borrow();
+    page.apps
+        .borrow()
+        .tars
+        .iter()
+        .map(|t| {
+            let repo = gm_system::deb_update::tar_github_repo(t, &saved);
+            let available = checks.get(&t.id).and_then(|c| c.newer_version.clone());
+            let info = model::DebInfo {
+                source: repo.map(|r| format!("GitHub ({r})")),
+                weekly: false,
+                available,
+                updated_by: None,
+            };
+            (t.id.clone(), info)
+        })
+        .collect()
+}
+
 fn build_model(page: &AppsPage, ap: &AppPage) -> Page {
     let mut app = ap.app.borrow().clone();
     if let Some(index) = page.search.index.borrow().clone() {
@@ -307,6 +328,7 @@ fn build_model(page: &AppsPage, ap: &AppPage) -> Page {
     let flatpak = crate::flatpak_ui::pending_updates(page);
     let appimage = appimage_versions(page);
     let deb = deb_infos(page);
+    let tar = tar_infos(page);
     let flake = crate::flake_ui::found_versions(page);
     with_have(page, |have| {
         model::build(
@@ -316,6 +338,7 @@ fn build_model(page: &AppsPage, ap: &AppPage) -> Page {
                 flatpak: &flatpak,
                 appimage: &appimage,
                 deb: &deb,
+                tar: &tar,
                 flake: &flake,
             },
         )
@@ -451,6 +474,9 @@ fn kind_row(page: &Rc<AppsPage>, ap: &Rc<AppPage>, m: &Page, k: &KindRow) -> adw
         }
         if k.kind == Kind::Deb {
             deb_buttons(page, ap, m, k, &row);
+        }
+        if k.kind == Kind::Tar {
+            crate::tar_ui::tar_app_buttons(page, m, k, &row);
         }
         // Project Maya (HANDOFF-17): its models can move to another drive.
         if k.kind == Kind::Recipe && k.id == gm_core::maya_setup::RECIPE {

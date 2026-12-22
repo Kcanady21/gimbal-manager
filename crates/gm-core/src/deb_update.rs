@@ -406,6 +406,104 @@ fn any_amd64_deb(release: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// Extracts `owner/repo` from a GitHub URL (repo page, releases page, or
+/// release download link).
+pub fn github_repo_from_url(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://github.com/")?;
+    let mut parts = rest.split(['/', '?', '#']).filter(|s| !s.is_empty());
+    let owner = parts.next()?;
+    let repo = parts.next()?.trim_end_matches(".git");
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    let valid = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    (valid(owner) && valid(repo)).then(|| format!("{owner}/{repo}"))
+}
+
+fn is_tar_asset(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    [
+        ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".tar.bz2", ".tbz2", ".tar",
+    ]
+    .iter()
+    .any(|ext| l.ends_with(ext))
+}
+
+/// Picks the release's matching Linux x86_64/amd64 tar asset, if any.
+fn any_amd64_tar(release: &serde_json::Value) -> Option<String> {
+    let names: Vec<String> = release
+        .get("assets")?
+        .as_array()?
+        .iter()
+        .filter_map(|a| a.get("name").and_then(|n| n.as_str()).map(String::from))
+        .filter(|n| is_tar_asset(n))
+        .filter(|n| {
+            let l = n.to_ascii_lowercase();
+            // Skip other OSes and other architectures and source/checksum files.
+            let bad = [
+                "arm64", "aarch64", "armhf", "armv7", "armv6", "i386", "i686", "riscv", "ppc64",
+                "s390", "darwin", "macos", "osx", "apple", "win32", "win64", "windows", "freebsd",
+                "openbsd", "netbsd", "source", "src", ".sha", ".sig", ".asc",
+            ];
+            !bad.iter().any(|b| l.contains(b))
+        })
+        .collect();
+    // Prefer explicit x86_64/amd64 + linux, then explicit x86_64/amd64, then single Linux tar.
+    names
+        .iter()
+        .find(|n| {
+            let l = n.to_ascii_lowercase();
+            l.contains("linux")
+                && (l.contains("x86_64") || l.contains("amd64") || l.contains("x64"))
+        })
+        .or_else(|| {
+            names.iter().find(|n| {
+                let l = n.to_ascii_lowercase();
+                l.contains("x86_64") || l.contains("amd64")
+            })
+        })
+        .or_else(|| match names.as_slice() {
+            [one] if one.to_ascii_lowercase().contains("linux") => Some(one),
+            _ => None,
+        })
+        .cloned()
+}
+
+/// The newest non-draft, non-prerelease GitHub release's version and optional
+/// matching Linux x86_64 tar asset. Returns `(version, Option<Available>)`.
+pub fn from_github_tar_releases(body: &str) -> Result<(String, Option<Available>), String> {
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "GitHub's answer couldn't be read.".to_string())?;
+    let releases = v.as_array().ok_or("GitHub's answer has no releases.")?;
+    for r in releases {
+        let flag = |k: &str| r.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+        if flag("draft") || flag("prerelease") {
+            continue;
+        }
+        let tag = r
+            .get("tag_name")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .trim_start_matches(|c: char| !c.is_ascii_digit())
+            .to_string();
+        if tag.is_empty() {
+            continue;
+        }
+        let asset = any_amd64_tar(r).and_then(|name| {
+            let mut a = exact_asset(r, &name)?;
+            if a.version.is_empty() {
+                a.version = tag.clone();
+            }
+            Some(a)
+        });
+        return Ok((tag, asset));
+    }
+    Err("No published release was found.".into())
+}
+
 fn exact_asset(release: &serde_json::Value, name: &str) -> Option<Available> {
     let a = release
         .get("assets")?

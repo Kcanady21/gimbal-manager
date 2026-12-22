@@ -243,6 +243,11 @@ pub struct AppsPage {
         RefCell<std::collections::BTreeMap<String, gm_system::appimage_update::UpdateCheck>>,
     /// The imported `.deb`s' last update checks, by id (P5d).
     pub deb_checks: RefCell<std::collections::BTreeMap<String, gm_system::deb_update::DebCheck>>,
+    /// The imported tar apps' last GitHub release checks, by id (M52 / F8).
+    pub tar_checks: RefCell<std::collections::BTreeMap<String, gm_system::deb_update::TarCheck>>,
+    /// M52: the open tar "Reading the file…" and preview dialogs, for tests.
+    pub tar_reading: RefCell<Option<adw::AlertDialog>>,
+    pub tar_form: RefCell<Option<Rc<crate::tar_ui::TarForm>>>,
     /// Project Maya's last `gimbal-maya status --json` (HANDOFF-20), when
     /// its recipe is installed and set up, and when it was asked.
     pub maya: RefCell<Option<gm_core::maya_update::Status>>,
@@ -628,6 +633,9 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         check_updates,
         updates: RefCell::default(),
         deb_checks: RefCell::default(),
+        tar_checks: RefCell::default(),
+        tar_reading: RefCell::default(),
+        tar_form: RefCell::default(),
         maya: RefCell::default(),
         maya_checked: std::cell::Cell::new(None),
         auto: RefCell::new(source.auto_choices()),
@@ -917,6 +925,11 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
         .into_iter()
         .filter(|d| auto.is_on(Switch::Deb, &d.id))
         .collect();
+    let tars: Vec<gm_core::apps::TarApp> = page.apps.borrow().tars.clone();
+    let tar_saved = gm_system::deb_update::read_sources(&page.source.deb_sources());
+    let any_tar_github = tars
+        .iter()
+        .any(|t| gm_system::deb_update::tar_github_repo(t, &tar_saved).is_some());
     let any_flatpak = page
         .flatpaks
         .borrow()
@@ -953,6 +966,7 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
         !apps.is_empty()
             || any_flatpak
             || !debs.is_empty()
+            || any_tar_github
             || has_maya
             || page
                 .apps
@@ -970,7 +984,7 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
     if force {
         crate::library_page::refresh(page);
     }
-    if (apps.is_empty() && !any_flatpak && debs.is_empty() && ask_maya.is_none())
+    if (apps.is_empty() && !any_flatpak && debs.is_empty() && !any_tar_github && ask_maya.is_none())
         || page.checking.get()
     {
         return;
@@ -999,6 +1013,7 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
                 }
             };
             let deb_checks = check_debs(&source, &debs, &hand_list, force);
+            let tar_checks = check_tars(&source, &tars, &tar_saved);
             let flatpaks = if any_flatpak {
                 crate::flatpak_ui::read_updates(&flatpak, force)
             } else {
@@ -1017,11 +1032,11 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
                     None
                 }
             });
-            (checks, deb_checks, flatpaks, maya)
+            (checks, deb_checks, tar_checks, flatpaks, maya)
         })
         .await
         .unwrap_or_default();
-        let (checks, deb_checks, flatpaks, maya) = result;
+        let (checks, deb_checks, tar_checks, flatpaks, maya) = result;
         p.checking.set(false);
         p.check_updates.set_sensitive(true);
         if let Some(f) = flatpaks {
@@ -1053,6 +1068,10 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
                             && p.auto.borrow().is_on(gm_core::auto_update::Switch::Deb, id)
                     })
                     .count()
+                + tar_checks
+                    .values()
+                    .filter(|c| c.newer_version.is_some())
+                    .count()
                 + crate::flatpak_ui::pending_updates(&p).len()
                 + usize::from(
                     maya_waiting(&p).is_some()
@@ -1070,11 +1089,40 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
         }
         p.updates.replace(checks);
         p.deb_checks.replace(deb_checks);
+        p.tar_checks.replace(tar_checks);
         draw(&p);
     });
 }
 
 type DebChecks = std::collections::BTreeMap<String, gm_system::deb_update::DebCheck>;
+type TarChecks = std::collections::BTreeMap<String, gm_system::deb_update::TarCheck>;
+
+/// Checks GitHub-linked tar apps without downloading or staging anything (M52 / F8).
+pub(crate) fn check_tars(
+    source: &Source,
+    tars: &[gm_core::apps::TarApp],
+    saved: &std::collections::BTreeMap<String, gm_core::deb_update::SourceEntry>,
+) -> TarChecks {
+    let mut out = TarChecks::new();
+    for t in tars {
+        let Some(repo) = gm_system::deb_update::tar_github_repo(t, saved) else {
+            continue;
+        };
+        let check = match source {
+            Source::System => gm_system::deb_update::check_tar_github(
+                t,
+                &repo,
+                &gm_system::appimage_update::fetch,
+            ),
+            Source::Fake(dir) => {
+                let (fetch, _) = fake_web(dir);
+                gm_system::deb_update::check_tar_github(t, &repo, &fetch)
+            }
+        };
+        out.insert(t.id.clone(), check);
+    }
+    out
+}
 
 /// The `.deb` checks (P5d), blocking. The tests' stand-in answers from
 /// `web.json` (URL -> body) and `redirects.json` (URL -> final URL) in its
@@ -1180,7 +1228,7 @@ fn pinned_extra_for(
     let (kind, id) = match thing {
         Thing::Deb(id) => (Switch::Deb, id.clone()),
         Thing::AppImage(id) => (Switch::AppImage, id.clone()),
-        Thing::Tar(id) => (Switch::Tar, id.clone()),
+        Thing::Tar(_) => return None,
         Thing::Nix(id) => (Switch::Nix, id.clone()),
         Thing::Translated(id) => (Switch::Translated, id.clone()),
         Thing::Flake(id) => (Switch::Flake, id.clone()),
@@ -3008,7 +3056,11 @@ pub(crate) fn confirm_remove(page: &Rc<AppsPage>, id: &str, label: &str) {
     dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
     let p = page.clone();
     let id = id.to_string();
-    dialog.connect_response(Some("remove"), move |_, _| run(&p, Job::Remove(id.clone())));
+    dialog.connect_response(None, move |_, response| {
+        if response == "remove" {
+            run(&p, Job::Remove(id.clone()));
+        }
+    });
     present(page, &dialog);
 }
 
@@ -4763,6 +4815,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         Job::Remove(id) => {
             if apps.remove(id).is_some()
                 || apps.remove_appimage(id).is_some()
+                || apps.remove_tar(id).is_some()
                 || apps.remove_nix(id).is_some()
                 || apps.remove_translated(id).is_some()
                 || apps.remove_flake(id).is_some()

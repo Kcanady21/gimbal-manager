@@ -976,6 +976,7 @@ fn imports(page: &AppsPage) -> Vec<(String, String)> {
             .iter()
             .map(|a| (a.id.clone(), a.name.clone())),
     );
+    out.extend(apps.tars.iter().map(|t| (t.id.clone(), t.name.clone())));
     out
 }
 

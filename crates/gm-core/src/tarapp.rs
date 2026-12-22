@@ -13,6 +13,8 @@ pub const MAX_ARCHIVE_SIZE: u64 = 4 << 30;
 pub const MAX_UNPACKED_SIZE: u64 = 10 << 30;
 pub const MAX_ENTRIES: usize = 200_000;
 pub const MAX_FILE_READ: u64 = 16 << 20;
+/// Largest GNU long-name/link or PAX metadata header accepted (M52 r1 F7).
+pub const MAX_META_HEADER: u64 = 1 << 20;
 const TAR_BLOCK: usize = 512;
 const EM_X86_64: u16 = 62;
 
@@ -76,6 +78,8 @@ pub const ERR_UNPACKED_TOO_BIG: &str =
     "This archive unpacks to more than 10 GiB, which Gimbal won't open.";
 pub const ERR_TOO_MANY_ENTRIES: &str =
     "This archive has more than 200,000 files, which Gimbal won't open.";
+pub const ERR_HEADER_TOO_BIG: &str =
+    "This archive has an unusually large file header, which Gimbal won't open.";
 pub const ERR_UNSAFE_PATH: &str = "This archive has a path or link that leaves its folder.";
 pub const ERR_DEVICE_FILE: &str = "This archive contains a device file, which Gimbal refuses.";
 pub const ERR_SOURCE_CODE: &str = "This looks like source code, not a ready-made program.";
@@ -230,6 +234,30 @@ pub fn check_link_target(entry_path: &str, target: &str) -> Result<(), &'static 
         return Err(ERR_UNSAFE_PATH);
     }
     let mut depth: isize = entry_path.split('/').count().saturating_sub(1) as isize;
+    for part in target.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            depth -= 1;
+            if depth < 0 {
+                return Err(ERR_UNSAFE_PATH);
+            }
+        } else {
+            depth += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Checks whether a hard link target stays inside the archive root.
+/// Unlike symlinks, tar hard link targets are relative to the archive top,
+/// not the entry's parent directory (M52 r1 F5).
+pub fn check_hardlink_target(target: &str) -> Result<(), &'static str> {
+    if target.contains('\0') || target.starts_with('/') {
+        return Err(ERR_UNSAFE_PATH);
+    }
+    let mut depth: isize = 0;
     for part in target.split('/') {
         if part.is_empty() || part == "." {
             continue;
@@ -954,39 +982,8 @@ pub fn analyze(
             .collect()
     };
 
-    // Refusal rules when no usable executable was found (T2).
-    if cands.is_empty() {
-        if has_deb {
-            return Err(ERR_HAS_DEB.into());
-        }
-        if has_appimage {
-            return Err(ERR_HAS_APPIMAGE.into());
-        }
-        if has_cursor_theme {
-            return Err(ERR_CURSOR_THEME.into());
-        }
-        if has_index_theme && has_icon_theme_dir {
-            return Err(ERR_ICON_THEME.into());
-        }
-        if has_gtk_theme_dir || (font_count > 0 && font_count * 2 >= regular_count.max(1)) {
-            return Err(ERR_THEME_OR_FONTS.into());
-        }
-        if wrong_arch_count > 0 {
-            return Err(ERR_WRONG_ARCH.into());
-        }
-        if has_install_sh {
-            return Err(ERR_INSTALL_SH.into());
-        }
-        if has_source_marker {
-            return Err(ERR_SOURCE_CODE.into());
-        }
-        if has_so {
-            return Err(ERR_LIBRARIES_ONLY.into());
-        }
-        return Err(ERR_NOTHING_TO_START.into());
-    }
-
-    // Parse shipped Application .desktop files (not macOS junk).
+    // Parse shipped Application .desktop files (not macOS junk) before
+    // deciding whether script-only candidates should be refused (M52 r1 F6).
     let mut app_desktops: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for (rel, text) in &sampled.desktops {
         let kv = crate::appimage::desktop_entry(text);
@@ -1012,6 +1009,50 @@ pub fn analyze(
         .iter()
         .filter_map(|(_, kv)| desktop_key(kv, "Exec").and_then(|v| exec_first_token(&v)))
         .collect();
+
+    let has_real_app_candidate = cands.iter().any(|c| {
+        if c.elf {
+            return true;
+        }
+        let base = c.path.rsplit('/').next().unwrap_or(&c.path);
+        let stem = base.strip_suffix(".sh").unwrap_or(base);
+        exec_names.contains(base) || exec_names.contains(stem)
+    });
+
+    // Refusal rules (T2, M52 r1 F6): run when there are no candidates at all,
+    // OR when no candidate is an x86-64 ELF and no shipped .desktop names one
+    // (so source trees with an executable `configure` or icon themes with
+    // `build.sh` are refused instead of installed as a command).
+    let refuse_if_marked = || -> Option<String> {
+        if has_deb {
+            Some(ERR_HAS_DEB.into())
+        } else if has_appimage {
+            Some(ERR_HAS_APPIMAGE.into())
+        } else if has_cursor_theme {
+            Some(ERR_CURSOR_THEME.into())
+        } else if has_index_theme && has_icon_theme_dir {
+            Some(ERR_ICON_THEME.into())
+        } else if has_gtk_theme_dir || (font_count > 0 && font_count * 2 >= regular_count.max(1)) {
+            Some(ERR_THEME_OR_FONTS.into())
+        } else if wrong_arch_count > 0 {
+            Some(ERR_WRONG_ARCH.into())
+        } else if has_install_sh {
+            Some(ERR_INSTALL_SH.into())
+        } else if has_source_marker {
+            Some(ERR_SOURCE_CODE.into())
+        } else if has_so {
+            Some(ERR_LIBRARIES_ONLY.into())
+        } else {
+            None
+        }
+    };
+
+    if cands.is_empty() {
+        return Err(refuse_if_marked().unwrap_or_else(|| ERR_NOTHING_TO_START.into()));
+    }
+    if !has_real_app_candidate && let Some(err) = refuse_if_marked() {
+        return Err(err);
+    }
 
     let electron = has_resources_dir && has_chrome_pak;
     let pkg = sampled.package_json.as_ref();
@@ -1277,7 +1318,7 @@ pub fn analyze(
         }
     }
 
-    let command_only = primary_desktop.is_none() && !electron && cands.len() == 1;
+    let command_only = primary_desktop.is_none() && !electron;
     let has_own_updater = pkg.is_some_and(PackageJson::uses_electron_updater) || has_updater_bin;
 
     let mut notes = Vec::new();
@@ -1652,5 +1693,88 @@ mod tests {
         assert!(info.ask_program);
         assert!(info.has_vulkan_layer);
         assert!(info.notes.iter().any(|n| n.contains("Vulkan layer")));
+    }
+
+    #[test]
+    fn f6_source_and_theme_with_scripts_refused_but_script_tool_accepted() {
+        let refused = |entries: Vec<ScannedEntry>| {
+            analyze(
+                "src-1.0.tar.gz",
+                1000,
+                TarFormat::TarGz,
+                None,
+                &entries,
+                &SampledFiles::default(),
+            )
+            .unwrap_err()
+        };
+        // Autotools source tree with executable configure script.
+        assert_eq!(
+            refused(vec![
+                file("configure", 0o755, 500, b"#!/bin/sh\necho hi".to_vec()),
+                file("Makefile.in", 0o644, 100, Vec::new()),
+            ]),
+            ERR_SOURCE_CODE
+        );
+        // Rust source tree with Cargo.toml + executable scripts/check.sh.
+        assert_eq!(
+            refused(vec![
+                file("Cargo.toml", 0o644, 100, Vec::new()),
+                file("scripts/check.sh", 0o755, 100, b"#!/bin/sh\n".to_vec()),
+            ]),
+            ERR_SOURCE_CODE
+        );
+        // Icon theme with executable build.sh.
+        assert_eq!(
+            refused(vec![
+                file("index.theme", 0o644, 100, Vec::new()),
+                file("16x16/apps/foo.png", 0o644, 100, Vec::new()),
+                file("build.sh", 0o755, 100, b"#!/bin/sh\n".to_vec()),
+            ]),
+            ERR_ICON_THEME
+        );
+        // Standalone script-only tool with no source/theme markers still installs.
+        let ok = analyze(
+            "myscript-1.0.tar.gz",
+            100,
+            TarFormat::TarGz,
+            None,
+            &[file(
+                "myscript.sh",
+                0o755,
+                100,
+                b"#!/bin/sh\necho ok".to_vec(),
+            )],
+            &SampledFiles::default(),
+        )
+        .unwrap();
+        assert!(ok.command_only);
+        assert_eq!(ok.program, "myscript.sh");
+    }
+
+    #[test]
+    fn f4_bin_name_and_f10_command_only_with_multiple_programs() {
+        assert_eq!(bin_name("bin/_tool", "id"), "_tool");
+        assert_eq!(bin_name("bin/+tool", "id"), "+tool");
+        assert_eq!(bin_name("My App", "my-app"), "my-app");
+        assert_eq!(bin_name("bin/tool.sh", "id"), "tool");
+
+        // F10 / T7: command_only is true for any tar without .desktop and not Electron,
+        // even when there are multiple candidates.
+        let two = vec![
+            file("alpha", 0o755, 100, testing::elf_head(EM_X86_64)),
+            file("beta", 0o755, 100, testing::elf_head(EM_X86_64)),
+        ];
+        let info = analyze(
+            "pack-1.0.tar.gz",
+            100,
+            TarFormat::TarGz,
+            None,
+            &two,
+            &SampledFiles::default(),
+        )
+        .unwrap();
+        assert!(info.ask_program);
+        assert!(info.command_only);
     }
 }

@@ -39,6 +39,57 @@ pub struct DebCheck {
     pub downloaded: Option<PathBuf>,
 }
 
+/// One tar app's last GitHub release check (M52 / F8).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TarCheck {
+    pub repo: String,
+    /// Newer version found on GitHub releases, even if no matching tar asset exists.
+    pub newer_version: Option<String>,
+    /// Matching Linux x86_64/amd64 tar asset for the newer release, if any.
+    pub available: Option<Available>,
+    pub error: Option<String>,
+}
+
+/// Resolves the GitHub `owner/repo` to check for a tar app: saved source first,
+/// else the app's download URL when it's a GitHub link.
+pub fn tar_github_repo(
+    app: &gm_core::apps::TarApp,
+    saved: &BTreeMap<String, SourceEntry>,
+) -> Option<String> {
+    if let Some(entry) = saved.get(&app.id)
+        && let Some(Source::GitHub(g)) = entry.source()
+    {
+        return Some(g.repo.clone());
+    }
+    app.url.as_deref().and_then(upd::github_repo_from_url)
+}
+
+/// Checks a tar app against GitHub releases (`owner/repo`). Never downloads or installs.
+pub fn check_tar_github(app: &gm_core::apps::TarApp, repo: &str, fetch: Fetch<'_>) -> TarCheck {
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
+    let mut check = TarCheck {
+        repo: repo.to_string(),
+        ..TarCheck::default()
+    };
+    let body = match fetch(&url, Some("application/vnd.github+json")) {
+        Ok(b) => b,
+        Err(e) => {
+            check.error = Some(e);
+            return check;
+        }
+    };
+    match upd::from_github_tar_releases(&body) {
+        Ok((tag, asset)) => {
+            if gm_core::debver::is_newer(&tag, &app.version) {
+                check.newer_version = Some(tag);
+                check.available = asset;
+            }
+        }
+        Err(e) => check.error = Some(e),
+    }
+    check
+}
+
 /// Follows a link's redirects (blocking) and returns where it ends.
 pub type Redirect<'a> = &'a dyn Fn(&str) -> Result<String, String>;
 

@@ -438,6 +438,7 @@ fn page_of(app: &App, have: &Have<'_>) -> page::Page {
             flatpak: &[],
             appimage: &appimage,
             deb: &deb,
+            tar: &BTreeMap::new(),
             flake: &flake,
         },
     )
