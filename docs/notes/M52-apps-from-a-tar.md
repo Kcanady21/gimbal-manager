@@ -4,7 +4,13 @@ Built Dec 22, 2026 across `gimbal-manager`, `gimbal-nix`, and `gimbal-files`.
 r1 review fixes (F1–F11 from `M52-r1-fixes.md`) completed Dec 22, 2026.
 r2 fixes (G1–G10 from `M52-r2-fixes.md`) built by Claude (Opus 5.6) the same day:
 see **r2** below; where the two differ, r2 is right.
-Committed locally; Kyle pushes. Releasing needs all three repos together.
+
+**Released Dec 22, 2026 as 0.74.0** (Kyle: "Release M52"): tag `2226e59`,
+Gimbal Files 0.5.0 (tag `ed594ff`), gimbal-nix main = stable = `4e729bb`,
+cache `26c09a8`. On the release commits: 1,464 tests passed here, 1,488 in
+Gimbal Files (its first run had one save-dialog timeout under load; the full
+check then passed on its own). Kyle's whole system was built before `stable`
+moved.
 
 ## What changed (M52 + r1 fixes)
 
