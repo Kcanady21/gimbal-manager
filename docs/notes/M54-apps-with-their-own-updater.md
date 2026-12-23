@@ -1,9 +1,12 @@
 # M54: updates for .deb apps that carry their own updater
 
 Built Dec 23, 2026 by Claude (Kyle: "Build both", the brief and the sign-in
-fix). Brief: `gimbal-manager-prompts/M54-apps-with-their-own-updater.md`. Not
-released. **It ships with gimbal-nix's half, as 0.76.0 or later:** gimbal-nix
-starts the login-entry unit only from that version on.
+fix). Brief: `gimbal-manager-prompts/M54-apps-with-their-own-updater.md`.
+
+**Released Dec 23, 2026 as 0.76.0** (Kyle: "Release M54"): tag `v0.76.0` at
+`62cfbdd`, gimbal-nix main = stable = `3e00096` (on that morning's weekly update
+`15f6481`), cache `9dba8b0`. On the release commits: 1,489 tests passed, and
+Kyle's whole system was built before `stable` moved.
 
 From Kyle's report: Mistral Vibe (a `.deb`) had an update that Gimbal Manager
 didn't show, its own update failed, and it asked for a sign-in at every start.
