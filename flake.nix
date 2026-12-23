@@ -70,6 +70,7 @@
         GIMBAL_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
         GIMBAL_DBUS_PROXY = "${dbus-proxy}/bin/xdg-dbus-proxy";
         GIMBAL_PASTA = "${pkgs.passt}/bin/pasta";
+        GIMBAL_DPKG_DEB = "${pkgs.dpkg}/bin/dpkg-deb";
         GIMBAL_IP = "${pkgs.iproute2}/bin/ip";
         GIMBAL_SH = "${pkgs.bash}/bin/bash";
         GIMBAL_NODE = "${pkgs.nodejs}/bin/node";
@@ -82,6 +83,11 @@
           # The same for what starts apps in their rooms (M51): the wrapper's
           # settings would reach every one of them.
           mv -f "$out/bin/.gimbal-room-wrapped" "$out/bin/gimbal-room"
+          # What an app's own Update button calls (M54): gimbal-room by other
+          # names, first on the PATH of the apps that need them only.
+          mkdir -p "$out/libexec/gimbal-room/stand-ins"
+          ln -s "$out/bin/gimbal-room" "$out/libexec/gimbal-room/stand-ins/dpkg"
+          ln -s "$out/bin/gimbal-room" "$out/libexec/gimbal-room/stand-ins/pkexec"
         '';
         postInstall = ''
           install -Dm644 packaging/io.github.kcanady21.GimbalManager.desktop \

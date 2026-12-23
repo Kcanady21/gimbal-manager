@@ -444,3 +444,251 @@ fn the_system_bus_hides_gimbald_and_flatpaks_helper() {
         "{log}"
     );
 }
+
+/// M54 B: an app with electron-updater, in a package like gimbal-nix makes
+/// (`opt/APP/resources`, `libexec/gimbal-room/NAME`), presses its own
+/// Update: Gimbal Manager's stand-in is opened with its new .deb in every
+/// mode, nothing else is accepted, and other apps get no stand-ins.
+#[test]
+fn an_apps_own_update_opens_in_gimbal_manager() {
+    let Some(mut p) = Place::new("own") else {
+        return;
+    };
+    if gm_system::sandbox::system_program("dpkg-deb").is_none() {
+        eprintln!("dpkg-deb isn't here: skipped");
+        return;
+    }
+    p.start_bus();
+    let stand_ins = p.dir.join("stand-ins");
+    std::fs::create_dir_all(&stand_ins).unwrap();
+    for n in ["dpkg", "pkexec"] {
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_gimbal-room"), stand_ins.join(n)).unwrap();
+    }
+    // Gimbal Manager's stand-in writes down what it's asked to open, and
+    // whether the app's stand-ins would reach it.
+    let tools = p.dir.join("tools");
+    let opened = p.dir.join("opened");
+    let script = |path: PathBuf, text: &str| {
+        write(path.clone(), text);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script(
+        tools.join("gimbal-manager"),
+        &format!(
+            "#!/bin/sh\necho \"$1 ${{GIMBAL_UPDATE_APP:-clean}} $(command -v dpkg)\" >> {}\n",
+            opened.display()
+        ),
+    );
+    let deb = |package: &str| -> PathBuf {
+        let root = p.dir.join(format!("deb-{package}"));
+        write(
+            root.join("DEBIAN/control"),
+            &format!(
+                "Package: {package}\nVersion: 2.0\nArchitecture: amd64\nMaintainer: A <a@example.com>\nDescription: x\n"
+            ),
+        );
+        let file = p.dir.join(format!("home/.cache/up/{package} 2.0.deb"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let out = Command::new("dpkg-deb")
+            .args(["--root-owner-group", "-b"])
+            .arg(&root)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        file
+    };
+    let (own, other) = (deb("theapp"), deb("evil"));
+    let package = |name: &str, updater: bool| -> PathBuf {
+        let root = p.dir.join(name);
+        if updater {
+            write(root.join("opt/App/resources/package-type"), "deb");
+            write(
+                root.join("opt/App/resources/app-update.yml"),
+                "provider: generic\nurl: https://example.com/up\n",
+            );
+        }
+        let program = root.join("libexec/gimbal-room/app");
+        script(program.clone(), "#!/bin/sh\nexec sh -c \"$1\"\n");
+        program
+    };
+    let start = |program: &Path, script: &str| -> String {
+        let bus = format!("unix:path={}", p.dir.join("run/bus").display());
+        let path = format!(
+            "{}:{}",
+            tools.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new(env!("CARGO_BIN_EXE_gimbal-room"))
+            .args(["run", "theapp", "--"])
+            .arg(program)
+            .arg(script)
+            .env("HOME", p.dir.join("home"))
+            .env("XDG_RUNTIME_DIR", p.dir.join("run"))
+            .env("GIMBAL_ROOMS_FILE", p.dir.join("rooms.json"))
+            .env("GIMBAL_ROOM_QUIET", "1")
+            .env("GIMBAL_UPDATE_STAND_INS", &stand_ins)
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", &bus)
+            .env("PATH", path)
+            .env_remove("GIMBAL_ROOM")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .current_dir(p.dir.join("home/Documents"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    };
+    let shown = || {
+        for _ in 0..40 {
+            if opened.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let t = std::fs::read_to_string(&opened).unwrap_or_default();
+        let _ = std::fs::remove_file(&opened);
+        t
+    };
+    let app = package("pkg", true);
+    // As electron-updater's shell sends it: the quotes gone, the path with
+    // its backslashes.
+    let ask = |file: &Path| {
+        let f = file.display().to_string().replace(' ', "\\ ");
+        format!(
+            "command -v dpkg >/dev/null && echo has-dpkg; pkexec --disable-internal-agent /bin/bash -c 'dpkg -i {f}'; echo \"said $?\""
+        )
+    };
+    let modes = [
+        ("recording", r#"{"schema":1,"default":"recording"}"#),
+        ("on", ON),
+        ("off", r#"{"schema":1,"default":"off"}"#),
+    ];
+    for (mode, json) in modes {
+        p.rooms(json);
+        let out = start(&app, &ask(&own));
+        assert!(out.contains("has-dpkg"), "{mode}: {out}");
+        assert!(out.contains("said 126"), "{mode}: {out}");
+        assert!(out.contains("Nothing is installed yet"), "{mode}: {out}");
+        let t = shown();
+        assert!(t.starts_with(&own.display().to_string()), "{mode}: {t}");
+        assert!(t.contains(" clean "), "{mode}: {t}");
+        assert!(!t.contains("stand-ins"), "{mode}: {t}");
+        // Another app's .deb is refused, and nothing opens.
+        let out = start(&app, &ask(&other));
+        assert!(out.contains("that's evil"), "{mode}: {out}");
+        assert!(out.contains("said 1\n"), "{mode}: {out}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!opened.exists(), "{mode}");
+        // Repairing what isn't broken, and other uses.
+        let out = start(
+            &app,
+            "pkexec /bin/bash -c 'apt-get install -f -y'; echo \"said $?\"; dpkg --version; echo \"then $?\"; grep -c Ubuntu /etc/os-release",
+        );
+        assert!(out.contains("said 126"), "{mode}: {out}");
+        assert!(!out.contains("Gimbal Manager"), "{mode}: {out}");
+        // The real dpkg where there is one (this shell has it), never ours.
+        assert!(
+            out.contains("then 0") || out.contains("dpkg: command not found"),
+            "{mode}: {out}"
+        );
+        // An app without electron-updater keeps its PATH.
+        let out = start(
+            &package("pkg-plain", false),
+            "echo \"$PATH $GIMBAL_UPDATE_APP.\"",
+        );
+        assert!(
+            !out.contains("stand-ins") && out.contains(" ."),
+            "{mode}: {out}"
+        );
+    }
+}
+
+/// M54 D: entries an app wrote with one version's file start the installed
+/// version by its command; everything else stays as it is.
+#[test]
+fn entries_an_app_wrote_name_the_installed_command() {
+    use std::os::unix::fs::symlink;
+    let dir = PathBuf::from(format!("/tmp/gmr-entries-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = dir.join("store");
+    let sw = dir.join("sw");
+    std::fs::create_dir_all(&sw).unwrap();
+    // 1.14.0 is installed; the entry names 1.13.0, which is gone.
+    write(store.join("bbb-vibe-1.14.0/bin/le-chat-desktop"), "");
+    symlink(
+        store.join("bbb-vibe-1.14.0/bin/le-chat-desktop"),
+        sw.join("le-chat-desktop"),
+    )
+    .unwrap();
+    // Another app's command of the same name as a file in this one.
+    write(store.join("ccc-other-1.0/bin/helper"), "");
+    symlink(store.join("ccc-other-1.0/bin/helper"), sw.join("helper")).unwrap();
+    let old = store.join("aaa-vibe-1.13.0/opt/Vibe");
+    let auto = dir.join("autostart");
+    let entry = |name: &str, program: &Path, args: &str| {
+        write(
+            auto.join(name),
+            &format!(
+                "[Desktop Entry]\nTryExec={0}\nExec={0}{args}\n",
+                program.display()
+            ),
+        );
+    };
+    let read = |name: &str| std::fs::read_to_string(auto.join(name)).unwrap();
+    entry("vibe.desktop", &old.join("le-chat-desktop"), " --autostart");
+    entry("helper.desktop", &old.join("helper"), "");
+    entry("missing.desktop", &old.join("crash_reporter"), "");
+    entry(
+        "vibes.desktop",
+        &store.join("ddd-vibe-extras-1.0/bin/le-chat-desktop"),
+        "",
+    );
+    entry("mine.desktop", Path::new("/home/k/le-chat-desktop"), "");
+    write(
+        dir.join("managed.desktop"),
+        &format!("Exec={}\n", old.join("le-chat-desktop").display()),
+    );
+    symlink(dir.join("managed.desktop"), auto.join("managed.desktop")).unwrap();
+    let before: Vec<String> = ["helper", "missing", "vibes", "mine", "managed"]
+        .map(|n| read(&format!("{n}.desktop")))
+        .to_vec();
+    let dirs = [auto.clone(), dir.join("no-such-folder")];
+    let fix = || gm_system::room::fix_entries(&dirs, &sw, &store, &["vibe", "other"]);
+    assert_eq!(fix(), 1);
+    let command = sw.join("le-chat-desktop");
+    assert_eq!(
+        read("vibe.desktop"),
+        format!(
+            "[Desktop Entry]\nTryExec={0}\nExec={0} --autostart\n",
+            command.display()
+        )
+    );
+    let after: Vec<String> = ["helper", "missing", "vibes", "mine", "managed"]
+        .map(|n| read(&format!("{n}.desktop")))
+        .to_vec();
+    assert_eq!(before, after);
+    assert_eq!(
+        fix(),
+        0,
+        "once is enough, so the unit doesn't run again and again"
+    );
+    assert_eq!(std::fs::read_dir(&auto).unwrap().count(), 6, "no leftovers");
+    // An app that isn't imported any more.
+    entry("vibe.desktop", &old.join("le-chat-desktop"), "");
+    assert_eq!(
+        gm_system::room::fix_entries(&dirs, &sw, &store, &["other"]),
+        0
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

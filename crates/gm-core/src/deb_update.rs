@@ -8,7 +8,9 @@
 //! 2. a source the user set (`~/.config/gimbal-manager/deb-sources.json`),
 //!    typed in or suggested by the assistant, and checked before it was
 //!    saved;
-//! 3. the GitHub release link the file was downloaded from, if it was.
+//! 3. the GitHub release link the file was downloaded from, if it was;
+//! 4. the address the app's own updater reads (`app-update.yml` inside an
+//!    Electron app, M54), read from the installed app by gm-system.
 //!
 //! Never by the app's name alone.
 
@@ -39,6 +41,9 @@ pub struct SourceEntry {
     /// (U6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed: Option<String>,
+    /// electron-updater's feed, a `latest-linux.yml` (M54).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub electron: Option<String>,
 }
 
 /// A vendor's apt repository. An empty `component` is a flat repository
@@ -70,6 +75,7 @@ pub enum Source {
     VsCode(String),
     Latest(String),
     Fixed(String),
+    Electron(String),
 }
 
 impl SourceEntry {
@@ -90,6 +96,9 @@ impl SourceEntry {
         if let Some(u) = &self.fixed {
             return https(u).then(|| Source::Fixed(u.clone()));
         }
+        if let Some(u) = &self.electron {
+            return https(u).then(|| Source::Electron(u.clone()));
+        }
         None
     }
 
@@ -101,6 +110,7 @@ impl SourceEntry {
             Source::VsCode(v) => e.vscode = Some(v.clone()),
             Source::Latest(u) => e.latest = Some(u.clone()),
             Source::Fixed(u) => e.fixed = Some(u.clone()),
+            Source::Electron(u) => e.electron = Some(u.clone()),
         }
         e
     }
@@ -134,6 +144,7 @@ impl Source {
             Source::GitHub(g) => format!("its GitHub releases ({})", g.repo),
             Source::VsCode(_) => "VS Code's update service".into(),
             Source::Latest(u) | Source::Fixed(u) => format!("its download link at {}", host(u)),
+            Source::Electron(u) => format!("its update feed at {}", host(u)),
         }
     }
 
@@ -155,14 +166,27 @@ pub enum From {
     HandList,
     Saved,
     DownloadLink,
+    /// The app's own updater names it (M54).
+    OwnUpdater,
+}
+
+/// The sources Gimbal knows, by `Package:` name.
+#[derive(Debug, Clone, Copy)]
+pub struct Known<'a> {
+    pub hand_list: &'a BTreeMap<String, SourceEntry>,
+    pub saved: &'a BTreeMap<String, SourceEntry>,
+    /// What the installed apps' own updaters read (gm-system's
+    /// `own_updaters`).
+    pub own: &'a BTreeMap<String, SourceEntry>,
 }
 
 /// Where to check an app, or `None` when Gimbal doesn't know (U2, U3).
-pub fn query(
-    app: &DebApp,
-    hand_list: &BTreeMap<String, SourceEntry>,
-    saved: &BTreeMap<String, SourceEntry>,
-) -> Option<Query> {
+pub fn query(app: &DebApp, known: Known<'_>) -> Option<Query> {
+    let Known {
+        hand_list,
+        saved,
+        own,
+    } = known;
     if let Some(s) = hand_list.get(&app.id).and_then(SourceEntry::source) {
         return Some(Query {
             source: s,
@@ -175,13 +199,190 @@ pub fn query(
             from: From::Saved,
         });
     }
-    let (owner, repo, _tag, file) = github_download(app.url.as_deref()?)?;
+    if let Some((owner, repo, _tag, file)) = app.url.as_deref().and_then(github_download) {
+        return Some(Query {
+            source: Source::GitHub(GitHubSource {
+                repo: format!("{owner}/{repo}"),
+                asset: version_glob(&file),
+            }),
+            from: From::DownloadLink,
+        });
+    }
+    let source = own.get(&app.id).and_then(SourceEntry::source)?;
     Some(Query {
-        source: Source::GitHub(GitHubSource {
-            repo: format!("{owner}/{repo}"),
-            asset: version_glob(&file),
-        }),
-        from: From::DownloadLink,
+        source,
+        from: From::OwnUpdater,
+    })
+}
+
+/// A YAML value on one line, without its quotes.
+fn plain(value: &str) -> &str {
+    let v = value.trim();
+    for q in ['"', '\''] {
+        if let Some(inner) = v.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {
+            return inner;
+        }
+    }
+    v
+}
+
+/// The address an Electron app's own updater checks, from its
+/// `resources/app-update.yml` (M54): a GitHub repository, or a folder that
+/// holds a feed. Only the file's flat `key: value` lines are read; anything
+/// else in it, or a kind Gimbal can't read, is `None`.
+pub fn from_app_update(text: &str) -> Option<SourceEntry> {
+    let fields: BTreeMap<&str, &str> = text
+        .lines()
+        .filter(|l| !l.starts_with([' ', '\t', '#', '-']))
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim(), plain(v)))
+        .collect();
+    let get = |k: &str| fields.get(k).copied().unwrap_or("");
+    let source = match get("provider") {
+        // A private repository or a company's own GitHub needs a sign-in.
+        "github" if get("private") != "true" && matches!(get("host"), "" | "github.com") => {
+            let repo = match (get("owner"), get("repo")) {
+                ("", r) => r.to_string(),
+                (o, r) => format!("{o}/{r}"),
+            };
+            Source::GitHub(GitHubSource {
+                repo,
+                asset: String::new(),
+            })
+        }
+        "generic" => {
+            let url = get("url").trim_end_matches('/');
+            // `${arch}` and the like are filled in by the app.
+            if url.is_empty() || url.contains(['$', '?', '#']) {
+                return None;
+            }
+            let channel = match get("channel") {
+                "" => "latest",
+                c if c.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => c,
+                _ => return None,
+            };
+            Source::Electron(format!("{url}/{channel}-linux.yml"))
+        }
+        _ => return None,
+    };
+    let entry = SourceEntry::from_source(&source);
+    entry.source().is_some().then_some(entry)
+}
+
+/// Standard base64 to bytes, or `None` when it isn't that.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let data = text.trim_end_matches('=');
+    if data.len() % 4 == 1 || text.len() - data.len() > 2 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let (mut bits, mut held) = (0u32, 0u32);
+    for c in data.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(v);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// electron-updater's feed (`latest-linux.yml`, M54): the version and the
+/// amd64 `.deb` among its files, with its SHA-512. `feed` is the feed's own
+/// address, which the files' addresses are relative to.
+///
+/// Not a YAML reader: only the top-level `version` and the flat `files`
+/// list, as electron-builder writes them. The release notes are free text
+/// in the same file, always indented, so nothing in them counts.
+pub fn from_electron_feed(body: &str, feed: &str) -> Result<Available, String> {
+    let mut version = "";
+    let mut files: Vec<BTreeMap<&str, &str>> = Vec::new();
+    let mut in_files = false;
+    let mut lines = body.lines().peekable();
+    while let Some(line) = lines.next() {
+        let text = line.trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let top = !line.starts_with([' ', '\t', '-']);
+        if top {
+            in_files = text == "files:";
+            if let Some(v) = line.strip_prefix("version:") {
+                version = plain(v);
+            }
+            continue;
+        }
+        if !in_files {
+            continue;
+        }
+        let field = match text.strip_prefix("- ") {
+            Some(rest) => {
+                files.push(BTreeMap::new());
+                rest
+            }
+            None => text,
+        };
+        if let (Some((k, v)), Some(file)) = (field.split_once(':'), files.last_mut()) {
+            // A long value may be folded onto the next line.
+            let v = match v.trim() {
+                ">-" | ">" | "|-" | "|" => lines.next().unwrap_or(""),
+                v => v,
+            };
+            file.insert(k.trim(), plain(v));
+        }
+    }
+    let version = version.strip_prefix('v').unwrap_or(version);
+    if !version.starts_with(|c: char| c.is_ascii_digit()) || version.contains(char::is_whitespace) {
+        return Err("The update feed doesn't say which version it has.".into());
+    }
+    let name = |f: &BTreeMap<&str, &str>| {
+        let url = f.get("url").copied().unwrap_or("");
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        path.rsplit('/').next().unwrap_or(path).to_string()
+    };
+    let file = files
+        .iter()
+        .find(|f| {
+            let n = name(f).to_lowercase();
+            n.ends_with(".deb")
+                && !["arm64", "aarch64", "armhf", "armv7", "i386"]
+                    .iter()
+                    .any(|a| n.contains(a))
+        })
+        .ok_or("The update feed has no .deb for this computer.")?;
+    let given = file.get("url").copied().unwrap_or("");
+    let unusable = "The update feed's address for the .deb can't be used.";
+    let url = if given.starts_with("https://") {
+        given.to_string()
+    } else if given.contains("://") || given.starts_with('/') {
+        return Err(unusable.into());
+    } else {
+        let folder = feed.rsplit_once('/').map(|(f, _)| f).unwrap_or(feed);
+        resolve(folder, given).ok_or(unusable)?
+    };
+    let sum = file
+        .get("sha512")
+        .and_then(|s| base64(s))
+        .filter(|b| b.len() == 64)
+        .ok_or("The update feed has no usable checksum for the .deb.")?;
+    Ok(Available {
+        version: version.to_string(),
+        file_name: name(file),
+        url: url.replace(' ', "%20"),
+        sha256: None,
+        sha1: None,
+        sha512: Some(sum.iter().map(|b| format!("{b:02x}")).collect()),
+        size: file.get("size").and_then(|s| s.parse().ok()),
     })
 }
 
@@ -252,6 +453,7 @@ pub fn from_packages(text: &str, package: &str, repo: &str) -> Result<Available,
             .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
             .map(|s| s.to_ascii_lowercase()),
         sha1: None,
+        sha512: None,
         size: f.get("Size").and_then(|s| s.parse().ok()),
     })
 }
@@ -293,6 +495,7 @@ pub fn from_vscode(body: &str) -> Result<Available, String> {
         sha256: Some(s("sha256hash").to_ascii_lowercase())
             .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())),
         sha1: None,
+        sha512: None,
         size: None,
     })
 }
@@ -337,6 +540,7 @@ pub fn from_redirect(final_url: &str) -> Result<Available, String> {
         url: final_url.to_string(),
         sha256: None,
         sha1: None,
+        sha512: None,
         size: None,
     })
 }
@@ -583,6 +787,7 @@ fn exact_asset(release: &serde_json::Value, name: &str) -> Option<Available> {
             .and_then(|d| d.strip_prefix("sha256:"))
             .map(|d| d.to_ascii_lowercase()),
         sha1: None,
+        sha512: None,
         size: a.get("size").and_then(|s| s.as_u64()),
     })
 }
@@ -651,6 +856,10 @@ pub fn parse_source(text: &str) -> Result<Source, String> {
         }
         return Err("That GitHub link doesn't name a repository.".into());
     }
+    let path = t.split(['?', '#']).next().unwrap_or(t);
+    if path.ends_with(".yml") {
+        return Ok(Source::Electron(t.to_string()));
+    }
     Ok(Source::Latest(t.to_string()))
 }
 
@@ -673,6 +882,13 @@ pub fn names_match(file_name: &str, id: &str, app_name: &str) -> bool {
 /// Whether what was found is newer than the installed app.
 pub fn is_newer(app: &DebApp, found: &Available) -> bool {
     debver::is_newer(&found.version, &app.version)
+}
+
+/// Whether two versions differ only in how a test version is joined on: the
+/// feed says `1.2.0-beta.1`, the same `.deb` may say `1.2.0~beta.1`.
+pub fn same_release(a: &str, b: &str) -> bool {
+    let plain = |v: &str| v.replace(['~', '_'], "-");
+    plain(a) == plain(b)
 }
 
 /// What the weekly run (U6) sees when it starts.
@@ -1074,9 +1290,24 @@ mod tests {
                 ..SourceEntry::default()
             },
         );
-        let q = query(&deb("slack-desktop", "4.53.292", None), &hand, &saved).unwrap();
+        let own = BTreeMap::from([(
+            "vibe".to_string(),
+            SourceEntry {
+                electron: Some("https://example.com/feed/latest-linux.yml".into()),
+                ..SourceEntry::default()
+            },
+        )]);
+        let known = Known {
+            hand_list: &hand,
+            saved: &saved,
+            own: &own,
+        };
+        let q = query(&deb("vibe", "1.13.0", None), known).unwrap();
+        assert_eq!(q.from, From::OwnUpdater);
+        assert_eq!(q.source.describe(), "its update feed at example.com");
+        let q = query(&deb("slack-desktop", "4.53.292", None), known).unwrap();
         assert_eq!(q.from, From::HandList, "the hand list wins");
-        let q = query(&deb("tool", "1", None), &hand, &saved).unwrap();
+        let q = query(&deb("tool", "1", None), known).unwrap();
         assert!(q.source.is_fixed());
         assert_eq!(q.from, From::Saved);
         let q = query(
@@ -1085,8 +1316,7 @@ mod tests {
                 "2.22.4",
                 Some("https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/releases/download/v2.22.4/Heroic-2.22.4-linux-amd64.deb"),
             ),
-            &hand,
-            &saved,
+            known,
         )
         .unwrap();
         assert_eq!(q.from, From::DownloadLink);
@@ -1097,7 +1327,7 @@ mod tests {
                 asset: "Heroic-*-linux-amd64.deb".into()
             })
         );
-        assert_eq!(query(&deb("zoom", "1", None), &hand, &saved), None);
+        assert_eq!(query(&deb("zoom", "1", None), known), None);
         assert_eq!(
             query(
                 &deb(
@@ -1105,12 +1335,146 @@ mod tests {
                     "1",
                     Some("https://zoom.us/client/latest/zoom_amd64.deb")
                 ),
-                &hand,
-                &saved
+                known
             ),
             None,
             "a non-GitHub link isn't guessed at"
         );
+    }
+
+    const FEED: &str = "https://storage.googleapis.com/mistralai-ci-desktop-app/latest-linux.yml";
+
+    /// Vibe's real feed, fetched on Dec 23, 2026.
+    #[test]
+    fn a_real_electron_feed() {
+        let a = from_electron_feed(
+            include_str!("../testdata/electron/vibe-latest-linux.yml"),
+            FEED,
+        )
+        .unwrap();
+        assert_eq!(a.version, "1.14.0");
+        assert_eq!(a.file_name, "vibe-1.14.0-amd64-linux.deb");
+        assert_eq!(
+            a.url,
+            "https://storage.googleapis.com/mistralai-ci-desktop-app/vibe-1.14.0-amd64-linux.deb"
+        );
+        assert_eq!(a.size, Some(280263996));
+        // sha512sum of the file itself.
+        let sum = a.sha512.unwrap();
+        assert_eq!(sum.len(), 128);
+        assert!(sum.starts_with("863c7ddd23d0"), "{sum}");
+    }
+
+    #[test]
+    fn an_electron_feeds_edges() {
+        let sum = format!("{}==", "A".repeat(86));
+        let feed = |files: &str| format!("version: 2.0.0\nfiles:\n{files}path: x.AppImage\n");
+        let read = |body: &str| from_electron_feed(body, FEED);
+        // The arm64 .deb beside it, quotes, a folded checksum, and a list
+        // that isn't indented.
+        let body = feed(&format!(
+            "- url: 'App-2.0.0-arm64.deb'\n  sha512: {sum}\n- url: \"App 2.0.0.deb\"\n  sha512: >-\n    {sum}\n  size: 5\n"
+        ));
+        let a = read(&body).unwrap();
+        assert_eq!(a.file_name, "App 2.0.0.deb");
+        assert_eq!(
+            a.url,
+            "https://storage.googleapis.com/mistralai-ci-desktop-app/App%202.0.0.deb"
+        );
+        assert_eq!(a.sha512.as_deref(), Some("0".repeat(128).as_str()));
+        assert_eq!(a.size, Some(5));
+        // A full address is used as it is.
+        let one = |url: &str| feed(&format!("  - url: {url}\n    sha512: {sum}\n"));
+        assert_eq!(
+            read(&one("https://cdn.example.com/a/App-2.0.0.deb?x=1"))
+                .map(|a| (a.url, a.file_name))
+                .unwrap(),
+            (
+                "https://cdn.example.com/a/App-2.0.0.deb?x=1".to_string(),
+                "App-2.0.0.deb".to_string()
+            )
+        );
+        for bad in [
+            "http://cdn.example.com/App-2.0.0.deb",
+            "/App-2.0.0.deb",
+            "../../../App-2.0.0.deb",
+            "App-2.0.0.AppImage",
+            "App-2.0.0-arm64.deb",
+        ] {
+            assert!(read(&one(bad)).is_err(), "{bad}");
+        }
+        // Notes that look like the feed change nothing.
+        let notes = format!(
+            "releaseNotes: |\n  version: 9.9.9\n  files:\n    - url: evil.deb\n      sha512: {sum}\n{}",
+            one("App-2.0.0.deb")
+        );
+        let a = read(&notes).unwrap();
+        assert_eq!(
+            (a.version.as_str(), a.file_name.as_str()),
+            ("2.0.0", "App-2.0.0.deb")
+        );
+        // No checksum, a short one, no version, a web page.
+        assert!(read(&feed("  - url: App-2.0.0.deb\n")).is_err());
+        assert!(read(&feed("  - url: App-2.0.0.deb\n    sha512: AAAA\n")).is_err());
+        assert!(read(&one("App-2.0.0.deb").replace("version: 2.0.0\n", "")).is_err());
+        assert!(read("<!DOCTYPE html><title>Just a moment...</title>").is_err());
+    }
+
+    #[test]
+    fn an_apps_own_update_address() {
+        let source = |t: &str| from_app_update(t).and_then(|e| e.source());
+        // Vibe's and Signal's real files.
+        assert_eq!(
+            source(
+                "provider: generic\nurl: https://chat.mistral.ai/api/desktop/updates\nuseMultipleRangeRequest: false\nupdaterCacheDirName: le-chat-desktop-updater\n"
+            ),
+            Some(Source::Electron(
+                "https://chat.mistral.ai/api/desktop/updates/latest-linux.yml".into()
+            ))
+        );
+        assert_eq!(
+            source("provider: generic\nurl: ''\nupdaterCacheDirName: signal-desktop-updater\n"),
+            None
+        );
+        assert_eq!(
+            source(
+                "owner: acme\nrepo: tool\nprovider: github\nupdaterCacheDirName: tool-updater\n"
+            ),
+            Some(Source::GitHub(GitHubSource {
+                repo: "acme/tool".into(),
+                asset: String::new()
+            }))
+        );
+        assert_eq!(
+            source("provider: generic\nurl: https://example.com/up/\nchannel: beta\n"),
+            Some(Source::Electron(
+                "https://example.com/up/beta-linux.yml".into()
+            ))
+        );
+        for none in [
+            "provider: github\nowner: acme\nrepo: tool\nprivate: true\n",
+            "provider: github\nowner: acme\nrepo: tool\nhost: git.acme.com\n",
+            "provider: generic\nurl: http://example.com/up\n",
+            "provider: generic\nurl: https://example.com/${arch}\n",
+            "provider: s3\nbucket: acme\n",
+            "",
+        ] {
+            assert_eq!(source(none), None, "{none}");
+        }
+        assert!(same_release("1.2.0-beta.1", "1.2.0~beta.1"));
+        assert!(!same_release("1.2.0", "1.2.1"));
+    }
+
+    #[test]
+    fn an_older_gimbal_manager_ignores_a_kind_it_doesnt_know() {
+        // What gimbal-nix's list looks like to a version without the kind.
+        let e: SourceEntry =
+            serde_json::from_str(r#"{"something-new":"https://example.com/x"}"#).unwrap();
+        assert_eq!(e.source(), None);
+        let e: SourceEntry = serde_json::from_str(&format!(r#"{{"electron":"{FEED}"}}"#)).unwrap();
+        assert_eq!(e.source(), Some(Source::Electron(FEED.into())));
+        assert_eq!(SourceEntry::from_source(&e.source().unwrap()), e);
+        assert_eq!(parse_source(FEED), Ok(Source::Electron(FEED.into())));
     }
 
     #[test]

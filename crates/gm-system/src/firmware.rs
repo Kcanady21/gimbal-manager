@@ -213,6 +213,7 @@ impl Fwupd {
                 ),
                 sha256: None,
                 sha1: None,
+                sha512: None,
                 size: None,
             };
             let dir = cache.join("metadata");
@@ -288,6 +289,7 @@ impl Fwupd {
                     file_name,
                     sha256,
                     sha1,
+                    sha512: None,
                     size,
                 };
                 progress(Progress {

@@ -448,7 +448,8 @@ fn a_deb_previews_with_the_trust_note_and_installs() {
     assert!(ui.apps.list.is_visible() && !ui.apps.empty.is_visible());
     assert_eq!(
         rows(&ui.apps.list)[0].subtitle().unwrap(),
-        "2.0 · from Test Vendor · .deb"
+        "2.0 · from Test Vendor · .deb · Can't be checked for updates",
+        "nobody knows where Test Vendor publishes (M54)"
     );
     assert_eq!(
         ui.apps.note.label(),
@@ -5757,9 +5758,12 @@ fn a_deb_update_is_offered_checked_and_installed() {
     });
     settle("the button", || !ui.apps.checking.get());
     ui.apps.check_updates.emit_clicked();
+    // M54 C: the app nobody checked is named, on its row too.
     settle("the note", || {
-        ui.apps.note.label() == "An update is available."
+        ui.apps.note.label() == "An update is available. Gimbal can't check Mystery for updates."
     });
+    assert!(deb_subtitle(&ui, "Mystery").ends_with("Can't be checked for updates"));
+    assert!(!deb_subtitle(&ui, "Webex").contains("checked for updates"));
     let update = find_button(ui.apps.list.upcast_ref(), "update-slack-desktop").expect("Update");
     update.emit_clicked();
     let outcome = finish(&ui);
@@ -5777,6 +5781,65 @@ fn a_deb_update_is_offered_checked_and_installed() {
         serde_json::from_str(&cache).unwrap();
     assert!(checks["webex"].weekly && checks["webex"].available.is_none());
     assert_eq!(checks["mystery-app"].source, "");
+}
+
+/// M54 A and C: an app off Gimbal's list whose own updater names a feed is
+/// checked there; when the feed can't be read, it's said, never "up to
+/// date".
+#[gtk::test]
+fn an_apps_own_update_feed_is_checked() {
+    let feed = "https://example.com/up/latest-linux.yml";
+    let web = |dir: &std::path::Path, version: &str| {
+        let sum = format!("{}==", "A".repeat(86));
+        let body = format!(
+            "version: {version}\nfiles:\n  - url: mystery-app-{version}-amd64.deb\n    sha512: {sum}\n"
+        );
+        std::fs::write(
+            dir.join("web.json"),
+            serde_json::json!({ feed: body }).to_string(),
+        )
+        .unwrap();
+    };
+    let (ui, _, dir) = window_with_apps_then("deb-own-feed", "no-device\n", |dir| {
+        std::fs::write(
+            dir.join("apps.json"),
+            r#"{"version":1,"debs":[{"id":"mystery-app","version":"1.0","maintainer":"Someone <x@y.z>","summary":"Mystery","file":"mystery.deb","sha256":"00","size":1,"depends":[],"mode":"patch"}]}"#,
+        )
+        .unwrap();
+        // The installed app, as the system links it.
+        let package = dir.join("store/abc-mystery-app-1.0");
+        std::fs::create_dir_all(package.join("share/applications")).unwrap();
+        std::fs::create_dir_all(package.join("opt/Mystery/resources")).unwrap();
+        std::fs::write(package.join("share/applications/m.desktop"), "").unwrap();
+        std::fs::write(
+            package.join("opt/Mystery/resources/app-update.yml"),
+            "provider: generic\nurl: https://example.com/up\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("sw/share/applications")).unwrap();
+        std::os::unix::fs::symlink(
+            package.join("share/applications/m.desktop"),
+            dir.join("sw/share/applications/m.desktop"),
+        )
+        .unwrap();
+        web(dir, "1.2");
+    });
+    settle("the first check", || {
+        deb_subtitle(&ui, "Mystery").ends_with("Update available: version 1.2")
+    });
+    settle("the check to end", || !ui.apps.checking.get());
+    web(&dir, "1.0");
+    ui.apps.check_updates.emit_clicked();
+    settle("up to date", || {
+        ui.apps.note.label() == "Your apps are up to date."
+    });
+    settle("the check to end", || !ui.apps.checking.get());
+    std::fs::write(dir.join("web.json"), "{}").unwrap();
+    ui.apps.check_updates.emit_clicked();
+    settle("the failure", || {
+        ui.apps.note.label() == "Couldn't check Mystery just now."
+    });
+    assert!(deb_subtitle(&ui, "Mystery").ends_with("Couldn't check for updates"));
 }
 
 #[gtk::test]
@@ -22667,6 +22730,7 @@ fn m52_a_tar_update_keeps_the_link_and_the_choices() {
             file_name: "demo-linux-x86_64.tar".into(),
             sha256: None,
             sha1: None,
+            sha512: None,
             size: None,
         },
     );

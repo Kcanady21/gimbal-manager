@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use gm_core::apps::DebApp;
-use gm_core::deb_update::{SourceEntry, query};
+use gm_core::deb_update::{Known, SourceEntry, query};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -26,7 +26,12 @@ fn main() {
             version: installed.get(id).cloned().unwrap_or_default(),
             ..DebApp::default()
         };
-        let Some(q) = query(&app, &hand, &none) else {
+        let known = Known {
+            hand_list: &hand,
+            saved: &none,
+            own: &none,
+        };
+        let Some(q) = query(&app, known) else {
             println!("{id}\tNO SOURCE ({entry:?})");
             continue;
         };
@@ -41,10 +46,10 @@ fn main() {
             &gm_system::deb_update::redirect,
         ) {
             Ok(a) => println!(
-                "{id}\tfound {}\t{}\tsha256={}\tsize={}\tnewer than {}: {}",
+                "{id}\tfound {}\t{}\tchecksum={}\tsize={}\tnewer than {}: {}",
                 a.version,
                 a.file_name,
-                a.sha256.is_some(),
+                a.sha256.is_some() || a.sha512.is_some(),
                 a.size.map(|s| s.to_string()).unwrap_or("-".into()),
                 app.version,
                 gm_core::deb_update::is_newer(&app, &a)

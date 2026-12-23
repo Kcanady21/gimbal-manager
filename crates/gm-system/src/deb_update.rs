@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gm_core::appimage_update::Available;
 use gm_core::apps::DebApp;
-use gm_core::deb_update::{self as upd, Query, Source, SourceEntry};
+use gm_core::deb_update::{self as upd, Known, Query, Source, SourceEntry};
 use serde::{Deserialize, Serialize};
 
 use crate::appimage_update::{CHECK_EVERY, Fetch};
@@ -162,6 +162,70 @@ pub fn forget_source(path: &Path, id: &str) -> Result<(), String> {
     write_json(path, &all)
 }
 
+/// The installed system, as the person's programs see it.
+pub const SYSTEM: &str = "/run/current-system/sw";
+
+/// Where the installed `.deb` apps' own updaters look (M54), by app: each
+/// one's `resources/app-update.yml`, for the apps that have one Gimbal can
+/// read. `sw` is the installed system (`SYSTEM`); an app is found by its
+/// menu entry, which links into its package (`<hash>-<id>-<version>`).
+pub fn own_updaters(sw: &Path, apps: &[DebApp]) -> BTreeMap<String, SourceEntry> {
+    let mut out = BTreeMap::new();
+    if apps.is_empty() {
+        return out;
+    }
+    let Ok(entries) = std::fs::read_dir(sw.join("share/applications")) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let Ok(real) = std::fs::canonicalize(e.path()) else {
+            continue;
+        };
+        // PACKAGE/share/applications/NAME.desktop
+        let Some(package) = real.ancestors().nth(3) else {
+            continue;
+        };
+        let name = package
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.split_once('-'))
+            .map(|(_, n)| n)
+            .unwrap_or("");
+        let Some(app) = apps
+            .iter()
+            .find(|a| name == format!("{}-{}", a.id, a.version))
+        else {
+            continue;
+        };
+        if let Some(found) = app_update_file(package)
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|t| upd::from_app_update(&t))
+        {
+            out.insert(app.id.clone(), found);
+        }
+    }
+    out
+}
+
+/// A package's `resources/app-update.yml`, where gimbal-nix's
+/// `lib/deb-app.nix` lays the app out: `opt/APP`, `opt/VENDOR/APP`,
+/// `lib/APP` or `share/APP`.
+pub(crate) fn app_update_file(package: &Path) -> Option<PathBuf> {
+    let folders = |p: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(p)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    };
+    let opt = folders(&package.join("opt"));
+    let inner: Vec<PathBuf> = opt.iter().flat_map(|p| folders(p)).collect();
+    opt.into_iter()
+        .chain(folders(&package.join("lib")))
+        .chain(folders(&package.join("share")))
+        .chain(inner)
+        .map(|p| p.join("resources/app-update.yml"))
+        .find(|p| p.is_file())
+}
+
 /// Where a link ends up, without downloading it (one byte asked for).
 pub fn redirect(url: &str) -> Result<String, String> {
     if !url.starts_with("https://") {
@@ -247,6 +311,7 @@ pub fn check_source(
         )?),
         Source::Latest(url) => upd::from_redirect(&redirect(url)?),
         Source::Fixed(_) => Err("Checked once a week by downloading.".into()),
+        Source::Electron(url) => upd::from_electron_feed(&fetch(url, None)?, url),
     }
 }
 
@@ -271,6 +336,9 @@ pub fn check_one(
         return check;
     }
     match check_source(&q.source, &app.id, fetch, redirect) {
+        Ok(a)
+            if matches!(q.source, Source::Electron(_))
+                && upd::same_release(&a.version, &app.version) => {}
         Ok(a) if upd::is_newer(app, &a) => check.available = Some(a),
         Ok(_) => {}
         Err(e) => check.error = Some(e),
@@ -283,8 +351,7 @@ pub fn check_one(
 /// download) while the installed version is the same. Blocking.
 pub fn check_all(
     apps: &[DebApp],
-    hand_list: &BTreeMap<String, SourceEntry>,
-    saved: &BTreeMap<String, SourceEntry>,
+    known: Known<'_>,
     cached: &BTreeMap<String, DebCheck>,
     force: bool,
     fetch: Fetch<'_>,
@@ -292,7 +359,7 @@ pub fn check_all(
 ) -> BTreeMap<String, DebCheck> {
     let mut out = BTreeMap::new();
     for app in apps {
-        let q = upd::query(app, hand_list, saved);
+        let q = upd::query(app, known);
         let old = cached.get(&app.id).filter(|c| c.installed == app.version);
         if let Some(c) = old
             && !force
@@ -383,6 +450,7 @@ pub async fn download_check(
         file_name: format!("{}-{name}", app.id),
         sha256: None,
         sha1: None,
+        sha512: None,
         size: None,
     };
     let file = crate::appimage_update::download(&wanted, dir, progress).await?;
@@ -478,20 +546,18 @@ mod tests {
                 "https://binaries.webex.com/Webex.deb".into(),
             )),
         );
+        let none = BTreeMap::new();
+        let known = Known {
+            hand_list: &hand,
+            saved: &none,
+            own: &none,
+        };
         let apps = [
             app("slack-desktop", "4.53.292"),
             app("webex", "46.10.0.36042"),
             app("unknown-app", "1"),
         ];
-        let checks = check_all(
-            &apps,
-            &hand,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            true,
-            &web,
-            &ends,
-        );
+        let checks = check_all(&apps, known, &BTreeMap::new(), true, &web, &ends);
         let slack = &checks["slack-desktop"];
         assert_eq!(slack.available.as_ref().unwrap().version, "4.54.1");
         assert_eq!(slack.source, "its apt repository at packagecloud.io");
@@ -502,8 +568,7 @@ mod tests {
         // The same version installed: nothing to offer.
         let checks = check_all(
             &[app("slack-desktop", "4.54.1")],
-            &hand,
-            &BTreeMap::new(),
+            known,
             &BTreeMap::new(),
             true,
             &web,
@@ -554,6 +619,131 @@ mod tests {
             Source::Fixed("https://binaries.webex.com/Webex.deb".into())
         );
         assert!(found.is_none());
+    }
+
+    const FEED: &str = "https://example.com/desktop/latest-linux.yml";
+
+    /// M54: Vibe's real feed (Dec 23, 2026), its installed version and a
+    /// feed that can't be reached.
+    #[test]
+    fn an_electron_apps_feed_is_checked() {
+        let body = include_str!("../../gm-core/testdata/electron/vibe-latest-linux.yml");
+        let web = |url: &str, _: Option<&str>| {
+            if url == FEED {
+                Ok(body.to_string())
+            } else {
+                Err("The update source wasn't found.".to_string())
+            }
+        };
+        let own = BTreeMap::from([
+            (
+                "vibe".to_string(),
+                SourceEntry::from_source(&Source::Electron(FEED.into())),
+            ),
+            (
+                "gone".to_string(),
+                SourceEntry::from_source(&Source::Electron(
+                    "https://example.com/gone/latest-linux.yml".into(),
+                )),
+            ),
+        ]);
+        let none = BTreeMap::new();
+        let known = Known {
+            hand_list: &none,
+            saved: &none,
+            own: &own,
+        };
+        let apps = [app("vibe", "1.13.0"), app("gone", "1.0")];
+        let checks = check_all(&apps, known, &BTreeMap::new(), true, &web, &ends);
+        let found = checks["vibe"].available.as_ref().unwrap();
+        assert_eq!(found.version, "1.14.0");
+        assert_eq!(found.file_name, "vibe-1.14.0-amd64-linux.deb");
+        assert_eq!(checks["vibe"].source, "its update feed at example.com");
+        assert!(checks["gone"].available.is_none());
+        assert!(checks["gone"].error.is_some(), "never quietly up to date");
+        // The installed version, however a test version is written.
+        let same = check_all(
+            &[app("vibe", "1.14.0")],
+            known,
+            &BTreeMap::new(),
+            true,
+            &web,
+            &ends,
+        );
+        assert!(same["vibe"].available.is_none() && same["vibe"].error.is_none());
+        // Pasted by hand: checked against the app before it's saved.
+        let (s, found) = verify_source(
+            upd::parse_source(FEED).unwrap(),
+            &app("vibe", "1.13.0"),
+            "Vibe",
+            &web,
+            &ends,
+        )
+        .unwrap();
+        assert_eq!(s, Source::Electron(FEED.into()));
+        assert_eq!(found.unwrap().version, "1.14.0");
+        assert!(
+            verify_source(
+                Source::Electron(FEED.into()),
+                &app("slack-desktop", "1"),
+                "Slack",
+                &web,
+                &ends
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_apps_own_updater_is_read_from_its_package() {
+        let dir = std::env::temp_dir().join(format!("gm-own-updaters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sw = dir.join("sw/share/applications");
+        std::fs::create_dir_all(&sw).unwrap();
+        let package = |name: &str, app: &str, yml: Option<&str>| {
+            let p = dir.join("store").join(format!("abc123-{name}"));
+            std::fs::create_dir_all(p.join("share/applications")).unwrap();
+            std::fs::create_dir_all(p.join(app).join("resources")).unwrap();
+            let entry = p.join(format!("share/applications/{name}.desktop"));
+            std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+            if let Some(y) = yml {
+                std::fs::write(p.join(app).join("resources/app-update.yml"), y).unwrap();
+            }
+            std::os::unix::fs::symlink(&entry, sw.join(format!("{name}.desktop"))).unwrap();
+        };
+        let generic = "provider: generic\nurl: https://example.com/up\n";
+        package("vibe-1.13.0", "opt/Vibe", Some(generic));
+        package(
+            "tool-2.0-1",
+            "opt/Vendor/Tool",
+            Some("owner: acme\nrepo: tool\nprovider: github\n"),
+        );
+        package("plain-1.0", "lib/plain", None);
+        // Another version than the one in apps.json: not this app's.
+        package("old-0.9", "opt/Old", Some(generic));
+        let apps = [
+            app("vibe", "1.13.0"),
+            app("tool", "2.0-1"),
+            app("plain", "1.0"),
+            app("old", "1.0"),
+        ];
+        let own = own_updaters(&dir.join("sw"), &apps);
+        assert_eq!(own.keys().collect::<Vec<_>>(), ["tool", "vibe"]);
+        assert_eq!(
+            own["vibe"].source(),
+            Some(Source::Electron(
+                "https://example.com/up/latest-linux.yml".into()
+            ))
+        );
+        assert_eq!(
+            own["tool"].source(),
+            Some(Source::GitHub(GitHubSource {
+                repo: "acme/tool".into(),
+                asset: String::new()
+            }))
+        );
+        assert!(own_updaters(&dir.join("nothing"), &apps).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

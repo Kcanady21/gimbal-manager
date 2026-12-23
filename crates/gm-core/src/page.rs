@@ -63,9 +63,49 @@ pub struct DebInfo {
     pub weekly: bool,
     /// A newer version that was found.
     pub available: Option<String>,
+    /// Why the last check didn't work, in plain words (M54).
+    pub error: Option<String>,
     /// The app that installs and updates it through the apt bridge (M30),
     /// by name.
     pub updated_by: Option<String>,
+}
+
+/// What "Check for updates" found (M54 C): `updates` waiting, `checked` apps
+/// that were really checked, and by name the ones Gimbal doesn't know where
+/// to check (`unknown`) and the ones whose check didn't work (`failed`).
+/// "Up to date" is only ever said of apps that were checked.
+pub fn checked_note(
+    updates: usize,
+    checked: usize,
+    unknown: &[String],
+    failed: &[String],
+) -> String {
+    let names = |n: &[String]| match n {
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        many => format!("{} apps", many.len()),
+    };
+    let mut parts = Vec::new();
+    match updates {
+        0 => {}
+        1 => parts.push("An update is available.".to_string()),
+        n => parts.push(format!("{n} updates are available.")),
+    }
+    if !failed.is_empty() {
+        parts.push(format!("Couldn't check {} just now.", names(failed)));
+    }
+    if !unknown.is_empty() {
+        parts.push(format!(
+            "Gimbal can't check {} for updates.",
+            names(unknown)
+        ));
+    }
+    if updates == 0 && parts.is_empty() {
+        parts.push("Your apps are up to date.".into());
+    } else if updates == 0 && checked > 0 {
+        parts.push("Your other apps are up to date.".into());
+    }
+    parts.join(" ")
 }
 
 /// The main button of a kind that isn't installed (G6, G8).
@@ -298,6 +338,10 @@ pub fn build(app: &App, have: &Have<'_>, updates: &Updates<'_>) -> Page {
                 DebCheck::Known(s.clone())
             }
         };
+        if let Some(e) = &info.error {
+            k.details
+                .push(format!("The last check for updates didn't work. {e}"));
+        }
         k.state = match &info.available {
             Some(v) if crate::debver::is_newer(v, &d.version) => State::UpdateAvailable(v.clone()),
             _ => State::Installed,
@@ -572,6 +616,30 @@ mod tests {
         )
     }
 
+    /// M54 C: an app nobody checked is never called up to date.
+    #[test]
+    fn what_a_check_for_updates_says() {
+        let n = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+        let none = Vec::new();
+        assert_eq!(
+            checked_note(0, 3, &none, &none),
+            "Your apps are up to date."
+        );
+        assert_eq!(checked_note(1, 3, &none, &none), "An update is available.");
+        assert_eq!(
+            checked_note(0, 8, &n(&["Vibe"]), &none),
+            "Gimbal can't check Vibe for updates. Your other apps are up to date."
+        );
+        assert_eq!(
+            checked_note(0, 0, &n(&["Vibe"]), &none),
+            "Gimbal can't check Vibe for updates."
+        );
+        assert_eq!(
+            checked_note(2, 4, &n(&["A", "B", "C"]), &n(&["Zoom", "Slack"])),
+            "2 updates are available. Couldn't check Zoom and Slack just now. Gimbal can't check 3 apps for updates."
+        );
+    }
+
     #[test]
     fn nothing_installed_offers_every_kind_nixos_first() {
         let page = build_with(&krita(), &Apps::default(), &[], &[]);
@@ -728,6 +796,7 @@ mod tests {
                 source: Some("its download link at zoom.us".into()),
                 weekly: false,
                 available: Some("6.5".into()),
+                error: None,
                 updated_by: None,
             },
         );
@@ -782,6 +851,7 @@ mod tests {
                 source: Some("its download link at webex.com".into()),
                 weekly: true,
                 available: Some("6.3".into()),
+                error: None,
                 updated_by: None,
             },
         );

@@ -272,13 +272,19 @@ fn deb_infos(page: &AppsPage) -> std::collections::BTreeMap<String, model::DebIn
     let hand_list = index.deb_updates;
     let bridge = index.apt_bridge;
     let saved = gm_system::deb_update::read_sources(&page.source.deb_sources());
+    let own = page.source.own_updaters(&page.apps.borrow().debs);
+    let known = gm_core::deb_update::Known {
+        hand_list: &hand_list,
+        saved: &saved,
+        own: &own,
+    };
     let checks = page.deb_checks.borrow();
     page.apps
         .borrow()
         .debs
         .iter()
         .map(|d| {
-            let q = gm_core::deb_update::query(d, &hand_list, &saved);
+            let q = gm_core::deb_update::query(d, known);
             let info = model::DebInfo {
                 source: q.as_ref().map(|q| q.source.describe()),
                 weekly: q.as_ref().is_some_and(|q| q.source.is_fixed()),
@@ -286,6 +292,7 @@ fn deb_infos(page: &AppsPage) -> std::collections::BTreeMap<String, model::DebIn
                     .get(&d.id)
                     .and_then(|c| c.available.as_ref())
                     .map(|a| a.version.clone()),
+                error: checks.get(&d.id).and_then(|c| c.error.clone()),
                 updated_by: d.updated_by.as_ref().map(|b| {
                     bridge
                         .get(b)
@@ -312,6 +319,7 @@ fn tar_infos(page: &AppsPage) -> std::collections::BTreeMap<String, model::DebIn
                 source: repo.map(|r| format!("GitHub ({r})")),
                 weekly: false,
                 available,
+                error: None,
                 updated_by: None,
             };
             (t.id.clone(), info)
@@ -1008,13 +1016,17 @@ fn deb_buttons(
         DebCheck::Weekly(_) => {
             if k.state == State::Installed {
                 let b = button("Check now", "check-deb-now".into(), false);
-                let url =
-                    gm_core::deb_update::query(&deb, &page.source.index().deb_updates, &saved)
-                        .and_then(|q| match q.source {
-                            gm_core::deb_update::Source::Fixed(u) => Some(u),
-                            _ => None,
-                        })
-                        .unwrap_or_default();
+                let known = gm_core::deb_update::Known {
+                    hand_list: &page.source.index().deb_updates,
+                    saved: &saved,
+                    own: &Default::default(),
+                };
+                let url = gm_core::deb_update::query(&deb, known)
+                    .and_then(|q| match q.source {
+                        gm_core::deb_update::Source::Fixed(u) => Some(u),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 let (p, name, id, installed) = (
                     page.clone(),
                     m.name.clone(),
@@ -1125,7 +1137,7 @@ fn source_text(s: &gm_core::deb_update::Source) -> String {
         Source::VsCode(p) => {
             format!("https://update.code.visualstudio.com/api/update/{p}/stable/latest")
         }
-        Source::Latest(u) | Source::Fixed(u) => u.clone(),
+        Source::Latest(u) | Source::Fixed(u) | Source::Electron(u) => u.clone(),
     }
 }
 

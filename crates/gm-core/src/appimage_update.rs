@@ -49,6 +49,9 @@ pub struct Available {
     /// Hex SHA-1 from a `.zsync` header.
     #[serde(default)]
     pub sha1: Option<String>,
+    /// Hex SHA-512 from an electron-updater feed (M54).
+    #[serde(default)]
+    pub sha512: Option<String>,
     #[serde(default)]
     pub size: Option<u64>,
 }
@@ -224,6 +227,7 @@ pub fn from_github_release(body: &str, pattern: &str, zsync: bool) -> Result<Ava
             .filter(|d| d.len() == 64 && d.chars().all(|c| c.is_ascii_hexdigit()))
             .map(|d| d.to_ascii_lowercase()),
         sha1: None,
+        sha512: None,
         size: appimage.get("size").and_then(|s| s.as_u64()),
     })
 }
@@ -276,6 +280,7 @@ pub fn from_zsync_header(header: &str, zsync_url: &str) -> Result<Available, Str
         file_name,
         sha256: None,
         sha1,
+        sha512: None,
         size,
     })
 }

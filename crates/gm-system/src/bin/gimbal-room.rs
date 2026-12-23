@@ -6,6 +6,12 @@
 //!   AppImages and flake apps, and a command install's launchers, start
 //!   through it. An app on the apt bridge's list (M30) gets the bridge's
 //!   Ubuntu parts in the same room.
+//! - Called as `dpkg` or `pkexec` (links in Gimbal Manager's package, M54):
+//!   an app's own Update button, handed to Gimbal Manager (gm-system
+//!   `ownupdate`).
+//! - `gimbal-room fix-entries`: the menu and login entries apps wrote for
+//!   themselves name the installed command, not one version's file (M54;
+//!   gimbal-nix's user unit runs it when one changes).
 //! - `gimbal-room pause` and `resume`: every room app at once.
 //! - `gimbal-room notice APP TITLE BODY [ALLOW]` (used by `run`) shows a
 //!   notice and opens the app's page when its button is pressed.
@@ -17,10 +23,21 @@ use gm_system::room::{self, Dirs};
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "usage: gimbal-room run APP -- PROGRAM [ARGS…]\n       gimbal-room pause | resume";
+const USAGE: &str = "usage: gimbal-room run APP -- PROGRAM [ARGS…]\n       gimbal-room pause | resume | fix-entries";
 
 fn main() -> ExitCode {
+    let mut called = std::env::args_os();
+    if let Some(name) = called
+        .next()
+        .as_deref()
+        .and_then(|n| std::path::Path::new(n).file_name())
+        .and_then(|n| n.to_str())
+        .filter(|n| gm_core::ownupdate::STAND_INS.contains(n))
+    {
+        let args: Vec<OsString> = called.collect();
+        let code = gm_system::ownupdate::stand_in(name, &args);
+        return ExitCode::from(code.clamp(0, 255) as u8);
+    }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let word = |i: usize| args.get(i).and_then(|a| a.to_str());
     match (word(0), word(1), word(2)) {
@@ -37,6 +54,13 @@ fn main() -> ExitCode {
         }
         (Some("pause"), None, None) => done(room::pause(true)),
         (Some("resume"), None, None) => done(room::pause(false)),
+        (Some("fix-entries"), None, None) => {
+            let n = room::fix_own_entries();
+            if n > 0 {
+                println!("{n} corrected");
+            }
+            ExitCode::SUCCESS
+        }
         (Some("notice"), Some(app), Some(title)) => {
             notice(app, title, word(3).unwrap_or(""), word(4).unwrap_or(""));
             ExitCode::SUCCESS

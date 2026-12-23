@@ -72,6 +72,19 @@ impl Source {
         }
     }
 
+    /// Where the installed `.deb` apps' own updaters look (M54). The tests'
+    /// stand-in for the installed system is `sw` in their folder.
+    pub(crate) fn own_updaters(
+        &self,
+        debs: &[DebApp],
+    ) -> std::collections::BTreeMap<String, gm_core::deb_update::SourceEntry> {
+        let sw = match self {
+            Source::System => PathBuf::from(gm_system::deb_update::SYSTEM),
+            Source::Fake(dir) => dir.join("sw"),
+        };
+        gm_system::deb_update::own_updaters(&sw, debs)
+    }
+
     /// `gimbal-maya`, when Maya's recipe is installed and Maya is set up
     /// (HANDOFF-20). The tests' stand-in is `gimbal-maya` in their folder.
     pub(crate) fn maya_program(&self) -> Option<PathBuf> {
@@ -1080,11 +1093,7 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
                             gm_core::maya_setup::RECIPE,
                         ),
                 );
-            let text = match n {
-                0 => "Your apps are up to date.".to_string(),
-                1 => "An update is available.".to_string(),
-                n => format!("{n} updates are available."),
-            };
+            let text = note_text(&p, n, &checks, &deb_checks, &tar_checks);
             set_note(&p, &text, false);
         }
         p.updates.replace(checks);
@@ -1092,6 +1101,78 @@ pub fn check_updates(page: &Rc<AppsPage>, force: bool) {
         p.tar_checks.replace(tar_checks);
         draw(&p);
     });
+}
+
+/// What "Check for updates" says (M54 C): what waits, then the apps that
+/// weren't checked, by the names the Library shows.
+fn note_text(
+    page: &AppsPage,
+    updates: usize,
+    images: &Checks,
+    debs: &DebChecks,
+    tars: &TarChecks,
+) -> String {
+    use gm_core::auto_update::Switch;
+    use gm_core::search::Thing;
+    let apps = page.apps.borrow();
+    let auto = page.auto.borrow();
+    let flatpaks = page.flatpaks.borrow();
+    let have = gm_core::search::Have {
+        apps: &apps,
+        flatpaks: &flatpaks,
+    };
+    let index = page.search.index.borrow().clone();
+    let name = |thing: Thing, plain: &str| {
+        index
+            .as_ref()
+            .and_then(|i| i.installed_app(&thing, &have))
+            .map(|i| i.app.name)
+            .unwrap_or_else(|| plain.to_string())
+    };
+    let (mut unknown, mut failed) = (Vec::new(), Vec::new());
+    let mut checked = flatpaks.len();
+    let mut sort = |known: bool, error: bool, name: String| match (known, error) {
+        (false, _) => unknown.push(name),
+        (true, true) => failed.push(name),
+        (true, false) => checked += 1,
+    };
+    for d in &apps.debs {
+        // Pinned apps aren't checked here (M45).
+        if let Some(c) = debs.get(&d.id)
+            && auto.is_on(Switch::Deb, &d.id)
+        {
+            let plain = if d.summary.is_empty() {
+                &d.id
+            } else {
+                &d.summary
+            };
+            sort(
+                !c.source.is_empty() || d.updated_by.is_some(),
+                c.error.is_some(),
+                name(Thing::Deb(d.id.clone()), plain),
+            );
+        }
+    }
+    for a in &apps.appimages {
+        if let Some(c) = images.get(&a.id)
+            && auto.is_on(Switch::AppImage, &a.id)
+        {
+            sort(
+                !c.unsupported,
+                c.error.is_some(),
+                name(Thing::AppImage(a.id.clone()), &a.name),
+            );
+        }
+    }
+    for t in &apps.tars {
+        let c = tars.get(&t.id);
+        sort(
+            c.is_some(),
+            c.is_some_and(|c| c.error.is_some()),
+            name(Thing::Tar(t.id.clone()), &t.name),
+        );
+    }
+    gm_core::page::checked_note(updates, checked, &unknown, &failed)
 }
 
 type DebChecks = std::collections::BTreeMap<String, gm_system::deb_update::DebCheck>;
@@ -1140,11 +1221,16 @@ pub(crate) fn check_debs(
     let path = source.deb_cache();
     let saved = d::read_sources(&source.deb_sources());
     let cached = d::read_cache(&path);
+    let own = source.own_updaters(debs);
+    let known = gm_core::deb_update::Known {
+        hand_list,
+        saved: &saved,
+        own: &own,
+    };
     let checks = match source {
         Source::System => d::check_all(
             debs,
-            hand_list,
-            &saved,
+            known,
             &cached,
             force,
             &gm_system::appimage_update::fetch,
@@ -1152,7 +1238,7 @@ pub(crate) fn check_debs(
         ),
         Source::Fake(dir) => {
             let (fetch, redirect) = fake_web(dir);
-            d::check_all(debs, hand_list, &saved, &cached, force, &fetch, &redirect)
+            d::check_all(debs, known, &cached, force, &fetch, &redirect)
         }
     };
     d::write_cache(&path, &checks);
@@ -1884,6 +1970,13 @@ fn deb_row(page: &Rc<AppsPage>, d: &DebApp) -> adw::ActionRow {
             .map(|b| b.name.clone())
             .unwrap_or_else(|| by.clone());
         subtitle.push_str(&format!(" · Updated by {name}"));
+    } else if !pinned && let Some(c) = page.deb_checks.borrow().get(&d.id) {
+        // M54 C: never quietly up to date.
+        if c.source.is_empty() {
+            subtitle.push_str(" · Can't be checked for updates");
+        } else if c.error.is_some() {
+            subtitle.push_str(" · Couldn't check for updates");
+        }
     }
     if let Some(a) = &available
         && !pinned
@@ -3664,8 +3757,21 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
                 Some(task) => task.await.ok().flatten(),
                 None => None,
             };
-            job.done(name.as_deref())
-                .unwrap_or_else(|| outcome.message.clone())
+            let done = job
+                .done(name.as_deref())
+                .unwrap_or_else(|| outcome.message.clone());
+            // M54: an app that's open stays the version it was started as.
+            let open = match (&p.source, &job) {
+                (Source::System, Job::Deb(_, d)) => Some(d.control.package.as_str()),
+                (Source::System, Job::UpdateDeb { id, .. }) => Some(id.as_str()),
+                _ => None,
+            }
+            .is_some_and(|id| gm_system::room::is_running(&gm_system::room::Dirs::user(), id));
+            if open {
+                format!("{done} Close it and open it again to use the new version.")
+            } else {
+                done
+            }
         } else {
             outcome.message.clone()
         };

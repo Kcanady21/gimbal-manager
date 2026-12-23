@@ -142,8 +142,14 @@ pub struct Known {
     pub github: Vec<String>,
 }
 
-/// Hosts that hold many publishers' files, by path.
-const SHARED_HOSTS: &[&str] = &["packagecloud.io"];
+/// Hosts that hold many publishers' files, and how many parts of the path
+/// name one publisher: `owner/repository` on packagecloud, a bucket on the
+/// storage services (Vibe's update feed, M54).
+const SHARED_HOSTS: &[(&str, usize)] = &[
+    ("packagecloud.io", 2),
+    ("storage.googleapis.com", 1),
+    ("s3.amazonaws.com", 1),
+];
 
 fn path_of(url: &str) -> String {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
@@ -163,14 +169,15 @@ impl Known {
             return;
         }
         let Some(h) = host_of(url) else { return };
-        let prefix = if SHARED_HOSTS.contains(&h.as_str()) {
+        let shared = SHARED_HOSTS.iter().find(|(s, _)| *s == h);
+        let prefix = if let Some((_, parts)) = shared {
             let own: Vec<String> = path_of(url)
                 .split('/')
                 .filter(|p| !p.is_empty())
-                .take(2)
+                .take(*parts)
                 .map(String::from)
                 .collect();
-            if own.len() < 2 {
+            if own.len() < *parts {
                 return;
             }
             format!("/{}/", own.join("/"))
@@ -1579,6 +1586,26 @@ mod tests {
         assert_eq!(check(&i, &Known::default()).label, Label::Warning);
     }
 
+    /// M54: Vibe's feed is in a bucket on a host anyone can use, so only
+    /// that bucket is Mistral's.
+    #[test]
+    fn a_shared_storage_hosts_other_buckets_arent_known() {
+        let mut k = Known::default();
+        k.add_url("https://storage.googleapis.com/mistralai-ci-desktop-app/latest-linux.yml");
+        assert!(k.has("https://storage.googleapis.com/mistralai-ci-desktop-app/vibe-1.14.0.deb"));
+        for other in [
+            "https://storage.googleapis.com/mallory/vibe-1.14.0.deb",
+            "https://storage.googleapis.com/mistralai-ci-desktop-app-2/x.deb",
+            "https://storage.googleapis.com/mistralai-ci-desktop-app/../mallory/x.deb",
+            "http://storage.googleapis.com/mistralai-ci-desktop-app/x.deb",
+        ] {
+            assert!(!k.has(other), "{other}");
+        }
+        let mut bare = Known::default();
+        bare.add_url("https://storage.googleapis.com/");
+        assert!(bare.hosts.is_empty(), "the whole host is never known");
+    }
+
     #[test]
     fn a_shared_host_isnt_a_known_publisher() {
         let mut k = Known::default();
@@ -2171,7 +2198,7 @@ pub fn known_publishers(index: &crate::nixindex::Index) -> Known {
                 k.add_url("https://update.code.visualstudio.com");
                 k.add_url("https://packages.microsoft.com");
             }
-            Some(Up::Latest(u)) | Some(Up::Fixed(u)) => k.add_url(&u),
+            Some(Up::Latest(u)) | Some(Up::Fixed(u)) | Some(Up::Electron(u)) => k.add_url(&u),
             None => {}
         }
     }

@@ -49,6 +49,7 @@ pub mod maya_update;
 pub mod netrec;
 pub mod nixindex;
 pub mod other_apps;
+pub mod ownupdate;
 pub mod packages;
 pub mod page;
 pub mod pinned;

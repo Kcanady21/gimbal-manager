@@ -315,6 +315,7 @@ pub fn collect(d: &Dirs, app: &str, locker: bool) -> Vec<Caught> {
             let real = fs::read_to_string(d.home.join(&path)).unwrap_or_default();
             if text != real
                 && rooms::desktop_through_room(&text, app) != real
+                && through_room(&text, app) != real
                 && rooms::unit_through_room(&text, app) != real
             {
                 out.push(Caught {
@@ -347,6 +348,101 @@ pub fn collect(d: &Dirs, app: &str, locker: bool) -> Vec<Caught> {
         }
     }
     out
+}
+
+/// The installed programs, by their lasting names.
+pub const SW_BIN: &str = "/run/current-system/sw/bin";
+const STORE: &str = "/nix/store";
+
+/// Whether `path` is in a package of `id`: `STORE/<hash>-<id>-<version>/…`,
+/// whatever the version.
+fn in_package_of(store: &Path, path: &Path, id: &str) -> bool {
+    path.strip_prefix(store)
+        .ok()
+        .and_then(|p| p.components().next())
+        .and_then(|c| c.as_os_str().to_str())
+        .and_then(|n| n.split_once('-'))
+        .and_then(|(_, n)| n.strip_prefix(id))
+        .and_then(|v| v.strip_prefix('-'))
+        .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The lasting command for a file in one version of an app's package (M54
+/// D): `/run/current-system/sw/bin/NAME`, when the installed system has a
+/// command of that name from the same app. It starts the version installed
+/// now, in the app's room, with the settings Gimbal gives it.
+fn lasting_command(sw_bin: &Path, store: &Path, ids: &[&str], program: &str) -> Option<String> {
+    let path = Path::new(program);
+    let id = ids.iter().find(|id| in_package_of(store, path, id))?;
+    let name = path.file_name()?.to_str()?;
+    let plain = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c));
+    let command = sw_bin.join(name);
+    (plain && fs::canonicalize(&command).is_ok_and(|p| in_package_of(store, &p, id)))
+        .then(|| command.display().to_string())
+}
+
+/// An app's caught entry as it goes into the real home.
+fn through_room(text: &str, app: &str) -> String {
+    let name_of = |p: &str| lasting_command(Path::new(SW_BIN), Path::new(STORE), &[app], p);
+    let named = rooms::by_name(text, &name_of);
+    rooms::desktop_through_room(named.as_deref().unwrap_or(text), app)
+}
+
+/// Corrects the menu and login entries that imported apps (`ids`) wrote for
+/// themselves (M54 D). Only an entry's `Exec` and `TryExec`, and only where
+/// they name a file in the app's own package. Links (home-manager's) are
+/// left alone. Returns how many files changed.
+pub fn fix_entries(dirs: &[PathBuf], sw_bin: &Path, store: &Path, ids: &[&str]) -> usize {
+    let name_of = |p: &str| lasting_command(sw_bin, store, ids, p);
+    let mut changed = 0;
+    for e in dirs
+        .iter()
+        .filter_map(|d| fs::read_dir(d).ok())
+        .flatten()
+        .flatten()
+    {
+        let p = e.path();
+        let ours = p.extension().is_some_and(|x| x == "desktop")
+            && fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() < 256 * 1024);
+        let Some(new) = ours
+            .then(|| fs::read_to_string(&p).ok())
+            .flatten()
+            .and_then(|t| rooms::by_name(&t, &name_of))
+        else {
+            continue;
+        };
+        // Whole or not at all: the app may read it at any time.
+        let tmp = p.with_extension("gimbal-new");
+        if fs::write(&tmp, new)
+            .and_then(|()| fs::rename(&tmp, &p))
+            .is_ok()
+        {
+            changed += 1;
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+    changed
+}
+
+/// The same for this person and this computer (`gimbal-room fix-entries`,
+/// run by gimbal-nix's user unit whenever one of the folders changes).
+pub fn fix_own_entries() -> usize {
+    let apps = crate::installed(Path::new("/etc/nixos")).unwrap_or_default();
+    let ids: Vec<&str> = apps
+        .debs
+        .iter()
+        .map(|d| d.id.as_str())
+        .chain(apps.tars.iter().map(|t| t.id.as_str()))
+        .collect();
+    let dirs = [
+        glib::user_config_dir().join("autostart"),
+        glib::user_data_dir().join("applications"),
+    ];
+    fix_entries(&dirs, Path::new(SW_BIN), Path::new(STORE), &ids)
 }
 
 /// Things that never move from a room to the real home by themselves.
@@ -897,6 +993,14 @@ fn ask_watcher(
     true
 }
 
+/// Whether an app is running in its room. An app with its room off isn't
+/// seen.
+pub fn is_running(d: &Dirs, app: &str) -> bool {
+    use rustix::fs::{FlockOperation as Op, flock};
+    fs::File::open(d.app(app).join("lock"))
+        .is_ok_and(|f| flock(&f, Op::NonBlockingLockExclusive).is_err())
+}
+
 /// The app's name from the menu entry beside its program, else its id.
 fn name_for(program: &Path, app: &str) -> String {
     let real = fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
@@ -932,12 +1036,20 @@ fn share(f: &fs::File) {
 }
 
 fn plain(program: &[OsString]) -> i32 {
+    plain_with(program, &[])
+}
+
+/// The same, with variables of its own.
+fn plain_with(program: &[OsString], env: &[(&str, OsString)]) -> i32 {
     use std::os::unix::process::CommandExt;
     let Some((p, args)) = program.split_first() else {
         return 2;
     };
     // Replaces this process; comes back only if it couldn't start.
-    let e = Command::new(p).args(args).exec();
+    let e = Command::new(p)
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .exec();
     eprintln!("{}: {e}", Path::new(p).display());
     127
 }
@@ -956,14 +1068,23 @@ pub fn run(d: &Dirs, app: &str, program_words: &[OsString], extra: Extra) -> i32
     let all = d.read_rooms();
     let mode = all.mode(app);
     let locker = d.locker(app).is_dir();
+    // M54: the app's own Update button, for a .deb that has one.
+    let own = || -> Vec<(&str, OsString)> {
+        match crate::ownupdate::path_for(program_words) {
+            Some(path) if extra.is_empty() => {
+                vec![("PATH", path), (crate::ownupdate::APP, app.into())]
+            }
+            _ => Vec::new(),
+        }
+    };
     if mode == Mode::Off && !locker && extra.is_empty() {
-        return plain(program_words);
+        return plain_with(program_words, &own());
     }
     match in_room(d, &all, app, mode, locker, program_words, &extra) {
         Ok(code) => code,
         Err(why) if mode == Mode::Recording && !locker => {
             eprintln!("gimbal-room: {why}; starting without the room");
-            plain(program_words)
+            plain_with(program_words, &own())
         }
         Err(why) => {
             let name = read_state(d, app).name;
@@ -1072,6 +1193,23 @@ fn in_room(
         pipes = Some((info, info_w, go_r, go));
     }
     words.extend(v.args.iter().cloned());
+    if extra.is_empty()
+        && let Some(path) = crate::ownupdate::path_for(program_words)
+    {
+        // The app starts without its Update button's help if this fails.
+        let dir = run.join("update");
+        match private_dir(&dir).and_then(|()| crate::ownupdate::open_door(&dir, app)) {
+            Ok(door) => {
+                bind(&mut words, "--bind", &dir, &dir);
+                push(&mut words, ["--setenv", "PATH"]);
+                words.push(path);
+                push(&mut words, ["--setenv", crate::ownupdate::DOOR]);
+                words.push(door.into());
+                push(&mut words, ["--setenv", crate::ownupdate::APP, app]);
+            }
+            Err(e) => eprintln!("gimbal-room: {app}'s own updates: {e}"),
+        }
+    }
     words.extend(extra.iter().cloned());
     push(&mut words, ["--setenv", IN_ROOM, app]);
     if locker {
@@ -1296,7 +1434,7 @@ pub fn answer(d: &Dirs, app: &str, path: &str, allow: bool) -> Result<(), String
     } else if c.path.starts_with(".config/systemd/user/") {
         rooms::unit_through_room(&c.text, app)
     } else {
-        rooms::desktop_through_room(&c.text, app)
+        through_room(&c.text, app)
     };
     real.parent()
         .map_or(Ok(()), fs::create_dir_all)

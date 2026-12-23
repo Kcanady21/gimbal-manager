@@ -244,7 +244,14 @@ pub fn run(args: &[String]) -> glib::ExitCode {
             );
             let saved = gm_system::deb_update::read_sources(&gm_system::deb_update::sources_path());
             for d in &debs {
-                let Some(q) = gm_core::deb_update::query(d, &index.deb_updates, &saved) else {
+                // Only the links that never name a version, which an app's
+                // own updater never gives.
+                let known = gm_core::deb_update::Known {
+                    hand_list: &index.deb_updates,
+                    saved: &saved,
+                    own: &Default::default(),
+                };
+                let Some(q) = gm_core::deb_update::query(d, known) else {
                     continue;
                 };
                 let Source::Fixed(url) = q.source else {

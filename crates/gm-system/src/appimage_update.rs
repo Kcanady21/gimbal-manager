@@ -243,12 +243,7 @@ pub async fn download(
         let _ = std::fs::remove_file(&part);
         return Err("The download failed. Nothing was changed.".into());
     }
-    let ok = match (&available.sha256, &available.sha1) {
-        (Some(want), _) => sum_of("sha256sum", &part).as_deref() == Some(want.as_str()),
-        (None, Some(want)) => sum_of("sha1sum", &part).as_deref() == Some(want.as_str()),
-        (None, None) => true,
-    };
-    if !ok {
+    if !matches(available, &part) {
         let _ = std::fs::remove_file(&part);
         return Err(
             "The download doesn't match what the publisher lists, so it wasn't installed.".into(),
@@ -305,6 +300,22 @@ async fn select<A: std::future::Future + Unpin, B: std::future::Future>(
     .await
 }
 
+/// Whether a downloaded file is the one the publisher lists: by the
+/// strongest checksum the source gave, or yes when it gave none.
+fn matches(available: &Available, file: &Path) -> bool {
+    let (program, want) = match available {
+        Available {
+            sha512: Some(w), ..
+        } => ("sha512sum", w),
+        Available {
+            sha256: Some(w), ..
+        } => ("sha256sum", w),
+        Available { sha1: Some(w), .. } => ("sha1sum", w),
+        _ => return true,
+    };
+    sum_of(program, file).as_deref() == Some(want.as_str())
+}
+
 fn sum_of(program: &str, path: &Path) -> Option<String> {
     let out = std::process::Command::new(program)
         .arg(path)
@@ -341,6 +352,31 @@ mod tests {
     const RELEASE: &str = r#"{"tag_name":"v1.19.0","assets":[
         {"name":"LocalSend-1.19.0-linux-x86-64.AppImage","browser_download_url":"https://github.com/l/l/releases/download/v1.19.0/LocalSend-1.19.0-linux-x86-64.AppImage","size":10},
         {"name":"LocalSend-1.19.0-linux-x86-64.AppImage.zsync","browser_download_url":"https://github.com/l/l/releases/download/v1.19.0/x.zsync"}]}"#;
+
+    #[test]
+    fn a_download_must_match_every_kind_of_checksum() {
+        let f = std::env::temp_dir().join(format!("gm-sums-{}", std::process::id()));
+        std::fs::write(&f, "gimbal").unwrap();
+        let of = |sha512: Option<String>, sha256: Option<String>| Available {
+            version: "1".into(),
+            url: "https://example.com/a.deb".into(),
+            file_name: "a.deb".into(),
+            sha256,
+            sha1: None,
+            sha512,
+            size: None,
+        };
+        let good = sum_of("sha512sum", &f);
+        assert_eq!(good.as_deref().map(str::len), Some(128));
+        assert!(matches(&of(good.clone(), None), &f));
+        assert!(!matches(&of(Some("0".repeat(128)), None), &f));
+        // A wrong SHA-512 isn't saved by a right SHA-256.
+        let sha256 = sum_of("sha256sum", &f);
+        assert!(!matches(&of(Some("0".repeat(128)), sha256.clone()), &f));
+        assert!(matches(&of(None, sha256), &f));
+        assert!(matches(&of(None, None), &f));
+        let _ = std::fs::remove_file(&f);
+    }
 
     #[test]
     fn checks_use_the_source_and_say_what_went_wrong() {

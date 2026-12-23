@@ -460,7 +460,17 @@ fn check_deb_one(
     hand: &BTreeMap<String, gm_core::deb_update::SourceEntry>,
 ) -> Result<(PinnedCheck, Option<Available>), String> {
     let saved = gm_system::deb_update::read_sources(&source.deb_sources());
-    let q = gm_core::deb_update::query(d, hand, &saved);
+    let own = source.own_updaters(std::slice::from_ref(d));
+    let known = gm_core::deb_update::Known {
+        hand_list: hand,
+        saved: &saved,
+        own: &own,
+    };
+    let q = gm_core::deb_update::query(d, known);
+    if q.is_none() {
+        // Nobody looked, so it isn't "up to date" (M54 C).
+        return Err("Gimbal doesn't know where to check this app for updates.".into());
+    }
     type FetchFn = Box<dyn Fn(&str, Option<&str>) -> Result<String, String>>;
     type RedirectFn = Box<dyn Fn(&str) -> Result<String, String>>;
     let (fetch, redirect): (FetchFn, RedirectFn) = match source {
@@ -515,6 +525,7 @@ fn check_deb_one(
                     file_name: found.file_name.clone(),
                     sha256: found.sha256.clone(),
                     sha1: found.sha1.clone(),
+                    sha512: found.sha512.clone(),
                     size: found.size,
                 });
                 return Ok((

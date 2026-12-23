@@ -13,7 +13,8 @@ crates/gm-core      settings logic: Wi-Fi lists, eduroam form -> NM settings, di
                     apps.json (schema 1), .deb control parsing, install commands (command,
                     sandbox reports, homeapps = commands.json, translate = recorded lines
                     -> recipes, choices = the user's saved choices for lines, P6c3c, assistant = the AI request and answer; agents = D16's
-                    registry and settings; deb_update + debver = .deb
+                    registry and settings; ownupdate = the dpkg and pkexec lines an
+                    app's own updater runs, M54; deb_update + debver = .deb
                     update checks, P5d; sysupdate = flake.lock, the kernel guard, the prepare's
                     record and the weekly notification's rules, P5e; the update's size from the dry
                     run and the free space it needs, M37; generations = earlier systems,
@@ -227,7 +228,8 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     (M40); versions.rs: settings.json (M41's default) and the held
                     file; room.rs and src/bin/gimbal-room (M51: `run APP -- PROGRAM`: the
                     bubblewrap view, the filtered bus, the scope, notices, the log, caught
-                    files); local_ai.rs: the cards' ROCm targets (kfd), the home folder's
+                    files; `fix-entries`, M54); ownupdate.rs (M54: an app's own Update
+                    button, handed to Gimbal Manager's preview); local_ai.rs: the cards' ROCm targets (kfd), the home folder's
                     snapshots, a models folder by the subvolume rule, Strata's data_dir
                     (AI2)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over

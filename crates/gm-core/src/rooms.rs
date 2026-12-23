@@ -712,6 +712,33 @@ pub fn added_lines(old: &str, new: &str) -> Vec<String> {
 
 const ROOM: &str = "/run/current-system/sw/bin/gimbal-room";
 
+/// A menu or autostart entry with its program named another way (M54 D).
+/// An app that writes its own entry names the file it runs as, which on
+/// Gimbal OS is one version's, outside its room and without its settings.
+/// `name_of` gives the lasting command for such a file. `None` when nothing
+/// in the entry needs changing.
+pub fn by_name(text: &str, name_of: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let mut changed = false;
+    let mut out = String::new();
+    for l in text.lines() {
+        let new = l
+            .split_once('=')
+            .filter(|(k, _)| matches!(k.trim(), "Exec" | "TryExec"))
+            .and_then(|(k, v)| {
+                let v = v.trim_start();
+                let (program, rest) = match v.strip_prefix('"').and_then(|q| q.split_once('"')) {
+                    Some(quoted) => quoted,
+                    None => v.split_at(v.find(char::is_whitespace).unwrap_or(v.len())),
+                };
+                Some(format!("{k}={}{rest}", name_of(program)?))
+            });
+        changed |= new.is_some();
+        out.push_str(new.as_deref().unwrap_or(l));
+        out.push('\n');
+    }
+    changed.then_some(out)
+}
+
 /// A menu or autostart entry that starts through the app's room, whatever
 /// it said: every `Exec` goes through `gimbal-room`, and the keys that
 /// start something another way are left out.
@@ -983,6 +1010,30 @@ mod tests {
         assert!(ready_to_turn_on(Mode::Recording, Some(0), 15 * 86_400));
         assert!(!ready_to_turn_on(Mode::Recording, Some(0), 13 * 86_400));
         assert!(!ready_to_turn_on(Mode::On, Some(0), 99 * 86_400));
+    }
+
+    #[test]
+    fn an_entry_names_the_command_not_one_version() {
+        let name_of = |p: &str| {
+            p.starts_with("/nix/store/old-vibe")
+                .then(|| "/sw/bin/vibe".to_string())
+        };
+        // Vibe's own, on Dec 23, 2026.
+        let own = "[Desktop Entry]\nType=Application\nName=Vibe\nTryExec=/nix/store/old-vibe-1.13.0/opt/Vibe/le-chat-desktop\nExec=/nix/store/old-vibe-1.13.0/opt/Vibe/le-chat-desktop --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n";
+        let fixed = by_name(own, &name_of).unwrap();
+        assert_eq!(
+            fixed,
+            "[Desktop Entry]\nType=Application\nName=Vibe\nTryExec=/sw/bin/vibe\nExec=/sw/bin/vibe --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        );
+        assert_eq!(by_name(&fixed, &name_of), None, "once is enough");
+        assert_eq!(
+            by_name("Exec=\"/nix/store/old-vibe-1/My App/x\" %U\n", &name_of).as_deref(),
+            Some("Exec=/sw/bin/vibe %U\n")
+        );
+        assert_eq!(
+            by_name("Exec=zoom --hide\nName=/nix/store/old-vibe\n", &name_of),
+            None
+        );
     }
 
     #[test]

@@ -1214,7 +1214,8 @@ pub fn source_answer(v: &Value) -> Result<SourceAnswer, String> {
             })),
             _ => return Err("The assistant's GitHub address isn't a repository.".into()),
         },
-        "latest" if url.starts_with("https://") => Some(Source::Latest(url)),
+        // A download link, or an update feed's (M54).
+        "latest" if url.starts_with("https://") => Some(crate::deb_update::parse_source(&url)?),
         _ => return Err("The assistant's answer isn't a source Gimbal can use.".into()),
     };
     Ok(SourceAnswer { source, why })
