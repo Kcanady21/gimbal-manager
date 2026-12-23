@@ -74,3 +74,12 @@ of xdg-dbus-proxy (`GIMBAL_DBUS_PROXY`).
 - **[read]** Mango offers every Wayland program its virtual keyboard, clipboard and screen copy, so
   a room app could type into another window. M51 listed it; only a change in Mango ends it.
 - Not run: vendor .debs in an On room on Kyle's desktop.
+
+## Released
+
+**Released Dec 22, 2026 as 0.75.0** (Kyle: "Release them"), together with the other apps' review
+fixes: Gimbal Manager 0.75.0 (`0eaea01`), Gimbal Files 0.5.1 (`5ad1c1d`), Gimbal Text 0.1.3
+(`5032db3`). gimbal-nix main = stable = `1daf176`, cache `381e7ab` (15 paths, verified). On the
+release commit: 1,473 tests passed, none failed; fmt, clippy, the release build and `cargo deny`
+passed. Kyle's whole system was built before `stable` moved. The rooms VM test passed on
+the tag too.
