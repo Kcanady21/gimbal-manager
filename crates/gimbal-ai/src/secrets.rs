@@ -115,6 +115,11 @@ pub const PATHS: &[SecretPath] = &[
         relative: ".local/share/gimbal-ai",
         file: false,
     },
+    // The key that signs Gimbal OS's packages, where its developer has it.
+    SecretPath {
+        relative: ".local/share/gimbal-cache",
+        file: false,
+    },
 ];
 
 /// The absolute paths in `home` that stay hidden.
@@ -144,6 +149,7 @@ mod tests {
             "/home/person/.hermes",
             "/home/person/.config/gimbal-ai",
             "/home/person/.local/share/gimbal-ai",
+            "/home/person/.local/share/gimbal-cache",
         ] {
             assert!(
                 all.iter().any(|(p, _)| p == Path::new(wanted)),

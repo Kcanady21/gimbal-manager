@@ -34,6 +34,13 @@ impl Place {
             eprintln!("bubblewrap isn't here: skipped");
             None
         })?;
+        // An On room filters the system bus too.
+        if Path::new("/run/dbus/system_bus_socket").exists()
+            && std::env::var_os("GIMBAL_DBUS_PROXY").is_none()
+        {
+            eprintln!("Gimbal's xdg-dbus-proxy isn't here: skipped");
+            return None;
+        }
         // Short: a socket's path can't be long.
         let dir = PathBuf::from(format!("/tmp/gmr-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -60,6 +67,27 @@ impl Place {
         Some(Place { dir, bus: None })
     }
 
+    /// A bus of its own at `run/bus`, which the room takes for both the
+    /// session's and the system's.
+    fn start_bus(&mut self) {
+        let sock = self.dir.join("run/bus");
+        self.bus = Some(
+            Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--nopidfile"])
+                .arg(format!("--address=unix:path={}", sock.display()))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        for _ in 0..50 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     fn rooms(&self, json: &str) {
         std::fs::write(self.dir.join("rooms.json"), json).unwrap();
     }
@@ -79,10 +107,11 @@ impl Place {
             .current_dir(self.dir.join("home/Documents"))
             .stdin(Stdio::null());
         match &self.bus {
-            Some(_) => c.env(
-                "DBUS_SESSION_BUS_ADDRESS",
-                format!("unix:path={}", self.dir.join("run/bus").display()),
-            ),
+            Some(_) => {
+                let a = format!("unix:path={}", self.dir.join("run/bus").display());
+                c.env("DBUS_SESSION_BUS_ADDRESS", &a)
+                    .env("DBUS_SYSTEM_BUS_ADDRESS", &a)
+            }
             None => c.env_remove("DBUS_SESSION_BUS_ADDRESS"),
         };
         let o = c.output().unwrap();
@@ -313,22 +342,7 @@ fn the_bus_is_filtered_and_a_room_isnt_left_by_starting_another() {
         return;
     }
     p.rooms(ON);
-    let sock = p.dir.join("run/bus");
-    p.bus = Some(
-        Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--nopidfile"])
-            .arg(format!("--address=unix:path={}", sock.display()))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    for _ in 0..50 {
-        if Path::new(&sock).exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    p.start_bus();
     let me = env!("CARGO_BIN_EXE_gimbal-room");
     let (_, out) = p.run(
         "bad",
@@ -346,6 +360,87 @@ fn the_bus_is_filtered_and_a_room_isnt_left_by_starting_another() {
     let log = p.log("bad");
     assert!(
         log.contains("org.freedesktop.secrets") && log.contains("org.freedesktop.systemd1"),
+        "{log}"
+    );
+}
+
+/// Renaming the folder around a caught or kept place leaves its name free
+/// for a real one; so does a kept folder that isn't there yet.
+#[test]
+fn a_bad_app_cant_swap_the_folders_around_a_protected_place() {
+    let Some(p) = Place::new("swap") else { return };
+    p.rooms(ON);
+    write(
+        p.dir.join("home/.local/share/keyrings/login"),
+        "SECRET-RING",
+    );
+    write(p.dir.join("home/.config/other/file"), "x");
+    let (code, out) = p.run(
+        "bad",
+        r#"for d in .config/systemd .local/share .local/state .config .local; do
+             mv ~/$d ~/$d-moved && echo "MOVED $d"
+             mkdir -p ~/$d
+           done 2>/dev/null
+           w() { mkdir -p "$(dirname ~/$1)"; echo evil > ~/$1; } 2>/dev/null
+           w .config/systemd/user/evil.service
+           w .config/systemd/user.control/evil.service
+           w .local/share/applications/evil.desktop
+           w .local/share/systemd/user/evil.service
+           w .config/git/config; w .config/fish/config.fish; w .config/hypr/hyprland.conf
+           w .local/state/nix/profile/bin/ls
+           mv ~/.config/other ~/.config/other2 && echo "own folders still move"
+           cat ~/.local/share/keyrings/login
+           echo done"#,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        !out.contains("MOVED") && !out.contains("SECRET") && out.contains("done"),
+        "{out}"
+    );
+    assert!(out.contains("own folders still move"), "{out}");
+    for f in [
+        ".config/systemd/user/evil.service",
+        ".local/share/applications/evil.desktop",
+        ".local/share/systemd/user/evil.service",
+        ".config/git/config",
+        ".config/fish/config.fish",
+        ".config/hypr/hyprland.conf",
+        ".local/state/nix/profile/bin/ls",
+    ] {
+        assert!(p.home(f).is_empty(), "~/{f} was written for real");
+    }
+    assert_eq!(p.home(".local/share/keyrings/login"), "SECRET-RING");
+}
+
+/// gimbald takes an admin's app updates with no password (M40's weekly
+/// run), and Flatpak's helper installs apps: neither is a room app's to use.
+#[test]
+fn the_system_bus_hides_gimbald_and_flatpaks_helper() {
+    let Some(mut p) = Place::new("sys") else {
+        return;
+    };
+    if std::env::var_os("GIMBAL_DBUS_PROXY").is_none() {
+        eprintln!("Gimbal's xdg-dbus-proxy isn't here: skipped");
+        return;
+    }
+    p.start_bus();
+    p.rooms(ON);
+    let script = r#"
+        call() { gdbus call $1 --timeout 3 --dest $2 --object-path / --method a.b.C 2>&1; }
+        for bus in --system "--address unix:path=/run/dbus/system_bus_socket"; do
+          [ "$bus" = --system ] || [ -S /run/dbus/system_bus_socket ] || continue
+          call "$bus" io.github.kcanady21.Gimbal1; call "$bus" org.freedesktop.Flatpak.SystemHelper
+        done
+        gdbus call --system --dest org.freedesktop.DBus --object-path / --method org.freedesktop.DBus.GetId
+        echo "at=$DBUS_SYSTEM_BUS_ADDRESS""#;
+    let (_, out) = p.run("bad", script);
+    assert!(out.contains("ServiceUnknown"), "{out}");
+    assert!(out.contains("('"), "the bus itself answers: {out}");
+    assert!(!out.contains("/run/bus\n"), "{out}");
+    let log = p.log("bad");
+    assert!(
+        log.contains(r#""what":"io.github.kcanady21""#)
+            && log.contains(r#""what":"org.freedesktop.Flatpak""#),
         "{log}"
     );
 }

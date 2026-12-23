@@ -399,7 +399,7 @@ pub fn view(
     locker: bool,
     first: bool,
     run: &Path,
-    bus: Option<&Path>,
+    buses: &Buses,
 ) -> Result<View, String> {
     let mut v = View::default();
     let home = &d.home;
@@ -420,13 +420,25 @@ pub fn view(
                 v.watched.push(rel.to_string());
             }
         }
-        if let Some(b) = bus {
+        if let Some(b) = &buses.session {
             bind(&mut v.args, "--bind", b, &d.runtime.join("bus"));
         }
         return Ok(v);
     }
 
     // ---- The home ----
+    let on_path = path_folders(home);
+    if !locker {
+        for rel in rooms::made(&on_path) {
+            let p = home.join(&rel);
+            if fs::symlink_metadata(&p).is_err() {
+                let _ = fs::create_dir_all(&p);
+                if rel == ".ssh" {
+                    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o700));
+                }
+            }
+        }
+    }
     let entries: Vec<(OsString, fs::FileType)> = fs::read_dir(home)
         .map_err(|e| format!("Couldn't read the home folder: {e}"))?
         .flatten()
@@ -437,17 +449,6 @@ pub fn view(
     } else {
         d.app(app).join("top")
     };
-    if !locker {
-        for rel in rooms::MADE {
-            let p = home.join(rel);
-            if fs::symlink_metadata(&p).is_err() {
-                let _ = fs::create_dir_all(&p);
-                if *rel == ".ssh" {
-                    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o700));
-                }
-            }
-        }
-    }
     private_dir(&base)?;
     bind(&mut v.args, "--bind", &base, home);
     for (name, kind) in &entries {
@@ -481,9 +482,22 @@ pub fn view(
         }
     } else {
         let mut keep: Vec<String> = rooms::READ_ONLY.iter().map(|s| s.to_string()).collect();
-        keep.extend(path_folders(home));
+        keep.extend(on_path);
         keep.sort();
         keep.dedup();
+        // First, under everything below.
+        let held = keep
+            .iter()
+            .map(String::as_str)
+            .chain(rooms::CAUGHT.iter().copied())
+            .chain(hidden.iter().map(|p| p.path))
+            .chain([ROOMS_PARENT]);
+        for rel in rooms::between(held) {
+            let real = home.join(&rel);
+            if fs::symlink_metadata(&real).is_ok_and(|m| m.is_dir()) {
+                bind(&mut v.args, "--bind", &real, &real);
+            }
+        }
         for rel in &keep {
             let real = home.join(rel);
             let m = fs::symlink_metadata(&real);
@@ -521,7 +535,7 @@ pub fn view(
         }
         // Every app's room, this one's included.
         push(&mut v.args, ["--tmpfs"]);
-        v.args.push(home.join(".local/share/gimbal").into());
+        v.args.push(home.join(ROOMS_PARENT).into());
     }
     if mode == Mode::Off {
         return Ok(v);
@@ -542,10 +556,21 @@ pub fn view(
         let p = d.runtime.join(&n);
         bind(&mut v.args, "--bind-try", &p, &p);
     }
-    if let Some(b) = bus {
+    if let Some(b) = &buses.session {
         let to = d.runtime.join("bus");
         bind(&mut v.args, "--bind", b, &to);
         push(&mut v.args, ["--setenv", "DBUS_SESSION_BUS_ADDRESS"]);
+        v.args.push(format!("unix:path={}", to.display()).into());
+    }
+    if let Some(b) = &buses.system {
+        let usual = Path::new(SYSTEM_BUS);
+        let to = if usual.exists() {
+            usual.to_path_buf()
+        } else {
+            d.runtime.join("system-bus")
+        };
+        bind(&mut v.args, "--bind", b, &to);
+        push(&mut v.args, ["--setenv", "DBUS_SYSTEM_BUS_ADDRESS"]);
         v.args.push(format!("unix:path={}", to.display()).into());
     }
     for s in rooms::SYSTEM_SOCKETS {
@@ -596,11 +621,23 @@ pub fn view(
     Ok(v)
 }
 
+/// The filtered ends of the buses, in this start's folder.
+#[derive(Debug, Default, Clone)]
+pub struct Buses {
+    pub session: Option<PathBuf>,
+    pub system: Option<PathBuf>,
+}
+
+/// Where every program finds the system bus.
+const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
+/// Every app's room is in here, in the home.
+const ROOMS_PARENT: &str = ".local/share/gimbal";
+
 /// The bus proxy beside a room, ended when its pipe closes.
 struct Proxy {
     child: std::process::Child,
     _alive: OwnedFd,
-    socket: PathBuf,
+    buses: Buses,
 }
 
 impl Drop for Proxy {
@@ -618,49 +655,68 @@ fn program(built_in: Option<&str>, name: &str) -> Option<PathBuf> {
         .or_else(|| crate::sandbox::system_program(name))
 }
 
-fn start_proxy(run: &Path, mode: Mode, refused: &[&str]) -> Result<Option<Proxy>, String> {
-    let Ok(address) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else {
+/// One process for both buses. A recording room blocks nothing, so it gets
+/// the system bus as it is.
+fn start_proxy(
+    run: &Path,
+    mode: Mode,
+    refused: &[&str],
+    system_refused: &[&str],
+) -> Result<Option<Proxy>, String> {
+    let session = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+    let system = std::env::var("DBUS_SYSTEM_BUS_ADDRESS")
+        .ok()
+        .or_else(|| {
+            Path::new(SYSTEM_BUS)
+                .exists()
+                .then(|| format!("unix:path={SYSTEM_BUS}"))
+        })
+        .filter(|_| mode == Mode::On);
+    if session.is_none() && system.is_none() {
         return Ok(None);
-    };
+    }
     // Only Gimbal's own build knows `--open`.
     let proxy = option_env!("GIMBAL_DBUS_PROXY")
         .map(str::to_string)
         .or_else(|| std::env::var("GIMBAL_DBUS_PROXY").ok())
         .filter(|p| Path::new(p).exists())
-        .ok_or("the filter for the session bus isn't installed")?;
-    let socket = run.join("bus");
+        .ok_or("the filter for the system's messages (D-Bus) isn't installed")?;
+    let mut buses = Buses::default();
     let (mut ready, theirs) = std::io::pipe().map_err(|e| e.to_string())?;
     let theirs: OwnedFd = theirs.into();
     rustix::io::fcntl_setfd(&theirs, rustix::io::FdFlags::empty()).map_err(|e| e.to_string())?;
     let mut c = Command::new(proxy);
-    c.arg(format!("--fd={}", theirs.as_raw_fd()))
-        .arg(address)
-        .arg(&socket)
-        .arg(if mode == Mode::Recording {
-            "--watch-only"
-        } else {
-            "--open"
+    c.arg(format!("--fd={}", theirs.as_raw_fd()));
+    let mut add = |address: Option<String>, name: &str, refused: &[&str]| {
+        let socket = run.join(name);
+        c.arg(address?).arg(&socket).arg(match mode {
+            Mode::Recording => "--watch-only",
+            _ => "--open",
         });
-    for r in refused {
-        c.arg(format!("--refuse={r}"));
-    }
+        for r in refused {
+            c.arg(format!("--refuse={r}"));
+        }
+        Some(socket)
+    };
+    buses.session = add(session, "bus", refused);
+    buses.system = add(system, "system-bus", system_refused);
     let child = c
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("the filter for the session bus didn't start: {e}"))?;
+        .map_err(|e| format!("the filter for the system's messages (D-Bus) didn't start: {e}"))?;
     drop(theirs);
     // It writes one byte once it listens.
     let mut b = [0u8; 1];
     let p = Proxy {
         child,
-        socket,
+        buses,
         _alive: ready.try_clone().map_err(|e| e.to_string())?.into(),
     };
     match ready.read(&mut b) {
         Ok(1) => Ok(Some(p)),
-        _ => Err("the filter for the session bus didn't start".into()),
+        _ => Err("the filter for the system's messages (D-Bus) didn't start".into()),
     }
 }
 
@@ -971,7 +1027,12 @@ fn in_room(
     let proxy = if mode == Mode::Off {
         None
     } else {
-        start_proxy(&run, mode, &refused)?
+        start_proxy(
+            &run,
+            mode,
+            &refused,
+            &rooms::system_refused(!extra.is_empty()),
+        )?
     };
     let v = view(
         d,
@@ -981,7 +1042,7 @@ fn in_room(
         locker,
         first,
         &run,
-        proxy.as_ref().map(|p| p.socket.as_path()),
+        &proxy.as_ref().map(|p| p.buses.clone()).unwrap_or_default(),
     )?;
     share(&lock);
 

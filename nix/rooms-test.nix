@@ -21,7 +21,7 @@ pkgs.testers.runNixOSTest {
   nodes.machine = { ... }: {
     imports = [ gimbaldModule ];
     services.gimbald.enable = true;
-    users.users.ada = { isNormalUser = true; uid = 1000; linger = true; };
+    users.users.ada = { isNormalUser = true; uid = 1000; linger = true; extraGroups = [ "wheel" ]; };
     users.users.bob = { isNormalUser = true; uid = 1001; };
     environment.systemPackages = [ pkgs.python3 pkgs.glib pkgs.util-linux ];
   };
@@ -69,6 +69,18 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("grep -q on /var/lib/gimbal/rooms.json", timeout=datetime.timedelta(seconds=20))
         machine.fail("runuser -u ada -- sh -c 'echo x > /var/lib/gimbal/rooms.json'")
         assert "644 root" in machine.succeed("stat -c '%a %U' /var/lib/gimbal/rooms.json")
+
+    with subtest("on: gimbald can't be reached, not even for what an admin does with no password"):
+        stage = "gdbus call --system --timeout 20 --dest io.github.kcanady21.Gimbal1 --object-path /io/github/kcanady21/Gimbal1 --method io.github.kcanady21.Gimbal1.StageFlakes"
+        out = ada(f"{stage} '[]' || true")
+        assert "Not allowed" not in out and "Unknown" not in out, out
+        for address in ["", "DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket "]:
+            out = ada(f"gimbal-room run app -- env {address}{stage} '[]' || true")
+            assert "ServiceUnknown" in out, out
+        out = ada("gimbal-room run app -- gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 --method org.freedesktop.login1.Manager.CanReboot")
+        assert "('" in out, out
+        got = machine.succeed(f"cat {room_log}")
+        assert '"what":"io.github.kcanady21"' in got, got
 
     with subtest("on: blocked, in a scope of its own, and pausable"):
         out = ada("gimbal-room run app -- sh -c 'cat ~/.ssh/id_rsa; systemctl --user list-units; systemd-run --user touch /tmp/escaped; ls /run/user/1000; true'")

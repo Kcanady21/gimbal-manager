@@ -54,6 +54,10 @@ pub const PLACES: &[Place] = &[
     p(".claude", "Claude Code's sign-in and history"),
     p(".config/opencode", "OpenCode's settings and keys"),
     p(".radicle", "your Radicle keys"),
+    p(
+        ".local/share/gimbal-cache",
+        "the key that signs Gimbal OS's packages",
+    ),
     p(".electrum", "your Electrum wallet"),
     p(".bitcoin", "your Bitcoin wallet"),
     p(".ethereum", "your Ethereum wallet"),

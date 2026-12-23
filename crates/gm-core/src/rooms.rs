@@ -351,7 +351,7 @@ pub const READ_ONLY: &[&str] = &[
 ];
 
 /// Folders a room makes when they aren't there, so an app can't be the one
-/// to make them for real.
+/// to make them for real. `made` adds the kept folders.
 pub const MADE: &[&str] = &[
     ".ssh",
     ".local/bin",
@@ -361,6 +361,42 @@ pub const MADE: &[&str] = &[
     ".local/share/applications",
     ".local/share/dbus-1",
 ];
+
+/// Everything a room makes first: `MADE`, the folders in `READ_ONLY` (a
+/// `~/.config/git/config` written where there was none is git's settings
+/// all the same) and the PATH's. What's at the top of the home needs none
+/// of it: an app's new files there wait in its own folder.
+pub fn made(path_folders: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = MADE
+        .iter()
+        .chain(READ_ONLY.iter().filter(|p| p.contains('/')))
+        .map(|p| p.to_string())
+        .chain(path_folders.iter().cloned())
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// The folders between the home's top level and each of `places`, outer
+/// ones first (`.config/systemd` for `.config/systemd/user`). A room mounts
+/// each over itself: a mounted folder can't be renamed, and renaming one
+/// would take the protected place inside it along and leave its name free
+/// for a new, real one.
+pub fn between<'a>(places: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut all: Vec<String> = places
+        .into_iter()
+        .flat_map(|p| {
+            p.match_indices('/')
+                .skip(1)
+                .map(|(i, _)| p[..i].to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
 
 /// What of the runtime folder (`/run/user/UID`) a room app gets, by the
 /// start of its name. Left out on purpose: systemd's own socket, the
@@ -411,6 +447,23 @@ pub const REFUSED: &[&str] = &[
     "org.kde.konsole.*",
     "org.kde.yakuake",
 ];
+/// System bus names a room app can't reach. Both do some things for an
+/// admin's programs with no password: gimbald keeps app updates for the
+/// next system update (M40's weekly run), and Flatpak's helper installs
+/// apps and adds the places they come from.
+pub const SYSTEM_REFUSED: &[&str] = &[GIMBAL, "org.freedesktop.Flatpak.*"];
+const GIMBAL: &str = "io.github.kcanady21.*";
+
+/// `bridged`: an app on Gimbal's apt bridge (M30) asks gimbald for its
+/// installs from inside its room, with the password.
+pub fn system_refused(bridged: bool) -> Vec<&'static str> {
+    SYSTEM_REFUSED
+        .iter()
+        .copied()
+        .filter(|n| !(bridged && *n == GIMBAL))
+        .collect()
+}
+
 /// The saved passwords' names, unless `KEYRING` is allowed.
 pub const PASSWORDS: &[&str] = &[
     "org.freedesktop.secrets",
@@ -756,6 +809,27 @@ mod tests {
             detail: String::new(),
             blocked: true,
         }
+    }
+
+    #[test]
+    fn a_room_holds_the_folders_around_its_places() {
+        assert_eq!(
+            between([
+                ".config/systemd/user",
+                ".local/share/a/b",
+                ".ssh",
+                ".config/x"
+            ]),
+            [".config/systemd", ".local/share", ".local/share/a"]
+        );
+        let made = made(&[".cargo/bin".into()]);
+        for p in [".ssh", ".config/git", ".cargo/bin", ".config/systemd/user"] {
+            assert!(made.iter().any(|m| m == p), "{p}");
+        }
+        // A file, and only ever in the app's own folder.
+        assert!(!made.iter().any(|m| m == ".gitconfig"));
+        assert!(system_refused(false).contains(&"io.github.kcanady21.*"));
+        assert_eq!(system_refused(true), ["org.freedesktop.Flatpak.*"]);
     }
 
     #[test]
