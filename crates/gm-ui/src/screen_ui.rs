@@ -576,7 +576,9 @@ pub fn section(page: &Rc<AppsPage>, o: &Outcome) -> gtk::Box {
             if !c.bare && o.own_sites.contains(&gm_core::netrec::site(&c.host)) {
                 sub.push("where it came from".into());
             }
-            if c.bare {
+            if c.local {
+                sub.push("on your own network".into());
+            } else if c.bare {
                 sub.push("no name looked up".into());
             }
             let row = adw::ActionRow::builder()

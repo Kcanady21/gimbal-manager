@@ -45,6 +45,10 @@ pub struct Connection {
     /// one isn't a sign of anything.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub udp: bool,
+    /// An address on the person's own network (their router, another
+    /// computer, one of their Tailscale machines), not the internet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 /// What the capture showed, kept small.
@@ -186,19 +190,21 @@ impl Capture {
         }
         let ether = u16::from_be_bytes([p[12], p[13]]);
         let ip = &p[14..];
-        let (proto, dst, l4) = match ether {
+        let (proto, src, dst, l4) = match ether {
             0x0800 if ip.len() >= 20 => {
                 let ihl = usize::from(ip[0] & 0x0f) * 4;
                 if ip.len() < ihl {
                     return;
                 }
+                let s = IpAddr::from([ip[12], ip[13], ip[14], ip[15]]);
                 let d = IpAddr::from([ip[16], ip[17], ip[18], ip[19]]);
-                (ip[9], d, &ip[ihl..])
+                (ip[9], s, d, &ip[ihl..])
             }
             0x86dd if ip.len() >= 40 => {
-                let mut a = [0u8; 16];
+                let (mut s, mut a) = ([0u8; 16], [0u8; 16]);
+                s.copy_from_slice(&ip[8..24]);
                 a.copy_from_slice(&ip[24..40]);
-                (ip[6], IpAddr::from(a), &ip[40..])
+                (ip[6], IpAddr::from(s), IpAddr::from(a), &ip[40..])
             }
             _ => return,
         };
@@ -214,7 +220,7 @@ impl Capture {
                     self.flow(&dst.to_string(), dport, true);
                 } else if sport == 53 {
                     self.dns_answers(body);
-                } else {
+                } else if !self.sent_to(&src.to_string(), sport) {
                     self.flow(&dst.to_string(), dport, true);
                 }
             }
@@ -258,6 +264,15 @@ impl Capture {
             }
             _ => {}
         }
+    }
+
+    /// Whether the run sent UDP to this address and port before: a packet
+    /// from there is the answer, not a connection of its own.
+    fn sent_to(&self, address: &str, port: u16) -> bool {
+        self.seen
+            .flows
+            .iter()
+            .any(|f| f.udp && f.port == port && f.address == address)
     }
 
     fn asked(&mut self, name: String) {
@@ -513,14 +528,41 @@ pub fn is_local(address: &str) -> bool {
     }
 }
 
-/// The connections to show: every flow to an internet host (DNS to the
-/// resolver left out), named from TLS or DNS, with strace's programs.
-pub fn connections(seen: &Seen, strace: &str, phase: Phase) -> Vec<Connection> {
+/// Addresses that aren't another machine's: this one's own loopback, and the
+/// "anyone there?" ones every desktop program calls out to.
+fn is_nobody(address: &str) -> bool {
+    match address.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => {
+            a.is_loopback()
+                || a.is_link_local()
+                || a.is_unspecified()
+                || a.is_broadcast()
+                || a.is_multicast()
+        }
+        Ok(IpAddr::V6(a)) => {
+            a.is_loopback()
+                || a.is_unspecified()
+                || a.is_multicast()
+                || (a.segments()[0] & 0xffc0) == 0xfe80
+        }
+        Err(_) => false,
+    }
+}
+
+/// The connections to show: every flow to another machine, on the internet or
+/// the person's own network, named from TLS or DNS, with strace's programs.
+/// Name lookups at the computer's own `resolvers` are left out (they show as
+/// the names); port 53 of anything else isn't one.
+pub fn connections(
+    seen: &Seen,
+    strace: &str,
+    phase: Phase,
+    resolvers: &[String],
+) -> Vec<Connection> {
     let progs = programs(strace);
     let mut out: Vec<Connection> = Vec::new();
     let mut push = |address: &str, port: u16, count: u32, sni: Option<&str>, udp: bool| {
-        // DNS shows as the names looked up, not as connections.
-        if is_local(address) || port == 53 {
+        if is_nobody(address) || (port == 53 && resolvers.iter().any(|r| r == address)) {
             return;
         }
         let name = sni
@@ -557,6 +599,7 @@ pub fn connections(seen: &Seen, strace: &str, phase: Phase) -> Vec<Connection> {
             phase,
             bare,
             udp,
+            local: is_local(address),
         });
     };
     for f in &seen.flows {
@@ -688,6 +731,12 @@ pub(crate) mod tests {
             udp.extend(msg);
             self.frame(Self::ipv4(17, from, [10, 0, 2, 15], udp));
         }
+        pub fn udp(&mut self, from: ([u8; 4], u16), to: ([u8; 4], u16)) {
+            let mut udp = from.1.to_be_bytes().to_vec();
+            udp.extend(to.1.to_be_bytes());
+            udp.extend([0; 12]);
+            self.frame(Self::ipv4(17, from.0, to.0, udp));
+        }
         pub fn syn(&mut self, dst: [u8; 4], port: u16) {
             let mut tcp = vec![0xc0, 0x01];
             tcp.extend(port.to_be_bytes());
@@ -772,7 +821,12 @@ pub(crate) mod tests {
         let strace = "7<curl> connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr(\"93.184.215.14\")}, 16) = -1 EINPROGRESS\n\
                       9<python3> connect(3, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr(\"203.0.113.9\")}, 16) = 0\n\
                       7<curl> connect(5, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr(\"100.100.100.100\")}, 16) = 0\n";
-        let conns = connections(&seen, strace, Phase::Install);
+        let conns = connections(
+            &seen,
+            strace,
+            Phase::Install,
+            &["100.100.100.100".to_string()],
+        );
         assert_eq!(conns.len(), 2, "{conns:?}");
         let web = conns.iter().find(|c| c.port == 443).unwrap();
         assert_eq!(web.host, "www.example.com");
@@ -783,6 +837,39 @@ pub(crate) mod tests {
         assert_eq!(raw.host, "203.0.113.9");
         assert!(raw.bare);
         assert_eq!(raw.programs, ["python3"]);
+    }
+
+    #[test]
+    fn your_own_network_and_other_name_servers_are_shown() {
+        let mut p = Pcap::new();
+        p.dns_query([192, 168, 1, 1], "example.com");
+        // Another name server: a way to send things out unseen.
+        p.dns_query([203, 0, 113, 53], "c2VjcmV0.example.net");
+        p.syn([192, 168, 1, 20], 445);
+        p.udp(([10, 0, 2, 15], 5353), ([224, 0, 0, 251], 5353));
+        // A question and its answer are one connection, to the other end.
+        p.udp(([10, 0, 2, 15], 40000), ([192, 168, 1, 20], 137));
+        p.udp(([192, 168, 1, 20], 137), ([10, 0, 2, 15], 40000));
+        let mut c = Capture::new();
+        c.feed(&p.0);
+        let conns = connections(
+            &c.finish(),
+            "",
+            Phase::Install,
+            &["192.168.1.1".to_string()],
+        );
+        let shown: Vec<(&str, u16, bool)> = conns
+            .iter()
+            .map(|c| (c.host.as_str(), c.port, c.local))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("192.168.1.20", 445, true),
+                ("192.168.1.20", 137, true),
+                ("203.0.113.53", 53, false)
+            ]
+        );
     }
 
     #[test]
@@ -808,7 +895,7 @@ pub(crate) mod tests {
         assert_eq!(seen.broken_after, Some(0));
         // Only strace's connections are left.
         let strace = "3<sh> connect(4, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, \"2606:4700::1\", &sin6_addr), sin6_scope_id=0}, 28) = 0\n";
-        let conns = connections(&seen, strace, Phase::Trial);
+        let conns = connections(&seen, strace, Phase::Trial, &[]);
         assert_eq!(conns.len(), 1);
         assert_eq!(conns[0].host, "2606:4700::1");
         assert_eq!(conns[0].phase, Phase::Trial);

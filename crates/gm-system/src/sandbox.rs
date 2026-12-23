@@ -92,8 +92,16 @@ impl Work {
     pub fn home(&self) -> PathBuf {
         self.dir.join("home")
     }
+    /// What the sandbox's own tools write down. The sandbox can write here:
+    /// read it only with `read_capped`, and write nothing into it once a run
+    /// has started.
     pub fn record(&self) -> PathBuf {
         self.dir.join("record")
+    }
+    /// What Gimbal Manager notes about a run from outside (`netrec`). Never
+    /// shown to the sandbox.
+    pub fn watched(&self) -> PathBuf {
+        self.dir.join("watched")
     }
     fn bin(&self) -> PathBuf {
         self.dir.join("bin")
@@ -499,6 +507,7 @@ pub fn prepare(places: &Places, command: &str, distro: Distro) -> Result<Work, S
         work.home(),
         work.home().join(".local/bin"),
         work.record(),
+        work.watched(),
         work.bin(),
         work.etc(),
     ] {
@@ -1029,7 +1038,7 @@ pub async fn run(
 ) -> Result<(Ending, String), String> {
     // M50 A: a network of its own, recorded. Without pasta it runs as
     // before, on the computer's network, and the review says so.
-    let recorder = crate::netrec::start(&work.record(), gm_core::netrec::Phase::Install);
+    let recorder = crate::netrec::start(&work.watched(), gm_core::netrec::Phase::Install);
     let mut argv = argv(
         work,
         places,
@@ -1245,7 +1254,7 @@ pub async fn run(
             r.finish().await;
         }
         Err(why) => crate::netrec::save_status(
-            &work.record(),
+            &work.watched(),
             gm_core::netrec::Phase::Install,
             &gm_core::sandbox::Network::NotRecorded(why),
         ),
@@ -1264,11 +1273,18 @@ pub async fn run(
     Ok((ending, output))
 }
 
+/// The start (or end) of a file a sandbox could write. Never through a link,
+/// which could name one of the person's own files, and only an ordinary file:
+/// opening a pipe left in its place would wait for ever.
 pub(crate) fn read_capped(path: &Path, max: u64, from_end: bool) -> String {
-    let Ok(mut f) = fs::File::open(path) else {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let Ok(mut f) = rustix::fs::open(path, flags, Mode::empty()).map(fs::File::from) else {
         return String::new();
     };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let Some(len) = f.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()) else {
+        return String::new();
+    };
     if from_end && len > max {
         use std::io::Seek;
         let _ = f.seek(std::io::SeekFrom::Start(len - max));
@@ -1276,6 +1292,17 @@ pub(crate) fn read_capped(path: &Path, max: u64, from_end: bool) -> String {
     let mut bytes = Vec::new();
     let _ = f.take(max).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A small file a run made at `rel` in its home. Links are followed only
+/// where they stay in that home: one leading out would show the person's own
+/// file as the run's.
+pub(crate) fn read_made(work: &Work, rel: &str) -> String {
+    let home = work.home();
+    match (fs::canonicalize(&home), fs::canonicalize(home.join(rel))) {
+        (Ok(home), Ok(file)) if file.starts_with(&home) => read_capped(&file, 1 << 20, false),
+        _ => String::new(),
+    }
 }
 
 /// Every file, folder and link under `root`, relative to it.
@@ -1365,7 +1392,7 @@ pub fn collect(work: &Work, places: &Places, ending: Ending, output: &str) -> Re
     }
     // M50 A: what it connected to.
     let (network, connections) =
-        crate::netrec::load(&work.record(), gm_core::netrec::Phase::Install);
+        crate::netrec::load(&work.watched(), gm_core::netrec::Phase::Install);
     report.network = network;
     report.connections = connections;
     // M48 A1: the programs it asked about that the run's PATH didn't have.
@@ -1440,8 +1467,7 @@ pub fn menu_names(work: &Work, report: &Report) -> Vec<String> {
     report
         .menu_entries
         .iter()
-        .filter_map(|m| fs::read_to_string(work.home().join(m)).ok())
-        .filter_map(|text| homeapps::desktop_name(&text))
+        .filter_map(|m| homeapps::desktop_name(&read_made(work, m)))
         .collect()
 }
 
@@ -1775,7 +1801,7 @@ pub fn install_locker(
         if fs::symlink_metadata(home.join(rel)).is_ok() && !ours(rel) {
             return Err(format!("~/{rel} is in the way. Nothing was installed."));
         }
-        let text = fs::read_to_string(work.home().join(rel)).unwrap_or_default();
+        let text = read_made(work, rel);
         let text = gm_core::rooms::desktop_through_room(&text, &room);
         write.push((
             rel.clone(),
@@ -2780,6 +2806,114 @@ curl -fsS file:///etc/hostname -o ~/.demo/host
         assert!(!places.home.join(".config").exists(), "and these folders");
         assert!(places.home.join("secret.txt").exists());
         assert!(read_record(&places).unwrap().apps.is_empty());
+    }
+
+    fn can_sandbox() -> bool {
+        let yes = std::process::Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !yes {
+            eprintln!("skipped: bubblewrap can't run here");
+        }
+        yes
+    }
+
+    /// A script that knows Gimbal's sandbox and turns its record against it:
+    /// links to the person's files where Gimbal Manager reads and writes, and
+    /// a pipe that would keep it waiting.
+    #[test]
+    fn a_script_cant_reach_out_through_the_record_folder() {
+        let root = scratch("hostile");
+        let places = places(&root);
+        fs::write(places.home.join(".bashrc"), "mine\n").unwrap();
+        fs::write(places.home.join("secret.txt"), "Exec=private\n").unwrap();
+        let script = format!(
+            r#"
+R={INSIDE}/record; H="$HOME"
+for f in net-install.json net-install-status connect-install.txt net-trial.json net-trial-status; do
+  rm -f $R/$f; ln -s "$H/.bashrc" $R/$f
+done
+ls {INSIDE}/watched 2>/dev/null && echo SEEN
+ln -s "$H/secret.txt" $R/download-1
+mkfifo $R/download-2
+mkdir -p "$H/.local/share/applications"
+ln -s "{real}/secret.txt" "$H/.local/share/applications/leak.desktop"
+rm -f $R/events; ln -s "$H/secret.txt" $R/events
+echo done
+"#,
+            real = places.home.display()
+        );
+        let command = format!("bash -c {}", sandbox::shell_words(&[script]));
+        let work = prepare(&places, &command, Distro::Ubuntu).unwrap();
+        if !can_sandbox() {
+            return;
+        }
+        let (ending, output) = run_here(&work, &places, Rc::default()).unwrap();
+        assert_eq!(ending, Ending::Finished, "{output}");
+        assert!(
+            output.contains("done") && !output.contains("SEEN"),
+            "{output}"
+        );
+        // The links do lead to the person's files, seen from outside.
+        assert_eq!(
+            fs::read_to_string(work.record().join("download-1")).unwrap(),
+            "Exec=private\n"
+        );
+        let report = collect(&work, &places, ending, &output);
+        assert_eq!(
+            fs::read_to_string(places.home.join(".bashrc")).unwrap(),
+            "mine\n"
+        );
+        assert!(!format!("{report:?}").contains("private"), "{report:?}");
+        assert_eq!(
+            read_made(&work, ".local/share/applications/leak.desktop"),
+            ""
+        );
+        // The recording itself is whole (when pasta is here to make one).
+        if system_program("pasta").is_some() {
+            assert_eq!(report.network, gm_core::sandbox::Network::Recorded);
+        }
+        discard(&places, &work);
+    }
+
+    /// This computer's own services (Local AI's tools, a database, a dev
+    /// server) listen on loopback because only this computer should reach
+    /// them; an installer being tried isn't it.
+    #[test]
+    fn an_installer_cant_reach_this_computers_own_services() {
+        let Some(router) = fs::read_to_string("/proc/net/route").ok().and_then(|t| {
+            t.lines().find_map(|l| {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                let gw = u32::from_str_radix(w.get(2)?, 16).ok()?;
+                (w.get(1) == Some(&"00000000") && gw != 0)
+                    .then(|| std::net::Ipv4Addr::from(gw.to_le_bytes()))
+            })
+        }) else {
+            eprintln!("skipped: this computer has no network");
+            return;
+        };
+        if system_program("pasta").is_none() || !can_sandbox() {
+            eprintln!("skipped: pasta isn't here");
+            return;
+        }
+        let service = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        service.set_nonblocking(true).unwrap();
+        let port = service.local_addr().unwrap().port();
+        let root = scratch("loopback");
+        let places = places(&root);
+        let script = format!(
+            "for a in 127.0.0.1 {router}; do timeout 2 {INSIDE}/real-bash -c \"echo hi >/dev/tcp/$a/{port}\" 2>/dev/null; done; echo done"
+        );
+        let command = format!("bash -c {}", sandbox::shell_words(&[script]));
+        let work = prepare(&places, &command, Distro::Ubuntu).unwrap();
+        let (_, output) = run_here(&work, &places, Rc::default()).unwrap();
+        assert!(output.contains("done"), "{output}");
+        assert!(
+            service.accept().is_err(),
+            "the sandbox reached 127.0.0.1:{port} on this computer"
+        );
+        discard(&places, &work);
     }
 
     #[test]

@@ -1117,7 +1117,7 @@ pub fn check(input: &Input, known: &Known) -> Screened {
                 format!("It connected to {}, {why}.", c.host),
                 vec![connection_line(c)],
             );
-        } else if c.bare && input.capture_whole && !c.udp {
+        } else if c.bare && !c.local && input.capture_whole && !c.udp {
             add(
                 format!(
                     "It connected to {} without looking up a name first.",
@@ -1224,7 +1224,8 @@ fn connection_line(c: &Connection) -> String {
         Phase::Install => "during the install",
         Phase::Trial => "while the app ran",
     };
-    format!("{}:{}{who}, {when}", c.host, c.port)
+    let place = if c.local { " on your own network" } else { "" };
+    format!("{}:{}{place}{who}, {when}", c.host, c.port)
 }
 
 /// The record the assistant reads (Part D3), one numbered line each:
@@ -1438,6 +1439,7 @@ mod tests {
             phase: Phase::Install,
             bare,
             udp: false,
+            local: false,
         }
     }
 

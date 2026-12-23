@@ -73,7 +73,7 @@ pub fn what_to_start(
     report: &gm_core::sandbox::Report,
 ) -> Option<Vec<String>> {
     for entry in &report.menu_entries {
-        let text = fs::read_to_string(work.home().join(entry)).unwrap_or_default();
+        let text = sandbox::read_made(work, entry);
         let words = gm_core::screen::desktop_exec(&text);
         if !words.is_empty() {
             return Some(words);
@@ -175,7 +175,7 @@ pub async fn launch(
 ) -> TrialResult {
     let mut result = TrialResult::default();
     let before = files_in(&work.home());
-    let trace_len = fs::metadata(work.record().join("trace"))
+    let trace_len = fs::symlink_metadata(work.record().join("trace"))
         .map(|m| m.len())
         .unwrap_or(0);
     let screen = match start_screen() {
@@ -200,10 +200,17 @@ pub async fn launch(
         ]);
     }
     if let Some(s) = &screen {
+        // Its Wayland socket, and nothing else of the screen's folder: that
+        // also holds Mango's settings and the socket it takes orders on, and
+        // "start this program" is one of them, outside the sandbox.
         extra.extend([
-            "--bind".into(),
-            s.runtime.display().to_string(),
+            "--perms".into(),
+            "0700".into(),
+            "--dir".into(),
             run_dir.clone(),
+            "--ro-bind".into(),
+            s.runtime.join(&s.socket).display().to_string(),
+            format!("{run_dir}/{}", s.socket),
             "--setenv".into(),
             "XDG_RUNTIME_DIR".into(),
             run_dir.clone(),
@@ -235,7 +242,7 @@ pub async fn launch(
     trial
         .command
         .push_str(&format!(" >{}/record/trial-output 2>&1", sandbox::INSIDE));
-    let recorder = netrec::start(&work.record(), Phase::Trial);
+    let recorder = netrec::start(&work.watched(), Phase::Trial);
     let argv = match sandbox::argv(
         &trial,
         places,
@@ -316,14 +323,14 @@ pub async fn launch(
         Ok(r) => r.finish().await,
         Err(why) => {
             let n = Network::NotRecorded(why);
-            netrec::save_status(&work.record(), Phase::Trial, &n);
+            netrec::save_status(&work.watched(), Phase::Trial, &n);
             n
         }
     };
-    result.connections = netrec::load(&work.record(), Phase::Trial).1;
+    result.connections = netrec::load(&work.watched(), Phase::Trial).1;
     result.looked_for = gm_core::screen::looked_in(
         &sandbox::read_capped(
-            &netrec::strace_path(&work.record(), Phase::Trial),
+            &netrec::strace_path(&work.watched(), Phase::Trial),
             8 << 20,
             false,
         ),
@@ -514,6 +521,53 @@ mod tests {
             e.contains(".lib.trialApp { kind = \"deb\"; app = builtins.fromJSON \"{"),
             "{e}"
         );
+    }
+
+    /// The hidden screen's folder holds the socket Mango takes orders on, and
+    /// "start this program" is one of them. The app being tried must find its
+    /// Wayland socket there and nothing else.
+    #[test]
+    fn a_tried_app_finds_only_the_screens_wayland_socket() {
+        let probe = std::process::Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status();
+        if !probe.is_ok_and(|s| s.success()) || sandbox::system_program("mango").is_none() {
+            eprintln!("skipped: bubblewrap or Mango can't run here");
+            return;
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch/trial-socket");
+        let _ = fs::remove_dir_all(&root);
+        let places = Places {
+            home: root.join("realhome"),
+            data: root.join("data"),
+            cache: root.join("cache"),
+        };
+        fs::create_dir_all(&places.home).unwrap();
+        let work = sandbox::prepare(&places, "true", gm_core::sandbox::Distro::Ubuntu).unwrap();
+        let result = glib::MainContext::new().block_on(launch(
+            &work,
+            &places,
+            &[
+                "bash".into(),
+                "-c".into(),
+                "ls -A $XDG_RUNTIME_DIR; [ -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ] && echo ready"
+                    .into(),
+            ],
+            10,
+            Rc::default(),
+        ));
+        assert_eq!(result.no_screen, None);
+        assert_eq!(result.failed, None);
+        let said = sandbox::read_capped(&work.record().join("trial-output"), 4096, false);
+        // `dbus-1` is its own session bus's.
+        let said: Vec<&str> = said.lines().filter(|l| *l != "dbus-1").collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said[0].starts_with("wayland-") && said[1] == "ready",
+            "{said:?}"
+        );
+        sandbox::discard(&places, &work);
     }
 
     #[test]

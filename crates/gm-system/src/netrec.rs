@@ -5,7 +5,13 @@
 //! download never fills the disk), and strace's `connect` log says which
 //! program made each connection. gm-core's `netrec` reads both.
 //!
-//! The run still has normal internet: this records, it doesn't block.
+//! The run still has normal internet: this records, it doesn't block. Only
+//! this computer's own services (`127.0.0.1`: Local AI, a dev server) are out
+//! of its reach.
+//!
+//! Everything here is written from outside, to `Work::watched`, a folder the
+//! sandbox never sees: in the shared `record` folder a script could swap a
+//! file for a link and have Gimbal Manager write through it.
 
 use gm_core::netrec::{Capture, Phase, Seen};
 use gm_core::sandbox::Network;
@@ -26,25 +32,25 @@ fn phase_name(phase: Phase) -> &'static str {
     }
 }
 
-/// The capture's summary for a phase, in the run's record folder.
-pub fn seen_path(record: &Path, phase: Phase) -> PathBuf {
-    record.join(format!("net-{}.json", phase_name(phase)))
+/// The capture's summary for a phase, in the run's `watched` folder.
+pub fn seen_path(watched: &Path, phase: Phase) -> PathBuf {
+    watched.join(format!("net-{}.json", phase_name(phase)))
 }
 
 /// strace's log for a phase.
-pub fn strace_path(record: &Path, phase: Phase) -> PathBuf {
-    record.join(format!("connect-{}.txt", phase_name(phase)))
+pub fn strace_path(watched: &Path, phase: Phase) -> PathBuf {
+    watched.join(format!("connect-{}.txt", phase_name(phase)))
 }
 
 /// Whether the phase's connections were recorded, as the run left it.
-pub fn status_path(record: &Path, phase: Phase) -> PathBuf {
-    record.join(format!("net-{}-status", phase_name(phase)))
+pub fn status_path(watched: &Path, phase: Phase) -> PathBuf {
+    watched.join(format!("net-{}-status", phase_name(phase)))
 }
 
 /// One phase's recording, started before its run.
 pub struct Recorder {
     fifo: PathBuf,
-    record: PathBuf,
+    watched: PathBuf,
     phase: Phase,
     done: async_channel::Receiver<Seen>,
     /// What goes in front of bubblewrap's arguments.
@@ -54,22 +60,26 @@ pub struct Recorder {
     pub dns: Option<String>,
 }
 
+/// The computer's nameservers, in order.
+fn resolvers() -> Vec<String> {
+    fs::read_to_string("/etc/resolv.conf")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("nameserver"))
+        .map(|a| a.trim().to_string())
+        .collect()
+}
+
 /// The computer's first nameserver is on loopback (systemd-resolved).
 fn loopback_resolver() -> bool {
-    fs::read_to_string("/etc/resolv.conf")
-        .ok()
-        .and_then(|t| {
-            t.lines()
-                .filter_map(|l| l.trim().strip_prefix("nameserver"))
-                .map(|a| a.trim().to_string())
-                .next()
-        })
+    resolvers()
+        .first()
         .and_then(|a| a.parse::<std::net::IpAddr>().ok())
         .is_some_and(|a| a.is_loopback())
 }
 
 /// Sets up the recording, or says why it can't be (pasta missing).
-pub fn start(record: &Path, phase: Phase) -> Result<Recorder, String> {
+pub fn start(watched: &Path, phase: Phase) -> Result<Recorder, String> {
     // passt and pasta are one program that picks its mode by the name it's
     // started as: `system_program` follows the link to passt, so start it
     // through the `pasta` link beside it.
@@ -82,7 +92,7 @@ pub fn start(record: &Path, phase: Phase) -> Result<Recorder, String> {
         .ok_or_else(|| {
             "pasta isn't installed, so Gimbal couldn't record its connections.".to_string()
         })?;
-    let fifo = record.join(format!("net-{}.fifo", phase_name(phase)));
+    let fifo = watched.join(format!("net-{}.fifo", phase_name(phase)));
     let _ = fs::remove_file(&fifo);
     rustix::fs::mknodat(
         rustix::fs::CWD,
@@ -115,6 +125,9 @@ pub fn start(record: &Path, phase: Phase) -> Result<Recorder, String> {
         "--quiet".into(),
         "--pcap".into(),
         fifo.display().to_string(),
+        // Without it, the router's address inside leads to this computer's
+        // own loopback, with every service that only listens there.
+        "--no-map-gw".into(),
         // Nothing from outside may connect in.
         "-t".into(),
         "none".into(),
@@ -138,7 +151,7 @@ pub fn start(record: &Path, phase: Phase) -> Result<Recorder, String> {
             "-e".into(),
             "signal=none".into(),
         ]);
-        let log = strace_path(record, phase).display().to_string();
+        let log = strace_path(watched, phase).display().to_string();
         // The trial also watches for the app opening the places malware is
         // after (B5). Every file a program opens would fill the log, so
         // only the lines that name one are kept. Not during the install:
@@ -165,7 +178,7 @@ pub fn start(record: &Path, phase: Phase) -> Result<Recorder, String> {
     }
     Ok(Recorder {
         fifo,
-        record: record.to_path_buf(),
+        watched: watched.to_path_buf(),
         phase,
         done: rx,
         prefix,
@@ -198,7 +211,7 @@ impl Recorder {
             Some(s) => {
                 let whole = s.broken_after.is_none();
                 let _ = fs::write(
-                    seen_path(&self.record, self.phase),
+                    seen_path(&self.watched, self.phase),
                     serde_json::to_string(&s).unwrap_or_default(),
                 );
                 if whole {
@@ -211,23 +224,23 @@ impl Recorder {
             }
             None => Network::NotRecorded("Gimbal couldn't read its connections.".into()),
         };
-        save_status(&self.record, self.phase, &network);
+        save_status(&self.watched, self.phase, &network);
         network
     }
 }
 
-pub fn save_status(record: &Path, phase: Phase, network: &Network) {
+pub fn save_status(watched: &Path, phase: Phase, network: &Network) {
     let text = match network {
         Network::Recorded => "recorded".to_string(),
         Network::NotRecorded(why) => format!("not\n{why}"),
         Network::Unknown => String::new(),
     };
-    let _ = fs::write(status_path(record, phase), text);
+    let _ = fs::write(status_path(watched, phase), text);
 }
 
 /// What a phase recorded: its status and connections.
-pub fn load(record: &Path, phase: Phase) -> (Network, Vec<gm_core::netrec::Connection>) {
-    let status = fs::read_to_string(status_path(record, phase)).unwrap_or_default();
+pub fn load(watched: &Path, phase: Phase) -> (Network, Vec<gm_core::netrec::Connection>) {
+    let status = fs::read_to_string(status_path(watched, phase)).unwrap_or_default();
     let network = if status.trim() == "recorded" {
         Network::Recorded
     } else if let Some(why) = status.strip_prefix("not\n") {
@@ -235,12 +248,17 @@ pub fn load(record: &Path, phase: Phase) -> (Network, Vec<gm_core::netrec::Conne
     } else {
         Network::Unknown
     };
-    let seen: Seen = fs::read_to_string(seen_path(record, phase))
+    let seen: Seen = fs::read_to_string(seen_path(watched, phase))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    let strace = fs::read_to_string(strace_path(record, phase)).unwrap_or_default();
-    (network, gm_core::netrec::connections(&seen, &strace, phase))
+    let strace = fs::read_to_string(strace_path(watched, phase)).unwrap_or_default();
+    let mut dns = resolvers();
+    dns.push(DNS_FORWARD.to_string());
+    (
+        network,
+        gm_core::netrec::connections(&seen, &strace, phase, &dns),
+    )
 }
 
 /// Ends a process and everything under it (pasta's, strace's and

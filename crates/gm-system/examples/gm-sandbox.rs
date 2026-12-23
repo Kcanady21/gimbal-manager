@@ -326,7 +326,7 @@ fn main() -> ExitCode {
                     println!("trial opened: {l}");
                 }
                 let raw = std::fs::read_to_string(gm_system::netrec::strace_path(
-                    &work.record(),
+                    &work.watched(),
                     gm_core::netrec::Phase::Trial,
                 ))
                 .unwrap_or_default();

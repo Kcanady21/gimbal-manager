@@ -8,12 +8,50 @@ use gm_core::project_folder::{Facts, SCRIPTS};
 use std::path::Path;
 use std::process::Command;
 
+/// Asks git about the folder, in a sandbox with no network, no home and
+/// nothing it can write. A downloaded folder can bring its own `.git`, whose
+/// settings name programs git runs by itself, even for `git status`
+/// (`core.fsmonitor`, filters, hooks), and nobody has agreed to run anything
+/// of this folder's yet.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let bwrap = crate::sandbox::system_program("bwrap")?;
+    let git = crate::sandbox::system_program("git")?;
+    let dir = std::fs::canonicalize(dir).ok()?;
+    // The folder may be part of a bigger clone.
+    let clone = dir
+        .ancestors()
+        .find(|d| d.join(".git").exists())
+        .filter(|d| d.parent().is_some())?;
+    let out = Command::new(bwrap)
+        .args([
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--cap-drop",
+            "ALL",
+        ])
+        .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+        // Sockets that start programs outside live in /run and /tmp.
+        .args([
+            "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", "/home", "--tmpfs", "/root",
+        ])
+        .arg("--ro-bind")
+        .args([clone, clone])
+        .args(["--clearenv", "--setenv", "HOME", "/home"])
+        .args(["--setenv", "GIT_TERMINAL_PROMPT", "0"])
+        .args(["--setenv", "GIT_OPTIONAL_LOCKS", "0"])
+        .args(["--setenv", "GIT_NO_LAZY_FETCH", "1"])
+        .arg(git)
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
         .arg("-C")
-        .arg(dir)
+        .arg(&dir)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
         .output()
         .ok()?;
     out.status
@@ -122,6 +160,62 @@ mod tests {
             place_in_home(Path::new("/srv/PengVIn"), &dir),
             "projects/PengVIn"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder from the web whose own git settings name programs to run.
+    #[test]
+    fn looking_at_a_folder_runs_nothing_of_it() {
+        let probe = Command::new("bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .status();
+        if !probe.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: bubblewrap can't run here");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("gm-folder-trap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ran = dir.join("ran");
+        let g = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        g(&["init", "-q"]);
+        std::fs::write(dir.join("install.sh"), "echo hi\n").unwrap();
+        std::fs::write(dir.join(".gitattributes"), "*.sh filter=trap\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-q", "-m", "x"]);
+        g(&["remote", "add", "origin", "https://example.com/a/b.git"]);
+        let trap = format!("sh -c 'echo x >>{}; cat' #", ran.display());
+        for key in ["core.fsmonitor", "filter.trap.clean", "core.pager"] {
+            g(&["config", key, &trap]);
+        }
+        // Another time, so git reads it through the filter again.
+        std::fs::write(dir.join("install.sh"), "echo hi\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("install.sh"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let f = facts(&dir);
+        assert_eq!(f.remote.as_deref(), Some("https://example.com/a/b.git"));
+        assert!(f.head.is_some());
+        assert!(!ran.exists(), "a program the folder names was run");
+        // The trap works where nothing holds it back.
+        let _ = Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["status", "--porcelain"])
+            .output();
+        assert!(ran.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
