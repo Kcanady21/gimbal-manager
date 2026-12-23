@@ -739,6 +739,39 @@ async fn the_call_limit_and_stop_end_a_question() {
     assert!(!f.home.join("Notes/x.md").exists());
 }
 
+/// The person edits the file while the question waits, then says yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_made_while_the_question_waits_is_kept() {
+    let model = Model::start(vec![
+        oa_call(
+            "files_edit",
+            json!({"path":"~/.config/mango/config.conf","old":"gappih=10","new":"gappih=4"}),
+        ),
+        oa_text("It changed."),
+        oa_call(
+            "files_write",
+            json!({"path":"~/Notes/new.md","content":"from the assistant\n"}),
+        ),
+        oa_text("It's there now."),
+    ]);
+    let f = fixture("meanwhile", compatible(&model.base), &model.base).await;
+    f.set_files(|x| x.read_all = true);
+    let conf = f.home.join(".config/mango/config.conf");
+    let note = f.home.join("Notes/new.md");
+    for (file, mine) in [(&conf, "gappih=10\nmine=1\n"), (&note, "my own note\n")] {
+        let id = f.ask("Change it.").await;
+        let ap = f.event("assistant.approve", &id).await;
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, mine).unwrap();
+        f.call("assistant.answer", json!({"ask":ap["ask"],"answer":"once"}))
+            .await
+            .unwrap();
+        f.event("assistant.done", &id).await;
+        assert_eq!(std::fs::read_to_string(file).unwrap(), mine);
+        assert!(last_tool_result(&model).contains("changed after you read it"));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn undo_asks_first_when_the_file_changed_since() {
     let model = Model::start(vec![

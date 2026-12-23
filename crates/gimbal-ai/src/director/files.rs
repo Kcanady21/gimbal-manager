@@ -535,6 +535,20 @@ fn change(
             }
         }
     };
+    // The question can wait for minutes, and the file may be open in an
+    // editor: what the person said yes to was a change to that text.
+    if !still_as_shown(path, existed.then_some(&old_bytes)) {
+        return failed(
+            format!(
+                "{} changed after you read it (the person may have edited it), so nothing was written. Read it again, then make the change to what it says now.",
+                path.display()
+            ),
+            format!(
+                "Didn't change {}: it was changed by something else meanwhile",
+                path.display()
+            ),
+        );
+    }
     let undo = match keep_old(dir, path, existed, &old_bytes, &new) {
         Ok(id) => id,
         Err(e) => return failed(e, format!("Change {}", path.display())),
@@ -562,6 +576,18 @@ fn change(
         ),
         is_error: false,
         step: format!("Changed {}", path.display()),
+    }
+}
+
+/// The file still has these bytes (`None`: there's still no file), and the
+/// path still leads to it rather than through a link put there since.
+fn still_as_shown(path: &Path, shown: Option<&Vec<u8>>) -> bool {
+    match shown {
+        Some(b) => {
+            std::fs::canonicalize(path).is_ok_and(|p| p == path)
+                && std::fs::read(path).is_ok_and(|now| now == *b)
+        }
+        None => std::fs::symlink_metadata(path).is_err(),
     }
 }
 
