@@ -5297,3 +5297,43 @@ fn an_app_update_whose_file_is_gone_never_stops_gimbal_os() {
     );
     assert!(!s.dir.join("state/prepared/state.json").exists());
 }
+
+#[test]
+fn going_back_keeps_the_files_of_updates_that_still_wait() {
+    let s = Setup::with_profile("back-staged");
+    std::fs::write(s.dir.join("config/flake.lock"), lock(OLD, "nixold")).unwrap();
+    std::fs::write(s.dir.join("state/next-lock"), lock(NEW, "nixnew")).unwrap();
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    for id in ["zoom", "slack"] {
+        let deb = s.deb(id, "1.0", "amd64");
+        let o = s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap());
+        assert!(o.ok, "{}", o.message);
+    }
+    let files: Vec<_> = ["zoom", "slack"]
+        .iter()
+        .map(|id| (s.deb(id, "2.0", "amd64"), "deb".to_string(), String::new()))
+        .collect();
+    let o = s.with(async |c| c.stage_updates(&files, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.with(async |c| c.prepare(|_| {}).await.unwrap()).ok);
+    let file = s.root("staged-zoom").unwrap();
+
+    // The system before Slack: Zoom's update still is one, Slack's isn't.
+    let o = s.with(async |c| c.go_back(2, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.apps().deb("zoom").unwrap().version, "1.0");
+    assert!(s.apps().deb("slack").is_none());
+    assert_eq!(s.root("staged-zoom"), Some(file));
+    assert_eq!(staged(&s).ids(), ["zoom"]);
+    assert_eq!(s.root("staged-slack"), None);
+
+    assert!(s.with(async |c| c.prepare(|_| {}).await.unwrap()).ok);
+    let up = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(up.ok, "{}", up.message);
+    assert!(
+        up.message.ends_with("Also updated: zoom for tests 2.0."),
+        "{}",
+        up.message
+    );
+    assert_eq!(s.apps().deb("zoom").unwrap().version, "2.0");
+}

@@ -459,13 +459,25 @@ async fn sync_app_roots(job: &mut Job, c: &Config, target: u32) {
             Err(e) => job.log(&format!("Couldn't keep {id}'s file: {e}")),
         }
     }
+    // Updates waiting for the next "Update now" that still are updates of
+    // this system's apps keep their files; the others go with their roots.
+    let waiting =
+        match crate::service::read_apps(c).and_then(|t| gm_core::apps::Apps::parse(t.as_deref())) {
+            Ok(apps) => crate::staged::tidy(c, &apps).await,
+            Err(_) => crate::staged::read(c),
+        };
+    let waiting: Vec<String> = waiting
+        .ids()
+        .iter()
+        .map(|id| crate::staged::root_name(id))
+        .collect();
     let Ok(entries) = std::fs::read_dir(&c.gcroots) else {
         return;
     };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let is_link = e.file_type().is_ok_and(|t| t.is_symlink());
-        if is_link && !wanted.contains(&name) {
+        if is_link && !wanted.contains(&name) && !waiting.contains(&name) {
             let _ = std::fs::remove_file(e.path());
             job.log(&format!(
                 "{name} isn't in this system; its file is kept only while a newer system is"
