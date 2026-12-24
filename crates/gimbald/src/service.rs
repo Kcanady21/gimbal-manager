@@ -1528,7 +1528,7 @@ pub(crate) async fn rebuild(job: &mut Job) -> Result<bool, String> {
     let argv: Vec<String> = job.d.config.rebuild.clone();
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let job_cell = std::cell::RefCell::new(job);
-    run::streamed(&argv, |line| {
+    let ran = run::streamed(&argv, |line| {
         let mut job = job_cell.borrow_mut();
         // Move the bar a little for every path built or fetched, slowing
         // down as it goes, since the total isn't known up front.
@@ -1549,29 +1549,35 @@ pub(crate) async fn rebuild(job: &mut Job) -> Result<bool, String> {
         }
         job.log(line);
     })
-    .await
-    .map(|ok| {
-        let mut job = job_cell.borrow_mut();
-        if ok || job.failed_units.len() > units_before {
-            return true;
+    .await;
+    let mut job = job_cell.borrow_mut();
+    // A program that didn't even start is a failed rebuild: every caller
+    // puts its files back then.
+    let ok = ran.unwrap_or_else(|e| {
+        job.log(&e);
+        false
+    });
+    if ok || job.failed_units.len() > units_before {
+        return Ok(true);
+    }
+    // A switch that failed after the new system was in place (status 4
+    // without failed units, e.g. a user manager going away mid-switch,
+    // seen in M28's VM checks): the system profile points at it, so the
+    // change is in. Putting the old file back would leave the file and
+    // the running system out of step.
+    let in_place = match (&job.switched_to, &job.d.config.profile) {
+        (Some(to), Some(profile)) => {
+            std::fs::canonicalize(profile).ok() == std::fs::canonicalize(to).ok()
         }
-        // A switch that failed after the new system was in place (status 4
-        // without failed units, e.g. a user manager going away mid-switch,
-        // seen in M28's VM checks): the system profile points at it, so the
-        // change is in. Putting the old file back would leave the file and
-        // the running system out of step.
-        let in_place = match (&job.switched_to, &job.d.config.profile) {
-            (Some(to), Some(profile)) => {
-                std::fs::canonicalize(profile).ok() == std::fs::canonicalize(to).ok()
-            }
-            _ => false,
-        };
-        if in_place {
-            job.rough_switch = true;
-            job.log("The switch ended with an error after the new system was in place; keeping the change.");
-        }
-        in_place
-    })
+        _ => false,
+    };
+    if in_place {
+        job.rough_switch = true;
+        job.log(
+            "The switch ended with an error after the new system was in place; keeping the change.",
+        );
+    }
+    Ok(in_place)
 }
 
 /// Copies the passed `.deb` into gimbald's own folder (capped at MAX_DEB).

@@ -255,12 +255,27 @@ async fn flake_package(c: &Config, app: &gm_core::apps::FlakeApp) -> Option<Stri
 
 /// S1: update to the followed branch's newest commit and switch. With M40,
 /// the `.deb` and AppImage updates the nightly prepare built in go in too
-/// (D3 (a)), also when Gimbal OS itself has nothing newer.
+/// (D3 (a)), also when Gimbal OS itself has nothing newer. However it fails,
+/// the lock is what it was: the next rebuild of any kind would build a moved
+/// one, with no kernel or space check.
 pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> {
+    let lock = lock_path(job.config());
+    let before = read_optional(&lock).ok_or("This computer has no Gimbal OS lock file.")?;
+    let result = move_and_switch(job, keep_kernel, before.clone()).await;
+    if result.is_err() {
+        restore(&lock, &Some(before));
+    }
+    result
+}
+
+async fn move_and_switch(
+    job: &mut Job,
+    keep_kernel: bool,
+    before_text: String,
+) -> Result<String, String> {
     let c = job.config().clone();
     let lock = lock_path(&c);
     let skip = kernel_skip_path(&c);
-    let before_text = read_optional(&lock).ok_or("This computer has no Gimbal OS lock file.")?;
     let skip_before = read_optional(&skip);
     let before = su::parse_lock(&before_text).ok_or("The lock file can't be read.")?;
     job.progress(0.05, "Checking for a newer Gimbal OS");
@@ -273,7 +288,6 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
         job.log(l);
     }
     if !out.ok {
-        restore(&lock, &Some(before_text));
         return Err("Couldn't reach the Gimbal OS update source. Nothing was changed.".into());
     }
     let after = read_optional(&lock)

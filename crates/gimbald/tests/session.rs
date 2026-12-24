@@ -99,6 +99,9 @@ impl Setup {
         for sub in ["config", "state", "gcroots", "profiles"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
+        // A link, so a test can take the program away.
+        std::os::unix::fs::symlink(fixture("fake-nixos-rebuild"), dir.join("nixos-rebuild"))
+            .unwrap();
         let mut extra: Vec<(&str, PathBuf)> = Vec::new();
         if profile {
             let first = dir.join("state/systems/0000-first-gimbal-system");
@@ -170,7 +173,7 @@ impl Setup {
             .env("GIMBALD_CONFIG_DIR", dir.join("config"))
             .env("GIMBALD_STATE_DIR", dir.join("state"))
             .env("GIMBALD_GCROOTS", dir.join("gcroots"))
-            .env("GIMBALD_REBUILD", fixture("fake-nixos-rebuild"))
+            .env("GIMBALD_REBUILD", dir.join("nixos-rebuild"))
             .env("GIMBALD_NIX_STORE", fixture("fake-nix-store"))
             .env("GIMBALD_NIX", fixture("fake-nix"))
             .env("GIMBALD_NIX_INDEX", fixture("nixpkgs-apps.json"))
@@ -5753,4 +5756,58 @@ fn keeping_a_flake_update_for_later_isnt_a_change() {
     });
     assert!(staged.ok, "{}", staged.message);
     assert_eq!((s.record(s.generation()), menu()), before);
+}
+
+#[test]
+fn an_update_that_stops_early_puts_the_lock_back() {
+    let s = updating("lock-back");
+    let update = || s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    // apps.json from a newer Gimbal OS.
+    std::fs::write(s.dir.join("config/apps.json"), "{\"version\": 99}").unwrap();
+    let o = update();
+    assert!(!o.ok, "{}", o.message);
+    assert_eq!(locked_rev(&s), OLD);
+    std::fs::remove_file(s.dir.join("config/apps.json")).unwrap();
+    // A new lock nobody can read.
+    std::fs::write(s.dir.join("state/next-lock"), "not a lock").unwrap();
+    let o = update();
+    assert_eq!(o.message, "The new lock file can't be read.");
+    assert_eq!(locked_rev(&s), OLD);
+    assert!(!s.dir.join("state/rebuilds").exists());
+}
+
+/// The rebuild program itself can't start: the same as a failed rebuild, for
+/// every caller.
+#[test]
+fn a_rebuild_that_cant_start_puts_everything_back() {
+    let s = updating("no-rebuild");
+    let zoom = s.deb("zoom", "1.0", "amd64");
+    assert!(
+        s.with(async |c| c.install_deb(&zoom, "", |_| {}).await.unwrap())
+            .ok
+    );
+    let (apps, root) = (s.config_file("apps.json"), s.root("zoom"));
+    let rebuild = s.dir.join("nixos-rebuild");
+    std::fs::remove_file(&rebuild).unwrap();
+    let o = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(!o.ok, "{}", o.message);
+    assert_eq!(locked_rev(&s), OLD);
+    let newer = s.deb("zoom", "2.0", "amd64");
+    let mut log = String::new();
+    let o = s.with(async |c| {
+        c.install_deb(&newer, "", |e| {
+            if let Event::Log(l) = e {
+                log.push_str(&l);
+            }
+        })
+        .await
+        .unwrap()
+    });
+    assert!(!o.ok);
+    assert!(o.message.contains("Nothing was changed"), "{}", o.message);
+    assert!(log.contains("couldn't start"), "{log}");
+    assert_eq!((s.config_file("apps.json"), s.root("zoom")), (apps, root));
+    let o = s.with(async |c| c.set_keyboard("us", "workman", |_| {}).await.unwrap());
+    assert!(!o.ok);
+    assert_eq!(s.config_file("keyboard.json"), None);
 }

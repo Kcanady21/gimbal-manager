@@ -48,7 +48,7 @@ echo "activating the configuration..."
 # With a profile (H1): the system depends on apps.json, flake.lock and
 # $GIMBALD_STATE_DIR/kernel; a different one becomes a new generation.
 if [ -n "$GIMBALD_PROFILE" ]; then
-  here=$(dirname "$0")
+  here=$(dirname "$(readlink -f "$0")")
   kernel=$(cat "$GIMBALD_STATE_DIR/kernel" 2>/dev/null || echo linux-1)
   sum=$( { cat "$apps" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/flake.lock" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/drives.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/keyboard.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/power.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/users.json" 2>/dev/null; cat "$GIMBALD_CONFIG_DIR/computer.json" 2>/dev/null; echo "$kernel"; } | sha256sum | cut -c1-16)
   sys="$GIMBALD_STATE_DIR/systems/$sum-gimbal-system"
