@@ -23050,3 +23050,74 @@ fn m52_the_trial_and_the_switch_follow_the_chosen_program() {
     assert!(form.menu_switch.is_none());
     form.dialog.emit_by_name::<()>("response", &[&"cancel"]);
 }
+
+/// What installs is the file that was shown and checked, also when another
+/// one is put there, or the same one rewritten, while the preview is open.
+#[gtk::test]
+fn what_installs_is_the_file_that_was_previewed() {
+    let (ui, _, dir) = window_with_apps("swapped", "no-device\n");
+    let elf = gm_core::tarapp::testing::elf_head(62);
+    let tar = |v: &str| {
+        let (folder, file) = (format!("demo-{v}/demo"), format!("demo-{v}.tar"));
+        tar_fixture(&dir, &file, &[(&folder, 0o755, &elf)])
+    };
+    let files = [
+        (
+            deb(&dir, "vibe", "2.0", "amd64", false),
+            deb(&dir, "claude", "9.0", "amd64", false),
+        ),
+        (
+            appimage(&dir, "org.example.Tool", "Example Tool", "2.4.1", 2),
+            appimage(&dir, "org.example.Other", "Other", "9.0", 2),
+        ),
+        (tar("1.0"), tar("9.0")),
+    ];
+    let opened = dir.join("opened");
+    let left = || std::fs::read_dir(&opened).map_or(0, |d| d.count());
+    let dialog = |i: usize| match i {
+        0 => ui.apps.preview.borrow().as_ref().map(|f| f.dialog.clone()),
+        1 => ui
+            .apps
+            .appimage_preview
+            .borrow()
+            .as_ref()
+            .map(|f| f.dialog.clone()),
+        _ => ui.apps.tar_form.borrow().as_ref().map(|f| f.dialog.clone()),
+    };
+    for (i, (shown, other)) in files.iter().enumerate() {
+        let install = if i == 1 { "add" } else { "install" };
+        let bytes = std::fs::read(shown).unwrap();
+        for in_place in [false, true] {
+            std::fs::write(shown, &bytes).unwrap();
+            crate::apps_page::open_file(&ui.apps, shown);
+            settle("the preview", || dialog(i).is_some());
+            if in_place {
+                std::fs::write(shown, std::fs::read(other).unwrap()).unwrap();
+            } else {
+                let new = shown.with_extension("new");
+                std::fs::copy(other, &new).unwrap();
+                std::fs::rename(&new, shown).unwrap();
+            }
+            let d = dialog(i).unwrap();
+            settle("the check", || d.is_response_enabled(install));
+            ui.apps.last_outcome.replace(None);
+            d.emit_by_name::<()>("response", &[&install]);
+            assert!(finish(&ui).ok);
+            assert!(
+                std::fs::read(dir.join("received")).unwrap() == bytes,
+                "{} (in place: {in_place}): not the file that was shown",
+                shown.display()
+            );
+            settle("its copy to go", || left() == 0);
+        }
+        // Cancelled, the copy goes too, and the person's file stays.
+        crate::apps_page::open_file(&ui.apps, shown);
+        settle("the preview", || dialog(i).is_some());
+        assert_eq!(left(), 1);
+        dialog(i)
+            .unwrap()
+            .emit_by_name::<()>("response", &[&"cancel"]);
+        settle("its copy to go", || left() == 0);
+        assert!(shown.exists());
+    }
+}

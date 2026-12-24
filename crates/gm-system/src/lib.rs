@@ -27,6 +27,7 @@ pub mod keyboard;
 pub mod local_ai;
 pub mod maya;
 pub mod netrec;
+pub mod opened;
 pub mod other_apps;
 pub mod ownupdate;
 pub mod pointer;

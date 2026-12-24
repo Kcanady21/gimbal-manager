@@ -18,6 +18,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gm_core::apps::{AppImageApp, Apps, DebApp, NixApp, RecipeApp, TranslatedApp};
 use gm_core::nixindex::{self, Index};
+use gm_system::opened::Opened;
 use gm_system::{AppImagePreview, Event, Outcome, Preview};
 
 /// M45 F2/F3: Flatpak masks per installation, read with `flatpak mask`.
@@ -62,6 +63,16 @@ impl Source {
             Source::System => PathBuf::from("/etc/nixos"),
             Source::Fake(dir) => dir.clone(),
         }
+    }
+
+    /// Where a file that's opened is copied before it's read
+    /// (gm-system `opened`).
+    pub(crate) fn opened(&self) -> PathBuf {
+        match self {
+            Source::System => glib::user_cache_dir().join("gimbal-manager"),
+            Source::Fake(dir) => dir.clone(),
+        }
+        .join(gm_system::opened::FOLDER)
     }
 
     /// Sources the user set for `.deb` updates (P5d, U3).
@@ -175,7 +186,8 @@ impl Source {
 pub struct PreviewForm {
     pub dialog: adw::AlertDialog,
     pub preview: Preview,
-    pub path: PathBuf,
+    /// Gimbal's copy of the file, until the preview closes.
+    pub file: RefCell<Option<Opened>>,
     /// Set when the index has this package: the NixOS-version choice.
     pub nix: Option<nixindex::Entry>,
     pub use_nix: Option<gtk::CheckButton>,
@@ -198,7 +210,10 @@ pub struct PreviewForm {
 pub struct AppImageForm {
     pub dialog: adw::AlertDialog,
     pub preview: AppImagePreview,
+    /// The person's own file, for Run once.
     pub path: PathBuf,
+    /// Gimbal's copy of it, until the preview closes.
+    pub file: RefCell<Option<Opened>>,
     /// Set when the index has this app: the NixOS-version choice (B7).
     pub nix: Option<nixindex::Entry>,
     pub use_nix: Option<gtk::CheckButton>,
@@ -2347,12 +2362,15 @@ pub fn open_appimage(page: &Rc<AppsPage>, path: &Path) {
     let p = page.clone();
     let path = path.to_path_buf();
     glib::spawn_future_local(async move {
-        let file = path.clone();
-        let result = gio::spawn_blocking(move || gm_system::inspect_appimage(&file, "unsquashfs"))
-            .await
-            .unwrap_or_else(|_| Err("Reading the AppImage failed.".into()));
+        let (file, opened) = (path.clone(), p.source.opened());
+        let result = gio::spawn_blocking(move || {
+            let file = Opened::copy(&opened, &file)?;
+            gm_system::inspect_appimage(&file, "unsquashfs").map(|preview| (file, preview))
+        })
+        .await
+        .unwrap_or_else(|_| Err("Reading the AppImage failed.".into()));
         match result {
-            Ok(preview) => show_appimage_preview(&p, path, preview),
+            Ok((file, preview)) => show_appimage_preview(&p, path, file, preview),
             Err(e) => set_note(&p, &e, true),
         }
     });
@@ -2365,12 +2383,15 @@ pub fn open_deb(page: &Rc<AppsPage>, path: &Path) {
     let p = page.clone();
     let path = path.to_path_buf();
     glib::spawn_future_local(async move {
-        let file = path.clone();
-        let result = gio::spawn_blocking(move || gm_system::inspect_deb(&file, "dpkg-deb"))
-            .await
-            .unwrap_or_else(|_| Err("Reading the package failed.".into()));
+        let opened = p.source.opened();
+        let result = gio::spawn_blocking(move || {
+            let file = Opened::copy(&opened, &path)?;
+            gm_system::inspect_deb(&file, "dpkg-deb").map(|preview| (file, preview))
+        })
+        .await
+        .unwrap_or_else(|_| Err("Reading the package failed.".into()));
         match result {
-            Ok(preview) => show_preview(&p, path, preview),
+            Ok((file, preview)) => show_preview(&p, file, preview),
             Err(e) => set_note(&p, &e, true),
         }
     });
@@ -2410,7 +2431,7 @@ pub(crate) fn small(text: &str, css: &str) -> gtk::Label {
 
 /// The preview: what the package is, the trust note, and, when nixpkgs has
 /// the same app, the choice between the NixOS version and the `.deb`.
-fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
+fn show_preview(page: &Rc<AppsPage>, file: Opened, preview: Preview) {
     let c = &preview.control;
     let index = page.source.index();
     let nix = index.for_deb(&c.package).cloned();
@@ -2600,7 +2621,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
     let form = Rc::new(PreviewForm {
         dialog: dialog.clone(),
         preview,
-        path,
+        file: RefCell::new(Some(file.clone())),
         nix,
         use_nix,
         use_deb,
@@ -2640,7 +2661,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
     if checks_deb {
         let p = page.clone();
         let f = Rc::downgrade(&form);
-        let (path, preview) = (form.path.clone(), form.preview.clone());
+        let (path, preview) = (file, form.preview.clone());
         let cancel = form.screen_cancel.clone();
         glib::spawn_future_local(async move {
             let c = &preview.control;
@@ -2699,6 +2720,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
     dialog.connect_response(None, move |_, response| {
         p.preview.replace(None);
         f.screen_cancel.cancel();
+        let file = f.file.take();
         if response == "search" {
             search_store(&p, &store_words(&f.preview.control));
             return;
@@ -2729,6 +2751,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
                 },
             ),
             _ => {
+                let Some(file) = file else { return };
                 // M50 E4, F1: warning signs ask again; the result is kept.
                 let screen = f.screen.borrow().clone();
                 let screened = screen.as_ref().map(|o| o.screened.clone());
@@ -2748,7 +2771,7 @@ fn show_preview(page: &Rc<AppsPage>, path: PathBuf, preview: Preview) {
                                 &c.version,
                             );
                         }
-                        run(&p2, Job::Deb(f2.path.clone(), f2.preview.clone()))
+                        run(&p2, Job::Deb(file.clone(), f2.preview.clone()))
                     },
                     || {},
                 );
@@ -2832,7 +2855,12 @@ pub(crate) fn search_store(page: &Rc<AppsPage>, text: &str) {
 /// The AppImage preview (B6-B8): what it is, the trust note, the NixOS
 /// choice when nixpkgs has it, and "Run once" (the default: nothing is
 /// installed) or "Add to apps and run".
-fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePreview) {
+fn show_appimage_preview(
+    page: &Rc<AppsPage>,
+    path: PathBuf,
+    file: Opened,
+    preview: AppImagePreview,
+) {
     let m = &preview.meta;
     let index = page.source.index();
     let nix = if preview.problem.is_none() {
@@ -2932,6 +2960,7 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
         dialog: dialog.clone(),
         preview,
         path,
+        file: RefCell::new(Some(file.clone())),
         nix,
         use_nix,
         screen_box,
@@ -2941,7 +2970,7 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
     if checks {
         let p = page.clone();
         let f = Rc::downgrade(&form);
-        let (path, preview) = (form.path.clone(), form.preview.clone());
+        let (path, preview) = (file, form.preview.clone());
         let cancel = form.screen_cancel.clone();
         glib::spawn_future_local(async move {
             let m = &preview.meta;
@@ -2988,6 +3017,7 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
     dialog.connect_response(None, move |_, response| {
         p.appimage_preview.replace(None);
         f.screen_cancel.cancel();
+        let file = f.file.take();
         match response {
             "run" => match run_once(&p, &f.path) {
                 Ok(()) => set_note(&p, &format!("Starting {}…", f.preview.meta.name), false),
@@ -3007,6 +3037,7 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
                         },
                     ),
                     _ => {
+                        let Some(file) = file else { return };
                         // M50 E4, F1.
                         let screen = f.screen.borrow().clone();
                         let screened = screen.as_ref().map(|o| o.screened.clone());
@@ -3026,7 +3057,7 @@ fn show_appimage_preview(page: &Rc<AppsPage>, path: PathBuf, preview: AppImagePr
                                         &m.version,
                                     );
                                 }
-                                add_appimage_and_run(&p2, &f2.path, f2.preview.clone())
+                                add_appimage_and_run(&p2, file.clone(), f2.preview.clone())
                             },
                             || {},
                         );
@@ -3060,10 +3091,10 @@ pub(crate) fn append_line(file: &Path, line: &str) -> Result<(), String> {
 
 /// "Add to apps and run": install through gimbald, then start the installed
 /// app (never the downloaded file). A failed install starts nothing.
-fn add_appimage_and_run(page: &Rc<AppsPage>, path: &Path, preview: AppImagePreview) {
+fn add_appimage_and_run(page: &Rc<AppsPage>, file: Opened, preview: AppImagePreview) {
     let id = preview.meta.id.clone();
     let name = preview.meta.name.clone();
-    let job = Job::AppImage(path.to_path_buf(), preview);
+    let job = Job::AppImage(file, preview);
     run_then(
         page,
         job,
@@ -3177,9 +3208,9 @@ impl std::fmt::Debug for Secret {
 /// A change for gimbald.
 #[derive(Debug, Clone)]
 pub enum Job {
-    Deb(PathBuf, Preview),
+    Deb(Opened, Preview),
     /// An AppImage (P5a), with where the browser saved it from.
-    AppImage(PathBuf, AppImagePreview),
+    AppImage(Opened, AppImagePreview),
     /// A newer version of an installed AppImage (P5a part 2): downloaded
     /// as the user, then installed like a new file.
     UpdateAppImage {
@@ -3218,7 +3249,7 @@ pub enum Job {
     /// a newer commit of one (the same id).
     Flake(gm_core::apps::FlakeApp),
     Tar {
-        path: PathBuf,
+        path: Opened,
         url: String,
         name: String,
         version: String,
@@ -3230,8 +3261,8 @@ pub enum Job {
         program: String,
         add_menu: bool,
         fields: String,
-        /// Gimbal downloaded the file for an update, and deletes it after.
-        downloaded: bool,
+        /// The file Gimbal downloaded for an update, deleted after.
+        downloaded: Option<PathBuf>,
     },
     Remove(String),
     /// A Flatpak from Flathub, through Flatpak itself (P5b, F7).
@@ -4021,8 +4052,8 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
         } => {
             let result = client.install_tar(path, url, fields, on).await;
             // Gimbal's own cache file: deleted, not trashed.
-            if *downloaded {
-                let _ = std::fs::remove_file(path);
+            if let Some(file) = downloaded {
+                let _ = std::fs::remove_file(file);
             }
             result
         }
@@ -4726,6 +4757,10 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         "building '/nix/store/fake-system.drv'...".into(),
     ));
     glib::timeout_future(Duration::from_millis(20)).await;
+    // What the real gimbald would get, for the tests to compare.
+    if let Job::Deb(file, _) | Job::AppImage(file, _) | Job::Tar { path: file, .. } = job {
+        std::fs::copy(&**file, dir.join("received")).map_err(|e| e.to_string())?;
+    }
     let outcome = match job {
         Job::Deb(_, p) if p.control.package == "broken" => Outcome {
             ok: false,

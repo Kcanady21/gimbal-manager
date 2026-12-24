@@ -17,6 +17,7 @@ use gm_core::nixindex::{self, TarEntry};
 use gm_core::page::{DebCheck, KindRow, Page, State};
 use gm_core::tarapp;
 use gm_system::TarPreview;
+use gm_system::opened::Opened;
 
 use crate::apps_page::{AppsPage, Job, remove_button, run, set_note};
 
@@ -24,7 +25,8 @@ use crate::apps_page::{AppsPage, Job, remove_button, run, set_note};
 pub struct TarForm {
     pub dialog: adw::AlertDialog,
     pub preview: TarPreview,
-    pub path: PathBuf,
+    /// Gimbal's copy of the file, until the preview closes.
+    pub file: RefCell<Option<Opened>>,
     pub alt: Option<TarEntry>,
     pub use_alt: Option<gtk::CheckButton>,
     pub name_entry: adw::EntryRow,
@@ -434,7 +436,9 @@ fn run_screen(page: &Rc<AppsPage>, form: &Rc<TarForm>, program: String) {
     ));
     let p = page.clone();
     let f = Rc::downgrade(form);
-    let (path, preview) = (form.path.clone(), form.preview.clone());
+    let (Some(path), preview) = (form.file.borrow().clone(), form.preview.clone()) else {
+        return;
+    };
     glib::spawn_future_local(async move {
         let info = &preview.info;
         let mut input = gm_core::screen::Input::from_link(
@@ -524,11 +528,13 @@ fn open(page: &Rc<AppsPage>, path: &Path, update: Option<Update>) {
     let flag = cancelled.clone();
     let done = finished.clone();
     glib::spawn_future_local(async move {
-        let file = path.clone();
+        let (file, opened) = (path.clone(), p.source.opened());
         let stop = flag.clone();
         let url = update.as_ref().map(|u| u.available.url.clone());
         let result = gio::spawn_blocking(move || {
+            let file = Opened::copy(&opened, &file)?;
             gm_system::inspect_tar_from(&file, url.as_deref(), &|| stop.load(Ordering::Relaxed))
+                .map(|preview| (file, preview))
         })
         .await
         .unwrap_or_else(|_| Err("Reading the tar file failed.".into()));
@@ -544,14 +550,14 @@ fn open(page: &Rc<AppsPage>, path: &Path, update: Option<Update>) {
             return;
         }
         match result {
-            Ok(mut preview) => {
+            Ok((file, mut preview)) => {
                 // G1: it replaces the app it was downloaded for, as the
                 // release that was offered.
                 if let Some(u) = update {
                     preview.info.id = u.id;
                     preview.info.version = u.available.version;
                 }
-                show_tar_preview(&p, path, preview, downloaded);
+                show_tar_preview(&p, file, preview, downloaded);
             }
             Err(e) => {
                 drop_download(downloaded.as_deref());
@@ -563,7 +569,7 @@ fn open(page: &Rc<AppsPage>, path: &Path, update: Option<Update>) {
 
 fn show_tar_preview(
     page: &Rc<AppsPage>,
-    path: PathBuf,
+    file: Opened,
     preview: TarPreview,
     downloaded: Option<PathBuf>,
 ) {
@@ -749,7 +755,7 @@ fn show_tar_preview(
     let form = Rc::new(TarForm {
         dialog: dialog.clone(),
         preview,
-        path,
+        file: RefCell::new(Some(file)),
         alt,
         use_alt,
         name_entry,
@@ -798,6 +804,7 @@ fn show_tar_preview(
         }
         p.tar_form.replace(None);
         f.screen_cancel.borrow().cancel();
+        let file = f.file.take();
         let alt_chosen = f.use_alt.as_ref().is_some_and(|b| b.is_active());
         if response != "install" || alt_chosen {
             drop_download(f.downloaded.as_deref());
@@ -841,7 +848,7 @@ fn show_tar_preview(
                 return;
             }
         }
-        let Some(program) = selected_program(&f) else {
+        let (Some(program), Some(file)) = (selected_program(&f), file) else {
             return;
         };
         let name = {
@@ -879,7 +886,7 @@ fn show_tar_preview(
                 run(
                     &p2,
                     Job::Tar {
-                        path: f2.path.clone(),
+                        path: file.clone(),
                         url,
                         name: app_name.clone(),
                         version: f2.preview.info.version.clone(),
@@ -891,7 +898,7 @@ fn show_tar_preview(
                         program: program.clone(),
                         add_menu,
                         fields: fields.clone(),
-                        downloaded: f2.downloaded.is_some(),
+                        downloaded: f2.downloaded.clone(),
                     },
                 );
             },

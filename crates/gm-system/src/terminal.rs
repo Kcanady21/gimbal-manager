@@ -741,6 +741,16 @@ impl Job<'_> {
                 .say(&format!("There's no file at {}.", path.display()));
             return EXIT_REFUSED;
         }
+        // Everything from here on, gimbald included, gets this copy.
+        let opened = self.env.cache_dir.join(crate::opened::FOLDER);
+        let opened = match crate::opened::Opened::copy(&opened, path) {
+            Ok(o) => o,
+            Err(e) => {
+                self.io.say(&e);
+                return EXIT_REFUSED;
+            }
+        };
+        let path: &Path = &opened;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())

@@ -3774,6 +3774,16 @@ impl Setup {
 
     /// The same at a terminal, with `answers` typed to its questions.
     fn gimbal_answering(&self, args: &[&str], answers: Option<&str>) -> (u8, String) {
+        let input = std::io::Cursor::new(answers.unwrap_or("").as_bytes().to_vec());
+        self.gimbal_reading(args, Box::new(input), answers.is_some())
+    }
+
+    fn gimbal_reading(
+        &self,
+        args: &[&str],
+        input: Box<dyn std::io::BufRead>,
+        interactive: bool,
+    ) -> (u8, String) {
         // Wait until gimbald is up; then a plain connection.
         self.with(async |_| ());
         let fp = self.dir.join("flatpak");
@@ -3784,13 +3794,8 @@ impl Setup {
             env.flatpak = gm_system::flatpak::Flatpak::fake(&fp);
             env.cache_dir = self.dir.join("cache");
             let printed = Printed::default();
-            let input = std::io::Cursor::new(answers.unwrap_or("").as_bytes().to_vec());
-            let io = gm_system::terminal::Io::new(
-                Box::new(printed.clone()),
-                Box::new(input),
-                answers.is_some(),
-                200,
-            );
+            let io =
+                gm_system::terminal::Io::new(Box::new(printed.clone()), input, interactive, 200);
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let code = gm_system::terminal::run(&args, &env, &io).await;
             let text = String::from_utf8_lossy(&printed.0.borrow()).to_string();
@@ -5429,4 +5434,102 @@ fn deleting_a_persons_files_never_reaches_a_drive_mounted_there() {
         o.message
     );
     assert!(photo.exists());
+}
+
+/// "y" to a question, but only after `first` ran: something happens while
+/// the person reads what's on screen.
+struct Meanwhile<F: FnOnce()>(Option<F>, std::io::Cursor<Vec<u8>>);
+
+impl<F: FnOnce()> std::io::Read for Meanwhile<F> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.1, buf)
+    }
+}
+
+impl<F: FnOnce()> std::io::BufRead for Meanwhile<F> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if let Some(first) = self.0.take() {
+            first();
+        }
+        self.1.fill_buf()
+    }
+    fn consume(&mut self, n: usize) {
+        self.1.consume(n);
+    }
+}
+
+#[test]
+fn the_terminal_installs_the_file_it_checked_not_one_put_there_since() {
+    let s = Setup::new("terminal-swap");
+    let tar = |version: &str| {
+        let root = s.dir.join(format!("tool-{version}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let p = root.join("tool");
+        std::fs::write(&p, gm_core::tarapp::testing::elf_head(62)).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tar = s.dir.join(format!("tool-{version}.tar"));
+        let ok = Command::new("tar")
+            .arg("-C")
+            .arg(&s.dir)
+            .arg("-cf")
+            .arg(&tar)
+            .arg(format!("tool-{version}"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        tar
+    };
+    let files = [
+        (
+            s.deb("vibe", "2.0", "amd64"),
+            s.deb("claude-desktop", "9.0", "amd64"),
+            "vibe",
+        ),
+        (
+            s.appimage("notes", "Notes", "2.0", 2),
+            s.appimage("other", "Other", "9.0", 2),
+            "notes",
+        ),
+        (tar("2.0"), tar("9.0"), "tool"),
+    ];
+    let opened = s.dir.join("cache/opened");
+    let left = || std::fs::read_dir(&opened).map_or(0, |d| d.count());
+    for (shown, other, id) in files {
+        let bytes = std::fs::read(&shown).unwrap();
+        // Another file under the same name, then the same file rewritten.
+        for in_place in [false, true] {
+            std::fs::write(&shown, &bytes).unwrap();
+            let (to, from) = (shown.clone(), other.clone());
+            let swap = move || {
+                if in_place {
+                    std::fs::write(&to, std::fs::read(&from).unwrap()).unwrap();
+                } else {
+                    let new = to.with_extension("new");
+                    std::fs::copy(&from, &new).unwrap();
+                    std::fs::rename(&new, &to).unwrap();
+                }
+            };
+            let yes = Meanwhile(Some(swap), std::io::Cursor::new(b"y\n".to_vec()));
+            let (code, out) =
+                s.gimbal_reading(&["install", &shown.to_string_lossy()], Box::new(yes), true);
+            assert_eq!(code, 0, "{out}");
+            let kept = s
+                .root(id)
+                .unwrap_or_else(|| panic!("{id} isn't installed: {out}"));
+            assert!(
+                std::fs::read(kept).unwrap() == bytes,
+                "{id} (in place: {in_place}): not the file that was checked"
+            );
+            assert_eq!(left(), 0, "its copy is gone");
+            assert!(s.with(async |c| c.remove(id, |_| {}).await.unwrap()).ok);
+        }
+        std::fs::write(&shown, &bytes).unwrap();
+        let (code, out) = s.gimbal_answering(&["install", &shown.to_string_lossy()], Some("n\n"));
+        assert_ne!(code, 0, "{out}");
+        assert_eq!(left(), 0, "nor after a no");
+        assert_eq!(std::fs::read(&shown).unwrap(), bytes, "yours stays");
+    }
+    let apps = s.apps();
+    assert!(apps.debs.is_empty() && apps.appimages.is_empty() && apps.tars.is_empty());
 }
