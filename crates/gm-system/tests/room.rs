@@ -61,7 +61,9 @@ impl Place {
         let r = dir.join("run");
         std::fs::create_dir_all(&r).unwrap();
         std::fs::set_permissions(&r, std::fs::Permissions::from_mode(0o700)).unwrap();
-        for f in ["mango-1.sock", "keyring", "pulse", "wayland-0"] {
+        // No `wayland-0` here: a plain file is not a Wayland display, and
+        // the room must not bind it through (M53 r1 F1).
+        for f in ["mango-1.sock", "keyring", "pulse"] {
             std::fs::write(r.join(f), f).unwrap();
         }
         Some(Place { dir, bus: None })
@@ -106,6 +108,9 @@ impl Place {
             .env("GIMBAL_ROOM_QUIET", "1")
             .env("SSH_AUTH_SOCK", self.dir.join("run/keyring"))
             .env_remove("GIMBAL_ROOM")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("MANGO_INSTANCE_SIGNATURE")
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .current_dir(self.dir.join("home/Documents"))
@@ -172,7 +177,10 @@ fn a_bad_app_gets_nothing_and_changes_nothing() {
         "its own and yours: {out}"
     );
     assert!(out.contains("agent=[]"), "{out}");
-    assert!(out.contains("pulse") && out.contains("wayland-0"), "{out}");
+    assert!(out.contains("pulse"), "{out}");
+    // No plain-file `wayland-0` is bound through: it is not a display
+    // (M53 r1 F1), and there is no Wayland in this fixture at all.
+    assert!(!out.contains("wayland-0"), "{out}");
     for no in ["mango-1.sock", "keyring\n", "other"] {
         assert!(!out.contains(no), "{no}: {out}");
     }
@@ -768,6 +776,39 @@ fn uinput_stand_in_is_writable_seen_and_never_creates_a_device() {
         log.contains(r#""kind":"desktop","what":"typing","detail":"uinput","blocked":true"#),
         "{log}"
     );
+    let _ = std::fs::remove_file(target);
+}
+
+/// M53 r1 F3: with `typing` allowed the room's `/dev/uinput` is the real
+/// one — the stand-in is not put over it, so the app sees the file's own
+/// content, and nothing is logged as blocked. Still never the real device:
+/// the target is a scratch file, and no device is ever created.
+#[test]
+fn uinput_is_the_real_one_with_typing_allowed() {
+    let Some(p) = Place::new("uinput-allowed") else {
+        return;
+    };
+    p.rooms(r#"{"schema":1,"default":"on","apps":{"bad":{"allow":["typing"]}}}"#);
+    let source = p.dir.join("fake-uinput");
+    write(source.clone(), "");
+    let target = PathBuf::from(format!("/tmp/gmr-uinput-real-{}", std::process::id()));
+    write(target.clone(), "real-target");
+    let (code, out) = p.run_with_env(
+        "bad",
+        &format!("cat {}", target.display()),
+        &[
+            ("GIMBAL_ROOM_UINPUT", &source),
+            ("GIMBAL_ROOM_UINPUT_TARGET", &target),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("real-target"),
+        "the stand-in replaced the file: {out}"
+    );
+    let log = p.log("bad");
+    assert!(!log.contains("uinput"), "{log}");
+    assert!(!log.contains(r#""kind":"desktop""#), "{log}");
     let _ = std::fs::remove_file(target);
 }
 

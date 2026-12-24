@@ -628,18 +628,25 @@ pub fn view_for(
         if let Some(b) = &buses.session {
             bind(&mut v.args, "--bind", b, &d.runtime.join("bus"));
         }
-        // Recording keeps the rest of the real runtime folder. Only the
-        // usual Wayland path is replaced by the marked one, so nothing else
-        // becomes blocked just because Mango can report usage.
+        // Recording keeps the rest of the real runtime folder. The marked
+        // socket goes where the app will look for it: the usual path in the
+        // runtime folder, or — when the desktop's own path is somewhere
+        // else, an absolute WAYLAND_DISPLAY outside the runtime folder —
+        // over that path, which `--dev-bind / /` already shows. Binding a
+        // path that isn't there would make bubblewrap create a stray file
+        // in the real runtime folder (M53 r1 F4).
         if let Some(socket) = v.wayland.socket.clone() {
-            bind(
-                &mut v.args,
-                "--ro-bind",
-                &socket.host,
-                &d.runtime.join(&socket.display),
-            );
+            let usual = d.runtime.join(&socket.display);
+            let desktop = crate::room_wayland::desktop_socket_path_for(&d.runtime, display);
+            let (to, word) = match desktop.as_deref() {
+                Some(path) if path != usual.as_path() => {
+                    (path.to_path_buf(), path.as_os_str().to_os_string())
+                }
+                _ => (usual, socket.display.clone()),
+            };
+            bind(&mut v.args, "--ro-bind", &socket.host, &to);
             push(&mut v.args, ["--setenv", "WAYLAND_DISPLAY"]);
-            v.args.push(socket.display);
+            v.args.push(word);
             push(&mut v.args, ["--unsetenv", "WAYLAND_SOCKET"]);
         }
         return Ok(v);
@@ -1432,7 +1439,8 @@ fn in_room(
         program(option_env!("GIMBAL_BWRAP"), "bwrap").ok_or("bubblewrap isn't installed")?;
     // The room socket's peer will be gimbal-room, so choose Mango's IPC
     // socket now, while the desktop socket still leads to Mango itself.
-    let mango = crate::room_wayland::desktop_mango_socket();
+    // The caller's runtime folder, not the process environment's (M53 r1 F4).
+    let mango = crate::room_wayland::desktop_mango_socket(&d.runtime);
     let (lock, first) = only_one(d, app).ok_or("its folder can't be made")?;
     let mut state = read_state(d, app);
     if state.name.is_empty()

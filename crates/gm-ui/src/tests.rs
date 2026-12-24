@@ -57,6 +57,11 @@ fn window_with_apps_then(
     text: &str,
     setup: impl FnOnce(&std::path::Path),
 ) -> (Rc<Ui>, PathBuf, PathBuf) {
+    // No animations: page transitions finish at once and do not depend on
+    // the private headless display's frame timing.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
     let path = fake_file(name, text);
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

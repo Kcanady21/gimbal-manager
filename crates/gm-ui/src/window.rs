@@ -129,6 +129,19 @@ pub fn idle(ui: &Ui) -> bool {
     ui.staying.get() == 0 && !ui.app.windows().iter().any(|w| w.is_visible())
 }
 
+/// A test drops its `Ui` without closing the window. The application keeps
+/// its windows, so without this every test's pages, file monitors and timers
+/// stayed alive and later tests' idle callbacks were starved (M53 r1 check).
+#[cfg(test)]
+impl Drop for Ui {
+    fn drop(&mut self) {
+        for window in self.app.windows() {
+            window.destroy();
+        }
+        self.window.destroy();
+    }
+}
+
 /// Quits once nothing is left (M33 CL2). The main window only hides when
 /// closed (CL1), so it no longer ends the app by going away: this does.
 /// The login's welcome also builds the window without showing it, so its

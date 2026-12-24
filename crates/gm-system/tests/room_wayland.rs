@@ -595,3 +595,143 @@ fn mango_socket_comes_from_the_desktop_peer_not_a_stray() {
         Some("chosen".into())
     );
 }
+
+/// M53 r1 F1: an empty `WAYLAND_DISPLAY` is the unset one, not the runtime
+/// folder itself. It marks the usual socket and never falls back to the
+/// plain-socket behaviour.
+#[test]
+fn an_empty_display_is_the_usual_one() {
+    let scratch = Scratch::new("empty-display");
+    let _server = Server::start(&scratch.runtime().join("wayland-0"), true, false);
+    let prepared = room_wayland::prepare_for(
+        &scratch.runtime(),
+        &scratch.start(),
+        "app",
+        Mode::On,
+        &Rooms::default(),
+        Some(OsStr::new("")),
+    )
+    .unwrap();
+    assert!(prepared.manager_offered);
+    let socket = prepared.socket.clone().unwrap();
+    assert_eq!(socket.display, "wayland-0");
+    assert_eq!(socket.host, scratch.start().join("wayland"));
+
+    let d = room::Dirs::at(&scratch.0);
+    let view = room::view_for(
+        &d,
+        &Rooms::default(),
+        "app",
+        Mode::On,
+        false,
+        true,
+        &scratch.start(),
+        &Buses::default(),
+        Some(OsStr::new("")),
+    )
+    .unwrap();
+    // The marked socket at the usual path — not the plain fallback.
+    assert!(bound(
+        &view,
+        "--ro-bind",
+        &scratch.start().join("wayland"),
+        &scratch.runtime().join("wayland-0")
+    ));
+    assert!(!bound(
+        &view,
+        "--bind-try",
+        &scratch.runtime().join("wayland-0"),
+        &scratch.runtime().join("wayland-0")
+    ));
+}
+
+/// M53 r1 F1: a plain file or a directory where a display would be is not a
+/// Wayland display. The room sees no Wayland at all and never fails open to
+/// the plain sockets.
+#[test]
+fn a_plain_file_or_directory_is_not_a_display() {
+    let scratch = Scratch::new("plain-file");
+    std::fs::write(scratch.runtime().join("wayland-0"), "not a socket").unwrap();
+    let prepared = room_wayland::prepare_for(
+        &scratch.runtime(),
+        &scratch.start(),
+        "app",
+        Mode::On,
+        &Rooms::default(),
+        Some(OsStr::new("wayland-0")),
+    )
+    .unwrap();
+    assert!(!prepared.wayland_present && prepared.socket.is_none());
+
+    std::fs::create_dir(scratch.runtime().join("wayland-9")).unwrap();
+    let prepared = room_wayland::prepare_for(
+        &scratch.runtime(),
+        &scratch.start(),
+        "app",
+        Mode::On,
+        &Rooms::default(),
+        Some(OsStr::new("wayland-9")),
+    )
+    .unwrap();
+    assert!(!prepared.wayland_present && prepared.socket.is_none());
+
+    let d = room::Dirs::at(&scratch.0);
+    for display in [Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland-9"))] {
+        let view = room::view_for(
+            &d,
+            &Rooms::default(),
+            "app",
+            Mode::On,
+            false,
+            true,
+            &scratch.start(),
+            &Buses::default(),
+            display,
+        )
+        .unwrap();
+        assert!(!has_wayland_mount(&view), "{:?}", view.args);
+    }
+}
+
+/// M53 r1 F4: in Recording, a marked socket for an absolute desktop path
+/// outside the runtime folder is bound over that path itself, which
+/// `--dev-bind / /` already shows — never over a new file in the real
+/// runtime folder.
+#[test]
+fn recording_binds_an_absolute_display_in_place() {
+    let scratch = Scratch::new("rec-absolute");
+    let desktop = scratch.0.join("elsewhere").join("wayland-7");
+    std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+    let _server = Server::start(&desktop, true, false);
+    let d = room::Dirs::at(&scratch.0);
+    let view = room::view_for(
+        &d,
+        &Rooms::default(),
+        "app",
+        Mode::Recording,
+        false,
+        true,
+        &scratch.start(),
+        &Buses::default(),
+        Some(desktop.as_os_str()),
+    )
+    .unwrap();
+    assert!(bound(
+        &view,
+        "--ro-bind",
+        &scratch.start().join("wayland"),
+        &desktop
+    ));
+    assert!(!bound(
+        &view,
+        "--ro-bind",
+        &scratch.start().join("wayland"),
+        &scratch.runtime().join("wayland-0")
+    ));
+    assert!(sets(
+        &view,
+        "WAYLAND_DISPLAY",
+        &desktop.display().to_string()
+    ));
+    assert!(unsets(&view, "WAYLAND_SOCKET"));
+}

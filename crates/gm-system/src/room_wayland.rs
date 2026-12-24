@@ -96,8 +96,8 @@ wayland_client::delegate_noop!(State: ignore context::WpSecurityContextV1);
 struct Inspection {
     present: bool,
     offered: bool,
-    /// A real socket could not be inspected. A plain file is only a test
-    /// fixture for an older room, and keeps the old fallback behaviour.
+    /// A real socket could not be inspected. Only a socket gets here; a
+    /// plain file or a directory is not a Wayland display at all.
     why: Option<String>,
 }
 
@@ -108,9 +108,12 @@ pub fn desktop_socket_path(runtime: &Path) -> Option<PathBuf> {
     desktop_socket_path_for(runtime, display.as_deref())
 }
 
-/// The same path calculation with an explicit `WAYLAND_DISPLAY` value.
+/// The same path calculation with an explicit `WAYLAND_DISPLAY` value. An
+/// empty value counts as unset: the runtime folder itself is never a socket.
 pub fn desktop_socket_path_for(runtime: &Path, display: Option<&OsStr>) -> Option<PathBuf> {
-    let display = display.unwrap_or_else(|| OsStr::new("wayland-0"));
+    let display = display
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| OsStr::new("wayland-0"));
     let display = PathBuf::from(display);
     if display.is_absolute() {
         Some(display)
@@ -145,16 +148,21 @@ fn inspect(runtime: &Path, display: Option<&OsStr>) -> Inspection {
             m.file_type().is_socket()
         })
         .unwrap_or(false);
+    if !is_socket {
+        // A plain file or a directory is not a Wayland display. It must not
+        // count as one: an On room would otherwise fall back to the plain
+        // sockets over a leftover file (M53 r1 F1).
+        return absent();
+    }
     let connection = match connect(&path) {
         Ok(connection) => connection,
         Err(why) => {
             return Inspection {
                 present: true,
                 offered: false,
-                // The M51 tests use a plain file as an old room's fixture.
                 // A real socket that cannot be inspected is not proof of an
                 // older Mango: On must not silently lose its restrictions.
-                why: is_socket.then(|| format!("couldn't inspect Mango: {why}")),
+                why: Some(format!("couldn't inspect Mango: {why}")),
             };
         }
     };
@@ -347,11 +355,12 @@ pub fn prepare_for(
 /// Mango's own IPC socket for a room watch. The room socket's peer is
 /// `gimbal-room`, not Mango, so this must be found before that socket exists.
 /// An explicitly chosen signature still wins, as it does everywhere else.
-pub fn desktop_mango_socket() -> Option<String> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+/// `runtime` is the caller's own runtime folder, not whatever this process's
+/// environment says (M53 r1 F4).
+pub fn desktop_mango_socket(runtime: &Path) -> Option<String> {
     let display = std::env::var_os("WAYLAND_DISPLAY");
     let signature = std::env::var(gm_core::mango::SIGNATURE_VAR).ok();
-    mango_socket_for(&runtime, display.as_deref(), signature.as_deref())
+    mango_socket_for(runtime, display.as_deref(), signature.as_deref())
 }
 
 /// The input form of `desktop_mango_socket`, kept separate for tests. With no
@@ -365,13 +374,8 @@ pub fn mango_socket_for(
     if let Some(signature) = signature.filter(|s| !s.is_empty()) {
         return Some(signature.to_string());
     }
-    let display = display.unwrap_or_else(|| OsStr::new("wayland-0"));
-    let display = PathBuf::from(display);
-    let path = if display.is_absolute() {
-        display
-    } else {
-        runtime.join(display)
-    };
+    // The very same path rule as everywhere else, an empty display included.
+    let path = desktop_socket_path_for(runtime, display)?;
     let stream = UnixStream::connect(path).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let pid = gm_core::mango::peer_pid(&stream)?;
