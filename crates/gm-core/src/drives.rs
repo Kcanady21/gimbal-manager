@@ -256,6 +256,45 @@ pub fn check_mount_point(path: &str, home: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The mount points at `folder` or anywhere under it, from the text of
+/// `/proc/self/mountinfo`. A drive that mounts itself when it's opened
+/// counts before it has (it's there as `autofs`).
+pub fn mounted_at_or_under(mountinfo: &str, folder: &std::path::Path) -> Vec<String> {
+    let mut out: Vec<String> = mountinfo
+        .lines()
+        .filter_map(|l| l.split(' ').nth(4))
+        .map(unescape_octal)
+        .filter(|p| std::path::Path::new(p).starts_with(folder))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `mountinfo`'s octal escapes (`\040` is a space).
+fn unescape_octal(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        let digits = tail
+            .get(..3)
+            .filter(|_| b == b'\\')
+            .and_then(|d| std::str::from_utf8(d).ok())
+            .and_then(|d| u8::from_str_radix(d, 8).ok());
+        match digits {
+            Some(v) => {
+                out.push(v);
+                rest = &tail[3..];
+            }
+            None => {
+                out.push(b);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// What happens to a Linux filesystem's top folder on the first mount (DR6).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Top {
@@ -550,6 +589,22 @@ pub fn mount_message(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounts_at_or_under_a_folder() {
+        let table = "\
+26 1 0:24 /@ / rw,relatime shared:1 - btrfs /dev/nvme0n1p2 rw
+27 26 0:24 /@home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p2 rw
+40 27 0:51 / /home/ada/My\\040Media rw,relatime shared:9 - autofs systemd-1 rw,fd=68
+41 40 8:17 / /home/ada/My\\040Media rw,relatime shared:10 - ext4 /dev/sdb1 rw
+42 27 8:33 / /home/ada-old rw,relatime shared:11 - ext4 /dev/sdc1 rw
+";
+        let at = |f: &str| mounted_at_or_under(table, std::path::Path::new(f));
+        assert_eq!(at("/home/ada"), ["/home/ada/My Media"]);
+        assert_eq!(at("/home/ada-old"), ["/home/ada-old"]);
+        assert!(at("/home/bob").is_empty());
+        assert!(at("/home/ada/Documents").is_empty());
+    }
 
     fn part(object: &str, fs: &str, mounts: &[&str]) -> Part {
         Part {

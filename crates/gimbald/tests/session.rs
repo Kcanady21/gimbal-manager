@@ -30,6 +30,9 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The mount table of a computer with one drive.
+const ROOT_MOUNT: &str = "26 1 0:24 /@ / rw,relatime shared:1 - btrfs /dev/nvme0n1p2 rw\n";
+
 /// A private bus and a gimbald on it; both stopped when dropped. With
 /// `Setup::activated`, the bus starts gimbald itself on a call (D-Bus
 /// activation, as on the system), each start recorded in `pids`.
@@ -152,6 +155,8 @@ impl Setup {
         )
         .unwrap();
         extra.push(("GIMBALD_PASSWD", dir.join("passwd")));
+        std::fs::write(dir.join("mountinfo"), ROOT_MOUNT).unwrap();
+        extra.push(("GIMBALD_MOUNTINFO", dir.join("mountinfo")));
         extra.push(("GIMBALD_HOME_ROOT", dir.join("home")));
         extra.push((
             "GIMBALD_I18N",
@@ -5336,4 +5341,92 @@ fn going_back_keeps_the_files_of_updates_that_still_wait() {
         up.message
     );
     assert_eq!(s.apps().deb("zoom").unwrap().version, "2.0");
+}
+
+#[test]
+fn deleting_a_persons_files_never_reaches_a_drive_mounted_there() {
+    use gm_core::users::{Person, UsersFile};
+    let s = Setup::new("users-mount");
+    let with_ada = UsersFile {
+        version: 1,
+        name: None,
+        people: vec![Person {
+            username: "ada".into(),
+            name: "Ada".into(),
+            admin: false,
+        }],
+        autologin: None,
+    };
+    let none = UsersFile {
+        people: vec![],
+        ..with_ada.clone()
+    };
+    let set = |f: &UsersFile, delete: &[String]| {
+        s.with(async |c| {
+            c.set_users(&f.to_json(), "", delete, &[], |_| {})
+                .await
+                .unwrap()
+        })
+    };
+    assert!(set(&with_ada, &[]).ok);
+    let photo = s.dir.join("home/ada/My Media/2019.jpg");
+    std::fs::create_dir_all(photo.parent().unwrap()).unwrap();
+    std::fs::write(&photo, "irreplaceable").unwrap();
+    let home = std::fs::canonicalize(s.dir.join("home/ada")).unwrap();
+    let table = |at: &str, kind: &str| {
+        let at = format!("{}{at}", home.display()).replace(' ', "\\040");
+        format!("{ROOT_MOUNT}40 26 8:17 / {at} rw,relatime shared:9 - {kind} /dev/sdb1 rw\n")
+    };
+    let rebuilds = s.rebuild_count();
+
+    // A drive inside it, one that mounts when it's opened, and the home
+    // itself on a drive of its own: refused before anything changes.
+    for (at, kind) in [
+        ("/My Media", "ext4"),
+        ("/My Media", "autofs"),
+        ("", "btrfs"),
+    ] {
+        std::fs::write(s.dir.join("mountinfo"), table(at, kind)).unwrap();
+        let o = set(&none, &["ada".into()]);
+        assert!(!o.ok, "{at} {kind}: {}", o.message);
+        assert_eq!(
+            o.message,
+            format!(
+                "ada's files can't be deleted: a drive is mounted at {}{at}. Take the drive off in Settings → Drives first. Nothing was changed.",
+                home.display()
+            )
+        );
+        assert!(photo.exists());
+        assert_eq!(s.rebuild_count(), rebuilds, "nothing was rebuilt");
+        assert!(s.config_file("users.json").unwrap().contains("ada"));
+    }
+    // A mount table that can't be read isn't a yes either.
+    std::fs::remove_file(s.dir.join("mountinfo")).unwrap();
+    let o = set(&none, &["ada".into()]);
+    assert!(!o.ok && photo.exists(), "{}", o.message);
+    // One whose name only starts the same is another folder.
+    std::fs::write(s.dir.join("mountinfo"), table("-old", "ext4")).unwrap();
+
+    // Mounted while the system was being rebuilt: checked again right
+    // before deleting.
+    std::fs::write(s.dir.join("state/slow"), "").unwrap();
+    let o = s.with(async |c| {
+        c.set_users(&none.to_json(), "", &["ada".into()], &[], |e| {
+            if let Event::Log(l) = &e
+                && l.contains("gimbal-system.drv")
+            {
+                std::fs::write(s.dir.join("mountinfo"), table("/My Media", "ext4")).unwrap();
+            }
+        })
+        .await
+        .unwrap()
+    });
+    assert!(!o.ok, "{}", o.message);
+    assert!(
+        o.message
+            .starts_with("ada was removed, but their files weren't deleted: a drive is mounted at"),
+        "{}",
+        o.message
+    );
+    assert!(photo.exists());
 }

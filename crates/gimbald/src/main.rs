@@ -126,6 +126,8 @@ pub struct Config {
     pub chage: String,
     pub loginctl: String,
     pub home_root: PathBuf,
+    /// What's mounted where, as gimbald sees it (`GIMBALD_MOUNTINFO`).
+    pub mountinfo: PathBuf,
     /// glibc's `share/i18n`, to check the locales `SetComputer` is given
     /// (M12; `GIMBALD_I18N`, which the NixOS module sets). Without it only
     /// their form is checked.
@@ -212,6 +214,7 @@ impl Config {
             chage: env_or("GIMBALD_CHAGE", "chage"),
             loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
+            mountinfo: env_or("GIMBALD_MOUNTINFO", "/proc/self/mountinfo").into(),
             i18n: std::env::var("GIMBALD_I18N").ok().map(PathBuf::from),
             snapshots_tool: std::env::var("GIMBALD_SNAPSHOTS_TOOL").ok(),
             limine_conf: Some(PathBuf::from(gm_core::bootmenu::CONF)),
@@ -270,6 +273,7 @@ impl Config {
             chage: env_or("GIMBALD_CHAGE", "chage"),
             loginctl: env_or("GIMBALD_LOGINCTL", "loginctl"),
             home_root: env_or("GIMBALD_HOME_ROOT", "/home").into(),
+            mountinfo: env_or("GIMBALD_MOUNTINFO", "/proc/self/mountinfo").into(),
             i18n: std::env::var("GIMBALD_I18N").ok().map(PathBuf::from),
             snapshots_tool: std::env::var("GIMBALD_SNAPSHOTS_TOOL").ok(),
             limine_conf: std::env::var("GIMBALD_LIMINE_CONF").ok().map(PathBuf::from),

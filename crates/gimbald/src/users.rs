@@ -104,6 +104,22 @@ fn passwords(fd: OwnedFd) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// Refuses when anything is mounted at or under `user`'s home: deleting the
+/// home would go through the mount and delete what's on it.
+fn check_no_mounts(c: &Config, user: &str) -> Result<(), String> {
+    let home = c.home_root.join(user);
+    // The mount table has real paths.
+    let home = std::fs::canonicalize(&home).unwrap_or(home);
+    let table = std::fs::read_to_string(&c.mountinfo)
+        .map_err(|e| format!("Gimbal can't tell which drives are mounted there ({e})."))?;
+    match gm_core::drives::mounted_at_or_under(&table, &home).first() {
+        Some(at) => Err(format!(
+            "a drive is mounted at {at}. Take the drive off in Settings → Drives first."
+        )),
+        None => Ok(()),
+    }
+}
+
 /// `SetUsers` (UA2). `caller` is who asked (they can't remove themselves).
 pub async fn set(
     job: &mut Job,
@@ -149,6 +165,8 @@ pub async fn set(
                 "{d}'s files can only be deleted when they're removed."
             ));
         }
+        check_no_mounts(&c, d)
+            .map_err(|e| format!("{d}'s files can't be deleted: {e} Nothing was changed."))?;
     }
     // A new person must not be an account that exists outside users.json.
     let before = existing(&c);
@@ -221,6 +239,10 @@ pub async fn set(
         // Only a real folder named after them, never a link out of /home.
         match std::fs::symlink_metadata(&home) {
             Ok(m) if m.is_dir() => {
+                // Again: the rebuild took a while.
+                check_no_mounts(&c, d).map_err(|e| {
+                    format!("{d} was removed, but their files weren't deleted: {e}")
+                })?;
                 std::fs::remove_dir_all(&home)
                     .map_err(|e| format!("{d} was removed, but their files couldn't be: {e}"))?;
                 words.push(format!("Deleted {d}'s files"));
