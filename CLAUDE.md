@@ -229,7 +229,9 @@ crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal dr
                     file; room.rs and src/bin/gimbal-room (M51: `run APP -- PROGRAM`: the
                     bubblewrap view, the filtered bus, the scope, notices, the log, caught
                     files; `fix-entries`, M54); ownupdate.rs (M54: an app's own Update
-                    button, handed to Gimbal Manager's preview); local_ai.rs: the cards' ROCm targets (kfd), the home folder's
+                    button, handed to Gimbal Manager's preview); opened.rs (a private copy of
+                    a file someone opened to install, made before it's read: the preview, the
+                    trial and gimbald all get it); local_ai.rs: the cards' ROCm targets (kfd), the home folder's
                     snapshots, a models folder by the subvolume rule, Strata's data_dir
                     (AI2)
 crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/InstallTranslated/Remove/Apply over
