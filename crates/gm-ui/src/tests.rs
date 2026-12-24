@@ -15008,10 +15008,22 @@ fn a_failed_maya_update_keeps_its_reason() {
         outcome.message,
         "files in Maya's folder were changed by hand, so Maya wasn't updated. Nothing was changed."
     );
-    let form = ui.apps.progress.borrow().clone();
-    if let Some(form) = form {
-        form.dialog.force_close();
+    // The reason can be copied, from the dialog and from the page behind it
+    // (Kyle, Dec 24: he had to type an error out by hand). Getting the focus
+    // doesn't select it.
+    let form = ui.apps.progress.borrow().clone().expect("the dialog stays");
+    for label in [&form.stage, &ui.apps.note] {
+        assert_eq!(label.label(), outcome.message);
+        assert!(label.is_selectable());
+        label.grab_focus();
+        assert_eq!(label.selection_bounds(), None);
+        label.select_region(0, -1);
+        assert_eq!(
+            label.selection_bounds(),
+            Some((0, outcome.message.chars().count() as i32))
+        );
     }
+    form.dialog.force_close();
 }
 
 #[gtk::test]

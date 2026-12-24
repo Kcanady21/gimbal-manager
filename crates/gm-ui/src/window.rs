@@ -643,6 +643,12 @@ thread_local! {
 }
 
 pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Source) -> Rc<Ui> {
+    // GTK selects a selectable label's whole text whenever it gets the focus,
+    // so a failure's reason could open highlighted. Text is selected by the
+    // person only (dragging, or Ctrl+A).
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_label_select_on_focus(false);
+    }
     add_style();
     let wifi = wifi_page::build(source);
     let ai = ai_tab::build(apps_source.clone());

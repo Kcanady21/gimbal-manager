@@ -555,11 +555,15 @@ pub struct SystemUi {
     generation: std::cell::Cell<u64>,
 }
 
+/// A row that says something (nothing opens on a click), so its text can be
+/// selected and copied.
 fn wrapping_row(title: &str) -> adw::ActionRow {
     adw::ActionRow::builder()
         .title(title)
         .use_markup(false)
         .title_lines(0)
+        .title_selectable(true)
+        .subtitle_selectable(true)
         .build()
 }
 
@@ -574,6 +578,8 @@ impl SystemUi {
         update.set_widget_name("update-system");
         let version = adw::ActionRow::builder()
             .title("Gimbal OS")
+            .title_selectable(true)
+            .subtitle_selectable(true)
             .use_markup(false)
             .build();
         version.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));

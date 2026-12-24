@@ -513,9 +513,11 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         .title("Install from a file or a command")
         .build();
     install_group.add(&install_buttons);
+    // Selectable: people copy an error to search for it or report it.
     let note = gtk::Label::builder()
         .wrap(true)
         .xalign(0.0)
+        .selectable(true)
         .visible(false)
         .margin_bottom(6)
         .build();
@@ -865,6 +867,7 @@ fn draw_installing(page: &Rc<AppsPage>) {
             .title(name)
             .subtitle(state)
             .subtitle_lines(0)
+            .subtitle_selectable(true)
             .use_markup(false)
             .build();
         row.set_widget_name(&format!("installing-{key}"));
@@ -3952,6 +3955,9 @@ fn finish_progress(p: &Rc<AppsPage>, form: &Rc<ProgressForm>, outcome: &Outcome,
     } else {
         form.stage.remove_css_class("dim-label");
         form.stage.add_css_class("error");
+        // The reason can be copied. Only now: while the job runs the line
+        // keeps changing, and it would take the dialog's focus.
+        form.stage.set_selectable(true);
         form.details.set_expanded(true);
         set_note(p, &outcome.message, true);
     }
