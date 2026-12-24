@@ -460,6 +460,12 @@ impl Staged {
         self.appimages.push(app);
     }
 
+    /// Whether `id`'s update is a file (a `.deb` or an AppImage), kept in
+    /// the store by a root of its own. A flake's is only a commit.
+    pub fn is_file(&self, id: &str) -> bool {
+        self.debs.iter().any(|d| d.id == id) || self.appimages.iter().any(|a| a.id == id)
+    }
+
     pub fn remove(&mut self, id: &str) {
         self.debs.retain(|d| d.id != id);
         self.appimages.retain(|a| a.id != id);
@@ -600,6 +606,17 @@ pub fn merge(apps: &mut Apps, staged: &Staged, pinned: &[String]) -> Vec<ReadyAp
         apps.upsert_flake(new);
     }
     ready
+}
+
+/// Whether a failed build is a flake app's: `failed` is every derivation
+/// that failed or needed one that did (`versions::failed_names`). They're
+/// named after the project's own `package` (`pengvin-0.3.1`), not the app's
+/// id; gimbal-nix adds `-room`, and names the menu entry after the id.
+pub fn flake_failed(failed: &[String], id: &str, package: Option<&str>) -> bool {
+    failed.iter().any(|f| {
+        f.strip_suffix(".desktop") == Some(id)
+            || package.is_some_and(|p| f == p || f.strip_suffix("-room") == Some(p))
+    })
 }
 
 /// The staged update that a failed build's derivation name belongs to
@@ -973,6 +990,17 @@ mod tests {
             Some("zoom")
         );
         assert_eq!(staged_for("zoomer-1", &ready), None);
+        // A flake app's builds are named after the project's package.
+        let failed = names(&["pengvin-rust", "pengvin-0.3.1", "pengvin-0.3.1-room"]);
+        assert!(flake_failed(&failed, "flake-x", Some("pengvin-0.3.1")));
+        assert!(flake_failed(
+            &names(&["tool-1-room"]),
+            "flake-x",
+            Some("tool-1")
+        ));
+        assert!(!flake_failed(&failed, "flake-x", Some("pengvin-0.3")));
+        assert!(!flake_failed(&failed, "flake-x", None));
+        assert!(flake_failed(&names(&["flake-x.desktop"]), "flake-x", None));
     }
 
     #[test]

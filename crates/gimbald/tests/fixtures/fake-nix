@@ -4,11 +4,24 @@
 # flake update gimbal` (copies $GIMBALD_STATE_DIR/next-lock over the lock),
 # `nix build --dry-run` (prints $GIMBALD_STATE_DIR/dry-run, or a plain
 # system) and the prepare's `nix build --out-link` (slow-build: 3 s;
-# prepare-fails: an import fails).
+# prepare-fails: an import fails). A failed build is told in Nix 2.35's own
+# words, copied from a real run: the build that failed, then each one that
+# needed it. flake-fails holds a commit: a flake app at it fails in a part
+# of the project's own (M49). `nix eval --raw FLAKE#….name` answers with the
+# package's name.
 s=$GIMBALD_STATE_DIR
+cannot_build() { # NAME REASON
+  echo "error: Cannot build '/nix/store/cccccccccccccccccccccccccccccccc-$1.drv'."
+  echo "       Reason: $2."
+  echo "       Output paths:"
+  echo "         /nix/store/dddddddddddddddddddddddddddddddd-$1"
+}
 args=" $* "
 echo "nix$args" >> "$s/nix-calls"
 case $args in
+  *" eval --raw "*"/z2K8fticzSEZb5PF9YDFk2GHY3V3b.git?rev="*'#packages.'*'-linux."pengvin".name '*)
+    printf 'pengvin-0.3.1'
+    exit 0 ;;
   *" flake update gimbal "*)
     dir=""; prev=""
     for a in "$@"; do [ "$prev" = "--flake" ] && dir=$a; prev=$a; done
@@ -35,7 +48,17 @@ case $args in
     cp "$flake/apps.json" "$s/built-apps.json" 2>/dev/null
     bad=$(grep -B3 '"version": "[^"]*nobuild' "$flake/apps.json" 2>/dev/null | sed -n 's/.*"id": "\([^"]*\)".*/\1/p' | head -1)
     if [ -n "$bad" ]; then
-      echo "error: builder for '/nix/store/cccc-$bad-2.0-nobuild.drv' failed with exit code 1"
+      cannot_build "$bad-2.0-nobuild" "builder failed with exit code 1"
+      cannot_build system-path "1 dependency failed"
+      cannot_build nixos-system-gimbal "1 dependency failed"
+      exit 1
+    fi
+    if [ -e "$s/flake-fails" ] && grep -q "$(cat "$s/flake-fails")" "$flake/apps.json" 2>/dev/null; then
+      cannot_build pengvin-rust "builder failed with exit code 101"
+      cannot_build pengvin-0.3.1 "1 dependency failed"
+      cannot_build pengvin-0.3.1-room "1 dependency failed"
+      cannot_build system-path "1 dependency failed"
+      cannot_build nixos-system-gimbal "1 dependency failed"
       exit 1
     fi
     # M41: with prepare-latest, OrcaSlicer as most up to date fails unless
@@ -43,7 +66,7 @@ case $args in
     if [ -e "$s/prepare-latest" ] \
        && grep -A9 '"attr": "orca-slicer"' "$flake/apps.json" 2>/dev/null | grep -q '"channel": "latest"' \
        && ! grep -q '"orca-slicer"' "$flake/apps-held.json" 2>/dev/null; then
-      echo "error: builder for '/nix/store/oooo-orca-slicer-2.5.3.drv' failed with exit code 1"
+      cannot_build orca-slicer-2.5.3 "builder failed with exit code 1"
       exit 1
     fi
     echo "building '/nix/store/bbbb-zoom-7.2.5.drv'..."

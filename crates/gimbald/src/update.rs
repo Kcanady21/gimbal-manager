@@ -194,6 +194,70 @@ fn ready_words(ready: &[ReadyApp]) -> String {
     au::and_list(&names)
 }
 
+/// The staged updates put into a copy of `installed` (`au::merge`). One
+/// whose file is gone from the store is left out and dropped from the staged
+/// ones, so the weekly run gets it again: it never stops the rest. Returns
+/// the apps, what went in, and what's missing.
+async fn merge_staged(
+    job: &mut Job,
+    installed: &Apps,
+    mut staged: au::Staged,
+    pinned: &[String],
+) -> (Apps, Vec<ReadyApp>, Vec<ReadyApp>) {
+    let c = job.config().clone();
+    let mut merged = installed.clone();
+    let ready = au::merge(&mut merged, &staged, pinned);
+    let (ready, gone): (Vec<ReadyApp>, Vec<ReadyApp>) = ready.into_iter().partition(|r| {
+        !staged.is_file(&r.id)
+            || crate::staged::store_path(&c, &r.id).is_some_and(|p| Path::new(&p).exists())
+    });
+    if gone.is_empty() {
+        return (merged, ready, gone);
+    }
+    job.log(&format!(
+        "Couldn't find the files of: {}",
+        ready_words(&gone)
+    ));
+    let ids: Vec<String> = gone.iter().map(|r| r.id.clone()).collect();
+    crate::staged::drop_ids(&c, &ids).await;
+    for id in &ids {
+        staged.remove(id);
+    }
+    let mut merged = installed.clone();
+    let ready = au::merge(&mut merged, &staged, pinned);
+    (merged, ready, gone)
+}
+
+/// What the message says about app updates whose files are gone.
+fn gone_words(gone: &[ReadyApp]) -> String {
+    let (s, they, them) = match gone.len() {
+        0 => return String::new(),
+        1 => ("", "it was", "it"),
+        _ => ("s", "they were", "them"),
+    };
+    format!(
+        " The update{s} for {} couldn't be found, so {they} left out. Gimbal downloads {them} again with the next weekly check.",
+        ready_words(gone)
+    )
+}
+
+/// The name a flake app's package builds under (`pengvin-0.3.1`), asked of
+/// the project's flake at the commit being built.
+async fn flake_package(c: &Config, app: &gm_core::apps::FlakeApp) -> Option<String> {
+    let name = format!(
+        "{}#packages.{}-linux.\"{}\".name",
+        gm_core::flake::locked(&app.url, &app.rev),
+        std::env::consts::ARCH,
+        app.attr
+    );
+    let mut argv: Vec<&str> = vec![c.nix.as_str()];
+    argv.extend(FEATURES);
+    argv.extend(["eval", "--raw", name.as_str()]);
+    argv.extend(["--option", "accept-flake-config", "false"]);
+    let out = run::output(&argv).await.ok().filter(|o| o.ok)?;
+    Some(out.stdout.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 /// S1: update to the followed branch's newest commit and switch. With M40,
 /// the `.deb` and AppImage updates the nightly prepare built in go in too
 /// (D3 (a)), also when Gimbal OS itself has nothing newer.
@@ -230,12 +294,15 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
     } else {
         au::Staged::default()
     };
-    let mut merged = installed.clone();
     let pinned_ids = crate::pinned::ids(&c);
-    let ready = au::merge(&mut merged, &take, &pinned_ids);
+    let (merged, ready, gone) = merge_staged(job, &installed, take, &pinned_ids).await;
+    let gone_note = gone_words(&gone);
     if after.rev == before.rev && ready.is_empty() {
+        if !gone.is_empty() {
+            clear_prepared(&c, &after.rev);
+        }
         return Ok(format!(
-            "Gimbal OS is already up to date ({}, {}).",
+            "Gimbal OS is already up to date ({}, {}).{gone_note}",
             after.short(),
             date(after.last_modified)
         ));
@@ -279,6 +346,10 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
         job.log(&format!("Updating apps too: {}", ready_words(&ready)));
         undo.apps_changed = true;
         for r in &ready {
+            // A flake's update is a commit: it has no file, so no root.
+            if merged.flake(&r.id).is_some() {
+                continue;
+            }
             let Some(path) = crate::staged::store_path(&c, &r.id) else {
                 return undo
                     .put_back(
@@ -388,7 +459,7 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
                     .to_string());
             }
             return Ok(format!(
-                "Your apps are updated: {}. {held_words}",
+                "Your apps are updated: {}.{gone_note} {held_words}",
                 ready_words(&ready)
             )
             .trim()
@@ -403,6 +474,7 @@ pub async fn update(job: &mut Job, keep_kernel: bool) -> Result<String, String> 
         if !ready.is_empty() {
             msg.push_str(&format!(" Also updated: {}.", ready_words(&ready)));
         }
+        msg.push_str(&gone_note);
         if !held_words.is_empty() {
             msg.push(' ');
             msg.push_str(&held_words);
@@ -522,12 +594,11 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
     staged.debs.retain(|d| !pinned_set.contains(&d.id));
     staged.appimages.retain(|a| !pinned_set.contains(&a.id));
     staged.flakes.retain(|f| !pinned_set.contains(&f.id));
-    if !newer && staged.is_empty() {
+    let (mut merged, mut ready, _) = merge_staged(job, &installed, staged, &pinned_ids).await;
+    if !newer && ready.is_empty() {
         clear_prepared(&c, &rev);
         return Ok("Gimbal OS is up to date; there is nothing to prepare.".into());
     }
-    let mut merged = installed.clone();
-    let mut ready = au::merge(&mut merged, &staged, &pinned_ids);
     // M41: held apps are tried without their hold when Gimbal OS moved
     // (its rolling revision may have moved with it), in a copy.
     let installed_rolling = read_optional(&lock_path(&c)).and_then(|t| v::rolling_rev(&t));
@@ -708,6 +779,17 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
                         culprits.push(r.clone());
                     }
                 }
+                let names = v::failed_names(&log);
+                for r in &ready {
+                    let Some(app) = merged.flake(&r.id) else {
+                        continue;
+                    };
+                    let package = flake_package(&c, app).await;
+                    if au::flake_failed(&names, &r.id, package.as_deref()) && !culprits.contains(r)
+                    {
+                        culprits.push(r.clone());
+                    }
+                }
                 if !culprits.is_empty() {
                     let short = &rev[..7];
                     for r in &culprits {
@@ -732,6 +814,9 @@ pub async fn prepare(job: &mut Job, cancel: &gio::Cancellable) -> Result<String,
                         }
                         if let Some(t) = installed.tar(&r.id) {
                             merged.upsert_tar(t.clone());
+                        }
+                        if let Some(f) = installed.flake(&r.id) {
+                            merged.upsert_flake(f.clone());
                         }
                     }
                     ready.retain(|r| !culprits.contains(r));

@@ -5124,3 +5124,176 @@ fn flake_apps_are_checked_installed_staged_and_removed() {
     assert!(removed.ok, "{}", removed.message);
     assert!(s.apps().flakes.is_empty());
 }
+
+const FLAKE_OLD: &str = "9293224623de3e6800214d2cdaad20cc475cdb5d";
+const FLAKE_NEW: &str = "6d2163310c9f7ae9d1e3b2e879c561ee0ae8510c";
+
+/// PengVIn installed at one commit and a later one staged by the weekly run.
+fn staged_flake(name: &str) -> Setup {
+    let s = updating(name);
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    let o = s.with(async |c| {
+        c.install_flake(&flake_app(FLAKE_OLD, 100), |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    let o = s.with(async |c| {
+        c.stage_flakes(&[flake_app(FLAKE_NEW, 200)], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    s
+}
+
+#[test]
+fn a_staged_flake_goes_in_with_update_now() {
+    let s = staged_flake("flake-update");
+    let rev = |s: &Setup| s.apps().flake("flake-pengvin").unwrap().rev.clone();
+    let p = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(
+        p.message,
+        "Gimbal OS bbbbbbb is prepared, with updates for PengVIn 6d21633."
+    );
+    // A failed rebuild puts the old commit back; the update stays ready.
+    std::fs::write(s.dir.join("state/switch-fails"), "").unwrap();
+    let failed = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(!failed.ok);
+    assert!(
+        failed.message.starts_with("The update failed."),
+        "it got as far as the rebuild: {}",
+        failed.message
+    );
+    assert_eq!(rev(&s), FLAKE_OLD);
+    assert_eq!(locked_rev(&s), OLD);
+    assert_eq!(staged(&s).ids(), ["flake-pengvin"]);
+    std::fs::remove_file(s.dir.join("state/switch-fails")).unwrap();
+    let up = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(up.ok, "{}", up.message);
+    assert!(
+        up.message.ends_with("Also updated: PengVIn 6d21633."),
+        "{}",
+        up.message
+    );
+    assert_eq!(rev(&s), FLAKE_NEW);
+    assert_eq!(locked_rev(&s), NEW);
+    assert!(staged(&s).is_empty());
+}
+
+#[test]
+fn a_staged_flake_goes_in_when_gimbal_os_has_nothing_newer() {
+    let s = staged_flake("flake-same-os");
+    std::fs::write(s.dir.join("state/remote-rev"), OLD).unwrap();
+    std::fs::write(s.dir.join("state/next-lock"), lock(OLD, "nixold")).unwrap();
+    assert!(s.with(async |c| c.prepare(|_| {}).await.unwrap()).ok);
+    let up = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert_eq!(up.message, "Your apps are updated: PengVIn 6d21633.");
+    assert_eq!(s.apps().flake("flake-pengvin").unwrap().rev, FLAKE_NEW);
+}
+
+#[test]
+fn a_staged_flake_that_doesnt_build_is_left_out_of_the_prepare() {
+    // The project's build fails under names that aren't the app's id, and
+    // Nix says so in its real words (fake-nix).
+    let s = staged_flake("flake-nobuild");
+    std::fs::write(s.dir.join("state/flake-fails"), FLAKE_NEW).unwrap();
+    let p = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert!(p.ok, "{}", p.message);
+    assert_eq!(
+        p.message,
+        "Gimbal OS bbbbbbb is prepared. PengVIn 6d21633 didn't build, so it was left out."
+    );
+    let st = prepared(&s);
+    assert!(st.ok && st.apps.is_empty());
+    assert_eq!(st.left_out[0].id, "flake-pengvin");
+    assert!(staged(&s).is_empty());
+    let up = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(up.ok, "{}", up.message);
+    assert_eq!(s.apps().flake("flake-pengvin").unwrap().rev, FLAKE_OLD);
+}
+
+#[test]
+fn a_flake_left_out_beside_another_update_keeps_its_installed_commit() {
+    let s = staged_flake("flake-nobuild-two");
+    std::fs::write(s.dir.join("state/flake-fails"), FLAKE_NEW).unwrap();
+    let deb = s.deb("zoom", "1.0", "amd64");
+    let o = s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let files = vec![(
+        s.deb("zoom", "2.0", "amd64"),
+        "deb".to_string(),
+        String::new(),
+    )];
+    let o = s.with(async |c| c.stage_updates(&files, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let p = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(
+        p.message,
+        "Gimbal OS bbbbbbb is prepared, with updates for zoom for tests 2.0. PengVIn 6d21633 didn't build, so it was left out."
+    );
+    let built = Apps::parse(Some(
+        &std::fs::read_to_string(s.dir.join("state/built-apps.json")).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(built.flake("flake-pengvin").unwrap().rev, FLAKE_OLD);
+    assert_eq!(built.deb("zoom").unwrap().version, "2.0");
+}
+
+#[test]
+fn an_app_update_whose_file_is_gone_never_stops_gimbal_os() {
+    let s = updating("staged-gone");
+    std::fs::write(s.dir.join("state/remote-rev"), NEW).unwrap();
+    for id in ["zoom", "slack", "vibe"] {
+        let deb = s.deb(id, "1.0", "amd64");
+        let o = s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap());
+        assert!(o.ok, "{}", o.message);
+    }
+    let stage = |s: &Setup| {
+        let files: Vec<_> = ["zoom", "slack", "vibe"]
+            .iter()
+            .map(|id| (s.deb(id, "2.0", "amd64"), "deb".to_string(), String::new()))
+            .collect();
+        let o = s.with(async |c| c.stage_updates(&files, |_| {}).await.unwrap());
+        assert!(o.ok, "{}", o.message);
+    };
+    stage(&s);
+    assert!(s.with(async |c| c.prepare(|_| {}).await.unwrap()).ok);
+    // One lost its root, the other's file itself went.
+    std::fs::remove_file(s.dir.join("gcroots/staged-zoom")).unwrap();
+    std::fs::remove_file(s.root("staged-slack").unwrap()).unwrap();
+    let up = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(up.ok, "{}", up.message);
+    assert_eq!(locked_rev(&s), NEW);
+    assert!(
+        up.message.ends_with(
+            "Also updated: vibe for tests 2.0. The updates for zoom for tests 2.0 and slack for tests 2.0 couldn't be found, so they were left out. Gimbal downloads them again with the next weekly check."
+        ),
+        "{}",
+        up.message
+    );
+    assert_eq!(s.apps().deb("vibe").unwrap().version, "2.0");
+    assert_eq!(s.apps().deb("zoom").unwrap().version, "1.0");
+    assert_eq!(s.apps().deb("slack").unwrap().version, "1.0");
+    assert!(staged(&s).is_empty(), "the weekly run gets them again");
+
+    // The nightly prepare doesn't build with a file that's gone either, and
+    // with nothing else to install, Update now still says what happened.
+    std::fs::write(s.dir.join("state/next-lock"), lock(NEW, "nixnew")).unwrap();
+    stage(&s);
+    std::fs::remove_file(s.dir.join("gcroots/staged-zoom")).unwrap();
+    let p = s.with(async |c| c.prepare(|_| {}).await.unwrap());
+    assert_eq!(p.message, "Updates for slack for tests 2.0 are prepared.");
+    std::fs::remove_file(s.dir.join("gcroots/staged-slack")).unwrap();
+    let up = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+    assert!(up.ok, "{}", up.message);
+    assert!(
+        up.message.starts_with("Gimbal OS is already up to date")
+            && up.message.ends_with(
+                "The update for slack for tests 2.0 couldn't be found, so it was left out. Gimbal downloads it again with the next weekly check."
+            ),
+        "{}",
+        up.message
+    );
+    assert!(!s.dir.join("state/prepared/state.json").exists());
+}

@@ -25,8 +25,11 @@ held="$GIMBALD_CONFIG_DIR/apps-held.json"
 if grep -A9 '"attr": "orca-slicer"' "$apps" 2>/dev/null | grep -q '"channel": "latest"' \
    && [ ! -e "$GIMBALD_STATE_DIR/latest-fixed" ] \
    && ! grep -q '"orca-slicer"' "$held" 2>/dev/null; then
-  echo "error: builder for '/nix/store/oooo-orca-slicer-2.5.3.drv' failed with exit code 1"
-  echo "error: 1 dependencies of derivation '/nix/store/ssss-system-path.drv' failed to build"
+  # Nix 2.35's own words.
+  echo "error: Cannot build '/nix/store/oooooooooooooooooooooooooooooooo-orca-slicer-2.5.3.drv'."
+  echo "       Reason: builder failed with exit code 1."
+  echo "error: Cannot build '/nix/store/ssssssssssssssssssssssssssssssss-system-path.drv'."
+  echo "       Reason: 1 dependency failed."
   exit 1
 fi
 if grep -q '"id": "broken"' "$apps" 2>/dev/null; then

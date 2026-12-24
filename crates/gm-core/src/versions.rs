@@ -428,7 +428,11 @@ pub fn held_notice(name: &str, h: &HeldApp) -> String {
 pub fn failed_names(log: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in log.lines() {
-        for marker in ["builder for '", "dependencies of derivation '"] {
+        for marker in [
+            "Cannot build '",
+            "builder for '",
+            "dependencies of derivation '",
+        ] {
             let Some(rest) = line.split(marker).nth(1) else {
                 continue;
             };
@@ -534,7 +538,9 @@ pub fn still_held(held: &Held, apps: &Apps) -> Held {
 pub fn why_line(log: &str, pname: &str) -> String {
     log.lines()
         .find(|l| {
-            (l.contains("builder for '") || l.contains("dependencies of derivation '"))
+            (l.contains("Cannot build '")
+                || l.contains("builder for '")
+                || l.contains("dependencies of derivation '"))
                 && l.contains(pname)
         })
         .or_else(|| log.lines().find(|l| l.contains("error:")))
@@ -845,6 +851,14 @@ error: 1 dependencies of derivation '/nix/store/eee-nixos-system-gimbal-26.11.dr
             ),
             vec!["ollama"]
         );
+        assert!(why_line(log, "orca-slicer").contains("orca-slicer-2.5.3"));
+        // Nix 2.35's words for the same.
+        let log = "\
+error: Cannot build '/nix/store/bbb-OrcaSlicer-src-2.5.3.tar.gz.drv'.
+       Reason: builder failed with exit code 1.
+error: Cannot build '/nix/store/ccc-orca-slicer-2.5.3.drv'.
+       Reason: 1 dependency failed.";
+        assert_eq!(culprits(log, &cands), vec!["orca-slicer"]);
         assert!(why_line(log, "orca-slicer").contains("orca-slicer-2.5.3"));
     }
 

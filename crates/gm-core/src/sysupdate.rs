@@ -446,12 +446,25 @@ pub fn skipped_message(s: Skipped) -> String {
     format!("Not prepared last night{why}. It tries again tonight, or install it now.")
 }
 
-/// The derivations a build log says failed (`error: builder for
-/// '/nix/store/HASH-NAME.drv' failed …`), by name.
+/// The derivations a build log says failed, by name: Nix 2.35's `error:
+/// Cannot build '/nix/store/HASH-NAME.drv'.`, or `error: builder for '…'
+/// failed …` before that. One that only needed a failed one (`Reason: 1
+/// dependency failed.`) isn't listed.
 pub fn failed_builds(log: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for line in log.lines() {
-        let Some(rest) = line.split("builder for '").nth(1) else {
+    let mut lines = log.lines().peekable();
+    while let Some(line) = lines.next() {
+        let rest = match line.split("Cannot build '").nth(1) {
+            Some(rest) => {
+                let dependent = lines.peek().is_some_and(|l| {
+                    let l = l.trim();
+                    l.starts_with("Reason:") && l.contains("dependenc")
+                });
+                (!dependent).then_some(rest)
+            }
+            None => line.split("builder for '").nth(1),
+        };
+        let Some(rest) = rest else {
             continue;
         };
         let Some(path) = rest.split('\'').next() else {
@@ -764,10 +777,29 @@ mod tests {
         );
     }
 
+    const NIX_2_35: &str =
+        "building '/nix/store/yqzvykx3d5wyn4wbb32ddbhygcl468m5-pengvin-rust.drv'...
+error: Cannot build '/nix/store/yqzvykx3d5wyn4wbb32ddbhygcl468m5-pengvin-rust.drv'.
+       Reason: builder failed with exit code 101.
+       Output paths:
+         /nix/store/qhgby4xyn28pfwbnsvnb5b0wvlxjg0cv-pengvin-rust
+       Last 1 log lines:
+       > hi
+       For full logs, run:
+         nix log /nix/store/yqzvykx3d5wyn4wbb32ddbhygcl468m5-pengvin-rust.drv
+error: Cannot build '/nix/store/8z8xczd5dmkmwwvnrldv0hcqc6q47slf-pengvin-0.3.1-room.drv'.
+       Reason: 1 dependency failed.
+       Output paths:
+         /nix/store/flkwdyiffi8604ahxibgw5dn05glrbyr-pengvin-0.3.1-room
+error: Cannot build '/nix/store/d874yh6y202100pb0xc5b8baf96bmgdy-nixos-system-gimbal.drv'.
+       Reason: 1 dependency failed.";
+
     #[test]
     fn failed_imports_are_named() {
         let log = "error: builder for '/nix/store/abcd-zoom-7.2.5.6661.drv' failed with exit code 1;\n       last 10 log lines:\nerror: 1 dependencies of derivation '/nix/store/x-nixos-system.drv' failed to build\nerror: builder for '/nix/store/abcd-zoom-7.2.5.6661.drv' failed";
         assert_eq!(failed_builds(log), ["zoom-7.2.5.6661"]);
+        // Nix 2.35.6's words (a real run): the failed one, not what needed it.
+        assert_eq!(failed_builds(NIX_2_35), ["pengvin-rust"]);
         let imports = vec![("zoom".to_string(), "Zoom".to_string())];
         assert_eq!(failed_app("zoom-7.2.5.6661", &imports), Some("Zoom"));
         assert_eq!(failed_app("zoomer-1", &imports), None);
