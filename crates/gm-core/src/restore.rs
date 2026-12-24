@@ -336,7 +336,8 @@ pub const NEVER: [&str; 3] = [
 /// Merges an export's `apps.json` into this system's: what's here stays,
 /// what isn't is added. Recipes are set up for `user` (the restoring
 /// person). `.deb` files and AppImages whose files didn't arrive
-/// (`have_file`) are left out.
+/// (`have_file`) are left out, and so is an app from a flake whose entry
+/// gimbald doesn't take (`flake::entry_problem`).
 pub fn merge_apps(
     current: &Apps,
     incoming: &Apps,
@@ -370,6 +371,11 @@ pub fn merge_apps(
     for t in &incoming.translated {
         if out.translated(&t.id).is_none() {
             out.translated.push(t.clone());
+        }
+    }
+    for f in &incoming.flakes {
+        if out.flake(&f.id).is_none() && crate::flake::entry_problem(f).is_none() {
+            out.flakes.push(f.clone());
         }
     }
     out
@@ -629,6 +635,35 @@ mod tests {
         assert_eq!(m.recipe("docker").unwrap().users, vec!["anna", "kyle2"]);
         assert_eq!(m.recipe("tailscale").unwrap().users, vec!["kyle2"]);
         assert_eq!(m.translated.len(), 1);
+    }
+
+    #[test]
+    fn flake_apps_merge() {
+        let app = |id: &str, url: &str, rev: char| crate::apps::FlakeApp {
+            id: id.into(),
+            name: "Tool".into(),
+            url: url.into(),
+            r#ref: String::new(),
+            rev: String::from(rev).repeat(40),
+            nar_hash: "sha256-8bL1LAQNq3B2I1f8jW4zVi+q2+T+by00DWG73eTKMdY=".into(),
+            last_modified: 1,
+            attr: "default".into(),
+            menu: None,
+            instead_of: String::new(),
+        };
+        let mut current = Apps::default();
+        current.upsert_flake(app("flake-a", "github:o/a", '1'));
+        let mut incoming = Apps::default();
+        incoming.upsert_flake(app("flake-a", "github:o/a", '2'));
+        incoming.upsert_flake(app("flake-b", "github:o/b", '2'));
+        incoming.upsert_flake(app("flake-c", "path:/etc", '2'));
+        let m = merge_apps(&current, &incoming, "kyle", &|_| true);
+        let got: Vec<_> = m
+            .flakes
+            .iter()
+            .map(|f| (f.id.as_str(), &f.rev[..1]))
+            .collect();
+        assert_eq!(got, [("flake-a", "1"), ("flake-b", "2")]);
     }
 
     #[test]

@@ -5594,3 +5594,50 @@ fn going_back_puts_the_held_apps_back_too() {
     go(with_hold);
     assert_eq!(s.config_file(HELD), Some(held));
 }
+
+/// Apps from a project's own flake come over with an export; one that can't
+/// be used, or no longer builds, is named and never stops the rest.
+#[test]
+fn a_restore_brings_flake_apps_and_leaves_out_one_that_doesnt_build() {
+    let s = Setup::new("restore-flakes");
+    let named = |id: &str, name: &str, rev: &str| gm_core::apps::FlakeApp {
+        id: id.into(),
+        name: name.into(),
+        ..flake_app(rev, 100)
+    };
+    let mut theirs = Apps::default();
+    theirs.upsert_flake(named("flake-pengvin", "PengVIn", FLAKE_OLD));
+    theirs.upsert_flake(named("flake-gone", "Gone Tool", FLAKE_NEW));
+    theirs.upsert_flake(gm_core::apps::FlakeApp {
+        url: "path:/etc".into(),
+        ..named("flake-local", "Local Tool", FLAKE_OLD)
+    });
+    let gone = s.dir.join("state/flake-fails");
+    std::fs::write(&gone, FLAKE_NEW).unwrap();
+    let file = s.dir.join("apps-export.json");
+    std::fs::write(&file, theirs.to_json()).unwrap();
+    let restore = || {
+        let choices = vec![("apps.json".to_string(), std::fs::File::open(&file).unwrap())];
+        s.with(async |c| c.restore_choices(&choices, &[], |_| {}).await.unwrap())
+    };
+    let o = restore();
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(
+        o.message,
+        "Brought over: your apps. Gone Tool was left out: it couldn't be built from its project's own recipe. The build log is under Details. Local Tool was left out: Gimbal only installs flakes from GitHub, GitLab, SourceHut or a git link over HTTPS, not path:/etc."
+    );
+    let ids = |s: &Setup| -> Vec<String> { s.apps().flakes.iter().map(|f| f.id.clone()).collect() };
+    assert_eq!(ids(&s), ["flake-pengvin"]);
+    assert_eq!(s.rebuild_count(), 1);
+    // This computer's own stay at the commit they have.
+    std::fs::remove_file(&gone).unwrap();
+    let here = s.with(async |c| {
+        c.install_flake(&flake_app(FLAKE_NEW, 200), |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(here.ok, "{}", here.message);
+    assert!(restore().ok);
+    assert_eq!(ids(&s), ["flake-pengvin", "flake-gone"]);
+    assert_eq!(s.apps().flake("flake-pengvin").unwrap().rev, FLAKE_NEW);
+}

@@ -291,6 +291,17 @@ pub fn locked(url: &str, rev: &str) -> String {
     }
 }
 
+/// An app's package at its commit, as `nix build` and `nix eval` take it,
+/// on this kind of computer.
+pub fn installable(app: &crate::apps::FlakeApp) -> String {
+    format!(
+        "{}#packages.{}-linux.\"{}\"",
+        locked(&app.url, &app.rev),
+        std::env::consts::ARCH,
+        app.attr
+    )
+}
+
 /// `nix flake metadata --json`'s parts Gimbal uses.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Metadata {

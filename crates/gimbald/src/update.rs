@@ -15,7 +15,7 @@ use crate::Config;
 use crate::run;
 use crate::service::{Job, read_apps, rebuild, set_root, write_apps};
 
-const FEATURES: [&str; 2] = ["--extra-experimental-features", "nix-command flakes"];
+pub(crate) const FEATURES: [&str; 2] = ["--extra-experimental-features", "nix-command flakes"];
 
 fn lock_path(c: &Config) -> PathBuf {
     c.config_dir.join("flake.lock")
@@ -244,12 +244,7 @@ fn gone_words(gone: &[ReadyApp]) -> String {
 /// The name a flake app's package builds under (`pengvin-0.3.1`), asked of
 /// the project's flake at the commit being built.
 async fn flake_package(c: &Config, app: &gm_core::apps::FlakeApp) -> Option<String> {
-    let name = format!(
-        "{}#packages.{}-linux.\"{}\".name",
-        gm_core::flake::locked(&app.url, &app.rev),
-        std::env::consts::ARCH,
-        app.attr
-    );
+    let name = format!("{}.name", gm_core::flake::installable(app));
     let mut argv: Vec<&str> = vec![c.nix.as_str()];
     argv.extend(FEATURES);
     argv.extend(["eval", "--raw", name.as_str()]);

@@ -22,6 +22,14 @@ case $args in
   *" eval --raw "*"/z2K8fticzSEZb5PF9YDFk2GHY3V3b.git?rev="*'#packages.'*'-linux."pengvin".name '*)
     printf 'pengvin-0.3.1'
     exit 0 ;;
+  *" build --no-link "*"/z2K8fticzSEZb5PF9YDFk2GHY3V3b.git?rev="*'#packages.'*'-linux."pengvin" '*)
+    # A flake app's package alone (a restore tries each one first).
+    if [ -e "$s/flake-fails" ] && [[ $args == *"rev=$(cat "$s/flake-fails")#"* ]]; then
+      cannot_build pengvin-rust "builder failed with exit code 101"
+      cannot_build pengvin-0.3.1 "1 dependency failed"
+      exit 1
+    fi
+    exit 0 ;;
   *" flake update gimbal "*)
     dir=""; prev=""
     for a in "$@"; do [ "$prev" = "--flake" ] && dir=$a; prev=$a; done

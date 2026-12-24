@@ -11,7 +11,8 @@
 //!   - `apps.json` is merged with this system's (both kept); recipes are set
 //!     up for the caller; `.deb` files and AppImages are added to the store
 //!     as `InstallDeb` adds them, matched to their entries by SHA-256, with
-//!     GC roots; an entry whose file didn't come is left out;
+//!     GC roots; an entry whose file didn't come is left out, and so is an
+//!     app from a project's own flake that can't be built here;
 //!   - `drives.json`: drives that are connected, for the caller, on free
 //!     mount points (gm-core's `merge_drives`);
 //!   - the others replace this system's.
@@ -193,9 +194,10 @@ pub async fn restore_choices(
                 }
             }
             "apps.json" => {
-                let incoming = Apps::parse(Some(text))?;
+                let mut incoming = Apps::parse(Some(text))?;
                 added = receive_apps(job, &c, &incoming, std::mem::take(&mut app_fds)).await?;
                 let current = Apps::parse(read(&c, name)?.as_deref())?;
+                notes.extend(try_flakes(job, &c, &current, &mut incoming).await);
                 let ids: Vec<String> = added.iter().map(|a| a.id.clone()).collect();
                 let have = |sha: &str| {
                     incoming
@@ -311,6 +313,40 @@ async fn undo_roots(c: &Config, old: &[(String, Option<String>)]) {
     for (id, target) in old {
         let _ = crate::service::set_root(c, id, target.as_deref()).await;
     }
+}
+
+/// Tries each app from a project's own flake that this system doesn't have,
+/// before the one rebuild everything depends on: a project can be gone, or
+/// no longer build. Those are taken out of `incoming` and named in words.
+async fn try_flakes(job: &mut Job, c: &Config, current: &Apps, incoming: &mut Apps) -> Vec<String> {
+    let mut left_out = Vec::new();
+    for f in std::mem::take(&mut incoming.flakes) {
+        if current.flake(&f.id).is_some() {
+            continue;
+        }
+        if let Some(problem) = gm_core::flake::entry_problem(&f) {
+            left_out.push(format!("{} was left out: {problem}", f.name));
+            continue;
+        }
+        job.progress(
+            0.14,
+            &format!("Building {}. This can take a while.", f.name),
+        );
+        let package = gm_core::flake::installable(&f);
+        let mut argv: Vec<&str> = vec![c.nix.as_str()];
+        argv.extend(crate::update::FEATURES);
+        argv.extend(["build", "--no-link", "--print-build-logs", &package]);
+        argv.extend(["--option", "accept-flake-config", "false"]);
+        match run::streamed(&argv, |line| job.log(line)).await {
+            Ok(true) => incoming.flakes.push(f),
+            Ok(false) => left_out.push(format!(
+                "{} was left out: it couldn't be built from its project's own recipe. The build log is under Details.",
+                f.name
+            )),
+            Err(e) => left_out.push(format!("{} was left out: {e}", f.name)),
+        }
+    }
+    left_out
 }
 
 /// Receives the imported apps' files, matches each to its `apps.json`
