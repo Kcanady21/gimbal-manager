@@ -166,7 +166,9 @@ in
         pkgs.ntfs3g
         # Users (M11): chpasswd and chage; loginctl is in systemd above.
         pkgs.shadow
-      ];
+      ]
+      # Pinning a system Flatpak (M45): `flatpak mask --system`.
+      ++ lib.optional config.services.flatpak.enable config.services.flatpak.package;
       environment.HOME = "/root";
       environment.GIMBALD_IDLE_EXIT = toString cfg.idleExitSeconds;
       # SetKeyboard (M6) checks layouts against xkeyboard-config's list.

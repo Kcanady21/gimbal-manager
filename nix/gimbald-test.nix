@@ -32,6 +32,13 @@ pkgs.testers.runNixOSTest {
       isNormalUser = true;
       password = "test";
     };
+    # Pinning a Flatpak (M45) runs the system's own `flatpak mask`.
+    services.flatpak.enable = true;
+    xdg.portal = {
+      enable = true;
+      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+      config.common.default = "*";
+    };
     environment.systemPackages = [ gm-apps pkgs.dpkg pkgs.squashfsTools pkgs.python3 ];
   };
   testScript = { nodes, ... }: let
@@ -105,6 +112,28 @@ pkgs.testers.runNixOSTest {
     machine.succeed("test -n \"$(find /nix/store -maxdepth 1 -name '*-org.example.Tool-1.0.AppImage')\"")
     out = machine.fail("su - ada -c 'gm-apps install-appimage /root/Tool-1.0-x86_64.AppImage'")
     assert "Not allowed" in out or "Couldn't open" in out, out
+
+    # M45: a Flatpak is pinned and unpinned through the real service, with
+    # what its unit has on its PATH.
+    def set_pinned(what):
+        job = machine.succeed(
+            "busctl call io.github.kcanady21.Gimbal1 /io/github/kcanady21/Gimbal1 "
+            f"io.github.kcanady21.Gimbal1 SetPinned 'a(ss)' 1 org.example.Player {what}"
+        ).split()[1]
+        log = f"/var/lib/gimbal/logs/job-{job}.log"
+        machine.wait_until_succeeds(
+            "busctl get-property io.github.kcanady21.Gimbal1 /io/github/kcanady21/Gimbal1 "
+            "io.github.kcanady21.Gimbal1 Busy | grep -q false",
+            timeout=30,
+        )
+        print(machine.succeed(f"cat {log}"))
+        return machine.succeed("flatpak mask --system")
+
+    assert "org.example.Player" not in machine.succeed("flatpak mask --system")
+    masked = set_pinned("mask-flatpak")
+    assert "org.example.Player" in masked, masked
+    masked = set_pinned("unmask-flatpak")
+    assert "org.example.Player" not in masked, masked
 
     # P1b: a new gimbald takes over after an update.
     def main_exe():
