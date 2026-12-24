@@ -5641,3 +5641,92 @@ fn a_restore_brings_flake_apps_and_leaves_out_one_that_doesnt_build() {
     assert_eq!(ids(&s), ["flake-pengvin", "flake-gone"]);
     assert_eq!(s.apps().flake("flake-pengvin").unwrap().rev, FLAKE_NEW);
 }
+
+/// Two calls that reach gimbald together: one runs, the other is told to
+/// wait, and says nothing else happened.
+#[test]
+fn of_two_calls_at_the_same_moment_only_one_runs() {
+    for (i, gap) in [0u64, 0, 0, 1, 1, 2].into_iter().enumerate() {
+        let s = Setup::new(&format!("same-moment-{i}"));
+        std::fs::write(s.dir.join("state/slow"), "").unwrap();
+        let broken = s.deb("broken", "1.0", "amd64");
+        let (one, two) = s.with(async |c| {
+            let c = std::rc::Rc::new(c);
+            let ctx = glib::MainContext::ref_thread_default();
+            let first = {
+                let c = c.clone();
+                ctx.spawn_local(async move {
+                    c.install_nixpkgs("localsend", "", Channel::Stable, |_| {})
+                        .await
+                })
+            };
+            let second = ctx.spawn_local(async move {
+                if gap > 0 {
+                    glib::timeout_future(Duration::from_millis(gap)).await;
+                }
+                c.install_deb(&broken, "", |_| {}).await
+            });
+            (first.await.unwrap(), second.await.unwrap())
+        });
+        assert_eq!(
+            [&one, &two].iter().filter(|r| r.is_err()).count(),
+            1,
+            "{gap} ms apart: {one:?} and {two:?}"
+        );
+        for refused in [&one, &two].into_iter().filter_map(|r| r.as_ref().err()) {
+            assert!(
+                refused.starts_with("Gimbal is already making a change"),
+                "{refused}"
+            );
+        }
+        if let Ok(o) = one {
+            assert!(o.ok, "{}", o.message);
+        }
+        if let Ok(o) = two {
+            assert!(!o.ok, "broken never installs: {}", o.message);
+        }
+        assert!(s.apps().deb("broken").is_none());
+    }
+}
+
+/// A call that's refused for what it asked lets the next one in.
+#[test]
+fn a_refused_call_doesnt_keep_gimbald_busy() {
+    use glib::variant::ToVariant;
+    let s = Setup::new("refused-free");
+    s.with(async |_| ());
+    let none = Vec::<(String, String, String)>::new();
+    let calls = [
+        ("InstallNixpkgs", ("localsend", "", "weekly").to_variant()),
+        ("InstallRecipe", ("tailscale", "", "weekly").to_variant()),
+        ("InstallDeb", (glib::variant::Handle(0), "").to_variant()),
+        (
+            "InstallMany",
+            (
+                none,
+                vec![(glib::variant::Handle(3), "deb", "", "x.deb")],
+                "",
+            )
+                .to_variant(),
+        ),
+        ("SetPinned", (vec![("localsend", "glue")],).to_variant()),
+    ];
+    for (method, args) in calls {
+        let refused = s.raw(async |bus| {
+            bus.call_future(
+                Some("io.github.kcanady21.Gimbal1"),
+                "/io/github/kcanady21/Gimbal1",
+                "io.github.kcanady21.Gimbal1",
+                method,
+                Some(&args),
+                None,
+                gio::DBusCallFlags::NONE,
+                10_000,
+            )
+            .await
+        });
+        assert!(refused.is_err(), "{method}");
+        let next = s.with(async |c| c.apply(|_| {}).await);
+        assert!(next.as_ref().is_ok_and(|o| o.ok), "{method}: {next:?}");
+    }
+}

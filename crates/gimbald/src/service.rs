@@ -477,6 +477,30 @@ fn next_job_number(state_dir: &Path) -> u32 {
         .saturating_add(1)
 }
 
+/// gimbald's one job lock from the moment a call has it until its job
+/// starts: a call that ends before that gives it back.
+struct Claim(Option<Rc<Daemon>>);
+
+impl Claim {
+    fn new(d: &Rc<Daemon>) -> Claim {
+        d.busy.set(true);
+        Claim(Some(d.clone()))
+    }
+
+    /// The job starts, and gives the lock back itself when it ends.
+    fn started(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(d) = &self.0 {
+            d.busy.set(false);
+        }
+    }
+}
+
 /// One running job: its id, its log file, and the signals it sends.
 pub(crate) struct Job {
     d: Rc<Daemon>,
@@ -721,11 +745,13 @@ impl Daemon {
             }
         }
         // The password prompt can take a while; another job may have
-        // started meanwhile.
+        // started meanwhile. Claimed at once: reading who's asking waits for
+        // answers, and another call may come in between.
         if self.busy.get() {
             invocation.return_dbus_error(ERROR_BUSY, busy());
             return;
         }
+        let claim = Claim::new(self);
         let work = match method {
             "InstallDeb" => {
                 let handle = params.child_value(0).get::<glib::variant::Handle>();
@@ -1115,6 +1141,7 @@ impl Daemon {
         };
         let id = self.next_job.get();
         self.next_job.set(id + 1);
+        claim.started();
         self.set_busy(true);
         invocation.return_value(Some(&(id,).to_variant()));
 
