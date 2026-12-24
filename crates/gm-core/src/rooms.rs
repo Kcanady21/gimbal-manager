@@ -59,7 +59,7 @@ pub struct AppRoom {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
     /// What it may reach though the room hides it: a place's path
-    /// (`.ssh`) or `KEYRING`.
+    /// (`.ssh`), `KEYRING`, or one of the desktop words in `DESKTOP`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
 }
@@ -127,9 +127,16 @@ pub fn command_room(id: &str) -> String {
 
 /// Saved passwords, through D-Bus: the one refused name a person may allow.
 pub const KEYRING: &str = "keyring";
+/// The desktop abilities a person may allow separately (M53).
+pub const TYPING: &str = "typing";
+pub const SCREEN: &str = "screen";
+pub const CLIPBOARD: &str = "clipboard";
+/// The three desktop words, in the order used in a security context's
+/// instance id. Keep this order stable: it is part of Mango's protocol.
+pub const DESKTOP: &[&str] = &[TYPING, SCREEN, CLIPBOARD];
 
 pub fn allowable(what: &str) -> bool {
-    what == KEYRING || PLACES.iter().any(|p| p.path == what)
+    what == KEYRING || DESKTOP.contains(&what) || PLACES.iter().any(|p| p.path == what)
 }
 
 /// Editors, terminals and agents: apps with a terminal of the person's own
@@ -406,8 +413,10 @@ pub fn runtime_shown(name: &str) -> bool {
         name.strip_prefix(p)
             .is_some_and(|r| r.is_empty() || r.starts_with(['-', '.']) || r.parse::<u32>().is_ok())
     };
-    name.starts_with("wayland-")
-        || is("pipewire")
+    // Wayland sockets are handled by gm-system's room view. They are not
+    // generally shown here: an On room gets its one marked socket explicitly,
+    // and an older-Mango fallback adds the ordinary ones explicitly too.
+    is("pipewire")
         || matches!(
             name,
             "pulse" | "dconf" | "doc" | "at-spi" | "gvfs" | "gvfsd" | "speech-dispatcher"
@@ -487,7 +496,7 @@ pub struct Event {
     /// Seconds since 1970.
     pub at: u64,
     pub kind: EventKind,
-    /// A place's path (`.ssh`), a bus name, or a caught file.
+    /// A place's path (`.ssh`), a bus name, a caught file, or a desktop word.
     pub what: String,
     /// The file it opened in the place, or the program that did.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -501,6 +510,9 @@ pub enum EventKind {
     Place,
     Bus,
     Caught,
+    /// Typing, the screen, or the clipboard through Mango (M53). `detail`
+    /// is `uinput` for the device stand-in; it is empty for a Mango watch.
+    Desktop,
 }
 
 impl Event {
@@ -517,6 +529,7 @@ impl Event {
                 .map_or_else(|| format!("~/{}", self.what), |p| p.words.to_string()),
             EventKind::Bus => bus_words(&self.what).to_string(),
             EventKind::Caught => format!("~/{}", self.what),
+            EventKind::Desktop => desktop_thing(&self.what).to_string(),
         }
     }
 
@@ -525,8 +538,20 @@ impl Event {
         match self.kind {
             EventKind::Place => Some(&self.what),
             EventKind::Bus if is_password_name(&self.what) => Some(KEYRING),
+            EventKind::Desktop if DESKTOP.contains(&self.what.as_str()) => Some(&self.what),
             _ => None,
         }
+    }
+}
+
+/// The words used by the desktop events, in plain words for a log or a
+/// question. The `uinput` detail is deliberately not shown here.
+pub fn desktop_thing(what: &str) -> &'static str {
+    match what {
+        TYPING => "typing and clicking in other windows",
+        SCREEN => "your screen and your open windows",
+        CLIPBOARD => "the clipboard in the background",
+        _ => "the desktop",
     }
 }
 
@@ -571,6 +596,13 @@ pub fn notice(app: &str, e: &Event) -> String {
         }
         EventKind::Bus => format!("{app} tried to use {}. Blocked.", e.thing()),
         EventKind::Caught => caught_words(app, &e.what, &e.detail),
+        EventKind::Desktop if e.what == CLIPBOARD => format!(
+            "{app} tried to read what you copied while you were using another app. Blocked. Copy and paste still work."
+        ),
+        EventKind::Desktop if e.what == TYPING && e.detail == "uinput" => {
+            format!("{app} tried to make a keyboard of its own, to type for you. Blocked.")
+        }
+        EventKind::Desktop => format!("{app} tried to use {}. Blocked.", e.thing()),
     }
 }
 
@@ -580,13 +612,27 @@ pub fn log_line(e: &Event) -> String {
         EventKind::Place => format!("Opened {}", e.thing()),
         EventKind::Bus => format!("Asked for {}", e.thing()),
         EventKind::Caught => format!("Changed ~/{}", e.what),
+        EventKind::Desktop if e.what == TYPING => "Typed and clicked in other windows".to_string(),
+        EventKind::Desktop if e.what == SCREEN => "Saw your screen".to_string(),
+        EventKind::Desktop if e.what == CLIPBOARD => {
+            "Read the clipboard in the background".to_string()
+        }
+        EventKind::Desktop => format!("Used {}", e.thing()),
     };
     format!("{did} · {}", if e.blocked { "Blocked" } else { "Allowed" })
 }
 
-/// What the mode means for this app, on its page (F1, G1).
+/// What the mode means for this app, on its page (F1, G1). The original
+/// caller doesn't know about Mango; new room pages use `mode_line_with`.
 pub fn mode_line(name: &str, app: &str, mode: Mode) -> String {
-    match mode {
+    mode_line_with(name, app, mode, &Rooms::default(), false)
+}
+
+/// The mode line with the room's exceptions and whether Mango offers the
+/// security-context manager. The extra sentence is only for an On room with
+/// the manager available and none of the three desktop abilities allowed.
+pub fn mode_line_with(name: &str, app: &str, mode: Mode, all: &Rooms, mango: bool) -> String {
+    let mut line = match mode {
         Mode::On if app.starts_with("command-") => format!(
             "{name} lives in a folder of its own. It can't reach your passwords and keys, or start at login without asking."
         ),
@@ -600,15 +646,23 @@ pub fn mode_line(name: &str, app: &str, mode: Mode) -> String {
             "{name} is a tool for running your own commands, so it stays outside unless you turn its room on. In a room, sudo doesn't work."
         ),
         Mode::Off => format!("{name} can read your passwords and keys, and nothing is noted."),
+    };
+    if mode == Mode::On && mango && DESKTOP.iter().all(|what| !all.allows(app, what)) {
+        line.push_str(
+            " It also can't type in other windows, see the screen or read the clipboard in the background.",
+        );
     }
+    line
 }
 
 /// An exception, in words.
 pub fn allowed_words(what: &str) -> String {
-    if what == KEYRING {
-        "Your saved passwords".into()
-    } else {
-        PLACES.iter().find(|p| p.path == what).map_or_else(
+    match what {
+        KEYRING => "Your saved passwords".into(),
+        TYPING => "Typing and clicking in other windows".into(),
+        SCREEN => "Seeing the screen and your open windows".into(),
+        CLIPBOARD => "Reading the clipboard in the background".into(),
+        _ => PLACES.iter().find(|p| p.path == what).map_or_else(
             || format!("~/{what}"),
             |p| {
                 let mut c = p.words.chars();
@@ -616,7 +670,7 @@ pub fn allowed_words(what: &str) -> String {
                     .map(|f| f.to_uppercase().chain(c).collect())
                     .unwrap_or_default()
             },
-        )
+        ),
     }
 }
 
@@ -952,8 +1006,6 @@ mod tests {
     #[test]
     fn the_runtime_folder_shows_only_what_apps_need() {
         for ok in [
-            "wayland-0",
-            "wayland-0.lock",
             "pipewire-0",
             "pipewire-0-manager.lock",
             "pulse",
@@ -963,6 +1015,8 @@ mod tests {
             assert!(runtime_shown(ok), "{ok}");
         }
         for no in [
+            "wayland-0",
+            "wayland-0.lock",
             "systemd",
             "bus",
             "mango",
@@ -1010,6 +1064,63 @@ mod tests {
         assert!(ready_to_turn_on(Mode::Recording, Some(0), 15 * 86_400));
         assert!(!ready_to_turn_on(Mode::Recording, Some(0), 13 * 86_400));
         assert!(!ready_to_turn_on(Mode::On, Some(0), 99 * 86_400));
+    }
+
+    #[test]
+    fn desktop_words_and_their_log_lines() {
+        for word in DESKTOP {
+            assert!(allowable(word));
+            assert!(!allowed_words(word).is_empty());
+            let mut rooms = Rooms::default();
+            rooms
+                .apply(&Change::Allow {
+                    app: "zoom".into(),
+                    what: (*word).into(),
+                })
+                .unwrap();
+            assert!(rooms.allows("zoom", word));
+        }
+        let clipboard = ev(EventKind::Desktop, CLIPBOARD);
+        assert_eq!(clipboard.allow(), Some(CLIPBOARD));
+        assert_eq!(
+            notice("Zoom", &clipboard),
+            "Zoom tried to read what you copied while you were using another app. Blocked. Copy and paste still work."
+        );
+        assert_eq!(
+            log_line(&ev(EventKind::Desktop, SCREEN)),
+            "Saw your screen · Blocked"
+        );
+        let mut allowed = ev(EventKind::Desktop, SCREEN);
+        allowed.blocked = false;
+        assert_eq!(log_line(&allowed), "Saw your screen · Allowed");
+        let mut uinput = ev(EventKind::Desktop, TYPING);
+        uinput.detail = "uinput".into();
+        assert_eq!(
+            notice("Zoom", &uinput),
+            "Zoom tried to make a keyboard of its own, to type for you. Blocked."
+        );
+        let new_log = serde_json::to_string(&clipboard).unwrap();
+        assert_eq!(summary(&new_log), [clipboard]);
+        assert!(
+            summary("{\"at\":1,\"kind\":\"future\",\"what\":\"x\",\"blocked\":true}\n").is_empty()
+        );
+
+        let rooms = Rooms::default();
+        let base = mode_line_with("Zoom", "zoom", Mode::On, &rooms, false);
+        assert!(!base.contains("type in other windows"));
+        let limited = mode_line_with("Zoom", "zoom", Mode::On, &rooms, true);
+        assert!(limited.contains("can't type in other windows"));
+        assert!(limited.contains("read the clipboard in the background"));
+        let mut allowed = Rooms::default();
+        allowed
+            .apply(&Change::Allow {
+                app: "zoom".into(),
+                what: TYPING.into(),
+            })
+            .unwrap();
+        assert!(
+            !mode_line_with("Zoom", "zoom", Mode::On, &allowed, true).contains("It also can't")
+        );
     }
 
     #[test]

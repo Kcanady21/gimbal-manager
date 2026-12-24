@@ -36,6 +36,7 @@ pub mod privacy;
 pub mod project_folder;
 pub mod restore;
 pub mod room;
+pub mod room_wayland;
 pub mod sandbox;
 pub mod screened;
 pub mod screenshots;

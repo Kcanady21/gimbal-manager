@@ -22328,6 +22328,150 @@ fn a_room_is_read_turned_on_and_answered() {
     assert!(!room_text(&ui).contains("wants to start"));
 }
 
+/// M53: the three desktop abilities are visible and can be allowed one at a
+/// time. The fake marker is deliberate: these tests never probe a real Mango.
+#[gtk::test]
+fn desktop_room_controls_and_questions() {
+    let (ui, _, dir) = window_with_apps("m53-room-controls", "no-device\n");
+    let d = gm_system::room::Dirs::at(&dir);
+    std::fs::create_dir_all(d.app("zoom")).unwrap();
+    gm_system::room::write_state(
+        &d,
+        "zoom",
+        &gm_system::room::State {
+            name: "Zoom".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(dir.join("rooms.json"), r#"{"schema":1,"default":"on"}"#).unwrap();
+    std::fs::write(dir.join("rooms-wayland-manager"), "").unwrap();
+    crate::room_ui::open_by_id(&ui.apps, "zoom");
+    let text = room_text(&ui);
+    assert!(text.contains("What its room blocks"), "{text}");
+    assert!(
+        text.contains("Typing and clicking in other windows"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Seeing the screen and your open windows"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Reading the clipboard in the background"),
+        "{text}"
+    );
+    assert!(text.contains("Copy and paste work without this."), "{text}");
+
+    find_button(room(&ui).dialog.upcast_ref(), "room-block-allow-clipboard")
+        .unwrap()
+        .emit_clicked();
+    let q = question(&ui);
+    assert_eq!(
+        q.heading().unwrap(),
+        "Let Zoom read everything you copy, also while you use other apps?"
+    );
+    q.emit_by_name::<()>("response", &[&"yes"]);
+    settle("the clipboard exception", || {
+        rooms_of(&dir).allows("zoom", gm_core::rooms::CLIPBOARD)
+    });
+    settle("the allowed row", || {
+        room_text(&ui).contains("Reading the clipboard in the background")
+    });
+    find_button(room(&ui).dialog.upcast_ref(), "room-forbid-clipboard")
+        .unwrap()
+        .emit_clicked();
+    settle("the exception removed", || {
+        !rooms_of(&dir).allows("zoom", gm_core::rooms::CLIPBOARD)
+    });
+    room(&ui).dialog.force_close();
+}
+
+#[gtk::test]
+fn desktop_events_appear_in_turn_on_and_notice_allow() {
+    let (ui, _, dir) = window_with_apps("m53-room-events", "no-device\n");
+    let d = gm_system::room::Dirs::at(&dir);
+    std::fs::create_dir_all(d.app("zoom")).unwrap();
+    let old = gm_system::room::now() - 15 * 86_400;
+    std::fs::write(
+        d.log("zoom"),
+        format!(
+            "{{\"at\":{old},\"kind\":\"desktop\",\"what\":\"clipboard\",\"blocked\":false}}\n{{\"at\":{old},\"kind\":\"desktop\",\"what\":\"screen\",\"blocked\":false}}\n"
+        ),
+    )
+    .unwrap();
+    gm_system::room::write_state(
+        &d,
+        "zoom",
+        &gm_system::room::State {
+            name: "Zoom".into(),
+            first_run: Some(old),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(dir.join("rooms-wayland-manager"), "").unwrap();
+    crate::room_ui::open_by_id(&ui.apps, "zoom");
+    let on: adw::ButtonRow = find_named(room(&ui).dialog.upcast_ref(), "room-turn-on").unwrap();
+    on.emit_by_name::<()>("activated", &[]);
+    let q = question(&ui);
+    let clipboard: gtk::CheckButton = find_named(q.upcast_ref(), "room-let-clipboard").unwrap();
+    clipboard.set_active(true);
+    q.emit_by_name::<()>("response", &[&"yes"]);
+    settle("the desktop room on", || {
+        rooms_of(&dir).mode("zoom") == gm_core::rooms::Mode::On
+    });
+    assert!(rooms_of(&dir).allows("zoom", gm_core::rooms::CLIPBOARD));
+
+    // A blocked background read has its own Allow question, not the saved-
+    // password question used by the older events.
+    std::fs::write(
+        d.log("zoom"),
+        format!("{{\"at\":{old},\"kind\":\"desktop\",\"what\":\"clipboard\",\"blocked\":true}}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("rooms.json"),
+        r#"{"schema":1,"default":"on","apps":{"zoom":{"allow":[]}}}"#,
+    )
+    .unwrap();
+    crate::room_ui::open_by_id(&ui.apps, "zoom");
+    find_button(room(&ui).dialog.upcast_ref(), "room-allow-clipboard")
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(
+        question(&ui).heading().unwrap(),
+        "Let Zoom read everything you copy, also while you use other apps?"
+    );
+    question(&ui).emit_by_name::<()>("response", &[&"cancel"]);
+    room(&ui).dialog.force_close();
+}
+
+#[gtk::test]
+fn an_older_mango_gets_one_plain_line() {
+    let (ui, _, dir) = window_with_apps("m53-old-mango", "no-device\n");
+    let d = gm_system::room::Dirs::at(&dir);
+    std::fs::create_dir_all(d.app("zoom")).unwrap();
+    gm_system::room::write_state(
+        &d,
+        "zoom",
+        &gm_system::room::State {
+            name: "Zoom".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(dir.join("rooms.json"), r#"{"schema":1,"default":"on"}"#).unwrap();
+    crate::room_ui::open_by_id(&ui.apps, "zoom");
+    let text = room_text(&ui);
+    assert!(
+        text.contains("Typing, the screen and reading the clipboard in the background are blocked after you log out and in."),
+        "{text}"
+    );
+    assert!(find_button(room(&ui).dialog.upcast_ref(), "room-block-allow-typing").is_none());
+    room(&ui).dialog.force_close();
+}
+
 /// F1 and F3: the Library's mark, the app page's row, and Privacy's group.
 #[gtk::test]
 fn rooms_show_in_the_library_and_in_privacy() {

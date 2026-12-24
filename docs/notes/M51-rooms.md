@@ -73,8 +73,13 @@ home folder.
 
 ## Known limits
 
-- X11 apps can see each other; a Wayland app can use the virtual keyboard and
-  screen copy as before. A room doesn't limit camera, microphone or network.
+- X11 apps can still see and type into each other. With S1's Mango and M53,
+  an On room's Wayland app gets a marked socket: the usual typing, screen and
+  background-clipboard routes are refused, and `/dev/uinput` plus writable
+  controller keyboards present at start are covered. A controller plugged in
+  later is not covered. Copy and paste still work; an app can read the
+  clipboard while it is in front or replace it. A room doesn't limit camera,
+  microphone or network.
 - `sudo` and `pkexec` don't work in a room.
 - Only opening a folder is seen, not asking whether it exists.
 - An autostart asked for through the Background portal isn't caught here.

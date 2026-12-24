@@ -179,6 +179,11 @@ pub struct View {
     pub stand_ins: Vec<(PathBuf, String, String)>,
     /// Places bound over themselves for the watcher (Recording).
     pub watched: Vec<String>,
+    /// The marked Wayland socket, if Mango offered one.
+    pub wayland: crate::room_wayland::Prepared,
+    /// Folders containing the writable `/dev/uinput` stand-in. These are
+    /// watched only in On; Recording deliberately does not note them.
+    pub desktop_stand_ins: Vec<PathBuf>,
 }
 
 fn push<S: Into<OsString>>(a: &mut Vec<OsString>, words: impl IntoIterator<Item = S>) {
@@ -193,6 +198,78 @@ fn bind(a: &mut Vec<OsString>, how: &str, from: &Path, to: &Path) {
             to.as_os_str().into(),
         ],
     );
+}
+
+/// Linux prints the key bitmap from its highest word down to word zero;
+/// empty high words are omitted. KEY_ENTER (28) and KEY_A (30) are therefore
+/// in the **last** word, not the first one printed.
+pub fn has_a_and_enter(capabilities: &str) -> bool {
+    let Some(last) = capabilities.split_whitespace().last() else {
+        return false;
+    };
+    let Ok(word) = u64::from_str_radix(last, 16) else {
+        return false;
+    };
+    word & (1 << 28) != 0 && word & (1 << 30) != 0
+}
+
+/// The writable evdev keyboards a room must cover. The controller's own
+/// joystick node has no letter-A/Enter pair and stays (D14), as do hidraw
+/// nodes (we only look at `/dev/input/event*`). The arguments make the rule
+/// testable with made-up sysfs folders; production uses `/dev` and
+/// `/sys/class/input`.
+pub fn keyboard_nodes_at(dev_root: &Path, sys_root: &Path) -> Vec<PathBuf> {
+    use rustix::fs::{Access, access};
+    let mut nodes = Vec::new();
+    for entry in fs::read_dir(dev_root).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name
+            .strip_prefix("event")
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_none()
+        {
+            continue;
+        }
+        let path = entry.path();
+        if access(&path, Access::WRITE_OK).is_err() {
+            continue;
+        }
+        let device = sys_root.join(&name).join("device");
+        let Ok(capabilities) = fs::read_to_string(device.join("capabilities/key")) else {
+            continue;
+        };
+        if has_a_and_enter(&capabilities) {
+            nodes.push(path);
+        }
+    }
+    nodes.sort();
+    nodes
+}
+
+/// Close the two input routes which do not go through Mango. The writable
+/// empty file is intentional: a read-only empty file gives a different error
+/// and does not produce the inotify open event we need for the notice.
+fn device_view(v: &mut View, run: &Path) -> Result<(), String> {
+    let uinput = std::env::var_os("GIMBAL_ROOM_UINPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/dev/uinput"));
+    if uinput.exists() {
+        let dir = run.join("uinput");
+        private_dir(&dir)?;
+        let empty = dir.join("empty");
+        fs::write(&empty, "").map_err(|e| e.to_string())?;
+        fs::set_permissions(&empty, fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+        let target = std::env::var_os("GIMBAL_ROOM_UINPUT_TARGET")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/dev/uinput"));
+        bind(&mut v.args, "--bind", &empty, &target);
+        v.desktop_stand_ins.push(dir);
+    }
+    for node in keyboard_nodes_at(Path::new("/dev/input"), Path::new("/sys/class/input")) {
+        bind(&mut v.args, "--ro-bind", Path::new("/dev/null"), &node);
+    }
+    Ok(())
 }
 
 /// Folders on the PATH inside the home (written by hand often enough:
@@ -497,7 +574,39 @@ pub fn view(
     run: &Path,
     buses: &Buses,
 ) -> Result<View, String> {
-    let mut v = View::default();
+    let display = std::env::var_os("WAYLAND_DISPLAY");
+    view_for(
+        d,
+        all,
+        app,
+        mode,
+        locker,
+        first,
+        run,
+        buses,
+        display.as_deref(),
+    )
+}
+
+/// The same view with an explicit desktop display, for tests which must not
+/// inherit Kyle's session environment.
+#[allow(clippy::too_many_arguments)]
+pub fn view_for(
+    d: &Dirs,
+    all: &Rooms,
+    app: &str,
+    mode: Mode,
+    locker: bool,
+    first: bool,
+    run: &Path,
+    buses: &Buses,
+    display: Option<&std::ffi::OsStr>,
+) -> Result<View, String> {
+    let wayland = crate::room_wayland::prepare_for(&d.runtime, run, app, mode, all, display)?;
+    let mut v = View {
+        wayland,
+        ..View::default()
+    };
     let home = &d.home;
     push(&mut v.args, ["--dev-bind", "/", "/"]);
     let hidden = rooms::hidden(all, app);
@@ -518,6 +627,20 @@ pub fn view(
         }
         if let Some(b) = &buses.session {
             bind(&mut v.args, "--bind", b, &d.runtime.join("bus"));
+        }
+        // Recording keeps the rest of the real runtime folder. Only the
+        // usual Wayland path is replaced by the marked one, so nothing else
+        // becomes blocked just because Mango can report usage.
+        if let Some(socket) = v.wayland.socket.clone() {
+            bind(
+                &mut v.args,
+                "--ro-bind",
+                &socket.host,
+                &d.runtime.join(&socket.display),
+            );
+            push(&mut v.args, ["--setenv", "WAYLAND_DISPLAY"]);
+            v.args.push(socket.display);
+            push(&mut v.args, ["--unsetenv", "WAYLAND_SOCKET"]);
         }
         return Ok(v);
     }
@@ -637,21 +760,73 @@ pub fn view(
         return Ok(v);
     }
 
+    if mode == Mode::On && !all.allows(app, rooms::TYPING) {
+        device_view(&mut v, run)?;
+    }
+
     // ---- Sockets ----
     push(&mut v.args, ["--perms", "0700", "--tmpfs"]);
     v.args.push(d.runtime.clone().into());
+    let room_socket = v.wayland.socket.clone();
+    let marked = room_socket.is_some();
+    // With a marked socket there must be no second Wayland door. With an
+    // older Mango, retain the ordinary sockets exactly as rooms did before;
+    // with no Wayland, show none of them.
+    let plain_wayland = !marked && v.wayland.wayland_present;
     let mut shown: Vec<OsString> = fs::read_dir(&d.runtime)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.file_name())
-        .filter(|n| rooms::runtime_shown(&n.to_string_lossy()))
+        .filter(|n| {
+            let name = n.to_string_lossy();
+            (plain_wayland && name.starts_with("wayland-")) || rooms::runtime_shown(&name)
+        })
         .collect();
     shown.sort();
     for n in shown {
         let p = d.runtime.join(&n);
         bind(&mut v.args, "--bind-try", &p, &p);
     }
+    let display_name = crate::room_wayland::room_display(
+        display.unwrap_or_else(|| std::ffi::OsStr::new("wayland-0")),
+    );
+    let desktop_path = crate::room_wayland::desktop_socket_path_for(&d.runtime, display);
+    if !marked && v.wayland.wayland_present {
+        // An absolute or unusual desktop name is not preserved in the room.
+        // Put the plain socket at the usual path too, so an older Mango keeps
+        // working without leaving the original absolute path as a second door.
+        if let Some(from) = desktop_path.as_deref() {
+            let to = d.runtime.join(&display_name);
+            if from != to {
+                bind(&mut v.args, "--bind-try", from, &to);
+            }
+        }
+        push(&mut v.args, ["--setenv", "WAYLAND_DISPLAY"]);
+        v.args.push(display_name);
+    }
+    if let Some(socket) = room_socket {
+        if let Some(from) = desktop_path.as_deref() {
+            let to = d.runtime.join(&socket.display);
+            if from != to {
+                // `/dev` is bound through, so an absolute socket outside the
+                // runtime folder would otherwise remain a hard-coded way back
+                // to Mango. Cover it; the marked socket is at `to`.
+                bind(&mut v.args, "--ro-bind-try", Path::new("/dev/null"), from);
+            }
+        }
+        bind(
+            &mut v.args,
+            "--ro-bind",
+            &socket.host,
+            &d.runtime.join(&socket.display),
+        );
+        push(&mut v.args, ["--setenv", "WAYLAND_DISPLAY"]);
+        v.args.push(socket.display);
+    }
+    // A one-shot, possibly privileged fd is never a room app's second way
+    // into the desktop, even when an older Mango needs the plain socket.
+    push(&mut v.args, ["--unsetenv", "WAYLAND_SOCKET"]);
     if let Some(b) = &buses.session {
         let to = d.runtime.join("bus");
         bind(&mut v.args, "--bind", b, &to);
@@ -821,18 +996,127 @@ enum Told {
     Ended,
 }
 
+/// A Mango `watch rooms` process beside one start. It is killed when the
+/// room ends; its reader and forwarding threads finish when the channel goes
+/// away.
+struct RoomWatch {
+    child: std::process::Child,
+}
+
+impl Drop for RoomWatch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn watch_event(line: &str, app: &str, instance: &str, mode: Mode) -> Option<Event> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    if value.get("app")?.as_str()? != app || value.get("instance")?.as_str()? != instance {
+        return None;
+    }
+    let what = match value.get("used")?.as_str()? {
+        rooms::TYPING => rooms::TYPING,
+        rooms::SCREEN => rooms::SCREEN,
+        rooms::CLIPBOARD => rooms::CLIPBOARD,
+        _ => return None,
+    };
+    Some(Event {
+        at: now(),
+        kind: EventKind::Desktop,
+        what: what.to_string(),
+        detail: String::new(),
+        blocked: mode != Mode::Recording
+            && value
+                .get("blocked")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+    })
+}
+
+/// Start `mmsg watch rooms` with Mango's socket chosen before the room's own
+/// socket exists. The first `{"rooms":true}` line is awaited for at most one
+/// second; an older mmsg simply means there is no usage watch.
+fn start_room_watch(
+    app: &str,
+    instance: &str,
+    mode: Mode,
+    mango: Option<String>,
+    tx: &mpsc::Sender<Told>,
+) -> Option<RoomWatch> {
+    let mango = mango?;
+    let program = std::env::var_os("GIMBAL_ROOM_MMSG")
+        .or_else(|| std::env::var_os("GIMBAL_TEST_MMSG"))
+        .unwrap_or_else(|| "mmsg".into());
+    let mut command = Command::new(program);
+    command
+        .args(["watch", "rooms"])
+        .env(gm_core::mango::SIGNATURE_VAR, mango)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let (line_tx, line_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    let mut pending = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match line_rx.recv_timeout(remaining) {
+            Ok(line) if line.contains("\"rooms\":true") => break,
+            Ok(line) => pending.push(line),
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let tx = tx.clone();
+    let app = app.to_string();
+    let instance = instance.to_string();
+    std::thread::spawn(move || {
+        for line in pending.into_iter().chain(line_rx) {
+            let Some(event) = watch_event(&line, &app, &instance, mode) else {
+                continue;
+            };
+            if tx.send(Told::Reached(event)).is_err() {
+                break;
+            }
+        }
+    });
+    Some(RoomWatch { child })
+}
+
 /// Says when a stand-in, or a file in one, is opened.
 fn watch_stand_ins(v: &View, tx: &mpsc::Sender<Told>) {
-    if v.stand_ins.is_empty() {
+    if v.stand_ins.is_empty() && v.desktop_stand_ins.is_empty() {
         return;
     }
     let Ok(fd) = inotify::init(inotify::CreateFlags::CLOEXEC) else {
         return;
     };
-    let mut by: BTreeMap<i32, (String, String)> = BTreeMap::new();
+    // The bool says this is the desktop/uinput event, not a hidden home
+    // place. It has its own words and its own Allow button.
+    let mut by: BTreeMap<i32, (String, String, bool)> = BTreeMap::new();
     for (dir, place, rel) in &v.stand_ins {
         if let Ok(w) = inotify::add_watch(&fd, dir, inotify::WatchFlags::OPEN) {
-            by.insert(w, (place.clone(), rel.clone()));
+            by.insert(w, (place.clone(), rel.clone(), false));
+        }
+    }
+    for dir in &v.desktop_stand_ins {
+        if let Ok(w) = inotify::add_watch(&fd, dir, inotify::WatchFlags::OPEN) {
+            by.insert(w, (rooms::TYPING.to_string(), "uinput".to_string(), true));
         }
     }
     let tx = tx.clone();
@@ -840,9 +1124,24 @@ fn watch_stand_ins(v: &View, tx: &mpsc::Sender<Told>) {
         let mut buf = [std::mem::MaybeUninit::uninit(); 8192];
         let mut r = inotify::Reader::new(fd, &mut buf);
         while let Ok(e) = r.next() {
-            let Some((place, rel)) = by.get(&e.wd()) else {
+            let Some((place, rel, desktop)) = by.get(&e.wd()) else {
                 continue;
             };
+            if *desktop {
+                if tx
+                    .send(Told::Reached(Event {
+                        at: now(),
+                        kind: EventKind::Desktop,
+                        what: rooms::TYPING.to_string(),
+                        detail: "uinput".to_string(),
+                        blocked: true,
+                    }))
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             let name = e
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -886,6 +1185,22 @@ fn mount_root(f: &OwnedFd) -> bool {
     use rustix::fs::{AtFlags, StatxAttributes, StatxFlags, statx};
     statx(f, "", AtFlags::EMPTY_PATH, StatxFlags::TYPE)
         .is_ok_and(|x| x.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
+}
+
+/// The watcher reports a path from the room's mount, with or without the
+/// leading slash. Make it relative to the watched place before the room uses
+/// it in a log line or decides whether the name is worth saying.
+fn event_path(home: &Path, place: &str, path: &str) -> String {
+    let full = PathBuf::from(path);
+    let base = home.join(place);
+    let relative = full.strip_prefix(&base).ok().or_else(|| {
+        let base = base.strip_prefix("/").ok()?;
+        full.strip_prefix(base).ok()
+    });
+    relative.map_or_else(
+        || path.trim_start_matches('/').to_string(),
+        |p| p.to_string_lossy().into_owned(),
+    )
 }
 
 /// Asks the watcher to mark this room's folders, before anything in it
@@ -958,6 +1273,7 @@ fn ask_watcher(
     }
     let _ = r.get_ref().set_read_timeout(None);
     let tx = tx.clone();
+    let home = home.to_path_buf();
     std::thread::spawn(move || {
         for l in r.lines().map_while(Result::ok) {
             let Ok(o) = serde_json::from_str::<Opened>(&l) else {
@@ -967,7 +1283,8 @@ fn ask_watcher(
                 continue;
             };
             let caught = rooms::CAUGHT.contains(&place.as_str());
-            if caught && !o.wrote || !caught && !rooms::worth_saying(place, &o.path) {
+            let path = event_path(&home, place, &o.path);
+            if caught && !o.wrote || !caught && !rooms::worth_saying(place, &path) {
                 continue;
             }
             let e = Event {
@@ -978,7 +1295,7 @@ fn ask_watcher(
                     EventKind::Place
                 },
                 what: if caught {
-                    format!("{place}/{}", o.path)
+                    format!("{place}/{path}")
                 } else {
                     place.clone()
                 },
@@ -1113,6 +1430,9 @@ fn in_room(
 ) -> Result<i32, String> {
     let bwrap =
         program(option_env!("GIMBAL_BWRAP"), "bwrap").ok_or("bubblewrap isn't installed")?;
+    // The room socket's peer will be gimbal-room, so choose Mango's IPC
+    // socket now, while the desktop socket still leads to Mango itself.
+    let mango = crate::room_wayland::desktop_mango_socket();
     let (lock, first) = only_one(d, app).ok_or("its folder can't be made")?;
     let mut state = read_state(d, app);
     if state.name.is_empty()
@@ -1155,7 +1475,7 @@ fn in_room(
             &rooms::system_refused(!extra.is_empty()),
         )?
     };
-    let v = view(
+    let mut v = view(
         d,
         all,
         app,
@@ -1169,6 +1489,18 @@ fn in_room(
 
     let (tx, rx) = mpsc::channel::<Told>();
     watch_stand_ins(&v, &tx);
+    // Keep the watch alive until the app and its readers are done.
+    let _room_watch = if mode != Mode::Off {
+        start_room_watch(
+            app,
+            &crate::room_wayland::instance(app, mode, all),
+            mode,
+            mango,
+            &tx,
+        )
+    } else {
+        None
+    };
 
     // bubblewrap waits until the watcher is ready.
     let watch = mode == Mode::Recording && !v.watched.is_empty() && watcher().exists();
@@ -1191,6 +1523,17 @@ fn in_room(
             ],
         );
         pipes = Some((info, info_w, go_r, go));
+    }
+    // bubblewrap keeps this fd open for the whole sandbox. Clear CLOEXEC on
+    // this one fd only, then close our copy after spawn so the last program
+    // in the room, rather than gimbal-room itself, controls the socket's life.
+    let wayland_sync = v.wayland.sync.take();
+    if let Some(sync) = &wayland_sync {
+        rustix::io::fcntl_setfd(sync, rustix::io::FdFlags::empty()).map_err(|e| e.to_string())?;
+        push(
+            &mut words,
+            ["--sync-fd".to_string(), sync.as_raw_fd().to_string()],
+        );
     }
     words.extend(v.args.iter().cloned());
     if extra.is_empty()
@@ -1233,6 +1576,8 @@ fn in_room(
         .args(&words)
         .spawn()
         .map_err(|e| format!("bubblewrap didn't start: {e}"))?;
+    // Bubblewrap's own sync fd now controls the socket's lifetime.
+    drop(wayland_sync);
     if let Some((mut info, info_w, go_r, mut go)) = pipes {
         drop((info_w, go_r));
         let mut text = String::new();
@@ -1336,11 +1681,19 @@ fn scoped(d: &Dirs, app: &str, bwrap: &Path) -> Command {
                 .chars()
                 .map(|c| if c == '+' { '_' } else { c })
                 .collect();
-            c.args(["--user", "--scope", "--collect", "--quiet"])
-                .arg(format!("--slice={SLICE}"))
-                .arg(format!("--unit=gimbal-room-{unit}-{}", std::process::id()))
-                .arg("--")
-                .arg(bwrap);
+            // The program's words are data, not a command for systemd to
+            // expand in the manager's environment.
+            c.args([
+                "--user",
+                "--scope",
+                "--collect",
+                "--quiet",
+                "--expand-environment=no",
+            ])
+            .arg(format!("--slice={SLICE}"))
+            .arg(format!("--unit=gimbal-room-{unit}-{}", std::process::id()))
+            .arg("--")
+            .arg(bwrap);
             c
         }
         _ => Command::new(bwrap),
@@ -1358,7 +1711,16 @@ fn tell(d: &Dirs, app: &str, e: &Event) {
         s.said.insert(key, e.at);
         let _ = write_state(d, app, &s);
         if e.blocked {
-            notify(app, &s.name, &rooms::notice(&s.name, e), e.allow());
+            // Mango hides typing and screen globals from an On app, so it
+            // cannot have a useful request moment to attach a notice to.
+            // The uinput stand-in and refused clipboard reads do have one.
+            let noticeable = !matches!(
+                e.kind,
+                EventKind::Desktop if e.detail.is_empty() && e.what != rooms::CLIPBOARD
+            );
+            if noticeable {
+                notify(app, &s.name, &rooms::notice(&s.name, e), e.allow());
+            }
         }
     }
 }
@@ -1491,4 +1853,25 @@ fn notify(app: &str, title: &str, body: &str, allow: Option<&str>) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watcher_paths_are_relative_to_the_watched_place() {
+        let home = Path::new("/home/ada");
+        for path in [
+            "home/ada/.config/autostart/app.desktop",
+            "/home/ada/.config/autostart/app.desktop",
+        ] {
+            assert_eq!(event_path(home, ".config/autostart", path), "app.desktop");
+        }
+        assert_eq!(
+            event_path(home, ".ssh", "home/ada/.ssh/known_hosts"),
+            "known_hosts"
+        );
+        assert_eq!(event_path(home, ".ssh", "id_rsa"), "id_rsa");
+    }
 }

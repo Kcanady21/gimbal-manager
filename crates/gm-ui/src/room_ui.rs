@@ -109,16 +109,33 @@ pub fn add_mark(page: &Rc<AppsPage>, row: &adw::ActionRow, app: &str, name: &str
     }
 }
 
+/// Whether Mango offers the room security-context manager. The real page
+/// asks the protocol; the fake uses a marker so UI tests never connect to
+/// Kyle's desktop Mango.
+fn mango_offers(page: &AppsPage) -> bool {
+    match &page.source {
+        Source::System => gm_system::room_wayland::manager_offered(),
+        Source::Fake(dir) => {
+            dir.join("rooms-wayland-manager").exists() || dir.join("wayland-manager").exists()
+        }
+    }
+}
+
 /// The app page's Room row.
 pub fn page_row(page: &Rc<AppsPage>, app: &str, name: &str) -> adw::ActionRow {
-    let mode = page.source.rooms().read_rooms().mode(app);
+    let d = page.source.rooms();
+    let all = d.read_rooms();
+    let mode = all.mode(app);
+    let mango = mango_offers(page);
+    let mut description = rooms::mode_line_with(name, app, mode, &all, mango);
+    if mode == Mode::On && !mango {
+        description.push_str(
+            " Typing, the screen and reading the clipboard in the background are blocked after you log out and in.",
+        );
+    }
     let r = adw::ActionRow::builder()
         .title("Room")
-        .subtitle(format!(
-            "{} · {}",
-            mode.title(),
-            rooms::mode_line(name, app, mode)
-        ))
+        .subtitle(format!("{} · {}", mode.title(), description))
         .subtitle_lines(0)
         .use_markup(false)
         .activatable(true)
@@ -220,17 +237,27 @@ fn plain_row(title: &str, subtitle: &str) -> adw::ActionRow {
         .build()
 }
 
+fn desktop_use_note(word: &str) -> &'static str {
+    match word {
+        rooms::TYPING => "Typing and clicking in its own windows still work.",
+        rooms::SCREEN => "Screen sharing in a call works without this.",
+        rooms::CLIPBOARD => "Copy and paste work without this.",
+        _ => "",
+    }
+}
+
 fn draw(page: &Rc<AppsPage>, r: &Rc<RoomDialog>) {
     let d = page.source.rooms();
     let all = d.read_rooms();
     let state = room::read_state(&d, &r.app);
     let log = room::read_log(&d, &r.app);
     let mode = all.mode(&r.app);
+    let mango = mango_offers(page);
     let content = adw::PreferencesPage::new();
 
     let group = adw::PreferencesGroup::builder()
         .title("Room")
-        .description(rooms::mode_line(&r.name, &r.app, mode))
+        .description(rooms::mode_line_with(&r.name, &r.app, mode, &all, mango))
         .build();
     let list = modes(&r.app);
     let words: Vec<&str> = list.iter().map(|m| m.title()).collect();
@@ -273,6 +300,43 @@ fn draw(page: &Rc<AppsPage>, r: &Rc<RoomDialog>) {
     }
     content.add(&group);
     r.mode.replace(Some(combo));
+
+    if mode == Mode::On {
+        let blocks = adw::PreferencesGroup::builder()
+            .title("What its room blocks")
+            .build();
+        if mango {
+            for word in rooms::DESKTOP {
+                let allowed = all.allows(&r.app, word);
+                let row = plain_row(&rooms::allowed_words(word), desktop_use_note(word));
+                row.set_widget_name(&format!("room-block-{word}"));
+                if allowed {
+                    let label = gtk::Label::builder()
+                        .label("Allowed")
+                        .valign(gtk::Align::Center)
+                        .build();
+                    label.add_css_class("dim-label");
+                    row.add_suffix(&label);
+                } else {
+                    let b = small_button("Allow…", format!("room-block-allow-{word}"));
+                    let (p, r2, word) = (page.clone(), Rc::downgrade(r), (*word).to_string());
+                    b.connect_clicked(move |_| {
+                        if let Some(r) = r2.upgrade() {
+                            ask_desktop_allow(&p, &r, &word);
+                        }
+                    });
+                    row.add_suffix(&b);
+                }
+                blocks.add(&row);
+            }
+        } else {
+            blocks.add(&plain_row(
+                "Typing, the screen and reading the clipboard in the background are blocked after you log out and in.",
+                "",
+            ));
+        }
+        content.add(&blocks);
+    }
 
     // Part D: caught, and not running until it's allowed.
     let waiting: Vec<_> = state.caught.iter().filter(|c| !c.denied).collect();
@@ -355,7 +419,11 @@ fn draw(page: &Rc<AppsPage>, r: &Rc<RoomDialog>) {
             let (p, r2, e) = (page.clone(), Rc::downgrade(r), e.clone());
             b.connect_clicked(move |_| {
                 if let Some(r) = r2.upgrade() {
-                    ask_allow(&p, &r, &e);
+                    if e.kind == gm_core::rooms::EventKind::Desktop {
+                        ask_desktop_allow(&p, &r, &e.what);
+                    } else {
+                        ask_allow(&p, &r, &e);
+                    }
                 }
             });
             row.add_suffix(&b);
@@ -614,6 +682,38 @@ fn ask_allow(page: &Rc<AppsPage>, r: &Rc<RoomDialog>, e: &Event) {
         let c = Change::Allow {
             app: r2.app.clone(),
             what: what.clone(),
+        };
+        save(&p, &r2, vec![c]);
+    });
+}
+
+/// The three desktop abilities have their own questions: a clipboard read is
+/// not the same kind of request as opening a saved password.
+fn ask_desktop_allow(page: &Rc<AppsPage>, r: &Rc<RoomDialog>, word: &str) {
+    let heading = match word {
+        rooms::TYPING => format!("Let {} type and click in your other windows?", r.name),
+        rooms::SCREEN => format!("Let {} see your screen at any time?", r.name),
+        rooms::CLIPBOARD => format!(
+            "Let {} read everything you copy, also while you use other apps?",
+            r.name
+        ),
+        _ => return,
+    };
+    let q = question(
+        &heading,
+        &format!(
+            "Only allow this if {} needs it for something you use. It counts from the next time it starts.",
+            r.name
+        ),
+        "Allow",
+        true,
+    );
+    let (p, r2) = (page.clone(), r.clone());
+    let word = word.to_string();
+    ask(page, r, q, move || {
+        let c = Change::Allow {
+            app: r2.app.clone(),
+            what: word.clone(),
         };
         save(&p, &r2, vec![c]);
     });

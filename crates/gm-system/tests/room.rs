@@ -93,6 +93,10 @@ impl Place {
     }
 
     fn run(&self, app: &str, script: &str) -> (i32, String) {
+        self.run_with_env(app, script, &[])
+    }
+
+    fn run_with_env(&self, app: &str, script: &str, envs: &[(&str, &Path)]) -> (i32, String) {
         let me = env!("CARGO_BIN_EXE_gimbal-room");
         let mut c = Command::new(me);
         c.args(["run", app, "--", "sh", "-c", script])
@@ -114,6 +118,9 @@ impl Place {
             }
             None => c.env_remove("DBUS_SESSION_BUS_ADDRESS"),
         };
+        for (key, value) in envs {
+            c.env(key, value);
+        }
         let o = c.output().unwrap();
         (
             o.status.code().unwrap_or(-1),
@@ -691,4 +698,141 @@ fn entries_an_app_wrote_name_the_installed_command() {
         0
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn keyboard_rule_hides_only_writable_letter_and_enter_keyboards() {
+    let dir = PathBuf::from(format!("/tmp/gmr-keyboards-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dev = dir.join("dev");
+    let sys = dir.join("sys");
+    std::fs::create_dir_all(&dev).unwrap();
+    let both = format!("0 {:x}", (1 << 28) | (1 << 30));
+    for (event, capabilities, writable) in [
+        ("event1", both.clone(), true),
+        ("event2", "0 0".to_string(), true),
+        ("event3", format!("0 {:x}", 1 << 28), true),
+        ("event4", both.clone(), false),
+    ] {
+        write(
+            sys.join(event).join("device/capabilities/key"),
+            &capabilities,
+        );
+        let node = dev.join(event);
+        write(node.clone(), "not really a device");
+        if !writable {
+            std::fs::set_permissions(node, std::fs::Permissions::from_mode(0o444)).unwrap();
+        }
+    }
+    assert!(gm_system::room::has_a_and_enter(&both));
+    assert!(!gm_system::room::has_a_and_enter("0 0"));
+    assert!(gm_system::room::has_a_and_enter(
+        "30000 0 0 e080ffdf01cfffff fffffffffffffffe"
+    ));
+    assert!(!gm_system::room::has_a_and_enter(
+        "ff00000000 0 0 0 7fdb004600000000 0 0 0 0"
+    ));
+    assert_eq!(
+        gm_system::room::keyboard_nodes_at(&dev, &sys),
+        [dev.join("event1")]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn uinput_stand_in_is_writable_seen_and_never_creates_a_device() {
+    let Some(p) = Place::new("uinput") else {
+        return;
+    };
+    p.rooms(ON);
+    let source = p.dir.join("fake-uinput");
+    write(source.clone(), "");
+    let target = PathBuf::from(format!("/tmp/gmr-uinput-target-{}", std::process::id()));
+    write(target.clone(), "");
+    let script = format!(
+        "python3 - <<'PY'\nimport os, fcntl\nf = os.open(\"{}\", os.O_WRONLY)\ntry:\n    fcntl.ioctl(f, 0xdead, 0)\nexcept OSError as e:\n    print('ioctl-failed', e.errno)\nPY",
+        target.display()
+    );
+    let (code, out) = p.run_with_env(
+        "bad",
+        &script,
+        &[
+            ("GIMBAL_ROOM_UINPUT", &source),
+            ("GIMBAL_ROOM_UINPUT_TARGET", &target),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("ioctl-failed"), "{out}");
+    let log = p.log("bad");
+    assert!(
+        log.contains(r#""kind":"desktop","what":"typing","detail":"uinput","blocked":true"#),
+        "{log}"
+    );
+    let _ = std::fs::remove_file(target);
+}
+
+#[test]
+fn mango_watch_filters_this_start_and_logs_recording() {
+    let Some(p) = Place::new("watch") else { return };
+    let signature = p.dir.join("fake-mango.sock");
+    let on_mmsg = p.dir.join("mmsg-on");
+    write(
+        on_mmsg.clone(),
+        r#"#!/bin/sh
+echo '{"rooms":true}'
+echo "{\"app\":\"bad\",\"instance\":\"$PPID/on/\",\"used\":\"clipboard\",\"blocked\":true}"
+echo "{\"app\":\"other\",\"instance\":\"$PPID/on/\",\"used\":\"screen\",\"blocked\":true}"
+sleep 1
+"#,
+    );
+    std::fs::set_permissions(&on_mmsg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p.rooms(ON);
+    let (code, out) = p.run_with_env(
+        "bad",
+        "sleep 0.4",
+        &[
+            ("GIMBAL_ROOM_MMSG", &on_mmsg),
+            ("MANGO_INSTANCE_SIGNATURE", &signature),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let log = p.log("bad");
+    assert!(
+        log.contains(r#""kind":"desktop","what":"clipboard","blocked":true"#),
+        "{log}"
+    );
+    assert!(
+        !log.contains(r#""what":"screen""#),
+        "another start's line was taken: {log}"
+    );
+
+    let rec_mmsg = p.dir.join("mmsg-rec");
+    write(
+        rec_mmsg.clone(),
+        r#"#!/bin/sh
+echo '{"rooms":true}'
+echo "{\"app\":\"rec\",\"instance\":\"$PPID/recording/\",\"used\":\"typing\",\"blocked\":false}"
+echo "{\"app\":\"rec\",\"instance\":\"$PPID/recording/\",\"used\":\"screen\",\"blocked\":false}"
+echo "{\"app\":\"rec\",\"instance\":\"$PPID/recording/\",\"used\":\"clipboard\",\"blocked\":false}"
+sleep 1
+"#,
+    );
+    std::fs::set_permissions(&rec_mmsg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p.rooms(r#"{"schema":1,"default":"recording"}"#);
+    let (code, out) = p.run_with_env(
+        "rec",
+        "sleep 0.4",
+        &[
+            ("GIMBAL_ROOM_MMSG", &rec_mmsg),
+            ("MANGO_INSTANCE_SIGNATURE", &signature),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let log = p.log("rec");
+    for word in ["typing", "screen", "clipboard"] {
+        assert!(
+            log.contains(&format!(r#""what":"{word}","blocked":false"#)),
+            "{word}: {log}"
+        );
+    }
 }
