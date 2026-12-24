@@ -1162,6 +1162,7 @@ impl Daemon {
         let (records, append) = match &work {
             Work::Prepare
             | Work::StageUpdates(_)
+            | Work::StageFlakes(_)
             | Work::SetHistory(_)
             | Work::DeleteHistory
             | Work::RemoveSystems(_)

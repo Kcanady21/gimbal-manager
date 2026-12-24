@@ -5730,3 +5730,27 @@ fn a_refused_call_doesnt_keep_gimbald_busy() {
         assert!(next.as_ref().is_ok_and(|o| o.ok), "{method}: {next:?}");
     }
 }
+
+#[test]
+fn keeping_a_flake_update_for_later_isnt_a_change() {
+    let s = Setup::with_profile("flake-record");
+    let install = s.with(async |c| {
+        c.install_flake(&flake_app(FLAKE_OLD, 100), |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(install.ok, "{}", install.message);
+    let menu = || std::fs::read_to_string(s.dir.join("limine.conf")).unwrap();
+    let before = (s.record(s.generation()), menu());
+    assert_eq!(
+        before.0.what,
+        ["Installed PengVIn from its project's own recipe."]
+    );
+    let staged = s.with(async |c| {
+        c.stage_flakes(&[flake_app(FLAKE_NEW, 200)], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(staged.ok, "{}", staged.message);
+    assert_eq!((s.record(s.generation()), menu()), before);
+}
