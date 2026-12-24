@@ -251,3 +251,10 @@ app, the browser and Gimbal Text; the same from Noctalia's clipboard history;
 the Steam Controller works in a game that has a room; Claude Desktop starts
 and works. Screen sharing through the usual portal prompt is the first item,
 since the VM does not run the portal/PipeWire session.
+
+## Released
+
+Released Dec 24, 2026 as 0.77.0 (tag `b49c200`, gimbal-nix `8771750`, cache `c316bda`),
+with the Library's copyable messages and the Maya update fix. On the tagged commit: fmt,
+clippy, the release build and `cargo deny` pass; 1,510 tests pass, 3 ignored. The live
+check above is still open.

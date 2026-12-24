@@ -40,3 +40,8 @@ without the offer Maya 1.2.35+ wants back.
   it passed 5 of 5 here and 5 of 5 on the build from before this change.
 - A look at the real app on a private headless Mango: the Library opens as before, nothing
   highlighted. Selecting with a real mouse is left for Kyle's desktop.
+
+## Released
+
+Released Dec 24, 2026 as 0.77.0 (tag `b49c200`, gimbal-nix `8771750`), rebased onto M53 as
+`1b04cf9`. On the tagged commit all 382 UI tests passed (six shards, 47 s), 1 ignored.
