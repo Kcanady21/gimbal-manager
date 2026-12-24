@@ -606,6 +606,23 @@ pub fn notice(app: &str, e: &Event) -> String {
     }
 }
 
+/// The notice after an app closed, when names it saved at the top of its
+/// home were taken by then: the names its files got.
+pub fn renamed_words(app: &str, names: &[String]) -> String {
+    format!(
+        "Your home folder already had something with the same name, so what {app} saved is there as {}.",
+        crate::wanted::and_list(names)
+    )
+}
+
+/// The same for what couldn't be moved to the home folder at all.
+pub fn stuck_words(app: &str, paths: &[String]) -> String {
+    format!(
+        "What {app} saved couldn't be moved to your home folder. It's still in {}.",
+        crate::wanted::and_list(paths)
+    )
+}
+
 /// A log line in the app's page (F2).
 pub fn log_line(e: &Event) -> String {
     let did = match e.kind {

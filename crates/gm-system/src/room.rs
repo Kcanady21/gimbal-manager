@@ -28,7 +28,7 @@ use gm_core::sandbox::is_shell_file;
 use rustix::fs::inotify;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -541,24 +541,79 @@ fn stays(name: &str) -> bool {
 }
 
 /// After the last window of an app closed: what it made at the top of its
-/// home moves to the real one, placeholders go.
+/// home moves to the real one, placeholders go. A name that was taken
+/// meanwhile gets a free one, and the person is told.
 fn move_out(d: &Dirs, app: &str) {
     let top = d.app(app).join("top");
+    let (mut renamed, mut stuck) = (Vec::new(), Vec::new());
     for e in fs::read_dir(&top).into_iter().flatten().flatten() {
-        let name = e.file_name();
-        let real = d.home.join(&name);
-        if fs::symlink_metadata(&real).is_ok() {
-            // bubblewrap's mount points, and copies of shell files.
-            match e.file_type() {
-                Ok(t) if t.is_dir() => drop(fs::remove_dir(e.path())),
-                _ => drop(fs::remove_file(e.path())),
+        let (name, path) = (e.file_name(), e.path());
+        let shown = name.to_string_lossy();
+        let Ok(kind) = e.file_type() else { continue };
+        let taken = fs::symlink_metadata(d.home.join(&name)).is_ok();
+        let content = !stays(&shown)
+            && (kind.is_dir() || kind.is_file() && e.metadata().is_ok_and(|m| m.len() > 0));
+        // What the room put there itself: bubblewrap's mount points (empty),
+        // copies of shell files and of links. A folder goes only when empty.
+        if taken
+            && (!content || kind.is_dir())
+            && match kind.is_dir() {
+                true => fs::remove_dir(&path),
+                false => fs::remove_file(&path),
             }
-        } else if !stays(&name.to_string_lossy())
-            && e.file_type().is_ok_and(|t| t.is_dir() || t.is_file())
+            .is_ok()
         {
-            let _ = fs::rename(e.path(), real);
+            continue;
+        }
+        if stays(&shown) || !(kind.is_dir() || kind.is_file()) {
+            continue;
+        }
+        match move_free(&path, &d.home, &name, kind.is_dir()) {
+            Ok(new) if new != name => renamed.push(new.to_string_lossy().into_owned()),
+            Ok(_) => {}
+            Err(why) => {
+                eprintln!("gimbal-room: {}: {why}", path.display());
+                stuck.push(path.display().to_string());
+            }
         }
     }
+    let name = read_state(d, app).name;
+    let name = if name.is_empty() { app } else { &name };
+    if !renamed.is_empty() {
+        say(app, name, &rooms::renamed_words(name, &renamed));
+    }
+    if !stuck.is_empty() {
+        say(app, name, &rooms::stuck_words(name, &stuck));
+    }
+}
+
+/// Moves `from` into `home` as `name`, or as the first of "NAME (2)",
+/// "NAME (3)"… that's free, and returns the name it got. The kernel refuses
+/// a taken name in the same step, so nothing is ever replaced.
+fn move_free(from: &Path, home: &Path, name: &OsStr, folder: bool) -> std::io::Result<OsString> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let whole = Path::new(name);
+    let (stem, end) = match (whole.file_stem(), whole.extension()) {
+        (Some(s), Some(e)) if !folder => (s, Some(e)),
+        _ => (name, None),
+    };
+    for n in 1..1000 {
+        let mut new = name.to_os_string();
+        if n > 1 {
+            new = stem.to_os_string();
+            new.push(format!(" ({n})"));
+            if let Some(end) = end {
+                new.push(".");
+                new.push(end);
+            }
+        }
+        match renameat_with(CWD, from, CWD, home.join(&new), RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(new),
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(std::io::Error::other("no free name for it"))
 }
 
 /// Everything a room's bubblewrap is told, and the files it needs made in
@@ -1852,7 +1907,13 @@ fn notify(app: &str, title: &str, body: &str, allow: Option<&str>) {
     let Ok(me) = std::env::current_exe() else {
         return;
     };
-    if std::env::var_os("GIMBAL_ROOM_QUIET").is_some() {
+    // Tests: no notices, or written to a file instead.
+    if let Some(quiet) = std::env::var_os("GIMBAL_ROOM_QUIET") {
+        if Path::new(&quiet).is_absolute()
+            && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(quiet)
+        {
+            let _ = writeln!(f, "{title}: {body}");
+        }
         return;
     }
     let _ = Command::new(me)

@@ -877,3 +877,83 @@ sleep 1
         );
     }
 }
+
+/// Two apps save the same new name at the top of the home: the one that
+/// closes second must not lose its file.
+#[test]
+fn a_file_saved_under_a_name_thats_taken_moves_out_under_a_free_one() {
+    let Some(p) = Place::new("taken") else { return };
+    p.rooms(ON);
+    let said = p.dir.join("said");
+    let run = |app: &str, script: &str| {
+        let (code, out) = p.run_with_env(app, script, &[("GIMBAL_ROOM_QUIET", said.as_path())]);
+        assert_eq!(code, 0, "{out}");
+    };
+    std::thread::scope(|t| {
+        t.spawn(|| run("one", "echo FROM-ONE > ~/Untitled.txt; sleep 1"));
+        t.spawn(|| run("two", "echo FROM-TWO > ~/Untitled.txt; sleep 2"));
+    });
+    assert_eq!(p.home("Untitled.txt"), "FROM-ONE\n");
+    assert_eq!(p.home("Untitled (2).txt"), "FROM-TWO\n");
+    assert_eq!(
+        std::fs::read_to_string(&said).unwrap(),
+        "two: Your home folder already had something with the same name, so what two saved is there as Untitled (2).txt.\n"
+    );
+
+    // A folder comes out too, whole; no name that's there is ever used
+    // again, and what the room put there itself leaves nothing behind.
+    std::fs::remove_file(&said).unwrap();
+    let real = p.dir.join("home/Project");
+    std::os::unix::fs::symlink("Documents", p.dir.join("home/Papers")).unwrap();
+    std::fs::write(p.dir.join("home/notes"), "yours").unwrap();
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            run(
+                "three",
+                "mkdir -p ~/Project/src ~/Empty; echo mine > ~/Project/src/a; echo mine > ~/Untitled\\ \\(3\\).txt
+                 ls ~/Papers/report.txt; cat ~/notes; echo > ~/none; : > ~/nothing; sleep 2",
+            )
+        });
+        t.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            write(real.join("yours"), "yours");
+            std::fs::create_dir(p.dir.join("home/Empty")).unwrap();
+            write(p.dir.join("home/Untitled (3).txt"), "yours");
+            write(p.dir.join("home/nothing"), "yours");
+        });
+    });
+    assert_eq!(p.home("Project/yours"), "yours");
+    assert!(p.home("Project/src/a").is_empty(), "not mixed into yours");
+    assert_eq!(p.home("Project (2)/src/a"), "mine\n");
+    assert_eq!(p.home("Untitled (3).txt"), "yours");
+    assert_eq!(p.home("Untitled (3) (2).txt"), "mine\n");
+    assert_eq!(p.home("nothing"), "yours");
+    assert_eq!(p.home("notes"), "yours");
+    let mut names: Vec<String> = std::fs::read_dir(p.dir.join("home"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(" ("))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Project (2)",
+            "Untitled (2).txt",
+            "Untitled (3) (2).txt",
+            "Untitled (3).txt"
+        ]
+    );
+    let left: Vec<_> = std::fs::read_dir(p.dir.join("home/.local/share/gimbal/rooms/three/top"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(left.is_empty(), "nothing stays hidden: {left:?}");
+    let said = std::fs::read_to_string(&said).unwrap();
+    assert!(
+        said.contains("Project (2)") && said.contains("Untitled (3) (2).txt"),
+        "{said}"
+    );
+    assert_eq!(said.lines().count(), 1, "one notice: {said}");
+}
