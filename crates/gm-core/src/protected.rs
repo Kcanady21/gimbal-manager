@@ -62,6 +62,16 @@ pub const PLACES: &[Place] = &[
     p(".bitcoin", "your Bitcoin wallet"),
     p(".ethereum", "your Ethereum wallet"),
     p(".config/Exodus", "your Exodus wallet"),
+    // Last: these can hold many files, and a room shows only so many names.
+    p(
+        ".local/share/gimbal-restore",
+        "the files a restore is putting back",
+    ),
+    // Versions 0.30 to 0.41 could keep the remote desktop password there.
+    p(
+        ".local/state/gimbal-manager",
+        "Gimbal Manager's own records",
+    ),
 ];
 
 /// A `grep -E` pattern for lines naming any of the places (used on

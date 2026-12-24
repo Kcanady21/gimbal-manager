@@ -138,8 +138,20 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// The checks in the cache file `path`. A `downloaded` file counts only
+/// when it's one of Gimbal's own downloads, in the `downloads` folder beside
+/// the cache: it gets installed, and deleted once it isn't wanted.
 pub fn read_cache(path: &Path) -> BTreeMap<String, DebCheck> {
-    read_json(path)
+    let mut checks: BTreeMap<String, DebCheck> = read_json(path);
+    let downloads = path.with_file_name("downloads");
+    for c in checks.values_mut() {
+        c.downloaded = c.downloaded.take().filter(|p| {
+            p.parent() == Some(downloads.as_path())
+                && p.file_name().is_some()
+                && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+        });
+    }
+    checks
 }
 
 pub fn write_cache(path: &Path, checks: &BTreeMap<String, DebCheck>) {
@@ -743,6 +755,71 @@ mod tests {
             }))
         );
         assert!(own_updaters(&dir.join("nothing"), &apps).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cache is a file like any other: it can't name a file of yours to
+    /// delete or install.
+    #[test]
+    fn a_cached_download_counts_only_from_the_downloads_folder() {
+        let dir = std::env::temp_dir().join(format!("gm-deb-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("downloads/more")).unwrap();
+        let yours = [
+            dir.join("yours"),
+            dir.join("downloads/../yours2"),
+            dir.join("downloads/more/yours3"),
+            dir.join("downloads/link"),
+        ];
+        for f in &yours[..3] {
+            std::fs::write(f, "keep me").unwrap();
+        }
+        std::os::unix::fs::symlink(&yours[0], &yours[3]).unwrap();
+        let ours = dir.join("downloads/webex.deb");
+        let old = dir.join("downloads/gone.deb");
+        std::fs::write(&ours, "").unwrap();
+        std::fs::write(&old, "").unwrap();
+        let entry = |f: &Path| serde_json::json!({"checked": 0, "installed": "1", "downloaded": f});
+        let hand = BTreeMap::from([(
+            "webex".to_string(),
+            SourceEntry::from_source(&Source::Fixed(
+                "https://binaries.webex.com/Webex.deb".into(),
+            )),
+        )]);
+        let none = BTreeMap::new();
+        let known = Known {
+            hand_list: &hand,
+            saved: &none,
+            own: &none,
+        };
+        let cache = dir.join("deb-updates.json");
+        for f in &yours {
+            let text = serde_json::json!({"webex": entry(f), "gone": entry(f)}).to_string();
+            std::fs::write(&cache, text).unwrap();
+            let checks = check_all(
+                &[app("webex", "1")],
+                known,
+                &read_cache(&cache),
+                false,
+                &web,
+                &ends,
+            );
+            assert_eq!(checks["webex"].downloaded, None, "{}", f.display());
+            assert!(f.exists(), "{} was deleted", f.display());
+        }
+        // Its own downloads: kept while they're wanted, then deleted.
+        let text = serde_json::json!({"webex": entry(&ours), "gone": entry(&old)}).to_string();
+        std::fs::write(&cache, text).unwrap();
+        let checks = check_all(
+            &[app("webex", "1")],
+            known,
+            &read_cache(&cache),
+            false,
+            &web,
+            &ends,
+        );
+        assert_eq!(checks["webex"].downloaded.as_ref(), Some(&ours));
+        assert!(ours.exists() && !old.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

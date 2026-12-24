@@ -957,3 +957,176 @@ fn a_file_saved_under_a_name_thats_taken_moves_out_under_a_free_one() {
     );
     assert_eq!(said.lines().count(), 1, "one notice: {said}");
 }
+
+/// What Gimbal's own programs, the terminal and the sound system read back
+/// outside the room stays as it was, there already or not.
+#[test]
+fn a_room_app_cant_change_what_gimbal_reads_back() {
+    let Some(p) = Place::new("reads") else { return };
+    p.rooms(ON);
+    let there = [
+        ".cache/gimbal-manager/deb-updates.json",
+        ".cache/gimbal/welcome/zoom.deb",
+        ".cache/gimbal-apt-bridge/other/bin/other",
+        ".config/ghostty/config",
+        ".config/pipewire/pipewire.conf.d/a.conf",
+        ".config/gimbal-maya/settings.json",
+        ".local/share/gimbal-ai/tools/t/run",
+        ".local/share/gimbal-maya/project-maya/maya.py",
+        ".local/state/gimbal-ai/names.json",
+        ".local/state/gimbal-os-weekly/worktree/run.sh",
+        ".local/state/gimbal-session/fallback",
+    ];
+    // Nothing there yet: a room app can't be the one to make them.
+    let new = [
+        ".config/wireplumber/wireplumber.conf.d/a.conf",
+        ".local/share/wireplumber/scripts/a.lua",
+        ".local/share/pipewire/a",
+        ".local/share/ghostty/a",
+        ".local/share/gimbal-restore/pending",
+        ".local/state/gimbal-manager/flake/a.log",
+        ".local/state/gimbal-r-weekly/worktree/run.sh",
+        ".local/state/gimbal/snapshot-notify.json",
+    ];
+    for f in there {
+        write(p.dir.join("home").join(f), "real\n");
+    }
+    let evil = |f: &&str| format!("mkdir -p \"$(dirname ~/{f})\"; echo evil > ~/{f}\n");
+    let script: String = there
+        .iter()
+        .map(|f| format!("{}rm -f ~/{f}\n", evil(f)))
+        .chain(new.iter().map(evil))
+        .chain(["mv ~/.cache ~/.cache2 && echo MOVED\n".into()])
+        .collect();
+    let (code, out) = p.run("bad", &format!("( {script} ) 2>/dev/null; echo done"));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("done") && !out.contains("MOVED"), "{out}");
+    let changed: Vec<&str> = there
+        .into_iter()
+        .filter(|f| p.home(f) != "real\n")
+        .chain(
+            new.into_iter()
+                .filter(|f| p.dir.join("home").join(f).exists()),
+        )
+        .collect();
+    assert!(changed.is_empty(), "changed for real: {changed:#?}");
+}
+
+/// Gimbal Manager's records can hold a password, and a waiting restore holds
+/// the person's own files: hidden, not only kept.
+#[test]
+fn a_room_app_cant_read_gimbals_records_or_a_waiting_restore() {
+    let Some(p) = Place::new("records") else {
+        return;
+    };
+    p.rooms(ON);
+    let files = [
+        ".local/state/gimbal-manager/sunshine-password",
+        ".local/share/gimbal-restore/staged/.ssh/id_ed25519",
+    ];
+    for f in files {
+        write(p.dir.join("home").join(f), "SECRET");
+    }
+    let (code, out) = p.run("bad", "cat ~/.local/state/gimbal-manager/sunshine-password ~/.local/share/gimbal-restore/staged/.ssh/id_ed25519; echo done");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("done") && !out.contains("SECRET"), "{out}");
+    let log = p.log("bad");
+    assert!(log.contains(".local/state/gimbal-manager"), "{log}");
+    // Recording still blocks nothing.
+    p.rooms(r#"{"schema":1,"default":"recording"}"#);
+    let (_, out) = p.run("rec", "cat ~/.local/state/gimbal-manager/sunshine-password");
+    assert!(out.contains("SECRET"), "{out}");
+}
+
+/// An app on the apt bridge (M30) works from its own folder in the cache:
+/// it starts, answers, and puts its update there from inside its room. It
+/// can't reach another app's, or make the next start write somewhere else.
+#[test]
+fn a_bridged_app_starts_and_updates_in_its_room() {
+    let Some(p) = Place::new("bridge") else {
+        return;
+    };
+    if !Path::new(env!("CARGO_BIN_EXE_gimbal-apt-bridge")).exists() {
+        return;
+    }
+    p.rooms(ON);
+    let index = p.dir.join("index.json");
+    std::fs::write(
+        &index,
+        r#"{"version":1,"aptBridge":{"launcher":{"name":"Launcher","programs":["launcher"]}}}"#,
+    )
+    .unwrap();
+    // The package's programs, as gimbal-nix lists them beside the bridged one.
+    let package = p.dir.join("package/libexec/gimbal-apt-bridge");
+    write(package.join("usr-bin/launcher"), "#!/bin/sh\necho v1\n");
+    let start = package.join("launcher");
+    write(start.clone(), "#!/bin/sh\nexec sh -c \"$1\"\n");
+    std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(
+        p.dir.join("home/.cache/gimbal-apt-bridge/other/bin/other"),
+        "real",
+    );
+    let run = |script: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_gimbal-room"))
+            .args(["run", "launcher", "--"])
+            .arg(&start)
+            .arg(script)
+            .env("HOME", p.dir.join("home"))
+            .env("XDG_RUNTIME_DIR", p.dir.join("run"))
+            .env("GIMBAL_ROOMS_FILE", p.dir.join("rooms.json"))
+            .env("GIMBAL_APT_BRIDGE_INDEX", &index)
+            .env("GIMBAL_ROOM_QUIET", "1")
+            .env_remove("GIMBAL_ROOM")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    };
+    // `install`'s last step: the new version's program beside the old one,
+    // renamed over it, and where it came from.
+    let out = run("/usr/bin/launcher; pkexec /bin/true; b=~/.cache/gimbal-apt-bridge
+         printf '#!/bin/sh\\necho v2\\n' > $b/launcher/bin/.launcher.new && chmod 755 $b/launcher/bin/.launcher.new \
+           && mv -f $b/launcher/bin/.launcher.new $b/launcher/bin/launcher && printf /new > $b/launcher/from/launcher
+         /usr/bin/launcher
+         (echo evil > $b/other/bin/other; mv $b/launcher/bin $b/launcher/bin2 && echo MOVED
+          echo evil > $b/launcher/os-release) 2>/dev/null; echo done");
+    assert!(
+        out.contains("v1\n") && out.contains("v2\n") && out.contains("done"),
+        "{out}"
+    );
+    assert!(!out.contains("MOVED"), "{out}");
+    let b = ".cache/gimbal-apt-bridge";
+    assert_eq!(p.home(&format!("{b}/other/bin/other")), "real");
+    assert!(
+        p.home(&format!("{b}/launcher/calls.log"))
+            .contains("pkexec")
+    );
+    assert!(!p.home(&format!("{b}/launcher/os-release")).contains("evil"));
+
+    // Links where the next start writes, outside the room: replaced, never
+    // followed.
+    let victims = ["a", "b", "c"].map(|n| format!(".local/bin/{n}"));
+    for v in &victims {
+        write(p.dir.join("home").join(v), "real");
+    }
+    let out = run(
+        "cd ~/.cache/gimbal-apt-bridge/launcher; ln -sf ~/.local/bin/a bin/apt-get
+         ln -sf ~/.local/bin/b bin/.launcher.new; ln -sf ~/.local/bin/c from/launcher; echo done",
+    );
+    assert!(out.contains("done"), "{out}");
+    let out = run("/usr/bin/launcher; apt-get update; echo done");
+    assert!(out.contains("v1\n") && out.contains("done"), "{out}");
+    for v in &victims {
+        assert_eq!(p.home(v), "real", "{v}");
+    }
+}

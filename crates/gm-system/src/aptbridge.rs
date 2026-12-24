@@ -17,6 +17,11 @@
 //!
 //! The folder is `~/.cache/gimbal-apt-bridge/<app>`, on disk: the copies can
 //! be large. The stand-ins' logic is gm-core's `aptbridge`.
+//!
+//! In the room, an app can write only in its own `bin/`, `from/` and
+//! `calls.log` there (its stand-ins put its own update in place). What it
+//! left there is replaced, never followed, when the next start writes the
+//! view from outside the room.
 
 use std::path::{Path, PathBuf};
 
@@ -46,7 +51,10 @@ pub fn write_view(
             "#!/bin/sh\nGIMBAL_APT_BRIDGE={app} exec '{}' stand-in {name} \"$@\"\n",
             bridge.display()
         );
-        crate::write_script(&bin.join(name), &text).map_err(|e| e.to_string())?;
+        let tmp = dir.join(format!(".{name}.new"));
+        crate::write_script(&tmp, &text)
+            .and_then(|()| std::fs::rename(&tmp, bin.join(name)))
+            .map_err(|e| e.to_string())?;
     }
     let link = bin.join("env");
     let _ = std::fs::remove_file(&link);
@@ -56,12 +64,24 @@ pub fn write_view(
     Ok(os)
 }
 
+/// Writes a new file at `path`, in place of what's there. A link there is
+/// removed, not written through.
+fn write_new(path: &Path, from: &mut dyn std::io::Read, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::remove_file(path);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    std::io::copy(from, &mut f)?;
+    f.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
 /// Copies the package's programs (`usr_bin`, a folder of links to their
 /// real files) into the view's `bin/`, each only when it came from a
 /// different file before. A copy is written beside and renamed over the
 /// old one, so a running program isn't disturbed. Returns how many changed.
 pub fn sync_programs(dir: &Path, usr_bin: &Path) -> Result<usize, String> {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
     let from = dir.join("from");
     std::fs::create_dir_all(&from).map_err(|e| e.to_string())?;
@@ -81,11 +101,12 @@ pub fn sync_programs(dir: &Path, usr_bin: &Path) -> Result<usize, String> {
             continue;
         }
         let tmp = bin.join(format!(".{name}.new"));
-        std::fs::copy(&real, &tmp).map_err(|e| format!("Couldn't copy {}: {e}", real.display()))?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
+        std::fs::File::open(&real)
+            .and_then(|mut f| write_new(&tmp, &mut f, 0o755))
+            .map_err(|e| format!("Couldn't copy {}: {e}", real.display()))?;
         std::fs::rename(&tmp, bin.join(&name)).map_err(|e| e.to_string())?;
-        std::fs::write(&record, real.display().to_string()).map_err(|e| e.to_string())?;
+        write_new(&record, &mut real.display().to_string().as_bytes(), 0o644)
+            .map_err(|e| e.to_string())?;
         changed += 1;
     }
     Ok(changed)
@@ -141,6 +162,21 @@ pub fn room_args(
     a
 }
 
+/// The parts of the app's own folder its stand-ins write in, inside the
+/// room, where the rest of the bridge's folder can't be changed.
+fn own_parts(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+    let log = dir.join("calls.log");
+    std::fs::create_dir_all(dir.join("from"))?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)?;
+    Ok([dir.join("bin"), dir.join("from"), log]
+        .iter()
+        .flat_map(|p| ["--bind".into(), p.into(), p.into()])
+        .collect())
+}
+
 fn index() -> gm_core::nixindex::Index {
     let path = std::env::var_os("GIMBAL_APT_BRIDGE_INDEX")
         .map_or_else(|| PathBuf::from(gm_core::nixindex::PATH), PathBuf::from);
@@ -181,13 +217,18 @@ pub fn for_room(app: &str, program: &[std::ffi::OsString]) -> Vec<std::ffi::OsSt
         .or_else(|_| std::fs::canonicalize("/usr/lib/os-release"))
         .unwrap_or_else(|_| PathBuf::from("/etc/os-release"));
     after_room(app, program);
-    room_args(
+    let mut args = room_args(
         &dir.join("bin"),
         &os,
         &os_target,
         &std::env::var("PATH").unwrap_or_default(),
         app,
-    )
+    );
+    match own_parts(&dir) {
+        Ok(own) => args.extend(own),
+        Err(e) => eprintln!("gimbal-room: {}: {e}", dir.display()),
+    }
+    args
 }
 
 /// Points a bridged launcher's autostart entry, which names the file it

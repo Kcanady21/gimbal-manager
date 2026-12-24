@@ -321,8 +321,9 @@ pub const CAUGHT: &[&str] = &[
 
 /// Kept as they are for a room app, because whatever is in them runs or is
 /// believed outside the room: programs on the PATH, the compositor's and
-/// the shell's settings, git's, D-Bus's and Flatpak's, Gimbal's own. Any
-/// other PATH folder in the home joins them.
+/// the shell's settings, git's, D-Bus's and Flatpak's, the terminal's and
+/// the sound system's, Gimbal's own. Any other PATH folder in the home joins
+/// them.
 pub const READ_ONLY: &[&str] = &[
     ".local/bin",
     ".config/environment.d",
@@ -344,6 +345,28 @@ pub const READ_ONLY: &[&str] = &[
     ".config/gimbal-session",
     ".config/xdg-desktop-portal",
     ".config/user-tmpfiles.d",
+    // Gimbal OS starts these outside the room; their settings can name
+    // programs, plugins and scripts to run.
+    ".config/ghostty",
+    ".config/pipewire",
+    ".config/wireplumber",
+    ".local/share/ghostty",
+    ".local/share/pipewire",
+    ".local/share/wireplumber",
+    // What Gimbal's programs keep and act on later: update links and
+    // downloads, the local AI's tools and models list, Maya's own program,
+    // the weekly checks' copies, the login's record of failed starts.
+    ".cache/gimbal",
+    ".cache/gimbal-apt-bridge",
+    ".cache/gimbal-manager",
+    ".config/gimbal-maya",
+    ".local/share/gimbal-ai",
+    ".local/share/gimbal-maya",
+    ".local/state/gimbal",
+    ".local/state/gimbal-ai",
+    ".local/state/gimbal-os-weekly",
+    ".local/state/gimbal-r-weekly",
+    ".local/state/gimbal-session",
     ".local/share/dbus-1",
     ".local/share/systemd",
     ".local/share/flatpak",
@@ -367,6 +390,8 @@ pub const MADE: &[&str] = &[
     ".config/environment.d",
     ".local/share/applications",
     ".local/share/dbus-1",
+    ".local/share/gimbal-restore",
+    ".local/state/gimbal-manager",
 ];
 
 /// Everything a room makes first: `MADE`, the folders in `READ_ONLY` (a
