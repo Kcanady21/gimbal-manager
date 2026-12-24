@@ -5533,3 +5533,64 @@ fn the_terminal_installs_the_file_it_checked_not_one_put_there_since() {
     let apps = s.apps();
     assert!(apps.debs.is_empty() && apps.appimages.is_empty() && apps.tars.is_empty());
 }
+
+#[test]
+fn going_back_puts_the_held_apps_back_too() {
+    let s = Setup::with_profile("back-held");
+    let install = |attr: &str, c: Channel| {
+        s.with(async |cl| cl.install_nixpkgs(attr, "", c, |_| {}).await.unwrap())
+    };
+    let update = |rev: &str, unstable: &str| {
+        std::fs::write(s.dir.join("state/next-lock"), rolling_lock(rev, unstable)).unwrap();
+        let o = s.with(async |c| c.update(false, |_| {}).await.unwrap());
+        assert!(o.ok, "{}", o.message);
+    };
+    let builds = |yes: bool| {
+        let f = s.dir.join("state/latest-fixed");
+        if yes {
+            std::fs::write(f, "").unwrap();
+        } else {
+            std::fs::remove_file(f).unwrap();
+        }
+    };
+    const HELD: &str = "apps-held.json";
+    std::fs::write(s.dir.join("config/flake.lock"), rolling_lock(OLD, "uold")).unwrap();
+    builds(true);
+    assert!(install("orca-slicer", Channel::Latest).ok);
+    builds(false);
+    update(NEW, "unew");
+    let (with_hold, held) = (s.generation(), s.config_file(HELD).unwrap());
+    builds(true);
+    const NEWER: &str = "ccccccc3333333333333333333333333333333333";
+    update(NEWER, "unewer");
+    let without = s.generation();
+    assert!(s.config_file(HELD).is_none());
+
+    // Back to the system it was held in, where it doesn't build.
+    builds(false);
+    let go = |n: u32| {
+        let o = s.with(async |c| c.go_back(n, |_| {}).await.unwrap());
+        assert!(o.ok, "{}", o.message);
+    };
+    go(with_hold);
+    assert_eq!(s.config_file(HELD).as_ref(), Some(&held));
+    let o = install("localsend", Channel::Stable);
+    assert!(o.ok, "{}", o.message);
+    // And to one without it: gone again.
+    go(without);
+    assert!(s.config_file(HELD).is_none());
+
+    // A record from before held apps were kept in it says nothing about
+    // them: today's file stays as it is.
+    let record = s.dir.join(format!("state/generations/{with_hold}"));
+    std::fs::remove_file(record.join(HELD)).unwrap();
+    let mut r: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(record.join("record.json")).unwrap())
+            .unwrap();
+    r.as_object_mut().unwrap().remove("lookedFor");
+    r["files"].as_array_mut().unwrap().retain(|f| f != HELD);
+    std::fs::write(record.join("record.json"), r.to_string()).unwrap();
+    std::fs::write(s.dir.join("config").join(HELD), &held).unwrap();
+    go(with_hold);
+    assert_eq!(s.config_file(HELD), Some(held));
+}

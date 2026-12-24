@@ -244,6 +244,7 @@ async fn write_record(
     make_dir(dir)?;
     if record.files_known {
         record.files.clear();
+        record.looked_for = FILES.iter().map(|f| f.to_string()).collect();
         for name in FILES {
             let copy = dir.join(name);
             match std::fs::read_to_string(c.config_dir.join(name)) {
@@ -373,7 +374,7 @@ pub async fn go_back(job: &mut Job, target: u32) -> Result<(String, WentBack), S
                     .map_err(|e| format!("couldn't read the saved {name}: {e}"))?;
                 write_file(&dest, &text)?;
                 job.log(&format!("Put back {name}"));
-            } else if dest.exists() {
+            } else if r.had_none(name) && dest.exists() {
                 std::fs::remove_file(&dest).map_err(|e| format!("couldn't remove {name}: {e}"))?;
                 job.log(&format!("Removed {name} (that system had none)"));
             }

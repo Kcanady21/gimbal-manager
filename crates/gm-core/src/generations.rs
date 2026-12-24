@@ -28,8 +28,9 @@ pub const HISTORY_ON: &str = "history-on";
 /// The files gimbald writes in the config folder; a record keeps a copy of
 /// each, and going back puts them back (H1, H3; `drives.json`, M3 DR7;
 /// `keyboard.json`, M6 KB4; `power.json`, M9 PW2; `users.json`, M11 UA2;
-/// `sharing.json`, M21 SR3; `firewall.json`, M26 FW3; `gaming.json`, M28 GG6).
-pub const FILES: [&str; 12] = [
+/// `sharing.json`, M21 SR3; `firewall.json`, M26 FW3; `gaming.json`, M28 GG6;
+/// `apps-held.json`, M41, since Dec 24, 2026).
+pub const FILES: [&str; 13] = [
     "flake.lock",
     "apps.json",
     "apps-pinned.json",
@@ -42,6 +43,7 @@ pub const FILES: [&str; 12] = [
     "sharing.json",
     "firewall.json",
     "gaming.json",
+    crate::versions::HELD_FILE,
 ];
 /// The longest list of undone changes a confirmation shows.
 pub const UNDONE_SHOWN: usize = 8;
@@ -75,6 +77,10 @@ pub struct Record {
     pub files: Vec<String>,
     #[serde(default)]
     pub files_known: bool,
+    /// The FILES gimbald looked for, there or not. Empty in records from
+    /// before `apps-held.json` was one of them.
+    #[serde(default)]
+    pub looked_for: Vec<String>,
     /// A go-back: the generation whose system this one uses again.
     #[serde(default)]
     pub back_to: Option<u32>,
@@ -89,6 +95,17 @@ impl Record {
 
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_default() + "\n"
+    }
+
+    /// Whether that system had no `name`: only a file gimbald looked for
+    /// can be known to be missing.
+    pub fn had_none(&self, name: &str) -> bool {
+        let looked = if self.looked_for.is_empty() {
+            name != crate::versions::HELD_FILE
+        } else {
+            self.looked_for.iter().any(|f| f == name)
+        };
+        looked && !self.files.iter().any(|f| f == name)
     }
 }
 
