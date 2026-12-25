@@ -1,9 +1,8 @@
 # M55: mark a system as known good
 
 Brief: `../gimbal-manager-prompts/M55-known-good-systems.md` (Dec 24, 2026). Kyle: "Release then
-build." Built the same day by Claude (Opus 5.6) on 0.78.0, for the release after it. The `gimbal`
-command is in gimbal-nix, branch `known-good` (worktree `~/gimbal-nix-known-good`). Both have to be
-released together: an older `gimbal-client` doesn't know `good`.
+build." Built the same day by Claude (Opus 5.6) on 0.78.0. Released as 0.79.0 (at the end),
+together with gimbal-nix's `gimbal` command: an older `gimbal-client` doesn't know `good`.
 
 **[observed]** = run or measured. **[read]** = read in the source.
 
@@ -117,3 +116,11 @@ output is closed. End it in the shell.
    the boot menu.
 2. Start that entry, then Settings → History → Keep this system.
 3. `gimbal back --good` from a text console (Ctrl+Alt+F3).
+
+## Released
+
+Released Dec 24, 2026 as 0.79.0 (Kyle: "Release everything"): tag `6dfd7a1`, gimbal-nix main =
+stable = `b4714fd`, cache `760f50c` (verified). On the tagged commit: 1,557 tests pass, 3
+ignored; fmt, clippy, the release build, `cargo deny` and the three VM checks pass. Before `stable`
+moved, Kyle's whole system was built and all 26 checks of gimbal-nix passed. Not yet tried on an
+installed system.
