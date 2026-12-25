@@ -12,6 +12,9 @@
 //! `/var/lib/gimbal/prepared/state.json`. The tests' stand-in folder has
 //! `flake.lock`, `remote-rev`, `prepared/state.json` and `free-bytes` (the
 //! free space M37's row compares with).
+//!
+//! Both update buttons first ask whether to mark the system you have now as
+//! known good (M55, known_good.rs).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -712,13 +715,13 @@ impl SystemUi {
 /// Connects the buttons (once, after the page is built).
 pub fn connect(page: &Rc<AppsPage>) {
     let p = page.clone();
-    page.system.update.connect_clicked(move |_| {
-        crate::apps_page::run(&p, Job::SystemUpdate { keep_kernel: false })
-    });
+    page.system
+        .update
+        .connect_clicked(move |_| crate::known_good::ask_update(&p, false));
     let p = page.clone();
-    page.system.keep.connect_clicked(move |_| {
-        crate::apps_page::run(&p, Job::SystemUpdate { keep_kernel: true })
-    });
+    page.system
+        .keep
+        .connect_clicked(move |_| crate::known_good::ask_update(&p, true));
     let p = page.clone();
     page.system
         .apply

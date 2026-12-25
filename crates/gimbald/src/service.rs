@@ -62,6 +62,10 @@
 //! - `GoBack(u generation) -> u job` (H1, H3): a new generation with that
 //!   generation's system, switched to, and its recorded `flake.lock`,
 //!   `apps.json` and `kernel-skip.json` put back (history.rs);
+//! - `SetKnownGood(u generation, b on, u instead) -> u job` (M55): marks a
+//!   system as known good, or takes the mark off: it stays in History and
+//!   the boot menu whatever is cleaned up. No rebuild. `instead` is the mark
+//!   that gives way when there are three already, or 0 (known_good.rs);
 //! - `SetHistory(b on) -> u job`, `DeleteHistory() -> u job` (H8): D2's
 //!   history of the config folder, kept in a bare repo outside it;
 //! - `AddDrive(s uuid, s mount_point, b read_only, s password) -> u job`,
@@ -247,6 +251,12 @@ const XML: &str = r#"
     </method>
     <method name="GoBack">
       <arg type="u" name="generation" direction="in"/>
+      <arg type="u" name="job" direction="out"/>
+    </method>
+    <method name="SetKnownGood">
+      <arg type="u" name="generation" direction="in"/>
+      <arg type="b" name="on" direction="in"/>
+      <arg type="u" name="instead" direction="in"/>
       <arg type="u" name="job" direction="out"/>
     </method>
     <method name="SetHistory">
@@ -727,6 +737,7 @@ impl Daemon {
             "RemoveSystems" | "CollectGarbage" | "FreeSnapshots" => polkit::CLEANUP,
             "StageUpdates" | "StageFlakes" => polkit::STAGE_UPDATES,
             "SetPinned" => polkit::PIN_APPS,
+            "SetKnownGood" => polkit::KNOWN_GOOD,
             "SetRooms" => polkit::SET_ROOMS,
             _ => polkit::MANAGE_APPS,
         };
@@ -977,6 +988,11 @@ impl Daemon {
             "Update" => Work::Update(params.child_value(0).get::<bool>().unwrap_or(false)),
             "Prepare" => Work::Prepare,
             "GoBack" => Work::GoBack(params.child_value(0).get::<u32>().unwrap_or(0)),
+            "SetKnownGood" => Work::SetKnownGood(
+                params.child_value(0).get::<u32>().unwrap_or(0),
+                params.child_value(1).get::<bool>().unwrap_or(false),
+                params.child_value(2).get::<u32>().unwrap_or(0),
+            ),
             "SetHistory" => Work::SetHistory(params.child_value(0).get::<bool>().unwrap_or(false)),
             "DeleteHistory" => Work::DeleteHistory,
             "RemoveSystems" => {
@@ -1165,6 +1181,7 @@ impl Daemon {
             | Work::StageFlakes(_)
             | Work::SetHistory(_)
             | Work::DeleteHistory
+            | Work::SetKnownGood(..)
             | Work::RemoveSystems(_)
             | Work::CollectGarbage
             | Work::FreeSnapshots(_)
@@ -1249,6 +1266,9 @@ impl Daemon {
                 }
                 Err(e) => Err(e),
             },
+            Work::SetKnownGood(n, on, instead) => {
+                crate::known_good::set(&mut job, n, on, instead).await
+            }
             Work::SetHistory(on) => crate::history::set_history(&mut job, on).await,
             Work::DeleteHistory => crate::history::delete_history(&mut job).await,
             Work::RemoveSystems(keep) => crate::cleanup::remove_systems(&mut job, keep).await,
@@ -1369,6 +1389,8 @@ enum Work {
     SetDebMode(String, String),
     Apply,
     GoBack(u32),
+    /// M55: the system, marked or not, and the mark that gives way (or 0).
+    SetKnownGood(u32, bool, u32),
     SetHistory(bool),
     DeleteHistory,
     RemoveSystems(u32),

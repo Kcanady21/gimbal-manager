@@ -11,29 +11,36 @@ use crate::run;
 use crate::service::Job;
 
 /// `RemoveSystems(keep)`: the newest `keep` systems stay, and so do the one
-/// in use and the booted one. History's records of the others go with
-/// them, the boot menu is written again, and the store is collected.
+/// in use, the booted one and those marked as known good (M55). History's
+/// records of the others go with them, the boot menu is written again, and
+/// the store is collected.
 pub async fn remove_systems(job: &mut Job, keep: u32) -> Result<String, String> {
     let c = job.config().clone();
     let profile = c
         .profile
         .clone()
         .ok_or("This computer's systems can't be found.")?;
+    // The profile's own: a marked system's other link isn't in it.
     let gens = gen_::list(&profile);
+    let marks = gen_::marks(&profile);
     let current = gen_::current(&profile).ok_or("The system in use can't be found.")?;
     let booted = c.booted.as_ref().and_then(|b| gen_::system_of(b));
-    let going = storage::to_remove(&gens, current, booted.as_deref(), keep as usize);
+    let going = storage::to_remove(&gens, current, booted.as_deref(), keep as usize, &marks);
     if going.is_empty() {
         return Ok("There were no earlier systems to remove.".into());
     }
     job.progress(0.1, "Removing earlier systems");
     job.log(&format!(
-        "Removing {} earlier systems, keeping the newest {keep}, the one in use ({current}){}",
+        "Removing {} earlier systems, keeping the newest {keep}, the one in use ({current}){}{}",
         going.len(),
         if booted.is_some() {
-            " and the one the computer started"
+            ", the one the computer started"
         } else {
             ""
+        },
+        match marks.len() {
+            0 => String::new(),
+            n => format!(", {n} marked as known good"),
         }
     ));
     let numbers: Vec<String> = going.iter().map(u32::to_string).collect();
@@ -45,14 +52,8 @@ pub async fn remove_systems(job: &mut Job, keep: u32) -> Result<String, String> 
 
     // The boot menu lists the systems that are left.
     job.progress(0.4, "Updating the boot menu");
-    if let Some(g) = gens.iter().find(|g| g.number == current) {
-        let switch = format!("{}/bin/switch-to-configuration", g.system.display());
-        let mut argv: Vec<&str> = c.switch_prefix.iter().map(String::as_str).collect();
-        argv.extend([switch.as_str(), "boot"]);
-        let ok = run::streamed(&argv, |line| job.log(line)).await?;
-        if !ok {
-            job.log("The boot menu couldn't be updated; it is at the next system change");
-        }
+    if !crate::history::write_menu(job, &c).await {
+        job.log("The boot menu couldn't be updated; it is at the next system change");
     }
     job.progress(0.6, "Freeing space");
     let freed = collect(job).await?;

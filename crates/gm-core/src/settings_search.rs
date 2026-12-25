@@ -651,6 +651,13 @@ pub const SETTINGS: &[Setting] = &[
         "",
         "rollback undo previous",
     ),
+    named(
+        "Mark a system as known good",
+        "history",
+        "Go back to an earlier system",
+        "Earlier systems",
+        "star keep working last boot menu",
+    ),
     s(
         "history",
         "Change history",

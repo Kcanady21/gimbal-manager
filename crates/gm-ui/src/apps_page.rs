@@ -434,6 +434,8 @@ pub struct AppsPage {
     /// P5d: the open "Where does … publish updates?" and the web question.
     pub source_form: RefCell<Option<Rc<crate::app_page::SourceForm>>>,
     pub web_dialog: RefCell<Option<adw::AlertDialog>>,
+    /// The open "Update Gimbal OS?" (M55), for the tests.
+    pub update_question: RefCell<Option<Rc<crate::known_good::UpdateQuestion>>>,
     /// P5e (S4): the Library tab: its own pages, its list page, its tab
     /// (for the badge), and the Gimbal OS group. `root` is the Store's.
     pub library_nav: adw::NavigationView,
@@ -755,6 +757,7 @@ pub fn build(source: Source) -> Rc<AppsPage> {
         strata_question: RefCell::default(),
         source_form: RefCell::default(),
         web_dialog: RefCell::default(),
+        update_question: RefCell::default(),
         library_nav,
         library_root,
         library_tab: RefCell::default(),
@@ -3320,9 +3323,11 @@ pub enum Job {
         fhs: bool,
     },
     /// Gimbal OS to the newest commit of the branch it follows (P5e, S1),
-    /// keeping the running kernel when asked (S3).
+    /// keeping the running kernel when asked (S3). `mark` (M55 KG3): the
+    /// system to mark as known good first, and the mark that gives way.
     SystemUpdate {
         keep_kernel: bool,
+        mark: Option<(u32, Option<u32>)>,
     },
     /// A rebuild with no data change, for hand edits (S4's "Advanced").
     Apply,
@@ -3331,6 +3336,14 @@ pub enum Job {
     GoBack {
         generation: u32,
         date: String,
+    },
+    /// Settings → History (M55): a system marked as known good, or its mark
+    /// removed; `instead` is the mark that gives way to a fourth.
+    KnownGood {
+        generation: u32,
+        date: String,
+        good: bool,
+        instead: Option<u32>,
     },
     /// D2's history on or off (H8).
     SetHistory(bool),
@@ -3458,6 +3471,12 @@ impl Job {
             Job::SystemUpdate { .. } => "Updating Gimbal OS".into(),
             Job::Apply => "Applying your changes".into(),
             Job::GoBack { date, .. } => format!("Going back to the system from {date}"),
+            Job::KnownGood {
+                date, good: true, ..
+            } => format!("Marking the system from {date} as known good"),
+            Job::KnownGood { date, .. } => {
+                format!("Removing the mark from the system from {date}")
+            }
             Job::SetHistory(true) => "Turning history on".into(),
             Job::SetHistory(false) => "Turning history off".into(),
             Job::DeleteHistory => "Deleting the history".into(),
@@ -3498,6 +3517,9 @@ impl Job {
             }
             Job::GoBack { .. } => {
                 "Gimbal switches to the earlier system and puts back its settings. Your password is asked for first."
+            }
+            Job::KnownGood { .. } => {
+                "Gimbal changes the mark and writes the boot menu again. Your password may be asked for first."
             }
             Job::SetHistory(_) | Job::DeleteHistory => "Your password may be asked for first.",
             Job::RemoveSystems { .. } => {
@@ -3621,7 +3643,10 @@ impl Job {
             )),
             Job::SetDebMode { name, .. } => Some(format!("{name} runs in normal mode again.")),
             // gimbald's own words say what happened.
-            Job::GoBack { .. } | Job::SetHistory(_) | Job::DeleteHistory => None,
+            Job::GoBack { .. }
+            | Job::KnownGood { .. }
+            | Job::SetHistory(_)
+            | Job::DeleteHistory => None,
             Job::RemoveSystems { .. } | Job::CollectGarbage | Job::FreeSnapshots { .. } => None,
             Job::AddDrive { .. }
             | Job::RemoveDrive { .. }
@@ -3816,6 +3841,7 @@ pub fn run_then(page: &Rc<AppsPage>, job: Job, then: Option<Then>) {
         if let Job::SystemUpdate { .. }
         | Job::Apply
         | Job::GoBack { .. }
+        | Job::KnownGood { .. }
         | Job::SetHistory(_)
         | Job::DeleteHistory
         | Job::RemoveSystems { .. }
@@ -4113,7 +4139,16 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
             installed,
             url,
         } => check_deb_now(&client, id, name, installed, url, on).await,
-        Job::SystemUpdate { keep_kernel } => client.update(*keep_kernel, on).await,
+        Job::SystemUpdate { keep_kernel, mark } => {
+            let mut on = on;
+            if let Some((n, instead)) = mark {
+                let marked = client.set_known_good(*n, true, *instead, &mut on).await?;
+                if !marked.ok {
+                    return Ok(not_updated(marked));
+                }
+            }
+            client.update(*keep_kernel, on).await
+        }
         Job::Apply => client.apply(on).await,
         Job::SetDebMode { id, fhs, .. } => {
             client
@@ -4121,6 +4156,16 @@ async fn run_system(job: &Job, on: impl FnMut(Event)) -> Result<Outcome, String>
                 .await
         }
         Job::GoBack { generation, .. } => client.go_back(*generation, on).await,
+        Job::KnownGood {
+            generation,
+            good,
+            instead,
+            ..
+        } => {
+            client
+                .set_known_good(*generation, *good, *instead, on)
+                .await
+        }
         Job::SetHistory(on_off) => client.set_history(*on_off, on).await,
         Job::DeleteHistory => client.delete_history(on).await,
         Job::RemoveSystems { keep } => client.remove_systems(*keep, on).await,
@@ -4373,6 +4418,12 @@ fn fake_history(dir: &Path, job: &Job) -> Option<Outcome> {
             let _ = append_line(&dir.join("went-back.log"), &generation.to_string());
             ok(&format!("Went back to the system from {date}."))
         }
+        Job::KnownGood {
+            generation,
+            date,
+            good,
+            instead,
+        } => crate::known_good::fake_mark(dir, *generation, date, *good, *instead),
         Job::SetHistory(true) => {
             let _ = std::fs::write(dir.join("history-on"), "");
             ok("History is on. Every change to your system's settings is saved from now on.")
@@ -4742,7 +4793,13 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         on(Event::Log(outcome.message.clone()));
         return Ok(outcome);
     }
-    if let Job::SystemUpdate { keep_kernel } = job {
+    if let Job::SystemUpdate { keep_kernel, mark } = job {
+        if let Some((n, instead)) = mark {
+            let marked = crate::known_good::fake_mark(dir, *n, "", true, *instead);
+            if !marked.ok {
+                return Ok(not_updated(marked));
+            }
+        }
         let outcome = fake_system_update(dir, *keep_kernel);
         on(Event::Log(outcome.message.clone()));
         return Ok(outcome);
@@ -5125,6 +5182,7 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
         },
         Job::SystemUpdate { .. }
         | Job::GoBack { .. }
+        | Job::KnownGood { .. }
         | Job::SetHistory(_)
         | Job::DeleteHistory
         | Job::RemoveSystems { .. }
@@ -5161,6 +5219,15 @@ async fn run_fake(dir: &Path, job: &Job, mut on: impl FnMut(Event)) -> Result<Ou
     }
     on(Event::Log(outcome.message.clone()));
     Ok(outcome)
+}
+
+/// The mark asked for before an update didn't work, so the update didn't
+/// start (M55).
+fn not_updated(marked: Outcome) -> Outcome {
+    Outcome {
+        ok: false,
+        message: format!("{} Gimbal OS wasn't updated.", marked.message),
+    }
 }
 
 /// The tests' stand-in for gimbald's `Update` (P5e): `flake.lock` moves

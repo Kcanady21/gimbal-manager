@@ -166,7 +166,7 @@ crates/gm-network   NetworkManager over D-Bus (GIO), a fake for tests, examples/
 crates/gm-system    the client of gimbald (GIO), examples/gm-apps (a terminal driver), displays.rs
                     (Mango's wlr-output-management, saving monitors.conf, mirroring; M2,
                     examples/gm-displays), and
-                    src/bin/gimbal-client (`gimbal update|apply`, the nightly prepare, P5e;
+                    src/bin/gimbal-client (`gimbal update|apply|back|good`, the nightly prepare, P5e;
                     `boot-names`, run by gimbal-nix's Limine hook after every bootloader
                     install, M27); sandbox.rs runs
                     install commands in bubblewrap as the user, under a terminal of their own so
@@ -266,12 +266,15 @@ crates/gimbald      the root service: InstallDeb/InstallNixpkgs/InstallRecipe/In
                     sharing.rs (M21: SetSharing writes sharing.json and rebuilds;
                     SetSharingPassword sets the caller's Samba password with smbpasswd,
                     the password on an fd);
-                    cleanup.rs (M16: RemoveSystems keeps the newest N plus the ones in use and
-                    booted, rewrites the boot menu, collects garbage; CollectGarbage;
+                    cleanup.rs (M16: RemoveSystems keeps the newest N plus the ones in use,
+                    booted and marked, rewrites the boot menu, collects garbage; CollectGarbage;
                     FreeSnapshots runs gimbal-snapshots free --yes);
                     history.rs (H1: a record of each generation, then the boot menu's names
                     again (M27), GoBack, D2's history in a bare
-                    repo outside /etc/nixos, SetHistory/DeleteHistory); drives.rs (M3: AddDrive
+                    repo outside /etc/nixos, SetHistory/DeleteHistory); known_good.rs (M55:
+                    SetKnownGood marks a system or takes the mark off, no rebuild: a profile of
+                    its own, `system-profiles/known-good-N`, and its own copies of the record
+                    and the imports' roots); drives.rs (M3: AddDrive
                     tries the drive first, then drives.json and a rebuild; RemoveDrive);
                     tests/ run it on a private dbus-daemon with fake nix-store, nixos-rebuild,
                     nix-env and system profile
@@ -286,7 +289,9 @@ crates/gm-ui        the app (binary gimbal-manager): app_icons.rs (installed app
                     sandbox_ui.rs (the sandbox run, review and home-folder lists),
                     displays_page.rs (Settings → Displays, M2; `--displays`),
                     history_page.rs (Settings → History, H1: going back, the history, the
-                    boot-menu case; `--history`, `--check-boot`), drives_page.rs (Settings →
+                    boot-menu case, the stars that mark a system as known good (M55);
+                    `--history`, `--check-boot`), known_good.rs (M55: "Update Gimbal OS?" with
+                    the mark, asked by both update buttons), drives_page.rs (Settings →
                     Drives, M3; `--drives`), sound_page.rs (Settings → Sound, M4; `--sound`),
                     bluetooth_page.rs (Settings → Bluetooth, M5; `--bluetooth`),
                     keyboard_page.rs (Settings → Keyboard, M6; `--keyboard`; its Accents section,
@@ -370,7 +375,8 @@ crates/gimbal-accents  hold a key for accents (M7): a Wayland input method (inpu
                     virtual-keyboard-v1, xkbcommon), the popup drawn with cairo and Pango; a
                     user service from gimbal-nix; no GTK
 nix/                gimbald's NixOS module (with gimbal-restore-<user>, M24) and its NixOS VM
-                    test (checks.gimbald), rooms-test.nix (checks.rooms, M51), the
+                    test (checks.gimbald), known-good-test.nix (checks.known-good, M55: the real
+                    boot loader and cleanup), rooms-test.nix (checks.rooms, M51), the
                     xdg-dbus-proxy patch; gimbal-ai.nix, the director's user unit (AI4); both
                     in nixosModules.default
 packaging/          the .desktop file; gimbald's D-Bus policy, activation file and polkit actions;

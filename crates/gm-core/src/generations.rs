@@ -5,6 +5,13 @@
 //! with the profile's `system-N-link`s, as the user. This is the logic
 //! without the commands: listing, "previous", the boot-menu check (H4),
 //! pruning, and the import files a record keeps alive (H2).
+//!
+//! M55 (M55-known-good-systems.md): systems the person marked as known good.
+//! A mark is a system profile of its own, `system-profiles/known-good-N`: a
+//! garbage-collector root whose only generation no cleanup removes, and which
+//! nixpkgs' boot menu script lists. `kept` joins them with the profile's own
+//! generations, since the weekly cleanup removes a marked system's
+//! `system-N-link` like any other.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -47,6 +54,19 @@ pub const FILES: [&str; 13] = [
 ];
 /// The longest list of undone changes a confirmation shows.
 pub const UNDONE_SHOWN: usize = 8;
+/// The folder of the marks' profiles, beside the system profile (M55).
+/// nixpkgs' boot menu script lists every profile in it.
+pub const MARK_FOLDER: &str = "system-profiles";
+/// A mark's profile: `known-good-N`, N being the marked system's number.
+pub const MARK_PREFIX: &str = "known-good-";
+/// gimbald's own copy of each marked system's record, a folder beside
+/// `RECORDS`. After going back to a marked system the gimbald there may be
+/// from before marks: it removes the records of systems with no
+/// `system-N-link`, and would take a marked one's settings files with them.
+pub const MARKED_RECORDS: &str = "known-good";
+/// The most systems marked at a time (KG5): each can keep its own Linux on
+/// the small start partition.
+pub const MAX_MARKS: usize = 3;
 
 /// What gimbald knew about one generation.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -164,6 +184,213 @@ pub fn list(profile: &Path) -> Vec<Generation> {
     out
 }
 
+/// A system marked as known good (M55).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    /// The number History shows for it.
+    pub number: u32,
+    pub system: PathBuf,
+    /// When it was marked, seconds since 1970.
+    pub time: i64,
+}
+
+/// The profile that keeps system `number` marked.
+pub fn mark_profile(profile: &Path, number: u32) -> PathBuf {
+    profile
+        .with_file_name(MARK_FOLDER)
+        .join(format!("{MARK_PREFIX}{number}"))
+}
+
+/// The marked systems, the oldest system first.
+pub fn marks(profile: &Path) -> Vec<Mark> {
+    let dir = profile.with_file_name(MARK_FOLDER);
+    let mut out: Vec<Mark> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|e| {
+                    let file = e.file_name();
+                    // Not `known-good-N-1-link`, the profile's generation.
+                    let number = file.to_str()?.strip_prefix(MARK_PREFIX)?.parse().ok()?;
+                    let own = dir.join(std::fs::read_link(e.path()).ok()?);
+                    Some(Mark {
+                        number,
+                        system: std::fs::read_link(&own).ok()?,
+                        time: link_time(&own),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|m| m.number);
+    out
+}
+
+/// Whether `system` is marked. By its store path: going back to a marked
+/// system gives the same system a new number.
+pub fn marked<'a>(marks: &'a [Mark], system: &Path) -> Option<&'a Mark> {
+    marks.iter().find(|m| m.system == system)
+}
+
+/// The profile's generations and the marked systems whose own link is gone,
+/// each number once, oldest first.
+pub fn join(mut gens: Vec<Generation>, marks: &[Mark]) -> Vec<Generation> {
+    for m in marks {
+        if !gens.iter().any(|g| g.number == m.number) {
+            gens.push(Generation {
+                number: m.number,
+                system: m.system.clone(),
+                time: m.time,
+            });
+        }
+    }
+    gens.sort_by_key(|g| g.number);
+    gens
+}
+
+/// Every system that can be gone back to.
+pub fn kept(profile: &Path) -> Vec<Generation> {
+    join(list(profile), &marks(profile))
+}
+
+/// Whether only its mark keeps a system: none of the profile's `own`
+/// generations has it (any number: a go-back has its system too).
+pub fn only_marked(own: &[Generation], mark: &Mark) -> bool {
+    !own.iter().any(|g| g.system == mark.system)
+}
+
+/// The mark a new one takes the place of when there are MAX_MARKS (KG5): the
+/// oldest system's.
+pub fn gives_up(marks: &[Mark]) -> Option<&Mark> {
+    marks
+        .iter()
+        .min_by_key(|m| m.number)
+        .filter(|_| marks.len() >= MAX_MARKS)
+}
+
+/// How gimbald's answer starts when a new mark needs an old one's place and
+/// nobody said which.
+pub const MARKS_FULL_START: &str = "Three systems are marked as known good already";
+
+/// That answer. `oldest` is the date of the one that would give way.
+pub fn marks_full(oldest: &str) -> String {
+    format!(
+        "{MARKS_FULL_START}, which is the most there can be. Remove a mark first; the oldest is on the system from {oldest}."
+    )
+}
+
+/// The system "you have now" (KG4), which an update offers to mark.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Having {
+    /// The one in use.
+    InUse(u32),
+    /// The one the computer started with. The one in use brought another
+    /// Linux and hasn't been started yet, so nobody knows whether it works.
+    Started(u32),
+}
+
+impl Having {
+    pub fn number(self) -> u32 {
+        match self {
+            Having::InUse(n) | Having::Started(n) => n,
+        }
+    }
+}
+
+/// KG4. `booted` and `running` are the systems the computer started with and
+/// runs now, `restart` whether their Linux differs. `None` when that system
+/// isn't in the list, so it can't be marked.
+pub fn having(
+    gens: &[Generation],
+    current: Option<u32>,
+    booted: Option<&Path>,
+    running: Option<&Path>,
+    restart: bool,
+) -> Option<Having> {
+    // The number in use when that's this system, else the newest with it.
+    let number = |system: &Path| {
+        gens.iter()
+            .filter(|g| g.system == system)
+            .map(|g| g.number)
+            .max_by_key(|n| (Some(*n) == current, *n))
+    };
+    if restart {
+        booted.and_then(number).map(Having::Started)
+    } else {
+        running.and_then(number).map(Having::InUse)
+    }
+}
+
+/// What an update offers before it starts (KG3 to KG5): the window's dialog
+/// and `gimbal update` both read it, so they can't disagree.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Offer {
+    /// The system you have now is marked already.
+    Already,
+    /// It isn't in the list, so it can't be marked.
+    NotKept,
+    Mark {
+        system: Having,
+        /// The mark that would give way, when there are three.
+        instead: Option<u32>,
+    },
+}
+
+pub fn offer(gens: &[Generation], marks: &[Mark], have: Option<Having>) -> Offer {
+    let Some(system) = have else {
+        return Offer::NotKept;
+    };
+    if gens
+        .iter()
+        .find(|g| g.number == system.number())
+        .is_some_and(|g| marked(marks, &g.system).is_some())
+    {
+        return Offer::Already;
+    }
+    Offer::Mark {
+        system,
+        instead: gives_up(marks).map(|m| m.number),
+    }
+}
+
+/// The sentence for a system the computer has been running although another
+/// is in use (KG4). `date` is that system's.
+pub fn started_words(date: &str) -> String {
+    format!(
+        "You haven't restarted since the last update, so this marks the system from {date}, the one you've been running."
+    )
+}
+
+/// What marking a fourth does (KG5). `date` is the one's that gives way;
+/// `kept` whether it's still there without its mark.
+pub fn gives_way_words(date: &str, kept: bool) -> String {
+    if kept {
+        format!("Three are marked already, so the oldest, from {date}, loses its mark.")
+    } else {
+        format!(
+            "Three are marked already, so the oldest, from {date}, loses its mark and is no longer kept."
+        )
+    }
+}
+
+/// Whether two systems start different kernels or start files (H10): a
+/// switch between them needs a restart to finish.
+pub fn other_linux(a: &Path, b: &Path) -> bool {
+    ["kernel", "initrd"]
+        .iter()
+        .any(|part| system_of(&a.join(part)) != system_of(&b.join(part)))
+}
+
+/// `gimbal back --good`: the newest marked system that isn't the one in use.
+pub fn newest_marked(gens: &[Generation], current: u32, marks: &[Mark]) -> Option<u32> {
+    let now = gens.iter().find(|g| g.number == current);
+    marks
+        .iter()
+        .filter(|m| now.is_none_or(|g| g.system != m.system))
+        .map(|m| m.number)
+        .max()
+}
+
 /// The generation the profile points at.
 pub fn current(profile: &Path) -> Option<u32> {
     let name = profile.file_name()?.to_string_lossy().into_owned();
@@ -176,8 +403,27 @@ pub fn system_of(link: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(link).ok()
 }
 
-/// The records under `dir` (gimbald's `generations/`), by generation.
+/// The records under `dir` (gimbald's `generations/`), by generation, and
+/// for a marked system that has none there, the mark's own copy (M55).
 pub fn records(dir: &Path) -> BTreeMap<u32, Record> {
+    let mut out = records_in(&dir.with_file_name(MARKED_RECORDS));
+    out.extend(records_in(dir));
+    out
+}
+
+/// Where record `n` and its copies of the settings files are: in `dir`, or
+/// with its mark.
+pub fn record_folder(dir: &Path, n: u32) -> PathBuf {
+    let own = dir.join(n.to_string());
+    let with_mark = dir.with_file_name(MARKED_RECORDS).join(n.to_string());
+    if !own.join("record.json").exists() && with_mark.join("record.json").exists() {
+        with_mark
+    } else {
+        own
+    }
+}
+
+fn records_in(dir: &Path) -> BTreeMap<u32, Record> {
     std::fs::read_dir(dir)
         .map(|entries| {
             entries
@@ -205,6 +451,18 @@ pub fn origin(number: u32, records: &BTreeMap<u32, Record>) -> u32 {
         }
     }
     n
+}
+
+/// Whose record and date say what system `n` is: its origin's while that is
+/// still known, else its own. A marked system can outlive the one it went
+/// back to.
+pub fn told_by(n: u32, gens: &[Generation], records: &BTreeMap<u32, Record>) -> u32 {
+    let from = origin(n, records);
+    if records.contains_key(&from) || gens.iter().any(|g| g.number == from) {
+        from
+    } else {
+        n
+    }
 }
 
 /// "Go back to the previous system": the newest generation older than the
@@ -308,7 +566,9 @@ pub fn go_back_what(date: &str, target: Option<&Record>) -> String {
 
 /// What going back to `target` undoes: the `what` lines of the newer
 /// generations up to the one in use, newest first, at most UNDONE_SHOWN,
-/// then "and N more changes". Generations with no record add nothing.
+/// then "and N more changes". Generations with no record add nothing. When
+/// the cleanup removed some in between (a marked `target` is older than the
+/// rest), the last line says that the list isn't everything.
 pub fn undone(
     gens: &[Generation],
     records: &BTreeMap<u32, Record>,
@@ -322,10 +582,17 @@ pub fn undone(
         .filter_map(|g| records.get(&g.number))
         .flat_map(|r| r.what.iter().rev().cloned())
         .collect();
+    let gone = (target.saturating_add(1)..=current).any(|n| !gens.iter().any(|g| g.number == n));
     if lines.len() > UNDONE_SHOWN {
         let more = lines.len() - UNDONE_SHOWN + 1;
         lines.truncate(UNDONE_SHOWN - 1);
-        lines.push(format!("and {more} more changes"));
+        lines.push(if gone {
+            format!("and at least {more} more changes")
+        } else {
+            format!("and {more} more changes")
+        });
+    } else if gone {
+        lines.push("and older changes that History no longer lists".into());
     }
     lines
 }
@@ -487,6 +754,233 @@ mod tests {
         assert_eq!(long.len(), UNDONE_SHOWN);
         assert_eq!(long[0], "change 12");
         assert_eq!(long.last().unwrap(), "and 4 more changes");
+        // A marked system is older than the ones the cleanup left: the list
+        // says it isn't everything.
+        let left: Vec<Generation> = [2, 11, 12].map(|n| g(n, &format!("/s/{n}"))).to_vec();
+        assert_eq!(
+            undone(&left, &records, 2, 12),
+            vec![
+                "change 12",
+                "change 11",
+                "and older changes that History no longer lists"
+            ]
+        );
+        let left: Vec<Generation> = gens.iter().filter(|x| x.number != 3).cloned().collect();
+        assert_eq!(
+            undone(&left, &records, 1, 12).last().unwrap(),
+            "and at least 3 more changes"
+        );
+    }
+
+    /// A profile folder as gimbald leaves it: `systems` as `system-N-link`,
+    /// the last one in use, and `marked` as their own profiles.
+    fn profile(name: &str, systems: &[u32], marked: &[u32]) -> PathBuf {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("gm-gen-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(MARK_FOLDER)).unwrap();
+        for n in systems {
+            symlink(format!("/s/{n}"), dir.join(format!("system-{n}-link"))).unwrap();
+        }
+        symlink(
+            format!("system-{}-link", systems.last().unwrap()),
+            dir.join("system"),
+        )
+        .unwrap();
+        let profile = dir.join("system");
+        for n in marked {
+            let own = mark_profile(&profile, *n);
+            let link = format!("{MARK_PREFIX}{n}-1-link");
+            symlink(format!("/s/{n}"), own.with_file_name(&link)).unwrap();
+            symlink(&link, own).unwrap();
+        }
+        profile
+    }
+
+    fn numbers(gens: &[Generation]) -> Vec<u32> {
+        gens.iter().map(|g| g.number).collect()
+    }
+
+    #[test]
+    fn marked_systems_stay_in_the_list_when_their_link_is_gone() {
+        use std::os::unix::fs::symlink;
+        // 4 still has its own link; the cleanup took 2's.
+        let p = profile("marks", &[4, 9, 10], &[4, 2]);
+        // What isn't a mark: another profile, a broken one, odd names.
+        let dir = p.with_file_name(MARK_FOLDER);
+        symlink("/s/7", dir.join("test-1-link")).unwrap();
+        symlink("test-1-link", dir.join("test")).unwrap();
+        symlink("known-good-8-1-link", dir.join("known-good-8")).unwrap();
+        symlink("/s/1", dir.join("known-good-x")).unwrap();
+        let m = marks(&p);
+        assert_eq!(
+            m.iter()
+                .map(|m| (m.number, m.system.to_str().unwrap()))
+                .collect::<Vec<_>>(),
+            vec![(2, "/s/2"), (4, "/s/4")]
+        );
+        assert!(m[0].time > 0);
+        assert_eq!(numbers(&list(&p)), vec![4, 9, 10]);
+        let all = kept(&p);
+        assert_eq!(numbers(&all), vec![2, 4, 9, 10], "each once");
+        assert_eq!(all[0].system, PathBuf::from("/s/2"));
+        assert!(only_marked(&list(&p), &m[0]) && !only_marked(&list(&p), &m[1]));
+        assert_eq!(marked(&m, Path::new("/s/4")).map(|m| m.number), Some(4));
+        assert_eq!(marked(&m, Path::new("/s/9")), None);
+        // Records of marked systems aren't stale, so nothing removes them.
+        let records: BTreeMap<u32, Record> =
+            [rec(2, "a", None), rec(3, "b", None), rec(9, "c", None)].into();
+        assert_eq!(stale(&records, &all), vec![3]);
+        // Back to it from the boot menu, and by "previous".
+        let two = Path::new("/s/2");
+        assert_eq!(booted_older(&all, 10, two, two), Some(2));
+        assert_eq!(previous(&all, 4, &records), Some(2));
+        // No folder: no marks, and nothing breaks.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(marks(&p).is_empty());
+        assert_eq!(numbers(&kept(&p)), vec![4, 9, 10]);
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    fn mark(number: u32) -> Mark {
+        Mark {
+            number,
+            system: PathBuf::from(format!("/s/{number}")),
+            time: 0,
+        }
+    }
+
+    #[test]
+    fn a_fourth_mark_takes_the_oldest_systems_place() {
+        assert_eq!(gives_up(&[]), None);
+        assert_eq!(gives_up(&[mark(3), mark(8)]), None);
+        // The oldest system, whenever it was marked.
+        let three = [mark(8), mark(3), mark(5)];
+        assert_eq!(gives_up(&three).map(|m| m.number), Some(3));
+    }
+
+    #[test]
+    fn the_system_you_have_now_is_the_one_you_have_been_running() {
+        // 5 went back to 2: the same system under two numbers.
+        let gens = vec![g(1, "/s/a"), g(2, "/s/b"), g(4, "/s/c"), g(5, "/s/b")];
+        let have = |current, booted: &str, running: &str, restart| {
+            having(
+                &gens,
+                Some(current),
+                Some(Path::new(booted)),
+                Some(Path::new(running)),
+                restart,
+            )
+        };
+        assert_eq!(have(4, "/s/c", "/s/c", false), Some(Having::InUse(4)));
+        // Installed apps since the start: the one in use.
+        assert_eq!(have(4, "/s/a", "/s/c", false), Some(Having::InUse(4)));
+        // The number in use, not another with the same system.
+        assert_eq!(have(5, "/s/b", "/s/b", false), Some(Having::InUse(5)));
+        assert_eq!(have(2, "/s/b", "/s/b", false), Some(Having::InUse(2)));
+        // Started 1 from the boot menu while 4 is the default.
+        assert_eq!(have(4, "/s/a", "/s/a", false), Some(Having::InUse(1)));
+        // An update brought a new Linux and nothing has started it yet.
+        assert_eq!(have(4, "/s/a", "/s/c", true), Some(Having::Started(1)));
+        // One that's no longer kept, or that no generation has: no offer.
+        assert_eq!(have(4, "/s/gone", "/s/c", true), None);
+        assert_eq!(have(4, "/s/x", "/s/x", false), None);
+        assert_eq!(having(&gens, Some(4), None, None, false), None);
+        assert_eq!(Having::Started(7).number(), 7);
+    }
+
+    #[test]
+    fn an_update_offers_a_mark_unless_theres_one() {
+        let gens = vec![g(2, "/s/2"), g(5, "/s/5"), g(7, "/s/7"), g(9, "/s/5")];
+        let now = |n| Some(Having::InUse(n));
+        assert_eq!(offer(&gens, &[], None), Offer::NotKept);
+        assert_eq!(
+            offer(&gens, &[mark(2)], now(7)),
+            Offer::Mark {
+                system: Having::InUse(7),
+                instead: None
+            }
+        );
+        // 9 is 5's system again.
+        assert_eq!(offer(&gens, &[mark(5)], now(9)), Offer::Already);
+        let three = [mark(2), mark(3), mark(5)];
+        assert_eq!(
+            offer(&gens, &three, Some(Having::Started(7))),
+            Offer::Mark {
+                system: Having::Started(7),
+                instead: Some(2)
+            }
+        );
+        assert_eq!(offer(&gens, &three, now(5)), Offer::Already);
+    }
+
+    #[test]
+    fn back_to_the_newest_marked_system_that_isnt_in_use() {
+        let gens = vec![g(2, "/s/2"), g(5, "/s/5"), g(7, "/s/7"), g(9, "/s/5")];
+        let m = [mark(2), mark(5)];
+        assert_eq!(newest_marked(&gens, 7, &m), Some(5));
+        // 9 is 5's system again: the next one.
+        assert_eq!(newest_marked(&gens, 9, &m), Some(2));
+        assert_eq!(newest_marked(&gens, 5, &[mark(5)]), None);
+        assert_eq!(newest_marked(&gens, 7, &[]), None);
+    }
+
+    #[test]
+    fn a_marked_go_back_is_told_by_itself_once_its_origin_is_gone() {
+        let records: BTreeMap<u32, Record> = [rec(9, "Went back", Some(4))].into();
+        let gens = vec![g(4, "/s/4"), g(9, "/s/4")];
+        assert_eq!(told_by(9, &gens, &records), 4, "its link is still there");
+        assert_eq!(told_by(9, &gens[1..], &records), 9);
+        assert_eq!(told_by(4, &gens, &records), 4);
+    }
+
+    #[test]
+    fn a_marks_own_record_is_used_when_the_other_is_gone() {
+        let dir = std::env::temp_dir().join(format!("gm-gen-marked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save = |folder: &str, (n, r): (u32, Record)| {
+            let d = dir.join(folder).join(n.to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("record.json"), r.to_json()).unwrap();
+        };
+        save(RECORDS, rec(4, "now", None));
+        save(MARKED_RECORDS, rec(4, "when marked", None));
+        save(MARKED_RECORDS, rec(2, "marked", None));
+        let own = dir.join(RECORDS);
+        let all = records(&own);
+        assert_eq!(all.keys().copied().collect::<Vec<_>>(), vec![2, 4]);
+        assert_eq!(all[&4].what, vec!["now"]);
+        assert_eq!(all[&2].what, vec!["marked"]);
+        assert_eq!(record_folder(&own, 4), own.join("4"));
+        assert_eq!(record_folder(&own, 2), dir.join(MARKED_RECORDS).join("2"));
+        assert_eq!(record_folder(&own, 9), own.join("9"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_different_kernel_or_initrd_needs_a_restart() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("gm-gen-linux-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for f in ["k1", "k2", "i1", "i2"] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        for (s, k, i) in [
+            ("a", "k1", "i1"),
+            ("b", "k1", "i1"),
+            ("c", "k2", "i1"),
+            ("d", "k1", "i2"),
+        ] {
+            std::fs::create_dir_all(dir.join(s)).unwrap();
+            symlink(dir.join(k), dir.join(s).join("kernel")).unwrap();
+            symlink(dir.join(i), dir.join(s).join("initrd")).unwrap();
+        }
+        let other = |x: &str| other_linux(&dir.join("a"), &dir.join(x));
+        assert!(!other("b"));
+        assert!(other("c"));
+        assert!(other("d"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

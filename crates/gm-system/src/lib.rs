@@ -519,6 +519,19 @@ impl Client {
             .await
     }
 
+    /// Marks a system as known good, or takes the mark off (M55). `instead`
+    /// is the mark that gives way when there are three already.
+    pub async fn set_known_good(
+        &self,
+        generation: u32,
+        good: bool,
+        instead: Option<u32>,
+        on: impl FnMut(Event),
+    ) -> Result<Outcome, String> {
+        let args = (generation, good, instead.unwrap_or(0)).to_variant();
+        self.job("SetKnownGood", Some(args), &[], on).await
+    }
+
     /// Turns D2's history on or off (H8); off keeps what was saved.
     pub async fn set_history(
         &self,

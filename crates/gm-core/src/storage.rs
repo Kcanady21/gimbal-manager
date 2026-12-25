@@ -5,7 +5,7 @@
 //! - The parts (ST1) from `du -sb`'s output, the snapshot tool's
 //!   `space.json` and the free space.
 //! - Earlier systems (ST2): which generations may go, keeping the newest N,
-//!   the one in use and the booted one.
+//!   the one in use, the booted one and those marked as known good (M55).
 //! - Unused system files (ST4): `nix-store --gc`'s summary line.
 //! - Caches and build folders (ST5) by name.
 //! - Home snapshots' findings (ST7) in words, as `gimbal snapshots show`
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::drives::size_label;
-use crate::generations::Generation;
+use crate::generations::{self, Generation, Mark};
 
 /// The parts of the system drive, in the page's order.
 pub const PARTS: [(&str, &str); 8] = [
@@ -174,22 +174,36 @@ pub const KEEP_CHOICES: [usize; 3] = [3, 5, 12];
 pub const KEEP_DEFAULT: usize = 12;
 
 /// The generations that go when keeping the newest `keep`: never the one in
-/// use, never the booted one (`booted` is its system's store path).
+/// use, never the booted one (`booted` is its system's store path), never
+/// one marked as known good (M55).
 pub fn to_remove(
     gens: &[Generation],
     current: u32,
     booted: Option<&Path>,
     keep: usize,
+    marks: &[Mark],
 ) -> Vec<u32> {
-    let mut newest: Vec<&Generation> = gens.iter().collect();
-    newest.sort_by_key(|g| std::cmp::Reverse(g.number));
-    newest
-        .iter()
-        .skip(keep.max(1))
+    past(gens, keep)
         .filter(|g| g.number != current)
         .filter(|g| booted.is_none_or(|b| g.system != b))
+        .filter(|g| generations::marked(marks, &g.system).is_none())
         .map(|g| g.number)
         .collect()
+}
+
+/// Everything but the newest `keep`, newest first.
+fn past(gens: &[Generation], keep: usize) -> impl Iterator<Item = &Generation> {
+    let mut newest: Vec<&Generation> = gens.iter().collect();
+    newest.sort_by_key(|g| std::cmp::Reverse(g.number));
+    newest.into_iter().skip(keep.max(1))
+}
+
+/// How many marks keep a system that isn't among the newest `keep`.
+pub fn marked_past(gens: &[Generation], keep: usize, marks: &[Mark]) -> usize {
+    marks
+        .iter()
+        .filter(|m| past(gens, keep).any(|g| g.number == m.number))
+        .count()
 }
 
 /// The earlier systems, not counting the one in use.
@@ -227,17 +241,59 @@ pub fn systems_words(gens: &[Generation], current: u32) -> String {
     }
 }
 
-/// The question before removing (ST2).
-pub fn remove_question(going: usize, keep: usize) -> String {
+/// The question before removing (ST2). `marked` systems stay although they
+/// aren't among the newest (M55).
+pub fn remove_question(going: usize, keep: usize, marked: usize) -> String {
+    let and_marked = match marked {
+        0 => String::new(),
+        1 => " and the one you marked as known good".to_string(),
+        n => format!(" and the {n} you marked as known good"),
+    };
     match going {
+        0 if marked > 0 => format!(
+            "Besides the newest {keep}{and_marked}, there are no earlier systems, so nothing would be removed."
+        ),
         0 => format!("There are no more than {keep} earlier systems, so nothing would be removed."),
         1 => format!(
-            "1 earlier system will be removed. Settings → History and the boot menu can then only go back to the newest {keep}."
+            "1 earlier system will be removed. Settings → History and the boot menu can then only go back to the newest {keep}{and_marked}."
         ),
         n => format!(
-            "{n} earlier systems will be removed. Settings → History and the boot menu can then only go back to the newest {keep}."
+            "{n} earlier systems will be removed. Settings → History and the boot menu can then only go back to the newest {keep}{and_marked}."
         ),
     }
+}
+
+/// The marked systems' row (M55): "2 systems, from Dec 1 and Dec 8. They
+/// take 5.6 GB…". `dates` are the systems' own; `bytes` is what only they
+/// use, `None` while it's being measured.
+pub fn marked_words(dates: &[String], bytes: Option<u64>) -> String {
+    let which = match dates {
+        [] => return "None".to_string(),
+        [one] => format!("1 system, from {one}. It"),
+        [most @ .., last] => format!(
+            "{} systems, from {} and {last}. They",
+            dates.len(),
+            most.join(", ")
+        ),
+    };
+    let one = dates.len() == 1;
+    let room = match bytes {
+        None => String::new(),
+        Some(b) if b < 1_000_000 => format!(
+            " {} no space of {} own yet, and",
+            if one { "takes" } else { "take" },
+            if one { "its" } else { "their" }
+        ),
+        Some(b) => format!(
+            " {} {} that nothing else needs, and",
+            if one { "takes" } else { "take" },
+            size_label(b)
+        ),
+    };
+    format!(
+        "{which}{room} {} until you remove the mark.",
+        if one { "stays" } else { "stay" }
+    )
 }
 
 /// `nix-store --gc`'s last line ("449 store paths deleted, 2.8 GiB freed")
@@ -470,6 +526,14 @@ pub struct StorageState {
     pub unused: Option<u64>,
     #[serde(default)]
     pub systems: Vec<Generation>,
+    /// The ones marked as known good (M55), their dates as History shows
+    /// them, and what only they use.
+    #[serde(default)]
+    pub marks: Vec<Mark>,
+    #[serde(default)]
+    pub mark_dates: Vec<String>,
+    #[serde(default)]
+    pub marked_bytes: Option<u64>,
     #[serde(default)]
     pub current: u32,
     #[serde(default)]
@@ -557,18 +621,64 @@ mod tests {
             .collect();
         // Keep 12: 1–8 go.
         assert_eq!(
-            to_remove(&gens, 20, None, 12),
+            to_remove(&gens, 20, None, 12, &[]),
             (1..=8).rev().collect::<Vec<_>>()
         );
         // The one in use is never removed, even when old (gone back to 3).
-        let r = to_remove(&gens, 3, None, 5);
+        let r = to_remove(&gens, 3, None, 5, &[]);
         assert!(!r.contains(&3) && r.contains(&4) && !r.contains(&16));
         // Nor the booted one.
-        let r = to_remove(&gens, 20, Some(Path::new("/nix/store/s2")), 12);
+        let r = to_remove(&gens, 20, Some(Path::new("/nix/store/s2")), 12, &[]);
         assert!(!r.contains(&2) && r.contains(&1));
         // Never fewer than 1 kept; nothing when there are few.
-        assert_eq!(to_remove(&gens[..3], 3, None, 12), Vec::<u32>::new());
-        assert_eq!(to_remove(&gens, 20, None, 0).len(), 19);
+        assert_eq!(to_remove(&gens[..3], 3, None, 12, &[]), Vec::<u32>::new());
+        assert_eq!(to_remove(&gens, 20, None, 0, &[]).len(), 19);
+        // Nor a marked one (M55): 4 is old, 18 is among the newest anyway.
+        let marks: Vec<Mark> = [4, 18]
+            .map(|n| Mark {
+                number: n,
+                system: PathBuf::from(format!("/nix/store/s{n}")),
+                time: 0,
+            })
+            .to_vec();
+        assert_eq!(
+            to_remove(&gens, 20, None, 12, &marks),
+            vec![8, 7, 6, 5, 3, 2, 1]
+        );
+        assert_eq!(marked_past(&gens, 12, &marks), 1);
+        assert_eq!(marked_past(&gens, 1, &marks), 2);
+        assert_eq!(marked_past(&gens, 12, &[]), 0);
+    }
+
+    #[test]
+    fn marked_systems_in_words() {
+        let d = |n: usize| {
+            ["Dec 1, 08:25", "Dec 8, 09:10", "Dec 24, 11:53"][..n]
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked_words(&[], None), "None");
+        assert_eq!(
+            marked_words(&d(1), None),
+            "1 system, from Dec 1, 08:25. It stays until you remove the mark."
+        );
+        assert_eq!(
+            marked_words(&d(1), Some(5_600_000_000)),
+            "1 system, from Dec 1, 08:25. It takes 5.6 GB that nothing else needs, and stays until you remove the mark."
+        );
+        assert_eq!(
+            marked_words(&d(3), Some(10)),
+            "3 systems, from Dec 1, 08:25, Dec 8, 09:10 and Dec 24, 11:53. They take no space of their own yet, and stay until you remove the mark."
+        );
+        assert_eq!(
+            remove_question(3, 12, 1),
+            "3 earlier systems will be removed. Settings → History and the boot menu can then only go back to the newest 12 and the one you marked as known good."
+        );
+        assert_eq!(
+            remove_question(0, 12, 2),
+            "Besides the newest 12 and the 2 you marked as known good, there are no earlier systems, so nothing would be removed."
+        );
     }
 
     #[test]
@@ -588,10 +698,10 @@ mod tests {
         );
         assert_eq!(systems_words(&gens[..1], 1), "No earlier systems");
         assert_eq!(
-            remove_question(247, 12),
+            remove_question(247, 12, 0),
             "247 earlier systems will be removed. Settings → History and the boot menu can then only go back to the newest 12."
         );
-        assert!(remove_question(0, 12).contains("nothing would be removed"));
+        assert!(remove_question(0, 12, 0).contains("nothing would be removed"));
     }
 
     #[test]

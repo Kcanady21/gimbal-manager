@@ -58,6 +58,10 @@ pub const STAGE_UPDATES: &str = "io.github.kcanady21.gimbal.stage-updates";
 /// no rebuild and no download. The module's rule lets wheel members do it
 /// without a password; anyone else gets the usual password.
 pub const PIN_APPS: &str = "io.github.kcanady21.gimbal.pin-apps";
+/// Mark a system as known good, or take the mark off (M55). Nothing is
+/// installed or rebuilt, so the module's rule lets wheel members do it
+/// without a password; anyone else gets the usual password.
+pub const KNOWN_GOOD: &str = "io.github.kcanady21.gimbal.known-good";
 /// Change an app's room (M51). Always a password: a room app can call
 /// gimbald too.
 pub const SET_ROOMS: &str = "io.github.kcanady21.gimbal.set-rooms";

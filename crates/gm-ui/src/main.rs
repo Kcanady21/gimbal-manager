@@ -26,6 +26,7 @@ mod graphics_page;
 mod history_page;
 mod indicator;
 mod keyboard_page;
+mod known_good;
 mod library_page;
 mod local_ai_calib;
 mod local_ai_director;

@@ -2153,6 +2153,307 @@ fn imports_stay_rooted_while_their_generation_exists() {
     assert!(!s.dir.join(format!("gcroots/generations/{n}")).exists());
 }
 
+// M55: systems marked as known good.
+
+impl Setup {
+    fn marks(&self) -> Vec<u32> {
+        gm_core::generations::marks(&self.profile())
+            .iter()
+            .map(|m| m.number)
+            .collect()
+    }
+
+    fn mark(&self, n: u32, on: bool, instead: Option<u32>) -> gm_system::Outcome {
+        self.with(async |c| c.set_known_good(n, on, instead, |_| {}).await.unwrap())
+    }
+
+    /// The weekly cleanup removed `system-N-link`.
+    fn clean_up(&self, n: u32) {
+        std::fs::remove_file(self.dir.join(format!("profiles/system-{n}-link"))).unwrap();
+    }
+
+    fn there(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(self.dir.join(path)).is_ok()
+    }
+
+    /// The calls of a system's `switch-to-configuration`.
+    fn switches(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("state/switches"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+#[test]
+fn a_marked_system_outlives_the_cleanup_with_its_settings_and_apps() {
+    let s = Setup::with_profile("known-good");
+    std::fs::write(s.dir.join("config/flake.lock"), lock(OLD, "nixold")).unwrap();
+    let deb = s.deb("hello", "1.0", "amd64");
+    let o = s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.generation(), 2);
+    let apps2 = s.config_file("apps.json").unwrap();
+    let system2 = gm_core::generations::list(&s.profile())[1].system.clone();
+    let o = s.with(async |c| c.remove("hello", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    let (rebuilds, record3) = (s.rebuild_count(), s.record(3));
+
+    // Marked: a profile of its own; the menu written once, by the system in
+    // use, and its entry in a group of its own.
+    let menu = s.dir.join("limine.conf");
+    let text = std::fs::read_to_string(&menu).unwrap();
+    std::fs::write(
+        &menu,
+        text.replace(
+            "\n# Gimbal OS boot entries end here",
+            "/+Gimbal OS profile 'known-good-2'\n//Generation 1\ncomment: Gimbal OS (Linux 7.3.6), built on x\nprotocol: linux\n\n# Gimbal OS boot entries end here",
+        ),
+    )
+    .unwrap();
+    let o = s.mark(2, true, None);
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.starts_with("Marked the system from ") && o.message.ends_with(" as known good."),
+        "{}",
+        o.message
+    );
+    assert_eq!(s.marks(), vec![2]);
+    let own = gm_core::generations::mark_profile(&s.profile(), 2);
+    assert_eq!(std::fs::canonicalize(&own).unwrap(), system2);
+    let switches = s.switches();
+    assert_eq!(switches.len(), 1, "{switches:?}");
+    let in_use = std::fs::canonicalize(s.profile()).unwrap();
+    assert_eq!(
+        switches[0],
+        format!("{}/bin/switch-to-configuration boot", in_use.display())
+    );
+    let text = std::fs::read_to_string(&menu).unwrap();
+    let (top, rest) = text.split_once("/+Known good systems\n").unwrap();
+    assert!(top.contains("/Gimbal OS\ncomment: System "), "{top}");
+    let (good, _) = rest.split_once("/+Earlier systems\n").unwrap();
+    assert!(good.contains("comment: System 2 · Linux 7.3.6"), "{good}");
+    // Nothing was rebuilt, and History has no change for it.
+    assert_eq!(s.generation(), 3);
+    assert_eq!(s.rebuild_count(), rebuilds);
+    assert_eq!(s.record(3), record3);
+
+    // The cleanup takes its link. The next job keeps its record, and a
+    // gimbald from before marks would remove it.
+    s.clean_up(2);
+    let o = s.with(async |c| c.apply(|_| {}).await.unwrap());
+    assert!(o.ok);
+    assert!(s.there("state/generations/2/record.json"));
+    assert!(s.there("gcroots/generations/2/hello"));
+    std::fs::remove_dir_all(s.dir.join("state/generations/2")).unwrap();
+    std::fs::remove_dir_all(s.dir.join("gcroots/generations/2")).unwrap();
+    assert_eq!(s.record(2).generation, 2, "the mark's own copy");
+
+    // Back to it, with its settings and its imported app's file.
+    let o = s.with(async |c| c.go_back(2, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(o.message.contains("(after: "), "{}", o.message);
+    assert!(!o.message.contains("left as they were"), "{}", o.message);
+    assert_eq!(s.generation(), 4);
+    assert_eq!(std::fs::canonicalize(s.profile()).unwrap(), system2);
+    assert_eq!(s.config_file("apps.json").unwrap(), apps2);
+    assert!(s.root("hello").is_some(), "its own root is back");
+    assert!(s.record(4).files_known);
+
+    // 4 is the same system: marked already, and the mark can go through it.
+    // It's still kept then, by 4.
+    let o = s.mark(4, true, None);
+    assert!(o.ok);
+    assert!(
+        o.message.ends_with("is already marked as known good."),
+        "{}",
+        o.message
+    );
+    assert_eq!(s.marks(), vec![2]);
+    let o = s.mark(4, false, None);
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.starts_with("Removed the mark. The system from ")
+            && o.message.ends_with(" is cleaned up like any other now."),
+        "{}",
+        o.message
+    );
+    assert!(s.marks().is_empty());
+    for gone in [
+        "profiles/system-profiles/known-good-2",
+        "profiles/system-profiles/known-good-2-1-link",
+        "state/known-good/2",
+        "gcroots/known-good/2",
+    ] {
+        assert!(!s.there(gone), "{gone} is still there");
+    }
+    assert!(s.there("state/generations/4/record.json"));
+}
+
+#[test]
+fn a_fourth_mark_takes_the_place_of_one() {
+    let s = Setup::with_profile("known-good-four");
+    s.more_generations(7);
+    for n in [3, 2, 4] {
+        let o = s.mark(n, true, None);
+        assert!(o.ok, "{}", o.message);
+    }
+    // Refused, naming the oldest, and nothing written.
+    let before = s.switches().len();
+    for instead in [None, Some(7)] {
+        let o = s.mark(6, true, instead);
+        assert!(!o.ok);
+        assert!(
+            o.message
+                .starts_with(gm_core::generations::MARKS_FULL_START),
+            "{}",
+            o.message
+        );
+    }
+    assert_eq!(s.marks(), vec![2, 3, 4]);
+    assert_eq!(s.switches().len(), before);
+    // In the oldest's place: one job, the menu written once.
+    let o = s.mark(6, true, Some(2));
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.contains(" no longer has its mark."),
+        "{}",
+        o.message
+    );
+    assert_eq!(s.marks(), vec![3, 4, 6]);
+    assert_eq!(s.switches().len(), before + 1);
+    assert!(s.numbers().contains(&2), "2 is still kept by itself");
+    // Remove earlier systems leaves the marked ones: 1 is the booted one, 8
+    // the one in use, 7 and 6 the newest besides.
+    let o = s.with(async |c| c.remove_systems(3, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.numbers(), vec![1, 3, 4, 6, 7, 8]);
+    assert!(o.message.starts_with("Removed 2 earlier systems."));
+    // One that isn't there, and taking off a mark that isn't.
+    let o = s.mark(77, true, None);
+    assert!(!o.ok);
+    assert_eq!(
+        o.message,
+        "That system is no longer kept, so it can't be marked."
+    );
+    let o = s.mark(7, false, None);
+    assert!(o.ok);
+    assert_eq!(o.message, "That system isn't marked as known good.");
+    // Off while its link is there: kept like the others.
+    let o = s.mark(3, false, None);
+    assert!(
+        o.message.ends_with(" is cleaned up like any other now."),
+        "{}",
+        o.message
+    );
+    assert!(s.numbers().contains(&3));
+}
+
+#[test]
+fn a_boot_menu_that_cant_be_written_leaves_the_marks_as_they_were() {
+    let s = Setup::with_profile("known-good-menu");
+    s.more_generations(5);
+    for n in [2, 3, 4] {
+        assert!(s.mark(n, true, None).ok);
+    }
+    s.clean_up(2);
+    let fails = s.dir.join("state/boot-menu-fails");
+    std::fs::write(&fails, "").unwrap();
+    // A new mark in the oldest's place, whose system only its mark keeps.
+    let o = s.mark(5, true, Some(2));
+    assert!(!o.ok);
+    assert_eq!(
+        o.message,
+        "The boot menu couldn't be updated, so the system wasn't marked. The log is under Details."
+    );
+    assert_eq!(s.marks(), vec![2, 3, 4]);
+    assert!(!s.there("state/known-good/5"));
+    assert_eq!(s.record(2).generation, 2, "its date is still known");
+    let o = s.mark(2, false, None);
+    assert!(!o.ok);
+    assert!(o.message.contains("so the mark stays"), "{}", o.message);
+    assert_eq!(s.marks(), vec![2, 3, 4]);
+    let kept = gm_core::generations::kept(&s.profile());
+    assert!(kept[1].number == 2 && kept[1].system.exists());
+    std::fs::remove_file(fails).unwrap();
+    let o = s.mark(5, true, Some(2));
+    assert!(o.ok, "{}", o.message);
+    assert!(
+        o.message.ends_with(" lost its mark and is no longer kept."),
+        "{}",
+        o.message
+    );
+    assert_eq!(s.marks(), vec![3, 4, 5]);
+    // One that only its mark kept.
+    s.clean_up(3);
+    let o = s.mark(3, false, None);
+    assert!(
+        o.message
+            .starts_with("Removed the mark. Only the mark kept the system from ")
+            && o.message
+                .ends_with(", so it's gone from History and the boot menu."),
+        "{}",
+        o.message
+    );
+    assert_eq!(
+        gm_core::generations::kept(&s.profile())
+            .iter()
+            .map(|g| g.number)
+            .collect::<Vec<_>>(),
+        vec![1, 4, 5, 6]
+    );
+}
+
+#[test]
+fn a_marked_system_without_a_record_keeps_its_date() {
+    let s = Setup::with_profile("known-good-date");
+    let made = gm_core::generations::list(&s.profile())[0].time;
+    let o = s.with(async |c| {
+        c.install_nixpkgs("localsend", "", gm_core::apps::Channel::Stable, |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    let apps = s.config_file("apps.json");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(s.mark(1, true, None).ok);
+    s.clean_up(1);
+    let r = s.record(1);
+    assert_eq!(r.time, made, "when it was made, not when it was marked");
+    assert!(r.what.is_empty() && !r.files_known);
+    // As going back to any unrecorded system.
+    let o = s.with(async |c| c.go_back(1, |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(o.message.contains("left as they were"), "{}", o.message);
+    assert_eq!(s.config_file("apps.json"), apps);
+}
+
+#[test]
+fn a_marked_system_in_use_keeps_its_newest_record() {
+    let s = Setup::with_profile("known-good-in-use");
+    let deb = s.deb("hello", "1.0", "amd64");
+    let o = s.with(async |c| c.install_deb(&deb, "", |_| {}).await.unwrap());
+    assert!(o.ok, "{}", o.message);
+    assert!(s.mark(2, true, None).ok);
+    let copy = |name: &str| std::fs::read_to_string(s.dir.join("state/known-good/2").join(name));
+    assert!(copy("apps-pinned.json").is_err());
+    // Pinning rebuilds nothing: it adds to the record of the same system.
+    let o = s.with(async |c| {
+        c.set_pinned(&[("hello".into(), true)], |_| {})
+            .await
+            .unwrap()
+    });
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(s.generation(), 2);
+    let own =
+        |name: &str| std::fs::read_to_string(s.dir.join("state/generations/2").join(name)).unwrap();
+    assert_eq!(s.record(2).what.len(), 2);
+    for name in ["record.json", "apps-pinned.json", "apps.json"] {
+        assert_eq!(copy(name).unwrap(), own(name), "{name}");
+    }
+}
+
 #[test]
 fn the_history_saves_hand_edits_then_each_change() {
     let s = Setup::with_profile("history");

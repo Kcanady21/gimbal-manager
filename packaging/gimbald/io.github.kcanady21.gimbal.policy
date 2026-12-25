@@ -57,6 +57,16 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="io.github.kcanady21.gimbal.known-good">
+    <description>Mark a system as known good, or remove the mark</description>
+    <message>Authentication is required to change which systems are kept as known good on this computer.</message>
+    <icon_name>document-revert</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
   <action id="io.github.kcanady21.gimbal.set-rooms">
     <description>Change what a downloaded app may reach</description>
     <message>Authentication is required to change what an app may reach on this computer.</message>

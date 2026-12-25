@@ -1106,6 +1106,19 @@ pub fn build(app: &adw::Application, source: Source, apps_source: apps_page::Sou
             pages.select_row(Some(&row));
         })));
     }
+    // Storage's known good systems open History's list, where the marks are
+    // (M55).
+    {
+        let (tabs, pages, row) = (tabs.clone(), pages.clone(), history_row.clone());
+        let history = history.clone();
+        storage.on_history.replace(Some(Box::new(move || {
+            tabs.set_visible_child_name("settings");
+            pages.select_row(Some(&row));
+            crate::history_page::refresh(&history);
+            history.nav.pop_to_tag("history-main");
+            crate::history_page::show_earlier(&history);
+        })));
+    }
     // The Library's "Free up space…" opens Settings → Storage at its Free
     // up space group (earlier systems, unused system files), as a search
     // result would (M37).

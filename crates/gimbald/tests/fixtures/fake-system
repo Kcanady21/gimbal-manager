@@ -5,7 +5,8 @@
 # $GIMBALD_STATE_DIR/switches and fails a `switch` while
 # $GIMBALD_STATE_DIR/go-back-fails exists. `kernel` and `initrd` point at
 # files named after KERNEL. With $GIMBALD_STATE_DIR/go-back-units-fail, a
-# `switch` ends like NixOS's when units didn't start (status 4).
+# `switch` ends like NixOS's when units didn't start (status 4). A `boot`
+# fails while $GIMBALD_STATE_DIR/boot-menu-fails exists (M55).
 sys=$1
 kernel=$2
 [ -d "$sys" ] && exit 0
@@ -23,6 +24,10 @@ fi
 if [ "$1" = switch ] && [ -e "$GIMBALD_STATE_DIR/go-back-units-fail" ]; then
   echo "warning: the following units failed: $(cat "$GIMBALD_STATE_DIR/go-back-units-fail")"
   exit 4
+fi
+if [ "$1" = boot ] && [ -e "$GIMBALD_STATE_DIR/boot-menu-fails" ]; then
+  echo "OSError: [Errno 28] No space left on device"
+  exit 1
 fi
 echo "activating the configuration..."
 SW

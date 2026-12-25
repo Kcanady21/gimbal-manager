@@ -9,7 +9,8 @@
 //!   and Not now (H4), and Restart now when the running Linux differs from
 //!   the system in use (H10);
 //! - Go back to an earlier system: the previous one with Go back…, and
-//!   Earlier systems, every generation still kept (H7);
+//!   Earlier systems, every generation still kept (H7), each with a star
+//!   that marks it as known good (M55);
 //! - Change history: the switch, the saved changes and their diffs, and
 //!   Delete the history… (H8).
 //!
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gm_core::generations::{self as gens, Generation, Record};
+use gm_core::generations::{self as gens, Generation, Having, Mark, Offer, Record};
 
 use crate::apps_page::{self, AppsPage, Job, Source};
 
@@ -86,7 +87,14 @@ impl Paths {
 /// What the page shows, read in one go.
 #[derive(Debug, Clone, Default)]
 pub struct State {
+    /// Every system still kept, those that only a mark keeps too.
     pub gens: Vec<Generation>,
+    /// The ones marked as known good (M55), and the profile's own
+    /// generations, which are there without a mark.
+    pub marks: Vec<Mark>,
+    own: Vec<Generation>,
+    /// The system you have now (KG4).
+    have: Option<Having>,
     pub current: Option<u32>,
     pub records: BTreeMap<u32, Record>,
     /// H4: started from the boot menu on this older generation.
@@ -99,7 +107,9 @@ pub struct State {
 
 impl State {
     pub fn read(paths: &Paths) -> State {
-        let gens = gens::list(&paths.profile);
+        let own = gens::list(&paths.profile);
+        let marks = gens::marks(&paths.profile);
+        let gens = gens::join(own.clone(), &marks);
         let current = gens::current(&paths.profile);
         let booted = gens::system_of(&paths.booted);
         let running = gens::system_of(&paths.current);
@@ -108,13 +118,20 @@ impl State {
             _ => None,
         };
         let restart = match (&booted, &running) {
-            (Some(b), Some(r)) => ["kernel", "initrd"]
-                .iter()
-                .any(|part| gens::system_of(&b.join(part)) != gens::system_of(&r.join(part))),
+            (Some(b), Some(r)) => gens::other_linux(b, r),
             _ => false,
         };
         State {
+            have: gens::having(
+                &gens,
+                current,
+                booted.as_deref(),
+                running.as_deref(),
+                restart,
+            ),
             gens,
+            marks,
+            own,
             current,
             records: gens::records(&paths.records),
             booted_older,
@@ -135,14 +152,34 @@ impl State {
     }
 
     /// The date of the system `n` uses: a go-back's is its origin's.
-    fn system_date(&self, n: u32) -> String {
-        self.date(gens::origin(n, &self.records))
+    pub fn system_date(&self, n: u32) -> String {
+        self.date(gens::told_by(n, &self.gens, &self.records))
+    }
+
+    /// What an update offers to mark (M55).
+    pub fn offer(&self) -> Offer {
+        gens::offer(&self.gens, &self.marks, self.have)
+    }
+
+    /// The mark on the system `n` uses.
+    fn mark(&self, n: u32) -> Option<&Mark> {
+        gens::marked(&self.marks, self.system(n)?)
+    }
+
+    /// What marking a fourth system does to the mark on `n` (KG5).
+    pub fn gives_way_words(&self, n: u32) -> String {
+        let kept = self
+            .marks
+            .iter()
+            .find(|m| m.number == n)
+            .is_none_or(|m| !gens::only_marked(&self.own, m));
+        gens::gives_way_words(&self.system_date(n), kept)
     }
 
     /// What made the system `n` uses (a go-back's origin's last line).
     fn system_what(&self, n: u32) -> String {
         self.records
-            .get(&gens::origin(n, &self.records))
+            .get(&gens::told_by(n, &self.gens, &self.records))
             .and_then(|r| r.what.last().cloned())
             .unwrap_or_else(|| "Not recorded".into())
     }
@@ -246,12 +283,28 @@ pub struct HistoryPage {
     pub saved_row: adw::ActionRow,
     pub delete: gtk::Button,
     pub commit_rows: RefCell<Vec<adw::ActionRow>>,
+    /// Earlier systems, while it's open: a mark changes its rows.
+    earlier: RefCell<Option<Earlier>>,
     pub status: gtk::Label,
     /// Set while the page fills itself, so the switch's own change isn't
     /// taken for the user's.
     filling: Cell<bool>,
     /// The open confirmation, for the tests.
     pub dialog: RefCell<Option<adw::AlertDialog>>,
+}
+
+/// The open list of earlier systems.
+struct Earlier {
+    prefs: adw::PreferencesPage,
+    group: adw::PreferencesGroup,
+    current: Option<u32>,
+    rows: Vec<EarlierRow>,
+}
+
+struct EarlierRow {
+    number: u32,
+    row: adw::ActionRow,
+    star: gtk::Button,
 }
 
 fn button(label: &str, name: &str) -> gtk::Button {
@@ -316,7 +369,7 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<HistoryPage> {
     let back_group = adw::PreferencesGroup::builder()
         .title("Go back to an earlier system")
         .description(
-            "Each change to your system makes a new version of it. You can go back to an earlier one; the newer one stays here, and in the boot menu, for 14 days.",
+            "Each change to your system makes a new version of it. You can go back to an earlier one; the newer one stays here, and in the boot menu, for 14 days. One you mark as known good stays until you remove the mark.",
         )
         .build();
     back_group.add(&previous_row);
@@ -378,6 +431,7 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<HistoryPage> {
         saved_row,
         delete,
         commit_rows: RefCell::default(),
+        earlier: RefCell::default(),
         status,
         filling: Cell::new(false),
         dialog: RefCell::default(),
@@ -400,6 +454,12 @@ fn connect(page: &Rc<HistoryPage>) {
     let p = page.clone();
     page.earlier_row
         .connect_activated(move |_| show_earlier(&p));
+    let p = page.clone();
+    page.nav.connect_popped(move |_, popped| {
+        if popped.tag().as_deref() == Some("history-earlier") {
+            p.earlier.replace(None);
+        }
+    });
     let p = page.clone();
     page.keep.connect_clicked(move |_| {
         let target = p.state.borrow().booted_older;
@@ -498,6 +558,7 @@ pub fn refresh(page: &Rc<HistoryPage>) {
     }
     page.state.replace(state);
     page.filling.set(false);
+    update_earlier(page);
 }
 
 /// Runs a change through gimbald with the Library's progress dialog, then
@@ -602,9 +663,24 @@ fn ask_delete(page: &Rc<HistoryPage>) {
 
 /// Earlier systems: every generation still kept, newest first (H7).
 pub fn show_earlier(page: &Rc<HistoryPage>) {
+    let (group, rows) = earlier_rows(page);
+    let prefs = adw::PreferencesPage::new();
+    prefs.add(&group);
+    page.earlier.replace(Some(Earlier {
+        prefs: prefs.clone(),
+        group,
+        current: page.state.borrow().current,
+        rows,
+    }));
+    page.nav
+        .push(&subpage("Earlier systems", "history-earlier", &prefs));
+}
+
+fn earlier_rows(page: &Rc<HistoryPage>) -> (adw::PreferencesGroup, Vec<EarlierRow>) {
     let state = page.state.borrow().clone();
     let group = adw::PreferencesGroup::new();
     let current_system = state.current.and_then(|c| state.system(c));
+    let mut rows = Vec::new();
     for g in state.gens.iter().rev() {
         let record = state.records.get(&g.number);
         let what = match record {
@@ -616,7 +692,6 @@ pub fn show_earlier(page: &Rc<HistoryPage>) {
             .map(|r| format!("\nGimbal OS {}", r.get(..7).unwrap_or(r)))
             .unwrap_or_default();
         let row = adw::ActionRow::builder()
-            .title(state.date(g.number))
             .subtitle(glib::markup_escape_text(&format!("{what}{rev}")).as_str())
             .build();
         row.set_widget_name(&format!("history-system-{}", g.number));
@@ -637,18 +712,138 @@ pub fn show_earlier(page: &Rc<HistoryPage>) {
             b.connect_clicked(move |_| show_diff(&p, &id, &subject));
             row.add_suffix(&b);
         }
+        let star = gtk::Button::builder().valign(gtk::Align::Center).build();
+        star.set_widget_name(&format!("history-good-{}", g.number));
+        star.add_css_class("flat");
+        let (p, n) = (page.clone(), g.number);
+        star.connect_clicked(move |_| change_mark(&p, n));
+        row.add_suffix(&star);
         group.add(&row);
+        let r = EarlierRow {
+            number: g.number,
+            row,
+            star,
+        };
+        show_mark(&state, &r);
+        rows.push(r);
     }
     if state.gens.is_empty() {
         group.set_description(Some("No earlier systems are kept."));
     } else {
         // M27 BM8: the menu at start uses the same words.
-        group.set_description(Some("The boot menu shows these names too."));
+        group.set_description(Some(
+            "The boot menu shows these names too. A star marks a system as known good: it stays here and in the boot menu until you take the star away.",
+        ));
     }
-    let prefs = adw::PreferencesPage::new();
-    prefs.add(&group);
-    page.nav
-        .push(&subpage("Earlier systems", "history-earlier", &prefs));
+    (group, rows)
+}
+
+/// A row's date, "Known good" when it's marked, and its star.
+fn show_mark(state: &State, row: &EarlierRow) {
+    let marked = state.mark(row.number).is_some();
+    let date = state.date(row.number);
+    row.row.set_title(&if marked {
+        format!("{date} · Known good")
+    } else {
+        date
+    });
+    let (icon, does) = if marked {
+        ("starred-symbolic", "Remove the mark as known good")
+    } else {
+        ("non-starred-symbolic", "Mark as known good")
+    };
+    row.star.set_icon_name(icon);
+    row.star.set_tooltip_text(Some(does));
+    row.star
+        .update_property(&[gtk::accessible::Property::Label(does)]);
+}
+
+/// The open list after something changed: its marks where they are, so it
+/// doesn't jump, or all of it when there are other systems now.
+fn update_earlier(page: &Rc<HistoryPage>) {
+    let Some(mut open) = page.earlier.take() else {
+        return;
+    };
+    let state = page.state.borrow().clone();
+    let same = open.current == state.current
+        && open
+            .rows
+            .iter()
+            .map(|r| r.number)
+            .eq(state.gens.iter().rev().map(|g| g.number));
+    if same {
+        for r in &open.rows {
+            show_mark(&state, r);
+        }
+    } else {
+        let (group, rows) = earlier_rows(page);
+        open.prefs.remove(&open.group);
+        open.prefs.add(&group);
+        open.group = group;
+        open.rows = rows;
+        open.current = state.current;
+    }
+    page.earlier.replace(Some(open));
+}
+
+/// The star on system `n`: marks it, or removes the mark on it. Asks when
+/// that costs a system: a fourth mark takes the oldest one's place (KG5),
+/// and one that only its mark keeps goes with it (KG6).
+fn change_mark(page: &Rc<HistoryPage>, n: u32) {
+    let state = page.state.borrow().clone();
+    let date = state.system_date(n);
+    let marked = state.mark(n).cloned();
+    let good = marked.is_none();
+    let instead = gens::gives_up(&state.marks)
+        .filter(|_| good)
+        .map(|m| m.number);
+    let job = Job::KnownGood {
+        generation: n,
+        date: date.clone(),
+        good,
+        instead,
+    };
+    let (heading, body, yes) = match (&marked, instead) {
+        (Some(m), _) if gens::only_marked(&state.own, m) => (
+            "Remove the mark?".to_string(),
+            format!(
+                "Only the mark keeps the system from {date}. Without it, that system is gone from History and the boot menu, and you can't go back to it."
+            ),
+            "Remove the mark",
+        ),
+        (None, Some(old)) => (
+            format!("Mark the system from {date} as known good?"),
+            state.gives_way_words(old),
+            "Mark as known good",
+        ),
+        _ => return run(page, job),
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("yes", yes)]);
+    dialog.set_response_appearance(
+        "yes",
+        if good {
+            adw::ResponseAppearance::Suggested
+        } else {
+            adw::ResponseAppearance::Destructive
+        },
+    );
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let (p, job) = (page.clone(), RefCell::new(Some(job)));
+    dialog.connect_response(None, move |_, response| {
+        p.dialog.replace(None);
+        if response == "yes"
+            && let Some(job) = job.take()
+        {
+            run(&p, job);
+        }
+    });
+    page.dialog.replace(Some(dialog.clone()));
+    dialog.present(Some(&page.root));
 }
 
 /// One saved change, read-only, with added and removed lines coloured.
@@ -736,10 +931,14 @@ pub fn check_boot(source: &Source) -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     let summary = "You started an older system";
-    let body = format!(
-        "This computer is running the system from {}. Keep it as the default?",
-        state.system_date(n)
-    );
+    let date = state.system_date(n);
+    let body = if state.mark(n).is_some() {
+        format!(
+            "This computer is running the system you marked as known good, from {date}. Keep it as the default?"
+        )
+    } else {
+        format!("This computer is running the system from {date}. Keep it as the default?")
+    };
     if let Some(dir) = paths.notified.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

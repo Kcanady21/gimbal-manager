@@ -92,6 +92,33 @@ pub fn logs() -> Option<u64> {
     Some((n * mult) as u64)
 }
 
+/// The space only `these` systems take: store paths they need and `others`
+/// don't (M55: what the marks hold). Half a second for 90 systems.
+pub fn only_theirs(these: &[PathBuf], others: &[PathBuf]) -> Option<u64> {
+    let needs = |systems: &[PathBuf]| -> Option<std::collections::BTreeSet<String>> {
+        if systems.is_empty() {
+            return Some(Default::default());
+        }
+        let paths: Vec<String> = systems.iter().map(|p| p.display().to_string()).collect();
+        let mut args = vec!["--query", "--requisites"];
+        args.extend(paths.iter().map(String::as_str));
+        let out = quiet("nix-store", &args)?;
+        Some(out.lines().map(str::to_string).collect())
+    };
+    let shared = needs(others)?;
+    let own: Vec<String> = needs(these)?.difference(&shared).cloned().collect();
+    let mut bytes = 0;
+    for some in own.chunks(1000) {
+        let mut args = vec!["--query", "--size"];
+        args.extend(some.iter().map(String::as_str));
+        bytes += quiet("nix-store", &args)?
+            .lines()
+            .filter_map(|l| l.trim().parse::<u64>().ok())
+            .sum::<u64>();
+    }
+    Some(bytes)
+}
+
 /// About how much `nix-store --gc` would free: the dead paths' NAR sizes.
 /// Hard links (auto-optimise) make the real figure smaller.
 pub fn unused_store() -> Option<u64> {

@@ -6,7 +6,9 @@
 //! - After every job that switched, `generations/N/` gets `record.json`
 //!   and copies of the config folder's `flake.lock`, `apps.json` and
 //!   `kernel-skip.json` (H1), and GC roots for the imports that `apps.json`
-//!   builds from (H2), under `gcroots/generations/N/`.
+//!   builds from (H2), under `gcroots/generations/N/`. A system marked as
+//!   known good (M55) has copies of its own, which stay as long as the mark
+//!   (known_good.rs).
 //! - `GoBack(N)` makes a new generation with N's system, switches to it and
 //!   puts N's files back (H3).
 //! - With history on, the config folder is committed to `history.git` (a
@@ -43,7 +45,7 @@ fn history_on(c: &Config) -> bool {
     c.state_dir.join(gen_::HISTORY_ON).exists()
 }
 
-fn roots_dir(c: &Config, n: u32) -> PathBuf {
+pub fn roots_dir(c: &Config, n: u32) -> PathBuf {
     c.gcroots.join("generations").join(n.to_string())
 }
 
@@ -64,7 +66,7 @@ fn now() -> i64 {
 
 /// Writes through a temporary file, readable by everyone (the folder it
 /// copies is too).
-fn write_file(path: &Path, text: &str) -> Result<(), String> {
+pub fn write_file(path: &Path, text: &str) -> Result<(), String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{}.tmp", name.unwrap_or_default()));
     std::fs::write(&tmp, text).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
@@ -73,17 +75,18 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("couldn't write {}: {e}", path.display()))
 }
 
-fn make_dir(path: &Path) -> Result<(), String> {
+pub fn make_dir(path: &Path) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(|e| format!("couldn't make {}: {e}", path.display()))?;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
     Ok(())
 }
 
-/// The generations, the one in use and the records, if this gimbald has a
-/// profile to look at (tests without `GIMBALD_PROFILE` have none).
+/// The generations (marked ones too, M55), the one in use and the records,
+/// if this gimbald has a profile to look at (tests without `GIMBALD_PROFILE`
+/// have none).
 fn state(c: &Config) -> Option<(Vec<Generation>, u32, BTreeMap<u32, Record>)> {
     let profile = c.profile.as_ref()?;
-    let gens = gen_::list(profile);
+    let gens = gen_::kept(profile);
     let current = gen_::current(profile)?;
     Some((gens, current, gen_::records(&records_dir(c))))
 }
@@ -95,6 +98,7 @@ pub fn prune(c: &Config) {
         for n in gen_::stale(&records, &gens) {
             let _ = std::fs::remove_dir_all(records_dir(c).join(n.to_string()));
             let _ = std::fs::remove_dir_all(roots_dir(c, n));
+            crate::known_good::forget_record(c, n);
         }
     }
 }
@@ -188,7 +192,39 @@ pub async fn after_job(
     if let Err(e) = write_record(job, &c, &dir, &mut record).await {
         job.log(&format!("Couldn't record this system: {e}"));
     }
+    // The mark on the system in use has a copy of its record (M55).
+    let marks = c.profile.as_ref().map(|p| gen_::marks(p));
+    if marks.is_some_and(|m| m.iter().any(|m| m.number == now))
+        && let Err(e) = crate::known_good::keep_record(&c, now)
+    {
+        job.log(&format!("Its mark as known good: {e}"));
+    }
     rename_menu(job, &c);
+}
+
+/// The boot menu written again from the system in use, as `nixos-rebuild
+/// boot` does, and its names. Whether it worked.
+pub async fn write_menu(job: &mut Job, c: &Config) -> bool {
+    let Some((gens, now, _)) = state(c) else {
+        return false;
+    };
+    let Some(g) = gens.iter().find(|g| g.number == now) else {
+        return false;
+    };
+    let switch = format!("{}/bin/switch-to-configuration", g.system.display());
+    let mut argv: Vec<&str> = c.switch_prefix.iter().map(String::as_str).collect();
+    argv.extend([switch.as_str(), "boot"]);
+    let ok = match run::streamed(&argv, |line| job.log(line)).await {
+        Ok(ok) => ok,
+        Err(e) => {
+            job.log(&e);
+            false
+        }
+    };
+    if ok {
+        rename_menu(job, c);
+    }
+    ok
 }
 
 /// "Dec 8 08:25" for the boot menu (M27 BM4), in the system's time zone.
@@ -310,8 +346,7 @@ pub async fn go_back(job: &mut Job, target: u32) -> Result<(String, WentBack), S
     };
     let record = records.get(&target).filter(|r| r.files_known).cloned();
     // A go-back's system is its origin's: named and dated by that.
-    let origin = gen_::origin(target, &records);
-    let named = records.get(&origin);
+    let named = records.get(&gen_::told_by(target, &gens, &records));
     let date = when(named.map_or(target_gen.time, |r| r.time));
     let system = target_gen.system.to_string_lossy().into_owned();
     job.log(&format!(
@@ -366,7 +401,7 @@ pub async fn go_back(job: &mut Job, target: u32) -> Result<(String, WentBack), S
     job.progress(0.9, "Putting back that system's settings");
     let apps_before = std::fs::read_to_string(c.config_dir.join("apps.json")).ok();
     if let Some(r) = &record {
-        let dir = records_dir(&c).join(target.to_string());
+        let dir = gen_::record_folder(&records_dir(&c), target);
         for name in FILES {
             let dest = c.config_dir.join(name);
             if r.files.iter().any(|f| f == name) {
@@ -431,7 +466,7 @@ async fn sync_app_roots(job: &mut Job, c: &Config, target: u32) {
     let wanted = gen_::import_ids(&apps);
     for id in &wanted {
         let own = c.gcroots.join(id);
-        let file = match std::fs::read_link(roots_dir(c, target).join(id)) {
+        let file = match std::fs::read_link(crate::known_good::import_roots(c, target).join(id)) {
             Ok(f) => f.to_string_lossy().into_owned(),
             Err(_) => match import_file(c, id, &apps) {
                 Some(f) => f,
@@ -492,11 +527,7 @@ fn restart_needed(c: &Config, system: &Path) -> bool {
     let Some(booted) = c.booted.as_ref() else {
         return false;
     };
-    ["kernel", "initrd"].iter().any(|part| {
-        let a = std::fs::canonicalize(booted.join(part)).ok();
-        let b = std::fs::canonicalize(system.join(part)).ok();
-        a != b
-    })
+    gen_::other_linux(booted, system)
 }
 
 fn git_base(c: &Config) -> Vec<String> {

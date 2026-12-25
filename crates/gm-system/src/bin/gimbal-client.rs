@@ -5,17 +5,25 @@
 //! runs `gimbal-client prepare` as root. Polkit asks for the password (D7);
 //! nothing here runs a rebuild itself.
 //!
-//! gimbal-client update [--keep-kernel]
+//! gimbal-client update [--keep-kernel] [--mark-good | --no-mark]
 //! gimbal-client apply
 //! gimbal-client prepare
-//! gimbal-client back [--list | GENERATION]
+//! gimbal-client back [--list | --good | GENERATION]
+//! gimbal-client good [GENERATION | --remove GENERATION]
 //! gimbal-client finish-restore
 //! gimbal-client boot-names
 //! gimbal-client mango-socket
 //!
 //! `back` goes back to the previous system (H1, H9): from a text console
 //! too, for a system whose desktop doesn't start. `--list` prints the
-//! systems still kept, as Settings → History shows them.
+//! systems still kept, as Settings → History shows them. `--good` goes back
+//! to the newest one marked as known good.
+//!
+//! `good` marks the system you have now as known good, or the one named
+//! (M55): it stays in History and the boot menu until the mark is removed.
+//! In a terminal, `update` first asks whether to mark the system you have
+//! now; `--mark-good` and `--no-mark` answer that, and without a terminal it
+//! isn't asked.
 //!
 //! `finish-restore` (M24 ER9) puts a staged restore in place: gimbald's
 //! NixOS module runs it as each person at start, before Home Manager, logind
@@ -71,20 +79,62 @@ fn when(seconds: i64) -> String {
 }
 
 struct Systems {
+    /// Every system still kept, the marked ones too.
     gens: Vec<generations::Generation>,
     current: u32,
     records: std::collections::BTreeMap<u32, generations::Record>,
+    marks: Vec<generations::Mark>,
+    /// The system you have now (M55 KG4).
+    have: Option<generations::Having>,
+}
+
+impl Systems {
+    /// When system `n` was made; a go-back's is the system's it went back to.
+    fn date(&self, n: u32) -> String {
+        let told = generations::told_by(n, &self.gens, &self.records);
+        self.own_date(told)
+    }
+
+    fn own_date(&self, n: u32) -> String {
+        let link = self.gens.iter().find(|g| g.number == n).map(|g| g.time);
+        let time = self.records.get(&n).map(|r| r.time).or(link);
+        time.map_or_else(|| "date unknown".into(), when)
+    }
+}
+
+/// A folder of the system, somewhere else in a test
+/// (`GIMBAL_CLIENT_ROOT`): it only reads there, and what changes goes
+/// through gimbald, which has its own.
+fn place(path: &str) -> std::path::PathBuf {
+    match std::env::var_os("GIMBAL_CLIENT_ROOT") {
+        Some(root) => std::path::Path::new(&root).join(path.trim_start_matches('/')),
+        None => path.into(),
+    }
 }
 
 fn systems() -> Result<Systems, String> {
-    let profile = std::path::Path::new(generations::PROFILE);
-    let current = generations::current(profile).ok_or("Couldn't tell which system is in use.")?;
+    let profile = place(generations::PROFILE);
+    let current = generations::current(&profile).ok_or("Couldn't tell which system is in use.")?;
+    let marks = generations::marks(&profile);
+    let gens = generations::kept(&profile);
+    let booted = generations::system_of(&place(generations::BOOTED));
+    let running = generations::system_of(&place(generations::CURRENT));
+    let restart = match (&booted, &running) {
+        (Some(b), Some(r)) => generations::other_linux(b, r),
+        _ => false,
+    };
     Ok(Systems {
-        gens: generations::list(profile),
-        current,
-        records: generations::records(
-            &std::path::Path::new(generations::STATE_DIR).join(generations::RECORDS),
+        have: generations::having(
+            &gens,
+            Some(current),
+            booted.as_deref(),
+            running.as_deref(),
+            restart,
         ),
+        records: generations::records(&place(generations::STATE_DIR).join(generations::RECORDS)),
+        gens,
+        current,
+        marks,
     })
 }
 
@@ -94,17 +144,18 @@ fn list_systems(s: &Systems) {
     let mut out = std::io::stdout().lock();
     for g in s.gens.iter().rev() {
         let r = s.records.get(&g.number);
-        let mark = if g.number == s.current {
+        let in_use = if g.number == s.current {
             "  (in use)"
         } else {
             ""
         };
-        let mut text = format!(
-            "{:>4}  {}{mark}\n",
-            g.number,
-            when(r.map_or(g.time, |r| r.time))
-        );
-        match r {
+        let good = if generations::marked(&s.marks, &g.system).is_some() {
+            "  (known good)"
+        } else {
+            ""
+        };
+        let mut text = format!("{:>4}  {}{in_use}{good}\n", g.number, s.own_date(g.number));
+        match r.filter(|r| !r.what.is_empty()) {
             Some(r) => {
                 for w in &r.what {
                     text.push_str(&format!("        {w}\n"));
@@ -115,6 +166,94 @@ fn list_systems(s: &Systems) {
         if out.write_all(text.as_bytes()).is_err() {
             return;
         }
+    }
+}
+
+/// The mark an update makes first (M55 KG3): the system's number and the
+/// mark that gives way. `answer` is `--mark-good` or `--no-mark`; without
+/// one it asks, but only in a terminal.
+fn mark_first(answer: Option<bool>) -> Result<Option<(u32, Option<u32>)>, String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let asks =
+        answer.is_none() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if answer == Some(false) || (answer.is_none() && !asks) {
+        return Ok(None);
+    }
+    let s = systems()?;
+    let (system, instead) = match generations::offer(&s.gens, &s.marks, s.have) {
+        generations::Offer::Already => {
+            println!("The system you have now is marked as known good.");
+            return Ok(None);
+        }
+        // Said when it was asked for; an update goes on without it.
+        generations::Offer::NotKept if answer.is_some() => {
+            return Err(NOT_KEPT.into());
+        }
+        generations::Offer::NotKept => return Ok(None),
+        generations::Offer::Mark { system, instead } => (system, instead),
+    };
+    say_which(&s, system, instead);
+    if asks {
+        println!("A system marked as known good stays in the boot menu until you remove the mark.");
+        print!("Mark the system you have now as known good first? [y/N] ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+            return Ok(None);
+        }
+    }
+    Ok(Some((system.number(), instead)))
+}
+
+const NOT_KEPT: &str =
+    "The system you have now isn't in History any more, so it can't be marked as known good.";
+
+/// What isn't plain from the question: a system that isn't the one in use,
+/// and the mark that gives way.
+fn say_which(s: &Systems, system: generations::Having, instead: Option<u32>) {
+    if let generations::Having::Started(n) = system {
+        println!("{}", generations::started_words(&s.date(n)));
+    }
+    if let Some(old) = instead.and_then(|n| s.marks.iter().find(|m| m.number == n)) {
+        let own = generations::list(&place(generations::PROFILE));
+        println!(
+            "{}",
+            generations::gives_way_words(&s.date(old.number), !generations::only_marked(&own, old))
+        );
+    }
+}
+
+/// `good` (M55): the system, whether to mark it, and the mark that gives way.
+fn good(args: &[&str]) -> Result<(u32, bool, Option<u32>), String> {
+    let s = systems()?;
+    let number = |n: &str| {
+        n.parse::<u32>()
+            .ok()
+            .filter(|n| s.gens.iter().any(|g| g.number == *n))
+            .ok_or_else(|| format!("There's no system {n} (see gimbal back --list)."))
+    };
+    match args {
+        ["--remove", n] => Ok((number(n)?, false, None)),
+        [n] => {
+            let n = number(n)?;
+            let system = generations::Having::InUse(n);
+            let instead = match generations::offer(&s.gens, &s.marks, Some(system)) {
+                generations::Offer::Mark { instead, .. } => instead,
+                _ => None,
+            };
+            say_which(&s, system, instead);
+            Ok((n, true, instead))
+        }
+        _ => match generations::offer(&s.gens, &s.marks, s.have) {
+            generations::Offer::NotKept => Err(NOT_KEPT.into()),
+            // gimbald says so.
+            generations::Offer::Already => Ok((s.have.map_or(0, |h| h.number()), true, None)),
+            generations::Offer::Mark { system, instead } => {
+                say_which(&s, system, instead);
+                Ok((system.number(), true, instead))
+            }
+        },
     }
 }
 
@@ -189,24 +328,61 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
         Client::system().await?
     };
     let outcome = match a.as_slice() {
-        ["update"] => client.update(false, show).await?,
-        ["update", "--keep-kernel"] => client.update(true, show).await?,
+        ["update", flags @ ..]
+            if flags
+                .iter()
+                .all(|f| ["--keep-kernel", "--mark-good", "--no-mark"].contains(f))
+                && !(flags.contains(&"--mark-good") && flags.contains(&"--no-mark")) =>
+        {
+            let answer = if flags.contains(&"--mark-good") {
+                Some(true)
+            } else {
+                flags.contains(&"--no-mark").then_some(false)
+            };
+            if let Some((n, instead)) = mark_first(answer)? {
+                let marked = client.set_known_good(n, true, instead, show).await?;
+                if !marked.ok {
+                    eprintln!("{} Gimbal OS wasn't updated.", marked.message);
+                    return Ok(ExitCode::FAILURE);
+                }
+                println!("{}", marked.message);
+            }
+            client
+                .update(flags.contains(&"--keep-kernel"), show)
+                .await?
+        }
+        ["good"] | ["good", "--remove", _] => {
+            let (n, on, instead) = good(&a[1..])?;
+            client.set_known_good(n, on, instead, show).await?
+        }
+        ["good", n] if !n.starts_with('-') => {
+            let (n, on, instead) = good(&a[1..])?;
+            client.set_known_good(n, on, instead, show).await?
+        }
         ["apply"] => client.apply(show).await?,
         ["prepare"] => client.prepare(show).await?,
         ["back"] | ["back", _] => {
             let s = systems()?;
             let target = match a.get(1) {
+                Some(&"--good") => match generations::newest_marked(&s.gens, s.current, &s.marks) {
+                    Some(n) => n,
+                    None if s.marks.is_empty() => {
+                        return Err("No system is marked as known good.".into());
+                    }
+                    None => {
+                        return Err("The system in use is the one marked as known good.".into());
+                    }
+                },
                 Some(n) => n.parse::<u32>().map_err(|_| {
                     format!("{n} isn't a system's number (see gimbal back --list).")
                 })?,
                 None => generations::previous(&s.gens, s.current, &s.records)
                     .ok_or("There's no earlier system to go back to.")?,
             };
-            if let Some(g) = s.gens.iter().find(|g| g.number == target) {
-                let r = s.records.get(&target);
+            if s.gens.iter().any(|g| g.number == target) {
                 println!(
                     "Going back to the system from {} (number {target}).",
-                    when(r.map_or(g.time, |r| r.time))
+                    s.own_date(target)
                 );
                 let undone = generations::undone(&s.gens, &s.records, target, s.current);
                 if !undone.is_empty() {
@@ -220,7 +396,7 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         _ => {
             eprintln!(
-                "usage: gimbal-client update [--keep-kernel] | apply | prepare | back [--list | GENERATION] | finish-restore | boot-names | mango-socket"
+                "usage: gimbal-client update [--keep-kernel] [--mark-good | --no-mark] | apply | prepare | back [--list | --good | GENERATION] | good [GENERATION | --remove GENERATION] | finish-restore | boot-names | mango-socket"
             );
             return Ok(ExitCode::from(2));
         }

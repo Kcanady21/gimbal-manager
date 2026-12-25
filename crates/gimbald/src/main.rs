@@ -22,6 +22,7 @@ mod gaming;
 mod held;
 mod history;
 mod keyboard;
+mod known_good;
 mod many;
 mod pinned;
 mod polkit;

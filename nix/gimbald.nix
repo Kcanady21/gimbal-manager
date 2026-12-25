@@ -72,10 +72,14 @@ in
     # M45: pinning and unpinning (SetPinned) write apps-pinned.json and mask
     # or unmask system Flatpaks as root: no rebuild, no download, so wheel
     # members need no password (Flatpak's own Configure action would ask).
+    # M55: marking a system as known good, or taking the mark off
+    # (SetKnownGood), keeps a system that's already here and writes the boot
+    # menu again: no rebuild, no download, so the same.
     security.polkit.extraConfig = ''
       polkit.addRule(function (action, subject) {
         if ((action.id == "io.github.kcanady21.gimbal.stage-updates" ||
-             action.id == "io.github.kcanady21.gimbal.pin-apps") &&
+             action.id == "io.github.kcanady21.gimbal.pin-apps" ||
+             action.id == "io.github.kcanady21.gimbal.known-good") &&
             subject.isInGroup("wheel")) {
           return polkit.Result.YES;
         }

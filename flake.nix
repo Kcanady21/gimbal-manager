@@ -221,6 +221,11 @@
           gimbaldModule = self.nixosModules.default;
           inherit gm-apps;
         };
+        # Systems marked as known good (M55), with the real boot loader.
+        known-good = import ./nix/known-good-test.nix {
+          inherit pkgs;
+          gimbaldModule = self.nixosModules.default;
+        };
         # Rooms (M51), with the watcher as root.
         rooms = import ./nix/rooms-test.nix {
           inherit pkgs;

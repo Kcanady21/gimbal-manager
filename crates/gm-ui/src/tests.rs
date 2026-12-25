@@ -3997,6 +3997,7 @@ fn the_library_offers_a_newer_gimbal_os_and_updates() {
     assert!(!ui.apps.system.failed.is_visible());
 
     ui.apps.system.update.emit_clicked();
+    answer_update(&ui, false, "update");
     let outcome = finish(&ui);
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(
@@ -4612,6 +4613,7 @@ fn too_little_space_for_the_next_gimbal_os_is_said_with_a_way_out() {
     // "Update now" stops for space: its own words, with the same button.
     std::fs::write(dir.join("space-short"), "9800000000 4500000000").unwrap();
     s.update.emit_clicked();
+    answer_update(&ui, false, "update");
     let outcome = finish(&ui);
     assert!(!outcome.ok);
     spin();
@@ -4624,6 +4626,7 @@ fn too_little_space_for_the_next_gimbal_os_is_said_with_a_way_out() {
     // With room, it updates and the row goes.
     std::fs::remove_file(dir.join("space-short")).unwrap();
     s.update.emit_clicked();
+    answer_update(&ui, false, "update");
     assert!(finish(&ui).ok);
     spin();
     assert!(!s.space.is_visible());
@@ -4661,6 +4664,8 @@ fn the_kernel_guard_offers_to_keep_the_kernel() {
     });
     system_lines(&ui);
     ui.apps.system.update.emit_clicked();
+    let (_, body, _) = answer_update(&ui, false, "update");
+    assert_eq!(body, "");
     let outcome = finish(&ui);
     assert!(!outcome.ok);
     assert!(
@@ -4681,6 +4686,8 @@ fn the_kernel_guard_offers_to_keep_the_kernel() {
     assert!(ui.apps.system.keep.is_visible());
 
     ui.apps.system.keep.emit_clicked();
+    let (_, body, _) = answer_update(&ui, false, "update");
+    assert_eq!(body, "Your current kernel stays.");
     let outcome = finish(&ui);
     assert!(outcome.ok, "{}", outcome.message);
     assert!(read(dir.join("flake.lock")).contains(NEW_REV));
@@ -6533,6 +6540,271 @@ fn names_under(w: &gtk::Widget, out: &mut Vec<String>) {
     }
 }
 
+// M55: systems marked as known good.
+
+/// Marks system `n` of the stand-in, as gimbald's profiles do.
+fn mark_fixture(dir: &std::path::Path, n: u32) {
+    let o = crate::known_good::fake_mark(dir, n, "", true, None);
+    assert!(o.ok, "{}", o.message);
+}
+
+/// The weekly cleanup removed system `n`'s own link.
+fn clean_fixture(dir: &std::path::Path, n: u32) {
+    std::fs::remove_file(dir.join(format!("profiles/system-{n}-link"))).unwrap();
+}
+
+/// Three more systems, 4 to 6, the last in use and started normally.
+fn more_systems(dir: &std::path::Path) {
+    use std::os::unix::fs::symlink;
+    for n in 4..=6 {
+        let sys = dir.join(format!("systems/s{n}"));
+        std::fs::create_dir_all(&sys).unwrap();
+        for (part, file) in [("kernel", "k1"), ("initrd", "k1-initrd")] {
+            symlink(dir.join("kernels").join(file), sys.join(part)).unwrap();
+        }
+        symlink(&sys, dir.join(format!("profiles/system-{n}-link"))).unwrap();
+    }
+    for (link, to) in [
+        ("profiles/system", std::path::PathBuf::from("system-6-link")),
+        ("booted", dir.join("systems/s6")),
+        ("current", dir.join("systems/s6")),
+    ] {
+        std::fs::remove_file(dir.join(link)).unwrap();
+        symlink(to, dir.join(link)).unwrap();
+    }
+}
+
+fn marked_numbers(dir: &std::path::Path) -> Vec<u32> {
+    gm_core::generations::marks(&dir.join("profiles/system"))
+        .iter()
+        .map(|m| m.number)
+        .collect()
+}
+
+/// Answers "Update Gimbal OS?", with the mark or without: its heading, its
+/// body and the mark's words.
+fn answer_update(ui: &Ui, mark: bool, response: &str) -> (String, String, String) {
+    settle("the question", || {
+        ui.apps.update_question.borrow().is_some()
+    });
+    let q = ui.apps.update_question.borrow().clone().unwrap();
+    let text = (
+        q.dialog.heading().unwrap_or_default().to_string(),
+        q.dialog.body().to_string(),
+        format!(
+            "{}\n{}",
+            q.row.title(),
+            q.row.subtitle().unwrap_or_default()
+        ),
+    );
+    if let Some(c) = &q.check {
+        assert!(!c.is_active(), "off every time");
+        c.set_active(mark);
+    } else {
+        assert!(!mark, "nothing to check: {}", text.2);
+    }
+    q.dialog.emit_by_name::<()>("response", &[&response]);
+    q.dialog.force_close();
+    text
+}
+
+fn update_window(name: &str, setup: impl FnOnce(&std::path::Path)) -> (Rc<Ui>, PathBuf) {
+    let (ui, _, dir) = window_with_apps_then(name, "no-device\n", |dir| {
+        system_fixture(dir, NEW_REV);
+        history_fixture(dir);
+        setup(dir);
+    });
+    system_lines(&ui);
+    (ui, dir)
+}
+
+#[gtk::test]
+fn update_now_offers_to_mark_the_system_you_have_first() {
+    let (ui, dir) = update_window("good-update", |_| {});
+    // Cancel changes nothing, checked or not.
+    ui.apps.system.update.emit_clicked();
+    let (heading, body, words) = answer_update(&ui, true, "cancel");
+    assert_eq!(heading, "Update Gimbal OS?");
+    assert_eq!(body, "");
+    assert_eq!(
+        words,
+        "Mark the system you have now as known good first\nIt stays in History and the boot menu until you remove the mark."
+    );
+    spin();
+    assert!(ui.apps.last_outcome.borrow().is_none());
+    assert!(marked_numbers(&dir).is_empty());
+    // The mark, then the update, in one go.
+    ui.apps.system.update.emit_clicked();
+    answer_update(&ui, true, "update");
+    let outcome = finish(&ui);
+    assert!(outcome.ok, "{}", outcome.message);
+    assert_eq!(marked_numbers(&dir), vec![3]);
+    assert!(read(dir.join("flake.lock")).contains(NEW_REV));
+}
+
+#[gtk::test]
+fn an_update_whose_mark_failed_doesnt_start() {
+    let (ui, dir) = update_window("good-update-fails", |dir| {
+        std::fs::write(dir.join("known-good-fails"), "").unwrap();
+    });
+    ui.apps.system.update.emit_clicked();
+    answer_update(&ui, true, "update");
+    let outcome = finish(&ui);
+    assert!(!outcome.ok);
+    assert!(
+        outcome
+            .message
+            .starts_with("The boot menu couldn't be updated")
+            && outcome.message.ends_with(" Gimbal OS wasn't updated."),
+        "{}",
+        outcome.message
+    );
+    assert!(read(dir.join("flake.lock")).contains(OLD_REV));
+    assert!(marked_numbers(&dir).is_empty());
+}
+
+#[gtk::test]
+fn a_marked_system_isnt_offered_again() {
+    let (ui, dir) = update_window("good-update-already", |dir| mark_fixture(dir, 3));
+    ui.apps.system.update.emit_clicked();
+    let (_, _, words) = answer_update(&ui, false, "update");
+    assert_eq!(words, "The system you have now is marked as known good\n");
+    assert!(finish(&ui).ok);
+    assert_eq!(marked_numbers(&dir), vec![3]);
+}
+
+#[gtk::test]
+fn before_the_restart_the_offer_is_for_the_system_that_was_started() {
+    let (ui, dir) = update_window("good-update-restart", |dir| {
+        // 3 has another Linux; the computer still runs the one 2 started.
+        let s3 = dir.join("systems/s3");
+        std::fs::remove_file(s3.join("kernel")).unwrap();
+        std::os::unix::fs::symlink(dir.join("kernels/k2"), s3.join("kernel")).unwrap();
+        std::fs::remove_file(dir.join("booted")).unwrap();
+        std::os::unix::fs::symlink(dir.join("systems/s2"), dir.join("booted")).unwrap();
+        // And there are three marks already.
+        for n in [7, 8, 9] {
+            std::fs::create_dir_all(dir.join(format!("systems/s{n}"))).unwrap();
+            let link = dir.join(format!("profiles/system-{n}-link"));
+            std::os::unix::fs::symlink(dir.join(format!("systems/s{n}")), &link).unwrap();
+            mark_fixture(dir, n);
+        }
+        clean_fixture(dir, 7);
+    });
+    ui.apps.system.update.emit_clicked();
+    let (_, _, words) = answer_update(&ui, true, "update");
+    let words = words.lines().nth(1).unwrap();
+    assert!(
+        words.starts_with(
+            "You haven't restarted since the last update, so this marks the system from "
+        ),
+        "{words}"
+    );
+    assert!(
+        words.contains(", the one you've been running. It stays in History")
+            && words.contains(" Three are marked already, so the oldest, from ")
+            && words.ends_with(", loses its mark and is no longer kept."),
+        "{words}"
+    );
+    assert!(finish(&ui).ok);
+    assert_eq!(marked_numbers(&dir), vec![2, 8, 9]);
+}
+
+#[gtk::test]
+fn the_star_marks_a_system_and_takes_the_mark_away() {
+    let (ui, dir) = history_window("good-star", more_systems);
+    let page = ui.history.clone();
+    crate::history_page::show_earlier(&page);
+    let shown = page.nav.visible_page().unwrap();
+    let star = |n: u32| find_button(shown.upcast_ref(), &format!("history-good-{n}"));
+    let known_good = || {
+        shown_text(shown.upcast_ref())
+            .lines()
+            .filter(|l| l.ends_with(" · Known good"))
+            .count()
+    };
+    let says = |b: &gtk::Button| {
+        (
+            b.icon_name().unwrap_or_default().to_string(),
+            b.tooltip_text().unwrap_or_default().to_string(),
+        )
+    };
+    let off = ("non-starred-symbolic".into(), "Mark as known good".into());
+    let on = (
+        "starred-symbolic".into(),
+        "Remove the mark as known good".into(),
+    );
+    // Every system can be marked, the one in use too.
+    let six = star(6).unwrap();
+    assert_eq!(says(&six), off);
+    assert_eq!(known_good(), 0);
+    six.emit_clicked();
+    let o = finish(&ui);
+    assert!(o.ok, "{}", o.message);
+    assert!(page.dialog.borrow().is_none(), "nothing to ask");
+    assert!(page.status.label().starts_with("Marked the system from "));
+    assert_eq!(marked_numbers(&dir), vec![6]);
+    // The open list says so, and it's the same list: it doesn't jump.
+    assert_eq!(says(&six), on);
+    assert_eq!(star(6).unwrap(), six);
+    assert_eq!(known_good(), 1);
+    // Off again without asking: its own link still keeps it.
+    six.emit_clicked();
+    assert!(finish(&ui).ok);
+    assert!(marked_numbers(&dir).is_empty());
+    assert_eq!(says(&six), off);
+
+    // Three marks, and 2 is only kept by its own.
+    for n in [2, 4, 5] {
+        mark_fixture(&dir, n);
+    }
+    clean_fixture(&dir, 2);
+    crate::history_page::refresh(&page);
+    assert_eq!(known_good(), 3);
+    assert_eq!(says(&star(2).unwrap()), on);
+    // A fourth names the one that gives way.
+    star(6).unwrap().emit_clicked();
+    let (heading, body) = answer(&page, "cancel");
+    assert!(
+        heading.starts_with("Mark the system from ") && heading.ends_with(" as known good?"),
+        "{heading}"
+    );
+    assert!(
+        body.ends_with(", loses its mark and is no longer kept."),
+        "{body}"
+    );
+    assert_eq!(marked_numbers(&dir), vec![2, 4, 5]);
+    star(6).unwrap().emit_clicked();
+    answer(&page, "yes");
+    assert!(finish(&ui).ok);
+    assert_eq!(marked_numbers(&dir), vec![4, 5, 6]);
+    assert!(star(2).is_none(), "its row went with it");
+
+    // One that only its mark keeps: asked before it's gone.
+    clean_fixture(&dir, 4);
+    crate::history_page::refresh(&page);
+    star(4).unwrap().emit_clicked();
+    let (heading, body) = answer(&page, "cancel");
+    assert_eq!(heading, "Remove the mark?");
+    assert!(
+        body.contains("gone from History and the boot menu"),
+        "{body}"
+    );
+    assert!(star(4).is_some());
+    star(4).unwrap().emit_clicked();
+    answer(&page, "yes");
+    assert!(finish(&ui).ok);
+    assert!(star(4).is_none());
+    assert_eq!(marked_numbers(&dir), vec![5, 6]);
+    // Going back to a marked system is a normal go back.
+    find_button(shown.upcast_ref(), "history-go-back-5")
+        .unwrap()
+        .emit_clicked();
+    answer(&page, "go-back");
+    assert!(finish(&ui).ok);
+    assert_eq!(went_back(&dir).trim(), "5");
+}
+
 #[gtk::test]
 fn history_goes_back_to_the_previous_system_after_asking() {
     let (ui, dir) = history_window("history-previous", |_| {});
@@ -6800,6 +7072,15 @@ fn check_boot_notifies_once_per_boot_and_only_for_an_older_system() {
     std::fs::write(dir.join("boot_id"), "boot-b\n").unwrap();
     crate::history_page::check_boot(&source);
     assert!(dir.join("notification").exists(), "the next boot");
+    // One marked as known good says so (M55).
+    mark_fixture(&dir, 2);
+    std::fs::write(dir.join("boot_id"), "boot-c\n").unwrap();
+    crate::history_page::check_boot(&source);
+    let text = std::fs::read_to_string(dir.join("notification")).unwrap();
+    assert!(
+        text.contains("running the system you marked as known good, from "),
+        "{text}"
+    );
 }
 
 // M3: Settings → Drives.
@@ -10992,6 +11273,9 @@ fn st_window(name: &str, setup: impl FnOnce(&std::path::Path)) -> (Rc<Ui>, PathB
         parts,
         unused: Some(3_400_000_000),
         systems,
+        marks: Vec::new(),
+        mark_dates: Vec::new(),
+        marked_bytes: None,
         current: 20,
         booted: None,
         caches: vec![
@@ -11131,6 +11415,44 @@ fn storage_shows_the_drives_parts_and_what_can_be_freed() {
     assert!(finding.2.is_some(), "Free… is offered");
     assert!(p.others.is_visible());
     assert_vanilla(&ui, "storage");
+}
+
+#[gtk::test]
+fn storage_says_what_the_known_good_systems_take() {
+    let (ui, dir) = st_window("st-marked", |_| {});
+    let p = ui.storage.clone();
+    assert!(!p.marked.is_visible(), "none yet");
+    let path = dir.join("storage-state.json");
+    let mut s: gm_core::storage::StorageState = serde_json::from_str(&read(path.clone())).unwrap();
+    for (n, date) in [(2usize, "Dec 1, 08:25"), (4, "Dec 8, 09:10")] {
+        s.marks.push(gm_core::generations::Mark {
+            number: n as u32,
+            system: s.systems[n - 1].system.clone(),
+            time: 1,
+        });
+        s.mark_dates.push(date.into());
+    }
+    s.marked_bytes = Some(5_600_000_000);
+    std::fs::write(&path, serde_json::to_string(&s).unwrap()).unwrap();
+    crate::storage_page::refresh(&p);
+    spin();
+    assert!(p.marked.is_visible());
+    assert_eq!(
+        sub(&p.marked),
+        "2 systems, from Dec 1, 08:25 and Dec 8, 09:10. They take 5.6 GB that nothing else needs, and stay until you remove the mark."
+    );
+    // Removing earlier systems leaves them: 8 went without the marks.
+    crate::storage_page::remove_systems(&p, 12);
+    let o = finish(&ui);
+    assert_eq!(o.message, "Removed 6 earlier systems. Freed 900 MB.");
+    // The way to the marks.
+    history_fixture(&dir);
+    p.show_marked.emit_clicked();
+    spin();
+    assert_eq!(ui.pages.selected_row(), Some(ui.history_row.clone()));
+    let shown = ui.history.nav.visible_page().unwrap();
+    assert_eq!(shown.tag().as_deref(), Some("history-earlier"));
+    assert!(find_button(shown.upcast_ref(), "history-good-3").is_some());
 }
 
 #[gtk::test]

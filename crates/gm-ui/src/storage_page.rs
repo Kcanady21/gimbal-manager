@@ -6,7 +6,8 @@
 //!   background while the page is shown.
 //! - **Free up space:** earlier systems (ST2) and unused system files (ST4)
 //!   through gimbald; the Trash (ST6) and Flatpak's unused runtimes (ST8) as
-//!   the user.
+//!   the user. Systems marked as known good (M55) have a row of their own:
+//!   nothing here removes them, so it says what they take and opens History.
 //! - **Caches and build folders** (ST5), **big downloads** (ST6), **home
 //!   snapshots** (ST7) and **other drives**.
 //!
@@ -57,6 +58,9 @@ pub struct StoragePage {
     pub parts: Vec<(String, adw::ActionRow)>,
     pub systems: adw::ActionRow,
     pub remove: gtk::Button,
+    /// The systems marked as known good, shown while there are any (M55).
+    pub marked: adw::ActionRow,
+    pub show_marked: gtk::Button,
     pub unused: adw::ActionRow,
     pub clean: gtk::Button,
     pub trash: adw::ActionRow,
@@ -74,6 +78,8 @@ pub struct StoragePage {
     pub status: gtk::Label,
     /// Opens Settings → Drives (set by the window).
     pub on_drives: RefCell<Option<Box<dyn Fn()>>>,
+    /// Opens Settings → History's list of earlier systems (the window).
+    pub on_history: RefCell<Option<Box<dyn Fn()>>>,
     /// Bumped by each read, so a slow measurement can't overwrite a newer one.
     reads: Cell<u64>,
     /// How many measurements are still running.
@@ -155,6 +161,10 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<StoragePage> {
     let remove = button("Remove…", "storage-remove-systems");
     let systems = row("Earlier systems", "storage-systems");
     systems.add_suffix(&remove);
+    let show_marked = button("Show in History", "storage-show-marked");
+    let marked = row("Known good systems", "storage-marked");
+    marked.add_suffix(&show_marked);
+    marked.set_visible(false);
     let clean = button("Clean up", "storage-clean");
     let unused = row("Unused system files", "storage-unused");
     unused.add_suffix(&clean);
@@ -167,7 +177,7 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<StoragePage> {
     let free_group = adw::PreferencesGroup::builder()
         .title("Free up space")
         .build();
-    for r in [&systems, &unused, &trash, &flatpak] {
+    for r in [&systems, &marked, &unused, &trash, &flatpak] {
         free_group.add(r);
     }
     let status = gtk::Label::builder()
@@ -217,6 +227,8 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<StoragePage> {
         parts,
         systems,
         remove,
+        marked,
+        show_marked,
         unused,
         clean,
         trash,
@@ -233,6 +245,7 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<StoragePage> {
         other_rows: RefCell::default(),
         status,
         on_drives: RefCell::default(),
+        on_history: RefCell::default(),
         reads: Cell::new(0),
         measuring: Cell::new(0),
     });
@@ -255,6 +268,12 @@ pub fn build(apps: Rc<AppsPage>) -> Rc<StoragePage> {
     });
     let p = sp.clone();
     sp.remove.connect_clicked(move |_| ask_remove(&p));
+    let p = sp.clone();
+    sp.show_marked.connect_clicked(move |_| {
+        if let Some(f) = p.on_history.borrow().as_ref() {
+            f();
+        }
+    });
     let p = sp.clone();
     sp.clean.connect_clicked(move |_| clean_up(&p));
     let p = sp.clone();
@@ -313,8 +332,31 @@ pub fn refresh(page: &Rc<StoragePage>) {
         return;
     }
     page.state.replace(quick(&page.home));
-    page.measuring.set(3);
+    page.measuring.set(4);
     draw(page);
+    // What the marked systems take that no other kept one needs (M55).
+    let (p, s) = (page.clone(), page.state.borrow().clone());
+    glib::spawn_future_local(async move {
+        let found = gio::spawn_blocking(move || {
+            if s.marks.is_empty() {
+                return None;
+            }
+            let theirs: Vec<PathBuf> = s.marks.iter().map(|m| m.system.clone()).collect();
+            let others: Vec<PathBuf> = s
+                .systems
+                .iter()
+                .map(|g| g.system.clone())
+                .chain(s.booted.clone())
+                .filter(|p| !theirs.contains(p))
+                .collect();
+            gm_system::storage::only_theirs(&theirs, &others)
+        })
+        .await;
+        if p.reads.get() == n {
+            p.state.borrow_mut().marked_bytes = found.ok().flatten();
+        }
+        done_one(&p, n);
+    });
     // The parts and the caches (du; seconds).
     let (p, home) = (page.clone(), page.home.clone());
     glib::spawn_future_local(async move {
@@ -376,7 +418,9 @@ fn done_one(page: &Rc<StoragePage>, n: u64) {
 fn quick(home: &Path) -> StorageState {
     use gm_core::generations as gen_;
     let (size, free) = gm_system::storage::drive(Path::new("/")).unwrap_or((0, 0));
-    let profile = Path::new(gen_::PROFILE);
+    let history = crate::history_page::State::read(&crate::history_page::Paths::of(
+        &apps_page::Source::System,
+    ));
     let uid = std::os::unix::fs::MetadataExt::uid(
         &std::fs::metadata(home).unwrap_or_else(|_| std::fs::metadata("/").expect("/")),
     );
@@ -400,8 +444,15 @@ fn quick(home: &Path) -> StorageState {
         free,
         parts,
         unused: None,
-        systems: gen_::list(profile),
-        current: gen_::current(profile).unwrap_or(0),
+        mark_dates: history
+            .marks
+            .iter()
+            .map(|m| history.system_date(m.number))
+            .collect(),
+        current: history.current.unwrap_or(0),
+        systems: history.gens,
+        marks: history.marks,
+        marked_bytes: None,
         booted: gen_::system_of(Path::new(gen_::BOOTED)),
         caches: Vec::new(),
         downloads: Vec::new(),
@@ -517,6 +568,10 @@ pub fn draw(page: &Rc<StoragePage>) {
     page.systems
         .set_subtitle(&st::systems_words(&s.systems, s.current));
     page.remove.set_sensitive(earlier > 0);
+    // The marked ones (M55).
+    page.marked.set_visible(!s.marks.is_empty());
+    page.marked
+        .set_subtitle(&st::marked_words(&s.mark_dates, s.marked_bytes));
     // Unused system files (ST4).
     page.unused.set_subtitle(&st::unused_words(s.unused));
     page.clean
@@ -682,14 +737,18 @@ fn draw_others(page: &Rc<StoragePage>, s: &StorageState) {
 
 // Earlier systems (ST2).
 
+/// What keeping the newest `keep` removes, and which marked ones stay (M55).
+fn question(s: &StorageState, keep: usize) -> String {
+    let going = st::to_remove(&s.systems, s.current, s.booted.as_deref(), keep, &s.marks);
+    let marked = st::marked_past(&s.systems, keep, &s.marks);
+    st::remove_question(going.len(), keep, marked)
+}
+
 fn ask_remove(page: &Rc<StoragePage>) {
     let s = page.state.borrow().clone();
     let a = adw::AlertDialog::builder()
         .heading("Remove earlier systems?")
-        .body(st::remove_question(
-            st::to_remove(&s.systems, s.current, s.booted.as_deref(), st::KEEP_DEFAULT).len(),
-            st::KEEP_DEFAULT,
-        ))
+        .body(question(&s, st::KEEP_DEFAULT))
         .build();
     let words: Vec<String> = st::KEEP_CHOICES
         .iter()
@@ -708,10 +767,7 @@ fn ask_remove(page: &Rc<StoragePage>) {
     let (a2, s2) = (a.clone(), s.clone());
     keep.connect_selected_notify(move |d| {
         let k = st::KEEP_CHOICES[d.selected() as usize % st::KEEP_CHOICES.len()];
-        a2.set_body(&st::remove_question(
-            st::to_remove(&s2.systems, s2.current, s2.booted.as_deref(), k).len(),
-            k,
-        ));
+        a2.set_body(&question(&s2, k));
     });
     a.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
     a.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
@@ -986,7 +1042,13 @@ pub fn fake_job(dir: &Path, job: &Job) -> gm_system::Outcome {
                 &dir.join("storage-calls"),
                 &format!("remove-systems {keep}"),
             );
-            let going = st::to_remove(&s.systems, s.current, s.booted.as_deref(), *keep as usize);
+            let going = st::to_remove(
+                &s.systems,
+                s.current,
+                s.booted.as_deref(),
+                *keep as usize,
+                &s.marks,
+            );
             if going.is_empty() {
                 "There were no earlier systems to remove.".to_string()
             } else {
