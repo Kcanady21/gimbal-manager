@@ -32,7 +32,7 @@ A person's own Noctalia settings keep the old ids, so the tiles leave the bar.
 Gimbal doesn't write those settings (D17). Kyle runs this once on each of the
 two machines, after updating; Noctalia watches the file and reloads:
 
-    sed -i 's#kyle/gimbal-\(displays\|layouts\|exit-node\|workspaces\)#gimbal/\1#g' ~/.local/state/noctalia/settings.toml
+    sed -i 's#kyle/gimbal-#gimbal/#g' ~/.local/state/noctalia/settings.toml
 
 Tried on a scratch copy of the desktop's settings with `noctalia config
 validate` and `export merged`: every tile back in its place, only the ids
@@ -49,3 +49,10 @@ changed.
 
 Not checked: the two real machines, and Manager's own switch clicked against a
 running Noctalia (the command it sends is the one the VM ran).
+
+## Released
+
+Dec 25, 2026 as Gimbal Manager 0.79.1 (Kyle: "Release 0.79.1"): tag `v0.79.1` at
+`9d5cbd4`, gimbal-nix main = stable = `c5a76cf`, package cache `523bd4b` (15 paths,
+verified). check.sh passed on the release commit (1,559 tests), Kyle's system built,
+all 26 gimbal-nix checks passed.
