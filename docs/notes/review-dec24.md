@@ -2,7 +2,7 @@
 
 Kyle, Dec 24: fix all 12 bugs a review of 0.77.0 (`24bf5f4`) found and reproduced. Built by Claude
 on `24bf5f4`, one commit per number. gimbal-manager only: gimbal-nix needs nothing but the input
-bump. Not pushed, tagged or released.
+bump. Released as 0.78.0 (at the end).
 
 Commits 1 and 2 come first so they can be released alone: PengVIn is a flake app with a newer
 commit, and the weekly run of Saturday, Dec 26 would stage it.
@@ -159,3 +159,27 @@ way back runs.
   `.config/mimeapps.list`, `.config/gtk-3.0` and `gtk-4.0`, `.config/gimbal-files`,
   `.config/gimbal-text`, `.config/gimbal-r` and `.local/state/gimbal-r` (R's own packages, which
   RStudio in a room has to write).
+
+## Reviewed
+
+By the session that wrote the review, the same day: every diff read, its own reproductions rerun
+(all fixed), check.sh and both VM checks run again, and 18 of the new tests run on the old code
+(all 18 fail there). Fix 1's Nix wording was seen on a real failing build with Nix 2.35.6. Three
+things are left, all older than these fixes:
+
+- **An On room can still get something run at login. [observed]** It can write
+  `~/.config/systemd/user.conf`, `user.conf.d/` and `user.control/`, which the login's systemd reads
+  outside the room; `~/.config/sunshine` too. `.config/systemd` and `.config/sunshine` in
+  `READ_ONLY` closed both in a scratch copy, with every room test passing and
+  `.config/systemd/user` still caught.
+- **A name renamed or deleted at the top of the home while an On-room app is open comes back empty
+  when it closes. [observed]** `move_out` can't tell bubblewrap's empty mount point from an empty
+  file the app made.
+- The flake switched off after its update was staged (above).
+
+## Released
+
+Released Dec 24, 2026 as 0.78.0 (Kyle: "Release 0.78.0"): tag `6108fb1`, gimbal-nix main = stable =
+`9193121`, cache `8445d88` (verified). On the tagged commit: 1,536 tests pass, 3 ignored; fmt,
+clippy, the release build, `cargo deny` and both VM checks pass. Kyle's whole system was built
+before `stable` moved. Not yet tried on an installed system.
