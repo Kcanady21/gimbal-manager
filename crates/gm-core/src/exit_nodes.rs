@@ -28,7 +28,7 @@ use crate::tailscale::{Backend, ExitNode, Status};
 
 /// Gimbal's Noctalia plugin and the name its tile has in a bar lane
 /// (`[widget.exit-node]` in gimbal-nix's gimbal.toml).
-pub const PLUGIN_ID: &str = "kyle/gimbal-exit-node";
+pub const PLUGIN_ID: &str = "gimbal/exit-node";
 pub const BAR_WIDGET: &str = "exit-node";
 /// The lanes of Noctalia's main bar.
 pub const LANES: [&str; 3] = ["bar.main.start", "bar.main.center", "bar.main.end"];

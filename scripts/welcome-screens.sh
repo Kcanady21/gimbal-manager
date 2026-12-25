@@ -76,7 +76,7 @@ in_session "mmsg dispatch view,3 >/dev/null
   systemd-run --user --collect --unit=welcome-shots-b gnome-calculator >/dev/null
   systemd-run --user --collect --unit=welcome-shots-c ghostty >/dev/null"
 sleep 4
-in_session "noctalia msg panel-open kyle/gimbal-layouts:panel >/dev/null 2>&1 || true"
+in_session "noctalia msg panel-open gimbal/layouts:panel >/dev/null 2>&1 || true"
 sleep 1.5
 shot windows
 calm

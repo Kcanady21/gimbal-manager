@@ -349,7 +349,7 @@ esac
                 "{last}\necho \"ping $a\" >> {d}/calls\ncase \"$a\" in\n{cases}  *) echo \"100% packet loss\"; exit 1 ;;\nesac\n"
             ),
         );
-        std::fs::write(dir.join("plugins.enabled"), "[ 'kyle/gimbal-layouts' ]").unwrap();
+        std::fs::write(dir.join("plugins.enabled"), "[ 'gimbal/layouts' ]").unwrap();
         std::fs::write(dir.join("bar.main.end"), "[ 'tray', 'network', 'volume' ]").unwrap();
         let noctalia = script(
             "noctalia",
@@ -486,7 +486,7 @@ esac
         set_on_bar(&t, true).unwrap();
         let c = calls(&dir);
         assert!(
-            c.contains("noctalia plugins enable kyle/gimbal-exit-node\n"),
+            c.contains("noctalia plugins enable gimbal/exit-node\n"),
             "{c}"
         );
         assert!(
@@ -497,7 +497,7 @@ esac
         );
         std::fs::write(
             dir.join("plugins.enabled"),
-            "[ 'kyle/gimbal-layouts', 'kyle/gimbal-exit-node' ]",
+            "[ 'gimbal/layouts', 'gimbal/exit-node' ]",
         )
         .unwrap();
         assert_eq!(on_bar(&t), Some(true));
@@ -518,7 +518,7 @@ esac
             "{c}"
         );
         assert!(
-            c.ends_with("noctalia plugins disable kyle/gimbal-exit-node\n"),
+            c.ends_with("noctalia plugins disable gimbal/exit-node\n"),
             "{c}"
         );
         // Noctalia not running: unknown, and a refusal in words.
