@@ -143,6 +143,9 @@ pub struct Machine {
     state: State,
     /// Keys whose press wasn't passed on: their release isn't either.
     swallowed: Vec<u32>,
+    /// Keys passed on as pressed and not yet as released, without Ctrl, Shift
+    /// and the like: nothing repeats those.
+    down: Vec<u32>,
 }
 
 impl Machine {
@@ -156,17 +159,47 @@ impl Machine {
 
     /// The field went away: the plain letter is already typed, so only the
     /// timer and the popup go (M31 TP5).
+    ///
+    /// What is still down is released here. A shortcut that leads to another
+    /// field (Ctrl+Shift+T, a new tab) does that with its key down. When the
+    /// key comes up just as the keyboard is let go of, that never gets here,
+    /// and the app would repeat the key until the next one. If it does come
+    /// later, the app hears of it twice, which does nothing.
     pub fn reset(&mut self) -> Vec<Output> {
-        let out = match std::mem::take(&mut self.state) {
+        let mut out = match std::mem::take(&mut self.state) {
             State::Held { .. } => vec![Output::StopTimer],
             State::Open { .. } => vec![Output::Hide],
             State::Idle => Vec::new(),
         };
         self.swallowed.clear();
+        out.extend(self.down.drain(..).map(|key| Output::Forward {
+            key,
+            pressed: false,
+        }));
         out
     }
 
     pub fn handle(&mut self, input: Input) -> Vec<Output> {
+        let out = self.step(input);
+        let modifier = matches!(
+            input,
+            Input::Press {
+                sym: Sym::Modifier,
+                ..
+            }
+        );
+        for o in &out {
+            if let Output::Forward { key, pressed } = o {
+                self.down.retain(|k| k != key);
+                if *pressed && !modifier {
+                    self.down.push(*key);
+                }
+            }
+        }
+        out
+    }
+
+    fn step(&mut self, input: Input) -> Vec<Output> {
         match (std::mem::take(&mut self.state), input) {
             // Nothing held.
             (State::Idle, Input::Press { key, sym, plain }) => {
@@ -208,7 +241,7 @@ impl Machine {
                 // Another key: no hold any more; nothing was held back, so
                 // the order is kept as typed (TP4).
                 let mut out = vec![Output::StopTimer];
-                out.extend(self.handle(Input::Press { key: k, sym, plain }));
+                out.extend(self.step(Input::Press { key: k, sym, plain }));
                 out
             }
             (State::Held { key, c }, Input::Timer) => {
@@ -287,7 +320,7 @@ impl Machine {
                     _ => {
                         // Any other key: the plain one stays, then that key.
                         let mut out = vec![Output::Hide];
-                        out.extend(self.handle(Input::Press {
+                        out.extend(self.step(Input::Press {
                             key: k,
                             sym,
                             plain: true,
@@ -579,6 +612,37 @@ mod tests {
         // Held, not open, when the field goes: only the timer stops.
         m.handle(press(E, 'e'));
         assert_eq!(m.reset(), vec![Output::StopTimer]);
+    }
+
+    /// Ctrl+Shift+T in Gimbal Terminal: the new tab's box takes over while T is
+    /// down, and "ttttt" stood in it (Dec 25).
+    #[test]
+    fn what_is_still_down_comes_up_when_the_field_goes() {
+        const CTRL: u32 = 29;
+        const T: u32 = 20;
+        let mut m = Machine::new();
+        let t = Input::Press {
+            key: T,
+            sym: Sym::Char('t'),
+            plain: false,
+        };
+        m.handle(key(CTRL, Sym::Modifier));
+        assert_eq!(m.handle(t), vec![fwd(T, true)]);
+        // Ctrl may well be held for the next shortcut.
+        assert_eq!(m.reset(), vec![fwd(T, false)]);
+        assert!(m.reset().is_empty());
+        // The real one, if it comes after all.
+        assert_eq!(m.handle(Input::Release { key: T }), vec![fwd(T, false)]);
+        // What came up before isn't told again, a key with alternatives neither.
+        m.handle(t);
+        m.handle(Input::Release { key: T });
+        m.handle(press(E, 'e'));
+        assert_eq!(m.reset(), vec![Output::StopTimer]);
+        // A key that closed the popup and was passed on.
+        m.handle(press(E, 'e'));
+        m.handle(Input::Timer);
+        m.handle(press(R, 'r'));
+        assert_eq!(m.reset(), vec![fwd(R, false)]);
     }
 
     #[test]
