@@ -372,7 +372,14 @@ const ENTRIES: &[Entry] = &[
         "Open or close the Control Center",
         Group::Apps,
     ),
-    e("spawn,ghostty", "Open a terminal", Group::Apps),
+    // The default terminal, whichever that is: gimbal-nix's desktop/terminal.nix,
+    // or the person's own ~/.config/xdg-terminals.list.
+    e(
+        "spawn,gimbal-session app -- xdg-terminal-exec",
+        "Open a terminal",
+        Group::Apps,
+    ),
+    e("spawn,ghostty", "Open Ghostty", Group::Apps),
     e("spawn,gimbal-manager", "Open Gimbal Manager", Group::Apps),
     e(
         "spawn,noctalia msg settings-toggle",
@@ -1256,6 +1263,25 @@ mod tests {
                 l.to_conf()
             );
         }
+    }
+
+    /// Alt+T opened Ghostty until Gimbal Terminal came. Whoever had given Ghostty
+    /// a key of their own keeps it, and Alt+T opens the default terminal.
+    #[test]
+    fn a_key_of_ones_own_for_ghostty_outlives_the_new_terminal() {
+        let conf = include_str!("../tests/fixtures/gimbal-default-shortcuts.conf");
+        let c = Changes::parse(Some(
+            r#"{"version":1,"changes":[{"action":"spawn,ghostty",
+                "from":{"mods":["ALT"],"key":"t"},"to":{"mods":["SUPER"],"key":"Return"}}]}"#,
+        ));
+        assert_eq!(c.changes.len(), 1);
+        let conf = to_conf(conf, &c);
+        assert!(
+            conf.contains("bind=ALT,t,spawn,gimbal-session app -- xdg-terminal-exec\n"),
+            "{conf}"
+        );
+        assert!(conf.contains("bind=SUPER,Return,spawn,ghostty\n"), "{conf}");
+        assert_eq!(describe("spawn,ghostty").0, "Open Ghostty");
     }
 
     #[test]
